@@ -1,0 +1,102 @@
+import type {
+  TestConnectionHopInput,
+  TestConnectionStepResult,
+  TestHostConnectionInput,
+  TestHostConnectionResult
+} from './ipc'
+
+export interface SimulatedTestOptions {
+  /** Base delay in ms per hop step (keeps preview tests visibly progressive). */
+  delayBaseMs?: number
+  /** Extra delay per hop index. */
+  delayStepMs?: number
+}
+
+/**
+ * Shared deterministic connection-test simulator used by both the browser preview
+ * bridge and Electron main-process sample hosts so validation rules never drift.
+ */
+export async function runSimulatedConnectionTest(
+  input: TestHostConnectionInput,
+  options: SimulatedTestOptions = {}
+): Promise<TestHostConnectionResult> {
+  const delayBase = options.delayBaseMs ?? 140
+  const delayStep = options.delayStepMs ?? 60
+  const hops = input.hops ?? []
+  const chain: Array<{ role: 'hop' | 'target'; hop: TestConnectionHopInput }> = [
+    ...hops.map((hop) => ({ role: 'hop' as const, hop })),
+    { role: 'target' as const, hop: input.target }
+  ]
+  const steps: TestConnectionStepResult[] = []
+
+  const fail = (
+    index: number,
+    role: 'hop' | 'target',
+    hop: TestConnectionHopInput,
+    endpoint: string,
+    error: string,
+    latencyMs = 0
+  ): TestHostConnectionResult => {
+    steps.push({
+      index,
+      role,
+      alias: hop.alias,
+      endpoint,
+      username: hop.username,
+      ok: false,
+      latencyMs,
+      error
+    })
+    return {
+      ok: false,
+      totalMs: steps.reduce((sum, s) => sum + s.latencyMs, 0),
+      steps,
+      summary: `${hop.alias}: ${error}`,
+      isSimulated: true
+    }
+  }
+
+  for (let i = 0; i < chain.length; i++) {
+    const { role, hop } = chain[i]!
+    const endpoint = `${hop.hostname.trim() || '未填'}:${hop.port || 22}`
+    if (delayBase > 0) {
+      await new Promise((r) => setTimeout(r, delayBase + i * delayStep))
+    }
+
+    if (!hop.hostname.trim()) {
+      return fail(i, role, hop, endpoint, '地址为空')
+    }
+    if (!Number.isInteger(hop.port) || hop.port < 1 || hop.port > 65535) {
+      return fail(i, role, hop, endpoint, '端口无效')
+    }
+    if (!hop.username.trim()) {
+      return fail(i, role, hop, endpoint, '用户名为空')
+    }
+    if (hop.hostname.trim() === '0.0.0.0' || hop.hostname.includes('timeout')) {
+      return fail(i, role, hop, endpoint, '连接超时', 1200)
+    }
+    if (!hop.isSample && hop.authMethod === 'password' && !hop.password) {
+      return fail(i, role, hop, endpoint, '未填密码', 42)
+    }
+
+    const latencyMs = 11 + ((hop.hostname.length * 7 + hop.username.length * 3 + i * 13) % 26)
+    steps.push({
+      index: i,
+      role,
+      alias: hop.alias,
+      endpoint,
+      username: hop.username,
+      ok: true,
+      latencyMs
+    })
+  }
+
+  const totalMs = steps.reduce((sum, s) => sum + s.latencyMs, 0)
+  return {
+    ok: true,
+    totalMs,
+    steps,
+    summary: `示例连通 · ${totalMs}ms`,
+    isSimulated: true
+  }
+}

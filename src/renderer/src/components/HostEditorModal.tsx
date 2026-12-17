@@ -8,6 +8,7 @@ import {
 import type {
   CreateHostInput,
   TestConnectionHopInput,
+  TestConnectionStepResult,
   TestHostConnectionResult
 } from '@shared/ipc'
 import type {
@@ -61,6 +62,29 @@ function buildFolderPath(folders: HostFolder[], folderId: string): string {
 
 function makeId(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`
+}
+
+function StepOutcome({ step }: { step?: TestConnectionStepResult }) {
+  if (!step) return null
+  return (
+    <span
+      className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap font-mono text-[12px] tabular-nums ${
+        step.ok ? 'text-[var(--status-ok-ink)]' : 'text-[var(--status-err-ink)]'
+      }`}
+    >
+      {step.ok ? (
+        <>
+          <CheckIcon size={11} />
+          <span>{step.latencyMs}ms</span>
+        </>
+      ) : (
+        <>
+          <CloseIcon size={9} />
+          <span>{step.error ?? '失败'}</span>
+        </>
+      )}
+    </span>
+  )
 }
 
 export function HostEditorModal({
@@ -1238,27 +1262,7 @@ export function HostEditorModal({
                                     className="min-w-0 flex-1"
                                     minMenuWidth={220}
                                   />
-                                  {stepRes && (
-                                    <span
-                                      className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap font-mono text-[12px] tabular-nums ${
-                                        stepRes.ok
-                                          ? 'text-[var(--status-ok-ink)]'
-                                          : 'text-[var(--status-err-ink)]'
-                                      }`}
-                                    >
-                                      {stepRes.ok ? (
-                                        <>
-                                          <CheckIcon size={11} />
-                                          <span>{stepRes.latencyMs}ms</span>
-                                        </>
-                                      ) : (
-                                        <>
-                                          <CloseIcon size={9} />
-                                          <span>{stepRes.error ?? '失败'}</span>
-                                        </>
-                                      )}
-                                    </span>
-                                  )}
+                                  <StepOutcome step={stepRes} />
                                   <button
                                     type="button"
                                     disabled={hopIdx === 0}
@@ -1348,27 +1352,7 @@ export function HostEditorModal({
                                     : '目标主机'}
                                 </span>
                               </span>
-                              {targetStepResult && (
-                                <span
-                                  className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap font-mono text-[12px] tabular-nums ${
-                                    targetStepResult.ok
-                                      ? 'text-[var(--status-ok-ink)]'
-                                      : 'text-[var(--status-err-ink)]'
-                                  }`}
-                                >
-                                  {targetStepResult.ok ? (
-                                    <>
-                                      <CheckIcon size={11} />
-                                      <span>{targetStepResult.latencyMs}ms</span>
-                                    </>
-                                  ) : (
-                                    <>
-                                      <CloseIcon size={9} />
-                                      <span>{targetStepResult.error ?? '失败'}</span>
-                                    </>
-                                  )}
-                                </span>
-                              )}
+                              <StepOutcome step={targetStepResult} />
                             </div>
                           </div>
                         </div>

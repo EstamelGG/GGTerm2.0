@@ -82,7 +82,8 @@ export class AgentRuntime {
           return this.sshManager.execCommand(host, command, {
             addressId,
             accountId,
-            jumpChainId
+            jumpChainId,
+            allHosts: hosts
           })
         }
       })

@@ -5,11 +5,11 @@ import type {
   CreateProjectInput,
   GGTermBridgeAPI,
   SendMessageInput,
-  TestConnectionStepResult,
   TestHostConnectionInput,
   TestHostConnectionResult,
   UpdateThreadPatch
 } from '@shared/ipc'
+import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
 import { createSampleBootstrapPayload } from '@shared/sample-data'
 import type {
   AppSettings,
@@ -231,110 +231,8 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       }
       return target
     },
-    testHostConnection: async (input: TestHostConnectionInput): Promise<TestHostConnectionResult> => {
-      const hops = input.hops ?? []
-      const chain = [
-        ...hops.map((hop) => ({ role: 'hop' as const, hop })),
-        { role: 'target' as const, hop: input.target }
-      ]
-      const steps: TestConnectionStepResult[] = []
-
-      for (let i = 0; i < chain.length; i++) {
-        const { role, hop } = chain[i]!
-        const endpoint = `${hop.hostname.trim() || '未填'}:${hop.port}`
-        await new Promise((r) => setTimeout(r, 140 + i * 60))
-
-        if (!hop.hostname.trim()) {
-          steps.push({
-            index: i,
-            role,
-            alias: hop.alias,
-            endpoint,
-            username: hop.username,
-            ok: false,
-            latencyMs: 0,
-            error: '地址为空'
-          })
-          return { ok: false, totalMs: 0, steps, summary: `${hop.alias}: 地址为空`, isSimulated: true }
-        }
-        if (!Number.isInteger(hop.port) || hop.port < 1 || hop.port > 65535) {
-          steps.push({
-            index: i,
-            role,
-            alias: hop.alias,
-            endpoint,
-            username: hop.username,
-            ok: false,
-            latencyMs: 0,
-            error: '端口无效'
-          })
-          return { ok: false, totalMs: 0, steps, summary: `${hop.alias}: 端口无效`, isSimulated: true }
-        }
-        if (!hop.username.trim()) {
-          steps.push({
-            index: i,
-            role,
-            alias: hop.alias,
-            endpoint,
-            username: hop.username,
-            ok: false,
-            latencyMs: 0,
-            error: '用户名为空'
-          })
-          return { ok: false, totalMs: 0, steps, summary: `${hop.alias}: 用户名为空`, isSimulated: true }
-        }
-        if (hop.hostname.trim() === '0.0.0.0' || hop.hostname.includes('timeout')) {
-          steps.push({
-            index: i,
-            role,
-            alias: hop.alias,
-            endpoint,
-            username: hop.username,
-            ok: false,
-            latencyMs: 1200,
-            error: '连接超时'
-          })
-          return { ok: false, totalMs: 1200, steps, summary: `${hop.alias}: 连接超时`, isSimulated: true }
-        }
-        if (
-          !hop.isSample &&
-          hop.authMethod === 'password' &&
-          !hop.password
-        ) {
-          steps.push({
-            index: i,
-            role,
-            alias: hop.alias,
-            endpoint,
-            username: hop.username,
-            ok: false,
-            latencyMs: 42,
-            error: '未填密码'
-          })
-          return { ok: false, totalMs: 42, steps, summary: `${hop.alias}: 未填密码`, isSimulated: true }
-        }
-
-        const latencyMs = 11 + ((hop.hostname.length * 7 + hop.username.length * 3 + i * 13) % 26)
-        steps.push({
-          index: i,
-          role,
-          alias: hop.alias,
-          endpoint,
-          username: hop.username,
-          ok: true,
-          latencyMs
-        })
-      }
-
-      const totalMs = steps.reduce((sum, s) => sum + s.latencyMs, 0)
-      return {
-        ok: true,
-        totalMs,
-        steps,
-        summary: `连通 · ${totalMs}ms`,
-        isSimulated: true
-      }
-    },
+    testHostConnection: async (input: TestHostConnectionInput): Promise<TestHostConnectionResult> =>
+      runSimulatedConnectionTest(input),
     createFolder: async (input: CreateFolderInput) => {
       const now = Date.now()
       const folder: HostFolder = {

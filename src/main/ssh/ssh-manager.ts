@@ -3,7 +3,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { Client, type ConnectConfig } from 'ssh2'
 import type { Duplex } from 'node:stream'
-import { resolveHostConnectionTarget } from '@shared/host-utils'
+import { buildTestHopFromHost, resolveHostConnectionTarget } from '@shared/host-utils'
+import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
 import type {
   TestConnectionHopInput,
   TestConnectionStepResult,
@@ -17,6 +18,8 @@ export interface SshExecOptions {
   addressId?: string
   accountId?: string
   jumpChainId?: string
+  /** All hosts available for resolving jump-chain hop records. */
+  allHosts?: HostRecord[]
 }
 
 function expandHomePath(filePath: string): string {
@@ -62,38 +65,102 @@ export class SshManager {
       }
     }
 
-    const { address, account } = resolveHostConnectionTarget(host, {
+    const { address, account, jumpChain } = resolveHostConnectionTarget(host, {
       addressId: opts.addressId,
       accountId: opts.accountId,
       jumpChainId: opts.jumpChainId
     })
 
-    const connectConfig: ConnectConfig = {
-      host: address.hostname,
-      port: address.port,
-      username: account.username,
-      readyTimeout: 8000
+    const allHostsMap = new Map((opts.allHosts ?? []).map((h) => [h.id, h]))
+    const hopInputs: TestConnectionHopInput[] = jumpChain
+      ? jumpChain.hopHostIds
+          .map((id) => allHostsMap.get(id))
+          .filter((h): h is HostRecord => Boolean(h))
+          .map((h) => buildTestHopFromHost(h))
+      : []
+    const targetInput = buildTestHopFromHost(host, { address, account })
+    const chain: Array<{ role: 'hop' | 'target'; hop: TestConnectionHopInput }> = [
+      ...hopInputs.map((hop) => ({ role: 'hop' as const, hop })),
+      { role: 'target' as const, hop: targetInput }
+    ]
+
+    const openedClients: Client[] = []
+    const cleanupChain = () => {
+      for (let i = openedClients.length - 1; i >= 0; i--) {
+        openedClients[i]!.end()
+      }
+      openedClients.length = 0
     }
 
-    if (account.authMethod === 'password') {
-      connectConfig.password = account.password ?? ''
-    } else if (account.privateKeyPath) {
-      try {
-        connectConfig.privateKey = fs.readFileSync(expandHomePath(account.privateKeyPath))
-      } catch (err) {
+    let prevClient: Client | null = null
+    let targetClient: Client | null = null
+    const connectTimeout = Math.min(8000, timeoutMs)
+    for (let i = 0; i < chain.length; i++) {
+      const { hop } = chain[i]!
+      let tunnelSock: Duplex | undefined
+      if (prevClient) {
+        try {
+          tunnelSock = await this.forwardHop(prevClient, hop.hostname.trim(), hop.port)
+        } catch (err) {
+          cleanupChain()
+          const msg = this.formatSshError(err)
+          return {
+            ok: false,
+            stdout: '',
+            stderr: msg,
+            exitCode: null,
+            durationMs: Date.now() - started,
+            error: msg
+          }
+        }
+      }
+      const built = this.buildConnectConfig(hop, connectTimeout, tunnelSock)
+      if (!built.config) {
+        cleanupChain()
+        const msg = built.error ?? 'Invalid SSH connection config'
         return {
           ok: false,
           stdout: '',
-          stderr: err instanceof Error ? err.message : 'Failed to read private key',
+          stderr: msg,
           exitCode: null,
           durationMs: Date.now() - started,
-          error: 'PRIVATE_KEY_READ_FAILED'
+          error: msg
+        }
+      }
+      try {
+        const nextClient = await this.connectClient(built.config, connectTimeout)
+        openedClients.push(nextClient)
+        prevClient = nextClient
+        if (i === chain.length - 1) targetClient = nextClient
+      } catch (err) {
+        cleanupChain()
+        const msg = this.formatSshError(err)
+        return {
+          ok: false,
+          stdout: '',
+          stderr: msg,
+          exitCode: null,
+          durationMs: Date.now() - started,
+          error: msg
         }
       }
     }
+    if (!targetClient) {
+      cleanupChain()
+      return {
+        ok: false,
+        stdout: '',
+        stderr: 'No target client available',
+        exitCode: null,
+        durationMs: Date.now() - started,
+        error: 'NO_TARGET_CLIENT'
+      }
+    }
+
+    const client = targetClient
+    const remainingTimeout = Math.max(1000, timeoutMs - (Date.now() - started))
 
     return new Promise((resolve) => {
-      const client = new Client()
       let stdout = ''
       let stderr = ''
       let settled = false
@@ -102,8 +169,8 @@ export class SshManager {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        client.end()
         this.activeClients.delete(host.id)
+        cleanupChain()
         resolve(result)
       }
 
@@ -116,42 +183,9 @@ export class SshManager {
           durationMs: Date.now() - started,
           error: `SSH command timed out after ${timeoutMs}ms`
         })
-      }, timeoutMs)
+      }, remainingTimeout)
 
       client
-        .on('ready', () => {
-          this.activeClients.set(host.id, client)
-          client.exec(command, (err, stream) => {
-            if (err) {
-              finish({
-                ok: false,
-                stdout,
-                stderr: err.message,
-                exitCode: null,
-                durationMs: Date.now() - started,
-                error: err.message
-              })
-              return
-            }
-
-            stream
-              .on('close', (code: number | null) => {
-                finish({
-                  ok: code === 0,
-                  stdout,
-                  stderr,
-                  exitCode: code,
-                  durationMs: Date.now() - started
-                })
-              })
-              .on('data', (chunk: Buffer) => {
-                stdout += chunk.toString('utf8')
-              })
-              .stderr.on('data', (chunk: Buffer) => {
-                stderr += chunk.toString('utf8')
-              })
-          })
-        })
         .on('error', (err) => {
           finish({
             ok: false,
@@ -162,7 +196,37 @@ export class SshManager {
             error: err.message
           })
         })
-        .connect(connectConfig)
+      this.activeClients.set(host.id, client)
+      client.exec(command, (err, stream) => {
+        if (err) {
+          finish({
+            ok: false,
+            stdout,
+            stderr: err.message,
+            exitCode: null,
+            durationMs: Date.now() - started,
+            error: err.message
+          })
+          return
+        }
+
+        stream
+          .on('close', (code: number | null) => {
+            finish({
+              ok: code === 0,
+              stdout,
+              stderr,
+              exitCode: code,
+              durationMs: Date.now() - started
+            })
+          })
+          .on('data', (chunk: Buffer) => {
+            stdout += chunk.toString('utf8')
+          })
+          .stderr.on('data', (chunk: Buffer) => {
+            stderr += chunk.toString('utf8')
+          })
+      })
     })
   }
 
@@ -278,49 +342,7 @@ export class SshManager {
 
     const hasSample = chain.some((item) => item.hop.isSample)
     if (hasSample) {
-      const steps: TestConnectionStepResult[] = []
-      for (let i = 0; i < chain.length; i++) {
-        const { role, hop } = chain[i]!
-        const endpoint = `${hop.hostname || '未填'}:${hop.port || 22}`
-        await new Promise((r) => setTimeout(r, 90 + (i + 1) * 45))
-        if (!hop.hostname.trim()) {
-          steps.push({
-            index: i,
-            role,
-            alias: hop.alias,
-            endpoint,
-            username: hop.username,
-            ok: false,
-            latencyMs: 0,
-            error: '地址为空'
-          })
-          return {
-            ok: false,
-            totalMs: Date.now() - startedAt,
-            steps,
-            summary: `${hop.alias} 地址为空`,
-            isSimulated: true
-          }
-        }
-        const latencyMs = 12 + ((hop.hostname.length * 7 + i * 11) % 24)
-        steps.push({
-          index: i,
-          role,
-          alias: hop.alias,
-          endpoint,
-          username: hop.username,
-          ok: true,
-          latencyMs
-        })
-      }
-      const totalLatency = steps.reduce((sum, s) => sum + s.latencyMs, 0)
-      return {
-        ok: true,
-        totalMs: totalLatency,
-        steps,
-        summary: `示例连通 · ${totalLatency}ms`,
-        isSimulated: true
-      }
+      return runSimulatedConnectionTest(input, { delayBaseMs: 90, delayStepMs: 45 })
     }
 
     const openedClients: Client[] = []

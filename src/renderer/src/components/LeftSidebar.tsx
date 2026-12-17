@@ -1,5 +1,4 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import type { PrimaryNavKey, ProjectRecord, ThemeMode, ThreadRecord } from '@shared/types'
 import {
   ActivityRingIcon,
@@ -9,7 +8,6 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   ClockTaskIcon,
-  CloseIcon,
   ComposeIcon,
   EditPencilIcon,
   FilterIcon,
@@ -27,9 +25,9 @@ import {
   SunIcon
 } from './Icons'
 import { Collapse } from './Collapse'
+import { ConfirmDialog } from './ConfirmDialog'
 import { HoverScrollText } from './HoverScroll'
 import type { ThreadContextMenuState } from './ThreadContextMenu'
-import { useDismissable } from '../hooks/useDismissable'
 
 const ThreadContextMenu = lazy(() =>
   import('./ThreadContextMenu').then((m) => ({ default: m.ThreadContextMenu }))
@@ -367,20 +365,6 @@ export function LeftSidebar({
     document.addEventListener('mousedown', onDocDown)
     return () => document.removeEventListener('mousedown', onDocDown)
   }, [])
-
-  useDismissable({
-    open: confirmArchiveProject !== null,
-    onDismiss: () => setConfirmArchiveProject(null),
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
-
-  useDismissable({
-    open: confirmMoveThread !== null,
-    onDismiss: () => setConfirmMoveThread(null),
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
 
   const normalizedQuery = query.trim().toLowerCase()
 
@@ -1195,135 +1179,58 @@ export function LeftSidebar({
         </Suspense>
       )}
 
-      {confirmArchiveProject &&
-        createPortal(
-          (() => {
-            const activeCount = activeThreads.filter(
-              (t) => t.projectId === confirmArchiveProject.id
-            ).length
-            return (
-              <div
-                className="fixed inset-0 z-[80] flex items-center justify-center bg-black/25 p-4"
-                onMouseDown={(e) => {
-                  if (e.target === e.currentTarget) setConfirmArchiveProject(null)
-                }}
-              >
-                <div
-                  role="dialog"
-                  aria-modal="true"
-                  aria-labelledby="archive-project-title"
-                  className="w-full max-w-[380px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
-                  style={{ boxShadow: 'var(--shadow-popover)' }}
-                >
-                  <div className="flex items-start justify-between gap-3">
-                    <h2
-                      id="archive-project-title"
-                      className="text-[18.5px] font-semibold leading-snug text-[var(--ink-primary)]"
-                    >
-                      {activeCount > 0 ? `归档 ${activeCount} 个聊天？` : '归档项目？'}
-                    </h2>
-                    <button
-                      type="button"
-                      onClick={() => setConfirmArchiveProject(null)}
-                      aria-label="关闭"
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      <CloseIcon size={14} />
-                    </button>
-                  </div>
+      <ConfirmDialog
+        open={Boolean(confirmArchiveProject)}
+        title={
+          confirmArchiveProject
+            ? activeThreads.filter((t) => t.projectId === confirmArchiveProject.id).length > 0
+              ? `归档 ${activeThreads.filter((t) => t.projectId === confirmArchiveProject.id).length} 个聊天？`
+              : '归档项目？'
+            : ''
+        }
+        description={
+          confirmArchiveProject
+            ? activeThreads.filter((t) => t.projectId === confirmArchiveProject.id).length > 0
+              ? `这会将 ${confirmArchiveProject.name} 中的聊天归档。之后你可以在已归档中找到它们`
+              : `这会将 ${confirmArchiveProject.name} 归档。之后你可以在已归档中找到它`
+            : ''
+        }
+        confirmLabel={
+          confirmArchiveProject &&
+          activeThreads.filter((t) => t.projectId === confirmArchiveProject.id).length > 0
+            ? '全部归档'
+            : '归档'
+        }
+        tone="danger"
+        onCancel={() => setConfirmArchiveProject(null)}
+        onConfirm={() => {
+          const targetProject = confirmArchiveProject
+          setConfirmArchiveProject(null)
+          if (targetProject) triggerProjectArchive(targetProject, true)
+        }}
+      />
 
-                  <p className="mt-2 text-[14.5px] leading-relaxed text-[var(--ink-secondary)]">
-                    {activeCount > 0
-                      ? `这会将 ${confirmArchiveProject.name} 中的聊天归档。之后你可以在已归档中找到它们`
-                      : `这会将 ${confirmArchiveProject.name} 归档。之后你可以在已归档中找到它`}
-                  </p>
-
-                  <div className="mt-5 flex items-center justify-end gap-2">
-                    <button
-                      type="button"
-                      onClick={() => setConfirmArchiveProject(null)}
-                      className="h-9 rounded-xl bg-[var(--bg-subtle)] px-4 text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      取消
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const targetProject = confirmArchiveProject
-                        setConfirmArchiveProject(null)
-                        triggerProjectArchive(targetProject, true)
-                      }}
-                      className="h-9 rounded-xl bg-[var(--status-err-bg)] px-4 text-[14px] font-medium text-[var(--status-err-ink)] transition-opacity hover:opacity-90"
-                    >
-                      {activeCount > 0 ? '全部归档' : '归档'}
-                    </button>
-                  </div>
-                </div>
-              </div>
-            )
-          })(),
-          document.body
-        )}
-      {confirmMoveThread &&
-        createPortal(
-          <div
-            className="fixed inset-0 z-[80] flex items-center justify-center bg-black/25 p-4"
-            onMouseDown={(e) => {
-              if (e.target === e.currentTarget) setConfirmMoveThread(null)
-            }}
-          >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="move-thread-title"
-              className="w-full max-w-[380px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
-              style={{ boxShadow: 'var(--shadow-popover)' }}
-            >
-              <div className="flex items-start justify-between gap-3">
-                <h2
-                  id="move-thread-title"
-                  className="text-[18.5px] font-semibold leading-snug text-[var(--ink-primary)]"
-                >
-                  移动会话？
-                </h2>
-                <button
-                  type="button"
-                  onClick={() => setConfirmMoveThread(null)}
-                  aria-label="关闭"
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <CloseIcon size={14} />
-                </button>
-              </div>
-              <p className="mt-2 text-[14.5px] leading-relaxed text-[var(--ink-secondary)]">
-                确定将会话「{confirmMoveThread.thread.title}」移至项目「{confirmMoveThread.project.name}」？
-              </p>
-              <div className="mt-5 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => setConfirmMoveThread(null)}
-                  className="h-9 rounded-xl bg-[var(--bg-subtle)] px-4 text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  取消
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    const target = confirmMoveThread
-                    setConfirmMoveThread(null)
-                    setProjectsOpen(true)
-                    setExpandedProjectIds((prev) => ({ ...prev, [target.project.id]: true }))
-                    triggerThreadMoveProject(target.thread, target.project.id)
-                  }}
-                  className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                >
-                  移动
-                </button>
-              </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      <ConfirmDialog
+        open={Boolean(confirmMoveThread)}
+        title="移动会话？"
+        description={
+          confirmMoveThread
+            ? `确定将会话「${confirmMoveThread.thread.title}」移至项目「${confirmMoveThread.project.name}」？`
+            : ''
+        }
+        confirmLabel="移动"
+        tone="primary"
+        onCancel={() => setConfirmMoveThread(null)}
+        onConfirm={() => {
+          const target = confirmMoveThread
+          setConfirmMoveThread(null)
+          if (target) {
+            setProjectsOpen(true)
+            setExpandedProjectIds((prev) => ({ ...prev, [target.project.id]: true }))
+            triggerThreadMoveProject(target.thread, target.project.id)
+          }
+        }}
+      />
     </aside>
   )
 }
