@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   ApprovalPolicy,
   AuditLogEntry,
@@ -6,10 +6,12 @@ import type {
   HostRecord,
   ModelPreset,
   ProjectRecord,
+  SendShortcut,
   SubAgentRun,
   ThreadRecord
 } from '@shared/types'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
+import { estimateTextTokens } from '@shared/token-budget'
 import {
   ArrowUpIcon,
   BrandMarkIcon,
@@ -46,6 +48,10 @@ interface CenterStageProps {
   models: ModelPreset[]
   selectedModelId: string
   composerDraft: string
+  composerFocusSignal: number
+  sendShortcut: SendShortcut
+  spellCheck: boolean
+  showContextUsage: boolean
   sidebarCollapsed: boolean
   drawerCollapsed: boolean
   isSending: boolean
@@ -82,6 +88,12 @@ function getSubAgentShortStatus(status: SubAgentRun['status']): string {
   }
 }
 
+function formatTokenCount(value: number): string {
+  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
+  if (value >= 1000) return `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}K`
+  return String(value)
+}
+
 export function CenterStage({
   activeProject,
   activeThread,
@@ -96,6 +108,10 @@ export function CenterStage({
   models,
   selectedModelId,
   composerDraft,
+  composerFocusSignal,
+  sendShortcut,
+  spellCheck,
+  showContextUsage,
   sidebarCollapsed,
   drawerCollapsed,
   isSending,
@@ -130,6 +146,16 @@ export function CenterStage({
     el.style.height = `${Math.min(el.scrollHeight, 168)}px`
   }, [composerDraft])
 
+  const activeProjectId = activeProject?.id ?? null
+  const activeThreadId = activeThread?.id ?? null
+
+  useEffect(() => {
+    const frame = requestAnimationFrame(() => {
+      textareaRef.current?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [activeProjectId, activeThreadId, composerFocusSignal])
+
   useDismissable({
     open: plusMenuOpen,
     onDismiss: () => setPlusMenuOpen(false),
@@ -150,6 +176,29 @@ export function CenterStage({
     POLICY_OPTIONS.find((item) => item.value === approvalPolicy) ?? POLICY_OPTIONS[0]!
   const currentModel = models.find((m) => m.id === selectedModelId) ?? models[0]
   const canSend = composerDraft.trim().length > 0 && !isSending
+
+  const contextUsage = useMemo(() => {
+    const windowSize = currentModel?.contextWindow ?? 0
+    if (windowSize <= 0) return null
+    let used = estimateTextTokens(composerDraft)
+    for (const message of messages) {
+      for (const part of message.parts) {
+        if (part.type === 'text') {
+          used += estimateTextTokens(part.text)
+        } else if (part.type === 'approval-request') {
+          used += estimateTextTokens(part.command)
+        } else if (part.type === 'subagent-summary') {
+          used += estimateTextTokens(part.label)
+        }
+      }
+    }
+    return {
+      used,
+      windowSize,
+      percent:
+        used > 0 ? Math.min(100, Math.max(1, Math.round((used / windowSize) * 100))) : 0
+    }
+  }, [composerDraft, currentModel, messages])
 
   const threadAudits = activeThread
     ? auditLogs.filter((a) => a.threadId === activeThread.id)
@@ -178,8 +227,7 @@ export function CenterStage({
       ? activeProject.name
       : '临时对话'
 
-  const canOfferSaveAsProject =
-    !activeProject && (selectedLocalDirs.length > 0 || selectedHostIds.length > 0)
+  const canOfferSaveAsProject = !activeProject
 
   return (
     <main className="@container flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
@@ -210,7 +258,7 @@ export function CenterStage({
             <button
               type="button"
               onClick={onOpenSaveAsProject}
-              className="whitespace-nowrap rounded-md px-2 py-0.5 text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-2.5 text-[13px] font-medium leading-none text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               存为项目
             </button>
@@ -230,7 +278,7 @@ export function CenterStage({
               {hasPendingApproval && (
                 <span
                   aria-label="有待确认步骤"
-                  className="absolute right-1 top-1 h-[6px] w-[6px] rounded-full bg-[var(--status-warn-dot)]"
+                  className="absolute right-1 top-1 h-[6px] w-[6px] rounded-full bg-[var(--accent)]"
                 />
               )}
             </button>
@@ -241,7 +289,7 @@ export function CenterStage({
       {messages.length === 0 ? (
         <div className="flex-1 overflow-y-auto px-3.5 @[480px]:px-6">
           <div className="mx-auto flex h-full max-w-[680px] flex-col items-center justify-center pb-12 text-center">
-            <div className="text-[var(--ink-secondary)]">
+            <div className="text-[var(--accent)]">
               <BrandMarkIcon size={40} />
             </div>
             <h1 className="mt-3 text-[24px] font-semibold tracking-tight text-[var(--ink-primary)] @[440px]:text-[28px]">
@@ -375,7 +423,7 @@ export function CenterStage({
                               <span
                                 aria-hidden="true"
                                 className="h-2 w-2 rounded-full"
-                                style={{ backgroundColor: 'var(--status-warn-dot)' }}
+                                style={{ backgroundColor: 'var(--accent)' }}
                               />
                               <span>等待确认</span>
                             </span>
@@ -515,12 +563,16 @@ export function CenterStage({
               ref={textareaRef}
               rows={1}
               value={composerDraft}
+              spellCheck={spellCheck}
               onChange={(e) => onComposerDraftChange(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && !e.shiftKey) {
-                  e.preventDefault()
-                  if (canSend) onSendMessage()
-                }
+                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
+                const modifierPressed = e.metaKey || e.ctrlKey
+                const shouldSend =
+                  sendShortcut === 'mod-enter' ? modifierPressed : !e.shiftKey
+                if (!shouldSend) return
+                e.preventDefault()
+                if (canSend) onSendMessage()
               }}
               placeholder="随心输入"
               className="max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
@@ -559,7 +611,12 @@ export function CenterStage({
                     aria-label={`审批策略：${currentPolicy.label}`}
                     title={`审批策略：${currentPolicy.label}`}
                     className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
-                    style={{ color: 'var(--status-warn-text)' }}
+                    style={{
+                      color:
+                        approvalPolicy === 'full-auto'
+                          ? 'var(--status-warn-text)'
+                          : 'var(--ink-secondary)'
+                    }}
                   >
                     <PolicyOctagonIcon size={14} className="shrink-0 @[440px]:hidden" />
                     <span className="hidden @[440px]:inline">{currentPolicy.label}</span>
@@ -602,6 +659,35 @@ export function CenterStage({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
+                {showContextUsage &&
+                  contextUsage &&
+                  (messages.length > 0 || composerDraft.trim().length > 0) && (
+                    <span
+                      title={`上下文约 ${formatTokenCount(contextUsage.used)} / ${formatTokenCount(contextUsage.windowSize)} tokens`}
+                      className="hidden h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12px] tabular-nums @[540px]:inline-flex"
+                      style={{
+                        color:
+                          contextUsage.percent >= 90
+                            ? 'var(--status-err-ink)'
+                            : contextUsage.percent >= 75
+                              ? 'var(--status-warn-text)'
+                              : 'var(--ink-secondary)'
+                      }}
+                    >
+                      <span
+                        className="h-1.5 w-1.5 rounded-full"
+                        style={{
+                          background:
+                            contextUsage.percent >= 90
+                              ? 'var(--status-err-dot)'
+                              : contextUsage.percent >= 75
+                                ? 'var(--status-warn-dot)'
+                                : 'var(--ink-secondary)'
+                        }}
+                      />
+                      <span>上下文 {contextUsage.percent}%</span>
+                    </span>
+                  )}
                 <div className="relative">
                   <button
                     type="button"
@@ -669,7 +755,11 @@ export function CenterStage({
                   onClick={onSendMessage}
                   disabled={!canSend}
                   aria-label="发送消息"
-                  title="发送 (Enter)"
+                  title={
+                    sendShortcut === 'mod-enter'
+                      ? '发送 (Ctrl/⌘ + Enter)'
+                      : '发送 (Enter)'
+                  }
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-hover)] disabled:text-[var(--ink-secondary)]"
                 >
                   <ArrowUpIcon size={14} />

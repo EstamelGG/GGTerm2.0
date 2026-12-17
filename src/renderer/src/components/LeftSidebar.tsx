@@ -5,15 +5,16 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   AuditShieldIcon,
-  ChevronLeftIcon,
   ChevronRightIcon,
   ClockTaskIcon,
   ComposeIcon,
   EditPencilIcon,
   FilterIcon,
   FolderIcon,
+  FolderMoveIcon,
   FolderOpenIcon,
   HostNodeIcon,
+  MonitorIcon,
   MoonIcon,
   MoreHorizontalIcon,
   PinIcon,
@@ -21,13 +22,14 @@ import {
   PlusIcon,
   SearchIcon,
   SettingsGearIcon,
-  SidebarToggleIcon,
   SunIcon
 } from './Icons'
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
 import { HoverScrollText } from './HoverScroll'
 import type { ThreadContextMenuState } from './ThreadContextMenu'
+import { groupThreadsByActivityDate } from '../utils/activity-groups'
+import { isReducedMotion } from '../utils/motion'
 
 const ThreadContextMenu = lazy(() =>
   import('./ThreadContextMenu').then((m) => ({ default: m.ThreadContextMenu }))
@@ -36,7 +38,6 @@ const ThreadContextMenu = lazy(() =>
 const MAX_RECENT_ACTIVE_THREADS = 5
 
 interface LeftSidebarProps {
-  isElectronDarwin: boolean
   activeNav: PrimaryNavKey
   activeProjectId: string | null
   activeThreadId: string | null
@@ -44,12 +45,8 @@ interface LeftSidebarProps {
   threads: ThreadRecord[]
   pendingApprovalProjectIds: Set<string>
   pendingApprovalThreadIds: Set<string>
+  activityView: boolean
   theme: ThemeMode
-  canGoBack: boolean
-  canGoForward: boolean
-  onGoBack: () => void
-  onGoForward: () => void
-  onCollapse: () => void
   onSelectNav: (nav: PrimaryNavKey) => void
   onStartTempChat: () => void
   onNewProjectThread: (projectId: string) => void
@@ -67,8 +64,21 @@ interface LeftSidebarProps {
   onCopyThreadTranscript: (threadId: string) => void
   onToggleThreadArchive: (threadId: string) => void
   onDeleteThread: (threadId: string) => void
-  onToggleTheme: () => void
+  onToggleActivityView: () => void
+  onChangeTheme: (theme: ThemeMode) => void
   onOpenSettings: () => void
+}
+
+const THEME_MODE_LABELS: Record<ThemeMode, string> = {
+  light: '浅色',
+  dark: '深色',
+  system: '自动'
+}
+
+const NEXT_THEME_MODE: Record<ThemeMode, ThemeMode> = {
+  light: 'dark',
+  dark: 'system',
+  system: 'light'
 }
 
 const PRIMARY_NAV: Array<{
@@ -83,7 +93,6 @@ const PRIMARY_NAV: Array<{
 ]
 
 export function LeftSidebar({
-  isElectronDarwin,
   activeNav,
   activeProjectId,
   activeThreadId,
@@ -91,12 +100,8 @@ export function LeftSidebar({
   threads,
   pendingApprovalProjectIds,
   pendingApprovalThreadIds,
+  activityView,
   theme,
-  canGoBack,
-  canGoForward,
-  onGoBack,
-  onGoForward,
-  onCollapse,
   onSelectNav,
   onStartTempChat,
   onNewProjectThread,
@@ -114,7 +119,8 @@ export function LeftSidebar({
   onCopyThreadTranscript,
   onToggleThreadArchive,
   onDeleteThread,
-  onToggleTheme,
+  onToggleActivityView,
+  onChangeTheme,
   onOpenSettings
 }: LeftSidebarProps) {
   const [projectMenuKey, setProjectMenuKey] = useState<string | null>(null)
@@ -124,7 +130,6 @@ export function LeftSidebar({
   const [archivedOpen, setArchivedOpen] = useState(false)
   const [expandedProjectIds, setExpandedProjectIds] = useState<Record<string, boolean>>({})
   const [searchOpen, setSearchOpen] = useState(false)
-  const [onlyActive, setOnlyActive] = useState(false)
   const [query, setQuery] = useState('')
   const [contextMenu, setContextMenu] = useState<ThreadContextMenuState | null>(null)
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null)
@@ -164,7 +169,7 @@ export function LeftSidebar({
   }
 
   const captureFlip = (flyingKey: string, sourceEl?: HTMLElement | null) => {
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    if (isReducedMotion()) return
     const container = listContainerRef.current
     if (!container) return
     const rects = new Map<string, DOMRect>()
@@ -193,7 +198,7 @@ export function LeftSidebar({
 
     const container = listContainerRef.current
     if (!container) return
-    if (window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) return
+    if (isReducedMotion()) return
 
     const { rects, flyingKey } = snapshot
     const nodes = container.querySelectorAll<HTMLElement>('[data-flip-id]')
@@ -374,9 +379,6 @@ export function LeftSidebar({
   const archivedThreads = threads.filter((t) => Boolean(t.isArchived))
 
   const matchesThreadFilter = (t: ThreadRecord) => {
-    if (onlyActive && t.activeSubAgentCount <= 0 && !pendingApprovalThreadIds.has(t.id)) {
-      return false
-    }
     if (!normalizedQuery) return true
     return t.title.toLowerCase().includes(normalizedQuery)
   }
@@ -389,14 +391,6 @@ export function LeftSidebar({
 
   const matchesProjectFilter = (project: ProjectRecord) => {
     const matchingThreads = getProjectThreads(project.id)
-    if (
-      onlyActive &&
-      project.activeSubAgentCount <= 0 &&
-      !pendingApprovalProjectIds.has(project.id) &&
-      matchingThreads.length === 0
-    ) {
-      return false
-    }
     if (!normalizedQuery) return true
     const projectMatch =
       project.name.toLowerCase().includes(normalizedQuery) ||
@@ -434,6 +428,16 @@ export function LeftSidebar({
     })
     .slice(0, MAX_RECENT_ACTIVE_THREADS)
 
+  const activityThreads = activeThreads
+    .filter((t) => matchesThreadFilter(t))
+    .sort((a, b) => b.updatedAt - a.updatedAt)
+
+  const activityPriorityThreads = activityThreads.filter((t) => t.isPinned)
+
+  const activityDateGroups = groupThreadsByActivityDate(
+    activityThreads.filter((t) => !t.isPinned)
+  )
+
   const archivedProjectIdSet = new Set(archivedProjects.map((p) => p.id))
   const filteredArchivedThreads = archivedThreads.filter((t) => {
     if (t.projectId && archivedProjectIdSet.has(t.projectId)) return false
@@ -467,7 +471,7 @@ export function LeftSidebar({
         <span
           aria-label="有待确认步骤"
           title="有待确认步骤"
-          className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--status-warn-dot)]"
+          className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]"
         />
       )
     }
@@ -837,59 +841,20 @@ export function LeftSidebar({
       aria-label="主导航侧边栏"
       className="flex h-full w-full flex-col border-r border-[var(--border-panel)] bg-[var(--bg-sidebar)] select-none"
     >
-      <div
-        className={`app-drag-region flex h-11 shrink-0 items-center justify-between px-2.5 ${
-          isElectronDarwin ? 'pl-[74px]' : ''
-        }`}
-      >
-        <button
-          type="button"
-          onClick={onCollapse}
-          aria-label="收起侧边栏"
-          title="收起侧边栏 (⌘B)"
-          className="app-no-drag inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-        >
-          <SidebarToggleIcon size={15} />
-        </button>
-
-        <div className="app-no-drag flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onGoBack}
-            disabled={!canGoBack}
-            aria-label="后退"
-            title="后退"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30 disabled:hover:bg-transparent"
-          >
-            <ChevronLeftIcon size={14} />
-          </button>
-          <button
-            type="button"
-            onClick={onGoForward}
-            disabled={!canGoForward}
-            aria-label="前进"
-            title="前进"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30 disabled:hover:bg-transparent"
-          >
-            <ChevronRightIcon size={14} />
-          </button>
-        </div>
-      </div>
-
-      <div className="flex items-center justify-between px-3 pb-1.5">
+      <div className="flex items-center justify-between px-3 pb-1.5 pt-2.5">
         <span className="px-1 text-[15.5px] font-semibold tracking-tight text-[var(--ink-primary)]">
-          GGTerm
+          <span className="text-[var(--accent)]">GG</span>Term
         </span>
 
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            onClick={() => setOnlyActive((prev) => !prev)}
-            aria-pressed={onlyActive}
-            aria-label="仅看活跃项目和对话"
-            title={onlyActive ? '显示全部' : '仅看活跃'}
+            onClick={onToggleActivityView}
+            aria-pressed={activityView}
+            aria-label={activityView ? '退出活动视图' : '活动视图'}
+            title={activityView ? '退出活动视图 (Ctrl+Alt+U)' : '活动视图 (Ctrl+Alt+U)'}
             className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
-              onlyActive
+              activityView
                 ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
                 : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
             }`}
@@ -971,193 +936,231 @@ export function LeftSidebar({
         ref={listContainerRef}
         className="flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2 pt-2"
       >
-        {hasPinnedItems && (
-          <section data-flip-id="sec:pinned" aria-label="置顶" className="mb-2.5">
-            <button
-              type="button"
-              onClick={() => setPinnedOpen((prev) => !prev)}
-              aria-expanded={pinnedExpanded}
-              className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <span>置顶</span>
-                <ChevronRightIcon
-                  size={12}
-                  className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    pinnedExpanded ? 'rotate-90' : ''
-                  }`}
-                />
-              </span>
-              {!pinnedExpanded && pinnedHasPending && (
-                <span
-                  aria-label="有待确认步骤"
-                  title="有待确认步骤"
-                  className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--status-warn-dot)]"
-                />
-              )}
-            </button>
-
-            <Collapse open={pinnedExpanded} allowOverflowWhenOpen>
-              <div className="space-y-0.5 pt-0.5">
-                {pinnedThreads.map((thread) => renderThreadRow(thread, 'pinned-thread'))}
-                {pinnedProjects.map((project) => renderProjectDirectory(project))}
+        {activityView ? (
+          <section data-flip-id="sec:activity" aria-label="活动视图" className="space-y-3">
+            {activityPriorityThreads.length > 0 && (
+              <div data-flip-id="sec:activity-priority">
+                <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">
+                  优先事项
+                </div>
+                <div className="space-y-0.5 pt-0.5">
+                  {activityPriorityThreads.map((thread) =>
+                    renderThreadRow(thread, 'activity-priority')
+                  )}
+                </div>
               </div>
-            </Collapse>
-          </section>
-        )}
+            )}
 
-        <section data-flip-id="sec:projects" aria-label="项目列表">
-          <div className="flex h-8 items-center justify-between">
-            <button
-              type="button"
-              onClick={() => setProjectsOpen((prev) => !prev)}
-              aria-expanded={projectsExpanded}
-              className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-            >
-              <span>项目</span>
-              <ChevronRightIcon
-                size={12}
-                className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  projectsExpanded ? 'rotate-90' : ''
-                }`}
-              />
-              {!projectsExpanded &&
-                unpinnedProjects.some((p) => pendingApprovalProjectIds.has(p.id)) && (
-                  <span
-                    aria-label="有待确认步骤"
-                    title="有待确认步骤"
-                    className="ml-1 h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--status-warn-dot)]"
+            {activityDateGroups.map((group) => (
+              <div key={group.key} data-flip-id={`sec:activity-${group.key}`}>
+                <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">
+                  {group.label}
+                </div>
+                <div className="space-y-0.5 pt-0.5">
+                  {group.threads.map((thread) =>
+                    renderThreadRow(thread, `activity-${group.key}`)
+                  )}
+                </div>
+              </div>
+            ))}
+
+            {activityPriorityThreads.length === 0 && activityDateGroups.length === 0 && (
+              <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
+                {normalizedQuery ? '未找到匹配的会话' : '暂无活跃会话'}
+              </p>
+            )}
+          </section>
+        ) : (
+          <>
+            {hasPinnedItems && (
+              <section data-flip-id="sec:pinned" aria-label="置顶" className="mb-2.5">
+                <button
+                  type="button"
+                  onClick={() => setPinnedOpen((prev) => !prev)}
+                  aria-expanded={pinnedExpanded}
+                  className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                >
+                  <span className="inline-flex items-center gap-1.5">
+                    <span>置顶</span>
+                    <ChevronRightIcon
+                      size={12}
+                      className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        pinnedExpanded ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </span>
+                  {!pinnedExpanded && pinnedHasPending && (
+                    <span
+                      aria-label="有待确认步骤"
+                      title="有待确认步骤"
+                      className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]"
+                    />
+                  )}
+                </button>
+
+                <Collapse open={pinnedExpanded} allowOverflowWhenOpen>
+                  <div className="space-y-0.5 pt-0.5">
+                    {pinnedThreads.map((thread) =>
+                      renderThreadRow(thread, 'pinned-thread')
+                    )}
+                    {pinnedProjects.map((project) => renderProjectDirectory(project))}
+                  </div>
+                </Collapse>
+              </section>
+            )}
+
+            <section data-flip-id="sec:projects" aria-label="项目列表">
+              <div className="flex h-8 items-center justify-between">
+                <button
+                  type="button"
+                  onClick={() => setProjectsOpen((prev) => !prev)}
+                  aria-expanded={projectsExpanded}
+                  className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                >
+                  <span>项目</span>
+                  <ChevronRightIcon
+                    size={12}
+                    className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      projectsExpanded ? 'rotate-90' : ''
+                    }`}
                   />
-                )}
-            </button>
-            <button
-              type="button"
-              onClick={onOpenCreateProject}
-              aria-label="新建项目"
-              title="新建项目"
-              className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <PlusIcon size={13} />
-            </button>
-          </div>
-
-          <Collapse open={projectsExpanded} allowOverflowWhenOpen>
-            <div className="space-y-0.5 pt-0.5">
-              {unpinnedProjects.length === 0 ? (
-                <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
-                  {pinnedProjects.length > 0 ? '项目均已置顶' : '暂无项目'}
-                </p>
-              ) : (
-                unpinnedProjects.map((project) => renderProjectDirectory(project))
-              )}
-            </div>
-          </Collapse>
-        </section>
-
-        <section data-flip-id="sec:recent" aria-label="最近对话" className="mt-3">
-          <button
-            type="button"
-            onClick={() => setRecentOpen((prev) => !prev)}
-            aria-expanded={recentExpanded}
-            className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-          >
-            <span className="inline-flex items-center gap-1.5">
-              <span>最近</span>
-              <ChevronRightIcon
-                size={12}
-                className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  recentExpanded ? 'rotate-90' : ''
-                }`}
-              />
-            </span>
-            {!recentExpanded &&
-              recentActiveThreads.some((t) => pendingApprovalThreadIds.has(t.id)) && (
-                <span
-                  aria-label="有待确认步骤"
-                  title="有待确认步骤"
-                  className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--status-warn-dot)]"
-                />
-              )}
-          </button>
-
-          <Collapse open={recentExpanded} allowOverflowWhenOpen>
-            <div className="space-y-0.5 pt-0.5">
-              {recentActiveThreads.length === 0 ? (
-                <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">暂无活跃会话</p>
-              ) : (
-                recentActiveThreads.map((thread) => renderThreadRow(thread, 'recent'))
-              )}
-            </div>
-          </Collapse>
-        </section>
-
-        {(filteredArchivedProjects.length > 0 || filteredArchivedThreads.length > 0) && (
-          <section data-flip-id="sec:archived" aria-label="已归档" className="mt-3">
-            <button
-              type="button"
-              onClick={() => setArchivedOpen((prev) => !prev)}
-              aria-expanded={archivedExpanded}
-              className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-            >
-              <span className="inline-flex items-center gap-1.5">
-                <span>已归档</span>
-                <span className="font-mono text-[12.5px] tabular-nums opacity-75">
-                  {filteredArchivedProjects.length + filteredArchivedThreads.length}
-                </span>
-                <ChevronRightIcon
-                  size={12}
-                  className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                    archivedExpanded ? 'rotate-90' : ''
-                  }`}
-                />
-              </span>
-            </button>
-
-            <Collapse open={archivedExpanded} allowOverflowWhenOpen>
-              <div className="space-y-0.5 pt-0.5 opacity-80">
-                {filteredArchivedProjects.map((project) => renderProjectDirectory(project))}
-                {filteredArchivedThreads.map((thread) => renderThreadRow(thread, 'archived'))}
+                  {!projectsExpanded &&
+                    unpinnedProjects.some((p) => pendingApprovalProjectIds.has(p.id)) && (
+                      <span
+                        aria-label="有待确认步骤"
+                        title="有待确认步骤"
+                        className="ml-1 h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]"
+                      />
+                    )}
+                </button>
+                <button
+                  type="button"
+                  onClick={onOpenCreateProject}
+                  aria-label="新建项目"
+                  title="新建项目"
+                  className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <PlusIcon size={13} />
+                </button>
               </div>
-            </Collapse>
-          </section>
+
+              <Collapse open={projectsExpanded} allowOverflowWhenOpen>
+                <div className="space-y-0.5 pt-0.5">
+                  {unpinnedProjects.length === 0 ? (
+                    <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
+                      {pinnedProjects.length > 0 ? '项目均已置顶' : '暂无项目'}
+                    </p>
+                  ) : (
+                    unpinnedProjects.map((project) => renderProjectDirectory(project))
+                  )}
+                </div>
+              </Collapse>
+            </section>
+
+            <section data-flip-id="sec:recent" aria-label="最近对话" className="mt-3">
+              <button
+                type="button"
+                onClick={() => setRecentOpen((prev) => !prev)}
+                aria-expanded={recentExpanded}
+                className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span>最近</span>
+                  <ChevronRightIcon
+                    size={12}
+                    className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      recentExpanded ? 'rotate-90' : ''
+                    }`}
+                  />
+                </span>
+                {!recentExpanded &&
+                  recentActiveThreads.some((t) => pendingApprovalThreadIds.has(t.id)) && (
+                    <span
+                      aria-label="有待确认步骤"
+                      title="有待确认步骤"
+                      className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]"
+                    />
+                  )}
+              </button>
+
+              <Collapse open={recentExpanded} allowOverflowWhenOpen>
+                <div className="space-y-0.5 pt-0.5">
+                  {recentActiveThreads.length === 0 ? (
+                    <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
+                      暂无活跃会话
+                    </p>
+                  ) : (
+                    recentActiveThreads.map((thread) => renderThreadRow(thread, 'recent'))
+                  )}
+                </div>
+              </Collapse>
+            </section>
+          </>
         )}
+
+        {!activityView &&
+          (filteredArchivedProjects.length > 0 || filteredArchivedThreads.length > 0) && (
+            <section data-flip-id="sec:archived" aria-label="已归档" className="mt-3">
+              <button
+                type="button"
+                onClick={() => setArchivedOpen((prev) => !prev)}
+                aria-expanded={archivedExpanded}
+                className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+              >
+                <span className="inline-flex items-center gap-1.5">
+                  <span>已归档</span>
+                  <span className="font-mono text-[12.5px] tabular-nums opacity-75">
+                    {filteredArchivedProjects.length + filteredArchivedThreads.length}
+                  </span>
+                  <ChevronRightIcon
+                    size={12}
+                    className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      archivedExpanded ? 'rotate-90' : ''
+                    }`}
+                  />
+                </span>
+              </button>
+
+              <Collapse open={archivedExpanded} allowOverflowWhenOpen>
+                <div className="space-y-0.5 pt-0.5 opacity-80">
+                  {filteredArchivedProjects.map((project) => renderProjectDirectory(project))}
+                  {filteredArchivedThreads.map((thread) =>
+                    renderThreadRow(thread, 'archived')
+                  )}
+                </div>
+              </Collapse>
+            </section>
+          )}
       </div>
 
-      <div className="flex h-11 shrink-0 items-center justify-between border-t border-[var(--border-panel)] px-2.5">
+      <div className="flex h-11 shrink-0 items-center justify-between gap-1 border-t border-[var(--border-panel)] px-2">
         <button
           type="button"
           onClick={onOpenSettings}
-          className="inline-flex min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+          aria-label="设置"
+          title="设置"
+          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
         >
-          <span
-            aria-hidden="true"
-            className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--btn-solid-bg)] text-[11px] font-semibold text-[var(--btn-solid-ink)]"
-          >
-            GG
-          </span>
-          <span className="truncate">本地工作区</span>
+          <SettingsGearIcon size={15} className="shrink-0" />
+          <span className="truncate">设置</span>
         </button>
 
-        <div className="flex items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onToggleTheme}
-            aria-label={theme === 'light' ? '切换到深色模式' : '切换到浅色模式'}
-            title={theme === 'light' ? '深色模式' : '浅色模式'}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-          >
-            {theme === 'light' ? <MoonIcon size={14} /> : <SunIcon size={14} />}
-          </button>
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            aria-label="设置"
-            title="设置"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <SettingsGearIcon size={14} />
-          </button>
-        </div>
+        <button
+          type="button"
+          onClick={() => onChangeTheme(NEXT_THEME_MODE[theme])}
+          aria-label={`视觉模式：${THEME_MODE_LABELS[theme]}，点击切换到${THEME_MODE_LABELS[NEXT_THEME_MODE[theme]]}`}
+          title={`视觉模式：${THEME_MODE_LABELS[theme]}（点击切换到${THEME_MODE_LABELS[NEXT_THEME_MODE[theme]]}）`}
+          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+        >
+          {theme === 'system' ? (
+            <MonitorIcon size={14} className="shrink-0" />
+          ) : theme === 'dark' ? (
+            <MoonIcon size={14} className="shrink-0" />
+          ) : (
+            <SunIcon size={14} className="shrink-0" />
+          )}
+          <span className="truncate">{THEME_MODE_LABELS[theme]}</span>
+        </button>
       </div>
 
       {contextMenu && (
@@ -1212,11 +1215,28 @@ export function LeftSidebar({
 
       <ConfirmDialog
         open={Boolean(confirmMoveThread)}
-        title="移动会话？"
+        title="是否将会话："
         description={
-          confirmMoveThread
-            ? `确定将会话「${confirmMoveThread.thread.title}」移至项目「${confirmMoveThread.project.name}」？`
-            : ''
+          confirmMoveThread ? (
+            <div className="space-y-2.5">
+              <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
+                <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
+                <span className="font-medium">{confirmMoveThread.thread.title}</span>
+                <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
+              </div>
+              <div className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-[var(--ink-secondary)]">
+                <FolderMoveIcon size={14} className="shrink-0 text-[var(--accent)]" />
+                <span>移至项目：</span>
+              </div>
+              <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
+                <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
+                <span className="font-medium">{confirmMoveThread.project.name}</span>
+                <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
+              </div>
+            </div>
+          ) : (
+            ''
+          )
         }
         confirmLabel="移动"
         tone="primary"

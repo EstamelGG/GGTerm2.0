@@ -19,6 +19,8 @@ export interface SelectOption {
   triggerLabel?: string
   /** Optional secondary muted metadata shown on the right or below. */
   sublabel?: string
+  /** Optional leading icon shown inside the closed trigger button. */
+  triggerIcon?: ReactNode
   /** Optional tree indentation depth (0 = root). */
   indent?: number
   /** Optional leading icon inside the dropdown list. */
@@ -39,6 +41,8 @@ export interface SelectProps {
   disabled?: boolean
   className?: string
   minMenuWidth?: number
+  /** Lay out each option's label and sublabel on separate lines. */
+  menuLayout?: 'inline' | 'stacked'
   /** Hide the checkmark (useful for action-style pickers like "+ 跳板机"). */
   hideCheck?: boolean
   /** Hide the trailing chevron icon. */
@@ -47,6 +51,8 @@ export interface SelectProps {
   invalid?: boolean
   /** Trigger horizontal shake feedback on invalid submit. */
   shake?: boolean
+  /** Render the trigger as a rounded pill. */
+  pill?: boolean
 }
 
 const SIZE_CLASSES: Record<NonNullable<SelectProps['size']>, string> = {
@@ -87,10 +93,12 @@ export function Select({
   disabled = false,
   className = '',
   minMenuWidth,
+  menuLayout = 'inline',
   hideCheck = false,
   hideChevron = false,
   invalid = false,
-  shake = false
+  shake = false,
+  pill = false
 }: SelectProps) {
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
@@ -118,7 +126,10 @@ export function Select({
 
     const spaceBelow = viewportH - rect.bottom - pad - 4
     const spaceAbove = rect.top - pad - 4
-    const estimatedHeight = Math.min(256, options.length * 32 + 12)
+    const estimatedHeight = Math.min(
+      256,
+      options.length * (menuLayout === 'stacked' ? 52 : 32) + 12
+    )
     const openAbove = spaceBelow < estimatedHeight && spaceAbove > spaceBelow
 
     if (openAbove) {
@@ -136,7 +147,7 @@ export function Select({
         maxHeight: Math.max(120, Math.min(256, spaceBelow))
       })
     }
-  }, [minMenuWidth, options.length])
+  }, [minMenuWidth, menuLayout, options.length])
 
   const closeMenu = useCallback((restoreFocus = false) => {
     setOpen(false)
@@ -283,12 +294,18 @@ export function Select({
         disabled={disabled}
         onClick={() => (open ? closeMenu(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
+        style={pill ? { borderRadius: 9999 } : undefined}
         className={`inline-flex items-center justify-between whitespace-nowrap text-left transition-colors disabled:opacity-45 ${SIZE_CLASSES[size]} ${VARIANT_CLASSES[variant]} ${mono ? 'font-mono' : ''} ${
           open ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/15' : ''
         } ${invalid ? 'field-invalid' : ''} ${shake ? 'field-shake' : ''} ${className}`}
       >
+        {selectedOption?.triggerIcon && (
+          <span className="inline-flex shrink-0 items-center justify-center">
+            {selectedOption.triggerIcon}
+          </span>
+        )}
         <span
-          className={`min-w-0 flex-1 truncate leading-none ${
+          className={`min-w-0 flex-1 truncate leading-normal ${
             isPlaceholder && variant !== 'dashed' ? 'text-[var(--ink-secondary)]' : ''
           }`}
         >
@@ -348,7 +365,9 @@ export function Select({
                       closeMenu(true)
                     }}
                     style={{ paddingLeft: `${indentPx}px` }}
-                    className={`flex w-full items-center justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-[13.5px] leading-snug transition-colors disabled:opacity-40 ${
+                    className={`flex w-full justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-[13.5px] leading-snug transition-colors disabled:opacity-40 ${
+                      menuLayout === 'stacked' ? 'items-start' : 'items-center'
+                    } ${
                       mono ? 'font-mono text-[13px]' : ''
                     } ${
                       isActive
@@ -356,21 +375,47 @@ export function Select({
                         : 'text-[var(--ink-primary)]'
                     }`}
                   >
-                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                      {opt.icon && (
-                        <span className="shrink-0 text-[var(--ink-secondary)]">{opt.icon}</span>
-                      )}
-                      <span className={`truncate ${isSelected ? 'font-medium' : ''}`}>
-                        {opt.label}
-                      </span>
-                      {opt.sublabel && (
-                        <span className="shrink-0 truncate font-mono text-[12px] text-[var(--ink-secondary)]">
-                          {opt.sublabel}
+                    {menuLayout === 'stacked' ? (
+                      <span className="flex min-w-0 flex-1 items-start gap-1.5">
+                        {opt.icon && (
+                          <span className="mt-0.5 shrink-0 text-[var(--ink-secondary)]">
+                            {opt.icon}
+                          </span>
+                        )}
+                        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                          <span
+                            className={`truncate leading-snug ${isSelected ? 'font-medium' : ''}`}
+                          >
+                            {opt.label}
+                          </span>
+                          {opt.sublabel && (
+                            <span className="whitespace-normal break-words font-mono text-[11.5px] leading-snug text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
+                              {opt.sublabel}
+                            </span>
+                          )}
                         </span>
-                      )}
-                    </span>
+                      </span>
+                    ) : (
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                        {opt.icon && (
+                          <span className="shrink-0 text-[var(--ink-secondary)]">{opt.icon}</span>
+                        )}
+                        <span className={`truncate ${isSelected ? 'font-medium' : ''}`}>
+                          {opt.label}
+                        </span>
+                        {opt.sublabel && (
+                          <span className="shrink-0 truncate font-mono text-[12px] text-[var(--ink-secondary)]">
+                            {opt.sublabel}
+                          </span>
+                        )}
+                      </span>
+                    )}
                     {!hideCheck && (
-                      <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center">
+                      <span
+                        className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center ${
+                          menuLayout === 'stacked' ? 'mt-0.5' : ''
+                        }`}
+                      >
                         {isSelected && (
                           <CheckIcon size={13} className="text-[var(--ink-primary)]" />
                         )}

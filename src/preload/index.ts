@@ -5,17 +5,30 @@ import {
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
+  type EditAction,
   type GGTermBridgeAPI,
+  type ListLocalDirectoryResult,
+  type OpenLocalPathResult,
+  type ReadLocalFileResult,
   type SendMessageInput,
   type TestHostConnectionInput,
-  type UpdateThreadPatch
+  type UpdateThreadPatch,
+  type WriteLocalFileResult
 } from '@shared/ipc'
-import type { AppSettings, StreamCoalescedChunk, SubAgentRun, ThemeMode } from '@shared/types'
+import type {
+  AppSettings,
+  DiscoverModelsInput,
+  StreamCoalescedChunk,
+  SubAgentRun,
+  ThemeMode
+} from '@shared/types'
 
 const bridge: GGTermBridgeAPI = {
   bootstrap: () => ipcRenderer.invoke(IPC_CHANNELS.APP_BOOTSTRAP),
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) =>
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_UPDATE, patch),
+  discoverModels: (input: DiscoverModelsInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.MODELS_DISCOVER, input),
   createProject: (input: CreateProjectInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROJECT_CREATE, input),
   updateProject: (projectId: string, patch: Partial<CreateProjectInput>) =>
@@ -63,6 +76,40 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.on(IPC_CHANNELS.SUBAGENT_UPDATE, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SUBAGENT_UPDATE, handler)
   },
+  windowMinimize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_MINIMIZE),
+  windowToggleMaximize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
+  windowClose: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_CLOSE),
+  windowToggleFullscreen: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN),
+  windowIsMaximized: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_IS_MAXIMIZED),
+  onWindowMaximizedChange: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, maximized: boolean) => {
+      listener(maximized)
+    }
+    ipcRenderer.on(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, handler)
+  },
+  quitApp: () => ipcRenderer.send(IPC_CHANNELS.APP_QUIT),
+  editAction: (action: EditAction) => ipcRenderer.send(IPC_CHANNELS.EDIT_ACTION, action),
+  listLocalDirectory: (
+    path: string,
+    baseDir?: string
+  ): Promise<ListLocalDirectoryResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILE_LIST_DIRECTORY, path, baseDir),
+  readLocalFile: (path: string, baseDir?: string): Promise<ReadLocalFileResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILE_READ, path, baseDir),
+  writeLocalFile: (
+    path: string,
+    content: string,
+    baseDir?: string
+  ): Promise<WriteLocalFileResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILE_WRITE, path, content, baseDir),
+  openLocalPathExternal: (
+    path: string,
+    baseDir?: string
+  ): Promise<OpenLocalPathResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILE_OPEN_EXTERNAL, path, baseDir),
+  revealLocalPath: (path: string, baseDir?: string): Promise<OpenLocalPathResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILE_REVEAL, path, baseDir),
   getPlatform: () => process.platform,
   setNativeTheme: (mode: ThemeMode) => ipcRenderer.send('ggterm:theme:native', mode)
 }

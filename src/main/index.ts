@@ -1,5 +1,6 @@
 import { join } from 'node:path'
 import { app, BrowserWindow, Menu, nativeTheme, shell } from 'electron'
+import { IPC_CHANNELS } from '@shared/ipc'
 import type { ThemeMode } from '@shared/types'
 import { AgentRuntime } from './agent/runtime'
 import { SubAgentManager } from './agent/subagent-manager'
@@ -36,6 +37,14 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
 
   win.on('ready-to-show', () => {
     win.show()
+  })
+
+  win.on('maximize', () => {
+    win.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, true)
+  })
+
+  win.on('unmaximize', () => {
+    win.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, false)
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {

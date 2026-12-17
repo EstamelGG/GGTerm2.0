@@ -27,6 +27,7 @@ import {
   ChevronRightIcon,
   CloseIcon,
   FolderIcon,
+  HostNodeIcon,
   PlusIcon,
   TrashIcon
 } from './Icons'
@@ -248,8 +249,9 @@ export function HostEditorModal({
     () =>
       addresses.map((addr) => ({
         value: addr.id,
-        label: `${addr.label ? `${addr.label} · ` : ''}${addr.hostname || '未填地址'}:${addr.port}`,
-        sublabel: addr.isDefault ? '默认' : undefined
+        label: addr.label || addr.hostname || '未命名地址',
+        triggerLabel: `${addr.label ? `${addr.label} · ` : ''}${addr.hostname || '未填地址'}:${addr.port}`,
+        sublabel: `${addr.hostname || '未填地址'}:${addr.port}${addr.isDefault ? ' · 默认' : ''}`
       })),
     [addresses]
   )
@@ -267,7 +269,7 @@ export function HostEditorModal({
       opts.push({
         value: `jump:${chain.id}`,
         label: `跳板 · ${chain.name || '未命名'}`,
-        sublabel: `${hopNames} → ${targetAddr?.hostname || '未填'}`
+        sublabel: `${hopNames} → ${targetAddr?.hostname || '未填'}${targetAddr?.port ? `:${targetAddr.port}` : ''}`
       })
     }
     return opts
@@ -622,7 +624,7 @@ export function HostEditorModal({
         onClick={onClick}
         aria-label={ariaLabel}
         title={state?.result?.summary ?? ariaLabel}
-        className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md border px-2 text-[12px] font-medium tabular-nums transition-colors disabled:opacity-70 ${
+        className={`inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border px-2.5 text-[12.5px] font-medium tabular-nums transition-colors disabled:opacity-70 ${
           isOk
             ? 'border-[var(--status-ok-dot)]/35 bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
             : isFail
@@ -656,34 +658,39 @@ export function HostEditorModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="host-editor-title"
-        className="flex max-h-[86dvh] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+        className="flex max-h-[88dvh] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
         style={{ boxShadow: 'var(--shadow-popover)' }}
       >
         {view === 'basic' ? (
           <>
-            <div className="flex shrink-0 items-center justify-between px-5 pb-3 pt-4">
-              <h2
-                id="host-editor-title"
-                className="text-[17px] font-semibold text-[var(--ink-primary)]"
-              >
-                {host ? '编辑主机' : '新主机'}
-              </h2>
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-5 py-3.5">
+              <div className="min-w-0">
+                <h2
+                  id="host-editor-title"
+                  className="truncate text-[17px] font-semibold text-[var(--ink-primary)]"
+                >
+                  {host ? '编辑主机' : '新主机'}
+                </h2>
+                <p className="mt-0.5 truncate text-[12.5px] text-[var(--ink-secondary)]">
+                  配置连接地址、登录方式与跳板链路
+                </p>
+              </div>
               <button
                 type="button"
                 onClick={onClose}
                 aria-label="关闭"
-                className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
                 <CloseIcon size={14} />
               </button>
             </div>
 
-            <div className="flex-1 space-y-4 overflow-y-auto px-5 pb-4">
-              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+            <div className="flex-1 space-y-4 overflow-y-auto px-5 py-4">
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                 <div className="min-w-0">
                   <label
                     htmlFor="he-alias"
-                    className="mb-1 block text-[13px] font-medium text-[var(--ink-secondary)]"
+                    className="mb-1.5 block text-[13px] font-medium text-[var(--ink-secondary)]"
                   >
                     别名
                     <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
@@ -702,14 +709,14 @@ export function HostEditorModal({
                       clearInvalid('alias')
                     }}
                     placeholder="prod-api-01"
-                    className={`h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono text-[14px] text-[var(--ink-primary)] transition-colors ${fieldInvalidClass('alias')}`}
+                    className={`h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono text-[14px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass('alias')}`}
                   />
                 </div>
 
                 <div className="min-w-0">
                   <label
                     htmlFor="he-folder"
-                    className="mb-1 block text-[13px] font-medium text-[var(--ink-secondary)]"
+                    className="mb-1.5 block text-[13px] font-medium text-[var(--ink-secondary)]"
                   >
                     目录
                   </label>
@@ -728,103 +735,124 @@ export function HostEditorModal({
               </div>
 
               {/* Multi-Address Section */}
-              <section className="space-y-1.5">
-                <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
-                  可用地址
-                  <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
-                    *
+              <section className="space-y-2">
+                <div className="flex items-center gap-2">
+                  <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                    可用地址
+                    <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
+                      *
+                    </span>
+                  </div>
+                  <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
+                    {addresses.length}
                   </span>
                 </div>
                 <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                   {addresses.map((addr) => (
-                    <div key={addr.id} className="flex items-center gap-1.5 px-2.5 py-2">
+                    <div key={addr.id} className="flex items-start gap-2 px-2.5 py-1.5">
                       <button
                         type="button"
                         onClick={() => setDefaultAddress(addr.id)}
                         aria-pressed={addr.isDefault}
-                        className={`h-7 shrink-0 whitespace-nowrap rounded-md px-2 text-[12px] font-medium transition-colors ${
+                        title={addr.isDefault ? '当前默认地址' : '设为默认地址'}
+                        className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium transition-colors ${
                           addr.isDefault
-                            ? 'bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)]'
+                            ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
                             : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                         }`}
                       >
-                        默认
+                        <span
+                          className={`inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-full border ${
+                            addr.isDefault
+                              ? 'border-[var(--accent)] bg-[var(--accent)]'
+                              : 'border-[var(--border-control)]'
+                          }`}
+                        >
+                          {addr.isDefault && (
+                            <span className="h-1 w-1 rounded-full bg-[var(--accent-ink)]" />
+                          )}
+                        </span>
+                        <span>默认</span>
                       </button>
-                      <input
-                        type="text"
-                        aria-label="地址标签"
-                        value={addr.label ?? ''}
-                        onChange={(e) =>
-                          setAddresses((prev) =>
-                            prev.map((a) =>
-                              a.id === addr.id ? { ...a, label: e.target.value } : a
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                        <input
+                          type="text"
+                          aria-label="地址标签"
+                          value={addr.label ?? ''}
+                          onChange={(e) =>
+                            setAddresses((prev) =>
+                              prev.map((a) =>
+                                a.id === addr.id ? { ...a, label: e.target.value } : a
+                              )
                             )
-                          )
-                        }
-                        placeholder="标签"
-                        className="h-8 w-20 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 text-[13px] text-[var(--ink-primary)]"
-                      />
-                      <input
-                        type="text"
-                        aria-label="IP 或域名"
-                        required
-                        data-field-key={`addr-host-${addr.id}`}
-                        aria-invalid={invalidKeys.has(`addr-host-${addr.id}`) || undefined}
-                        value={addr.hostname}
-                        onChange={(e) => {
-                          clearInvalid(`addr-host-${addr.id}`)
-                          setAddrTests((prev) => {
-                            if (!prev[addr.id]) return prev
-                            const next = { ...prev }
-                            delete next[addr.id]
-                            return next
-                          })
-                          setAddresses((prev) =>
-                            prev.map((a) =>
-                              a.id === addr.id ? { ...a, hostname: e.target.value } : a
+                          }
+                          placeholder="标签"
+                          className="h-8 w-20 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none"
+                        />
+                        <input
+                          type="text"
+                          aria-label="IP 或域名"
+                          required
+                          data-field-key={`addr-host-${addr.id}`}
+                          aria-invalid={invalidKeys.has(`addr-host-${addr.id}`) || undefined}
+                          value={addr.hostname}
+                          onChange={(e) => {
+                            clearInvalid(`addr-host-${addr.id}`)
+                            setAddrTests((prev) => {
+                              if (!prev[addr.id]) return prev
+                              const next = { ...prev }
+                              delete next[addr.id]
+                              return next
+                            })
+                            setAddresses((prev) =>
+                              prev.map((a) =>
+                                a.id === addr.id ? { ...a, hostname: e.target.value } : a
+                              )
                             )
-                          )
-                        }}
-                        placeholder="10.24.1.11"
-                        className={`h-8 min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 font-mono text-[13px] text-[var(--ink-primary)] transition-colors ${fieldInvalidClass(`addr-host-${addr.id}`)}`}
-                      />
-                      <input
-                        type="number"
-                        aria-label="端口"
-                        required
-                        data-field-key={`addr-port-${addr.id}`}
-                        aria-invalid={invalidKeys.has(`addr-port-${addr.id}`) || undefined}
-                        min={1}
-                        max={65535}
-                        value={addr.port || ''}
-                        onChange={(e) => {
-                          clearInvalid(`addr-port-${addr.id}`)
-                          setAddrTests((prev) => {
-                            if (!prev[addr.id]) return prev
-                            const next = { ...prev }
-                            delete next[addr.id]
-                            return next
-                          })
-                          const raw = e.target.value
-                          setAddresses((prev) =>
-                            prev.map((a) =>
-                              a.id === addr.id ? { ...a, port: raw === '' ? 0 : Number(raw) } : a
+                          }}
+                          placeholder="10.24.1.11"
+                          className={`h-8 min-w-[140px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass(`addr-host-${addr.id}`)}`}
+                        />
+                        <input
+                          type="number"
+                          aria-label="端口"
+                          required
+                          data-field-key={`addr-port-${addr.id}`}
+                          aria-invalid={invalidKeys.has(`addr-port-${addr.id}`) || undefined}
+                          min={1}
+                          max={65535}
+                          value={addr.port || ''}
+                          onChange={(e) => {
+                            clearInvalid(`addr-port-${addr.id}`)
+                            setAddrTests((prev) => {
+                              if (!prev[addr.id]) return prev
+                              const next = { ...prev }
+                              delete next[addr.id]
+                              return next
+                            })
+                            const raw = e.target.value
+                            setAddresses((prev) =>
+                              prev.map((a) =>
+                                a.id === addr.id
+                                  ? { ...a, port: raw === '' ? 0 : Number(raw) }
+                                  : a
+                              )
                             )
-                          )
-                        }}
-                        className={`h-8 w-16 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 font-mono text-[13px] tabular-nums text-[var(--ink-primary)] transition-colors ${fieldInvalidClass(`addr-port-${addr.id}`)}`}
-                      />
-                      {renderTestChip(
-                        addrTests[addr.id],
-                        () => void runTestAddress(addr),
-                        `测试直连 ${addr.label || addr.hostname || '地址'}`
-                      )}
+                          }}
+                          className={`h-8 w-16 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] tabular-nums text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass(`addr-port-${addr.id}`)}`}
+                        />
+                        {renderTestChip(
+                          addrTests[addr.id],
+                          () => void runTestAddress(addr),
+                          `测试直连 ${addr.label || addr.hostname || '地址'}`
+                        )}
+                      </div>
                       <button
                         type="button"
                         disabled={addresses.length <= 1}
                         onClick={() => removeAddress(addr.id)}
                         aria-label="删除地址"
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                       >
                         <CloseIcon size={11} />
                       </button>
@@ -838,7 +866,7 @@ export function HostEditorModal({
                         { id: makeId('addr'), label: '', hostname: '', port: 22, isDefault: false }
                       ])
                     }
-                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
                   >
                     <PlusIcon size={13} className="text-[var(--ink-secondary)]" />
                     <span>添加地址</span>
@@ -847,17 +875,24 @@ export function HostEditorModal({
               </section>
 
               {/* Multi-Account Section with Route Selector for Testing */}
-              <section className="space-y-1.5">
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
-                    登录账号
-                    <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
-                      *
+              <section className="space-y-2">
+                <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
+                  <div className="flex items-center gap-2">
+                    <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                      登录账号
+                      <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
+                        *
+                      </span>
+                    </div>
+                    <span className="rounded-full bg-[var(--bg-subtle)] px-2 py-0.5 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
+                      {accounts.length}
                     </span>
                   </div>
                   {accountTestRouteOptions.length > 1 && (
-                    <div className="flex items-center gap-1.5">
-                      <span className="text-[12.5px] text-[var(--ink-secondary)]">测试链路</span>
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--ink-secondary)]">
+                        测试链路
+                      </span>
                       <Select
                         ariaLabel="账号测试链路"
                         value={accountTestRouteId}
@@ -866,105 +901,52 @@ export function HostEditorModal({
                           setAccountTestRouteId(nextRoute)
                           setAccTests({})
                         }}
-                        size="xs"
+                        size="sm"
                         variant="canvas"
-                        className="max-w-[180px]"
-                        minMenuWidth={240}
+                        menuLayout="stacked"
+                        className="w-[210px] max-w-full"
+                        minMenuWidth={380}
                       />
                     </div>
                   )}
                 </div>
                 <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                   {accounts.map((acc) => (
-                    <div key={acc.id} className="flex flex-wrap items-center gap-1.5 px-2.5 py-2">
+                    <div key={acc.id} className="flex items-start gap-2 px-2.5 py-1.5">
                       <button
                         type="button"
                         onClick={() => setDefaultAccount(acc.id)}
                         aria-pressed={acc.isDefault}
-                        className={`h-7 shrink-0 whitespace-nowrap rounded-md px-2 text-[12px] font-medium transition-colors ${
+                        title={acc.isDefault ? '当前默认账号' : '设为默认账号'}
+                        className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium transition-colors ${
                           acc.isDefault
-                            ? 'bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)]'
+                            ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
                             : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                         }`}
                       >
-                        默认
+                        <span
+                          className={`inline-flex h-3 w-3 shrink-0 items-center justify-center rounded-full border ${
+                            acc.isDefault
+                              ? 'border-[var(--accent)] bg-[var(--accent)]'
+                              : 'border-[var(--border-control)]'
+                          }`}
+                        >
+                          {acc.isDefault && (
+                            <span className="h-1 w-1 rounded-full bg-[var(--accent-ink)]" />
+                          )}
+                        </span>
+                        <span>默认</span>
                       </button>
-                      <input
-                        type="text"
-                        aria-label="用户名"
-                        required
-                        data-field-key={`acc-user-${acc.id}`}
-                        aria-invalid={invalidKeys.has(`acc-user-${acc.id}`) || undefined}
-                        value={acc.username}
-                        onChange={(e) => {
-                          clearInvalid(`acc-user-${acc.id}`)
-                          setAccTests((prev) => {
-                            if (!prev[acc.id]) return prev
-                            const next = { ...prev }
-                            delete next[acc.id]
-                            return next
-                          })
-                          setAccounts((prev) =>
-                            prev.map((a) =>
-                              a.id === acc.id ? { ...a, username: e.target.value } : a
-                            )
-                          )
-                        }}
-                        placeholder="用户名"
-                        className={`h-8 w-24 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 font-mono text-[13px] text-[var(--ink-primary)] transition-colors ${fieldInvalidClass(`acc-user-${acc.id}`)}`}
-                      />
-                      <Select
-                        ariaLabel="认证方式"
-                        value={acc.authMethod}
-                        options={authMethodOptions}
-                        onChange={(nextVal) => {
-                          setAccTests((prev) => {
-                            if (!prev[acc.id]) return prev
-                            const next = { ...prev }
-                            delete next[acc.id]
-                            return next
-                          })
-                          setAccounts((prev) =>
-                            prev.map((a) =>
-                              a.id === acc.id
-                                ? { ...a, authMethod: nextVal as HostAccount['authMethod'] }
-                                : a
-                            )
-                          )
-                        }}
-                        size="sm"
-                        variant="elevated"
-                        className="w-[82px] shrink-0"
-                        minMenuWidth={96}
-                      />
-                      {acc.authMethod === 'password' ? (
-                        <input
-                          type="password"
-                          aria-label="密码"
-                          value={acc.password ?? ''}
-                          onChange={(e) => {
-                            setAccTests((prev) => {
-                              if (!prev[acc.id]) return prev
-                              const next = { ...prev }
-                              delete next[acc.id]
-                              return next
-                            })
-                            setAccounts((prev) =>
-                              prev.map((a) =>
-                                a.id === acc.id ? { ...a, password: e.target.value } : a
-                              )
-                            )
-                          }}
-                          placeholder="密码"
-                          autoComplete="off"
-                          className="h-8 min-w-[100px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 font-mono text-[13px] text-[var(--ink-primary)]"
-                        />
-                      ) : (
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                         <input
                           type="text"
-                          aria-label="私钥路径"
-                          value={acc.privateKeyPath ?? ''}
+                          aria-label="用户名"
+                          required
+                          data-field-key={`acc-user-${acc.id}`}
+                          aria-invalid={invalidKeys.has(`acc-user-${acc.id}`) || undefined}
+                          value={acc.username}
                           onChange={(e) => {
+                            clearInvalid(`acc-user-${acc.id}`)
                             setAccTests((prev) => {
                               if (!prev[acc.id]) return prev
                               const next = { ...prev }
@@ -973,25 +955,93 @@ export function HostEditorModal({
                             })
                             setAccounts((prev) =>
                               prev.map((a) =>
-                                a.id === acc.id ? { ...a, privateKeyPath: e.target.value } : a
+                                a.id === acc.id ? { ...a, username: e.target.value } : a
                               )
                             )
                           }}
-                          placeholder="~/.ssh/id_ed25519"
-                          className="h-8 min-w-[100px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 font-mono text-[13px] text-[var(--ink-primary)]"
+                          placeholder="用户名"
+                          className={`h-8 w-28 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass(`acc-user-${acc.id}`)}`}
                         />
-                      )}
-                      {renderTestChip(
-                        accTests[acc.id],
-                        () => void runTestAccount(acc),
-                        `测试账号 ${acc.username || '登录'}`
-                      )}
+                        <Select
+                          ariaLabel="认证方式"
+                          value={acc.authMethod}
+                          options={authMethodOptions}
+                          onChange={(nextVal) => {
+                            setAccTests((prev) => {
+                              if (!prev[acc.id]) return prev
+                              const next = { ...prev }
+                              delete next[acc.id]
+                              return next
+                            })
+                            setAccounts((prev) =>
+                              prev.map((a) =>
+                                a.id === acc.id
+                                  ? { ...a, authMethod: nextVal as HostAccount['authMethod'] }
+                                  : a
+                              )
+                            )
+                          }}
+                          size="sm"
+                          variant="elevated"
+                          className="w-[84px] shrink-0"
+                          minMenuWidth={96}
+                        />
+                        {acc.authMethod === 'password' ? (
+                          <input
+                            type="password"
+                            aria-label="密码"
+                            value={acc.password ?? ''}
+                            onChange={(e) => {
+                              setAccTests((prev) => {
+                                if (!prev[acc.id]) return prev
+                                const next = { ...prev }
+                                delete next[acc.id]
+                                return next
+                              })
+                              setAccounts((prev) =>
+                                prev.map((a) =>
+                                  a.id === acc.id ? { ...a, password: e.target.value } : a
+                                )
+                              )
+                            }}
+                            placeholder="密码"
+                            autoComplete="off"
+                            className="h-8 min-w-[120px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none"
+                          />
+                        ) : (
+                          <input
+                            type="text"
+                            aria-label="私钥路径"
+                            value={acc.privateKeyPath ?? ''}
+                            onChange={(e) => {
+                              setAccTests((prev) => {
+                                if (!prev[acc.id]) return prev
+                                const next = { ...prev }
+                                delete next[acc.id]
+                                return next
+                              })
+                              setAccounts((prev) =>
+                                prev.map((a) =>
+                                  a.id === acc.id ? { ...a, privateKeyPath: e.target.value } : a
+                                )
+                              )
+                            }}
+                            placeholder="~/.ssh/id_ed25519"
+                            className="h-8 min-w-[120px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none"
+                          />
+                        )}
+                        {renderTestChip(
+                          accTests[acc.id],
+                          () => void runTestAccount(acc),
+                          `测试账号 ${acc.username || '登录'}`
+                        )}
+                      </div>
                       <button
                         type="button"
                         disabled={accounts.length <= 1}
                         onClick={() => removeAccount(acc.id)}
                         aria-label="删除账号"
-                        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
+                        className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                       >
                         <CloseIcon size={11} />
                       </button>
@@ -1011,7 +1061,7 @@ export function HostEditorModal({
                         }
                       ])
                     }
-                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
                   >
                     <PlusIcon size={13} className="text-[var(--ink-secondary)]" />
                     <span>添加账号</span>
@@ -1020,22 +1070,37 @@ export function HostEditorModal({
               </section>
 
               {/* Advanced Section -> Dedicated Jump Chain Config Page */}
-              <section className="space-y-1.5">
-                <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">高级</div>
+              <section className="space-y-2">
+                <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">高级</div>
                 <button
                   type="button"
                   onClick={() => {
                     setInvalidKeys(new Set())
                     setView('jump-chains')
                   }}
-                  className="flex h-10 w-full items-center justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                  className="group flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--bg-subtle)]"
                 >
-                  <span>跳板链配置</span>
-                  <span className="inline-flex items-center gap-1.5 text-[13px] text-[var(--ink-secondary)]">
+                  <span className="flex min-w-0 items-center gap-2.5">
+                    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                      <HostNodeIcon size={14} />
+                    </span>
+                    <span className="min-w-0">
+                      <span className="block text-[13.5px] font-medium text-[var(--ink-primary)]">
+                        跳板链配置
+                      </span>
+                      <span className="mt-0.5 block truncate text-[12px] text-[var(--ink-secondary)]">
+                        配置多跳 SSH 连接路径
+                      </span>
+                    </span>
+                  </span>
+                  <span className="inline-flex shrink-0 items-center gap-1.5 text-[12.5px] text-[var(--ink-secondary)]">
                     <span className="font-mono tabular-nums">
                       {configuredJumpCount > 0 ? `${configuredJumpCount} 条` : '直连'}
                     </span>
-                    <ChevronRightIcon size={13} />
+                    <ChevronRightIcon
+                      size={13}
+                      className="transition-transform group-hover:translate-x-0.5"
+                    />
                   </span>
                 </button>
               </section>
@@ -1043,12 +1108,12 @@ export function HostEditorModal({
 
             <div
               key="basic-footer"
-              className="flex shrink-0 items-center justify-end gap-2 px-5 pb-4 pt-2"
+              className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-panel)] px-5 py-3"
             >
               <button
                 type="button"
                 onClick={onClose}
-                className="h-9 rounded-xl px-3.5 text-[14px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                className="h-9 rounded-xl px-3.5 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
                 取消
               </button>
@@ -1056,7 +1121,7 @@ export function HostEditorModal({
                 key="btn-save-host"
                 type="submit"
                 disabled={saving}
-                className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
+                className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
               >
                 {saving ? '保存中...' : '保存'}
               </button>
@@ -1065,7 +1130,7 @@ export function HostEditorModal({
         ) : (
           /* Dedicated Jump Chain Configuration Sub-Page */
           <>
-            <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-4 py-3">
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-5 py-3.5">
               <div className="flex min-w-0 items-center gap-1.5">
                 <button
                   type="button"
@@ -1074,13 +1139,13 @@ export function HostEditorModal({
                     setView('basic')
                   }}
                   aria-label="返回"
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <ChevronLeftIcon size={15} />
                 </button>
                 <h2
                   id="host-editor-title"
-                  className="truncate text-[16.5px] font-semibold text-[var(--ink-primary)]"
+                  className="truncate text-[17px] font-semibold text-[var(--ink-primary)]"
                 >
                   跳板链配置
                 </h2>
@@ -1095,7 +1160,7 @@ export function HostEditorModal({
                 <button
                   type="button"
                   onClick={addJumpChain}
-                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                  className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <PlusIcon size={12} />
                   <span>添加跳板链</span>
@@ -1104,7 +1169,7 @@ export function HostEditorModal({
                   type="button"
                   onClick={onClose}
                   aria-label="关闭"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <CloseIcon size={14} />
                 </button>
@@ -1113,12 +1178,20 @@ export function HostEditorModal({
 
             <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
               {jumpChains.length === 0 ? (
-                <div className="flex flex-col items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-10 text-center">
-                  <p className="text-[14px] text-[var(--ink-secondary)]">暂无跳板链</p>
+                <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-6 py-10 text-center">
+                  <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                    <HostNodeIcon size={18} />
+                  </span>
+                  <p className="mt-3 text-[14px] font-medium text-[var(--ink-primary)]">
+                    暂无跳板链
+                  </p>
+                  <p className="mt-1 text-[12.5px] text-[var(--ink-secondary)]">
+                    需要经跳板机连接时，可以添加自定义跳板链。
+                  </p>
                   <button
                     type="button"
                     onClick={addJumpChain}
-                    className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                    className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--btn-solid-bg)] px-3.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
                   >
                     <PlusIcon size={12} />
                     <span>添加跳板链</span>
@@ -1137,11 +1210,11 @@ export function HostEditorModal({
                     <section
                       key={chain.id}
                       aria-label={`跳板链 ${chainIdx + 1}`}
-                      className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+                      className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
                     >
                       {/* Chain Header: index + name + test + delete */}
-                      <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/55 px-3 py-2">
-                        <span className="inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded bg-[var(--bg-elevated)] px-1 font-mono text-[12px] font-medium tabular-nums text-[var(--ink-secondary)]">
+                      <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45 px-3 py-2.5">
+                        <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] font-mono text-[11.5px] font-semibold tabular-nums text-[var(--accent-soft-ink)]">
                           {chainIdx + 1}
                         </span>
                         <input
@@ -1160,7 +1233,7 @@ export function HostEditorModal({
                             )
                           }}
                           placeholder="跳板链名称 *"
-                          className={`h-7 min-w-0 flex-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors ${fieldInvalidClass(nameKey)}`}
+                          className={`h-8 min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)] focus:border-[var(--accent)] focus:bg-[var(--bg-elevated)] focus:outline-none ${fieldInvalidClass(nameKey)}`}
                         />
                         {renderTestChip(
                           chainTest,
@@ -1177,16 +1250,16 @@ export function HostEditorModal({
                           }}
                           aria-label={`删除跳板链 ${chain.name || chainIdx + 1}`}
                           title="删除"
-                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                          className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <TrashIcon size={12} />
                         </button>
                       </div>
 
-                      <div className="space-y-3 p-3">
+                      <div className="space-y-3 p-3.5">
                         {/* Target Address Picker */}
-                        <div className="flex items-center gap-2">
-                          <span className="w-14 shrink-0 text-[13px] text-[var(--ink-secondary)]">
+                        <div className="flex items-center gap-2.5">
+                          <span className="w-14 shrink-0 text-[12.5px] font-medium text-[var(--ink-secondary)]">
                             目标地址
                           </span>
                           <Select
@@ -1205,13 +1278,14 @@ export function HostEditorModal({
                             variant="elevated"
                             mono
                             className="min-w-0 flex-1"
-                            minMenuWidth={220}
+                            menuLayout="stacked"
+                            minMenuWidth={280}
                           />
                         </div>
 
                         {/* Ordered Hop List with Per-Hop Test Status */}
                         <div className="space-y-1.5">
-                          <div className="text-[13px] text-[var(--ink-secondary)]">
+                          <div className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
                             跳板顺序
                             <span
                               className="ml-0.5 text-[var(--status-err-dot)]"
@@ -1221,8 +1295,8 @@ export function HostEditorModal({
                             </span>
                           </div>
 
-                          <div className="ml-2 space-y-1.5 border-l border-[var(--border-hairline)] pl-3">
-                            <div className="flex h-6 items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
+                          <div className="ml-2 space-y-1.5 border-l border-[var(--border-hairline)] pl-3.5">
+                            <div className="flex h-6 items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
                               <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-secondary)]" />
                               <span>本机</span>
                             </div>
@@ -1232,9 +1306,9 @@ export function HostEditorModal({
                               return (
                                 <div
                                   key={`${chain.id}-hop-${hopIdx}`}
-                                  className="flex items-center gap-1.5"
+                                  className="flex items-center gap-2"
                                 >
-                                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] font-mono text-[11.5px] tabular-nums text-[var(--ink-secondary)]">
+                                  <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] font-mono text-[11px] font-medium leading-none tabular-nums text-[var(--ink-secondary)]">
                                     {hopIdx + 1}
                                   </span>
                                   <Select
@@ -1260,7 +1334,8 @@ export function HostEditorModal({
                                     variant="elevated"
                                     mono
                                     className="min-w-0 flex-1"
-                                    minMenuWidth={220}
+                                    menuLayout="stacked"
+                                    minMenuWidth={280}
                                   />
                                   <StepOutcome step={stepRes} />
                                   <button
@@ -1269,7 +1344,7 @@ export function HostEditorModal({
                                     onClick={() => moveHop(chain.id, hopIdx, -1)}
                                     aria-label="上移跳板"
                                     title="上移"
-                                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-25"
+                                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-25"
                                   >
                                     <ChevronDownIcon size={12} className="rotate-180" />
                                   </button>
@@ -1279,7 +1354,7 @@ export function HostEditorModal({
                                     onClick={() => moveHop(chain.id, hopIdx, 1)}
                                     aria-label="下移跳板"
                                     title="下移"
-                                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-25"
+                                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-25"
                                   >
                                     <ChevronDownIcon size={12} />
                                   </button>
@@ -1302,7 +1377,7 @@ export function HostEditorModal({
                                     }}
                                     aria-label="移除跳板"
                                     title="移除"
-                                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                                   >
                                     <CloseIcon size={11} />
                                   </button>
@@ -1339,13 +1414,14 @@ export function HostEditorModal({
                                 invalid={invalidKeys.has(hopsKey)}
                                 shake={shakingKeys.has(hopsKey)}
                                 className="w-full"
-                                minMenuWidth={220}
+                                menuLayout="stacked"
+                                minMenuWidth={280}
                               />
                             </div>
 
-                            <div className="flex h-6 items-center justify-between gap-2 text-[12.5px] text-[var(--ink-primary)]">
+                            <div className="flex h-6 items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-primary)]">
                               <span className="inline-flex min-w-0 items-center gap-2">
-                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--ink-primary)]" />
+                                <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
                                 <span className="truncate font-mono">
                                   {targetAddr
                                     ? `${targetAddr.label ? `${targetAddr.label} · ` : ''}${targetAddr.hostname || '未填地址'}:${targetAddr.port}`
@@ -1368,12 +1444,12 @@ export function HostEditorModal({
               className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border-panel)] px-5 py-3"
             >
               <div className="flex items-center gap-2">
-                <span className="font-mono text-[13px] tabular-nums text-[var(--ink-secondary)]">
+                <span className="font-mono text-[12.5px] tabular-nums text-[var(--ink-secondary)]">
                   {jumpChains.length > 0 ? `共 ${jumpChains.length} 条` : '默认直连'}
                 </span>
                 {accounts.length > 1 && jumpChains.length > 0 && (
-                  <div className="flex items-center gap-1.5">
-                    <span className="text-[12.5px] text-[var(--ink-secondary)]">测试账号</span>
+                  <div className="flex items-center gap-2">
+                    <span className="shrink-0 text-[12px] text-[var(--ink-secondary)]">测试账号</span>
                     <Select
                       ariaLabel="跳板测试账号"
                       value={jumpTestAccountId}
@@ -1382,11 +1458,12 @@ export function HostEditorModal({
                         setJumpTestAccountId(nextAccId)
                         setChainTests({})
                       }}
-                      size="xs"
+                      size="sm"
                       variant="canvas"
                       mono
-                      className="max-w-[116px]"
-                      minMenuWidth={150}
+                      menuLayout="stacked"
+                      className="w-[150px] max-w-full"
+                      minMenuWidth={220}
                     />
                   </div>
                 )}
@@ -1398,7 +1475,7 @@ export function HostEditorModal({
                   e.preventDefault()
                   handleFinishJumpChains()
                 }}
-                className="h-8 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
               >
                 完成
               </button>

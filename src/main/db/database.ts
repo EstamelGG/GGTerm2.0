@@ -20,10 +20,37 @@ import { SCHEMA_SQL } from './schema'
 
 const DEFAULT_SETTINGS: AppSettings = {
   theme: 'light',
+  themePreset: 'default',
+  accentColor: 'blue',
+  customAccentColor: '#2563eb',
+  customBackground: null,
+  customForeground: null,
+  fontFamily: 'system',
+  fontSize: 'standard',
+  reduceMotion: false,
   defaultApprovalPolicy: 'readonly-auto',
   selectedModelId: 'deepseek-v4-pro',
+  contextWindow: 128000,
+  contextWindowSource: 'preset',
+  reasoningEffort: 'default',
   apiBaseURL: 'https://api.deepseek.com/v1',
-  apiKeyConfigured: false
+  apiKeyConfigured: false,
+  discoveredModels: [],
+  sendShortcut: 'enter',
+  spellCheck: true,
+  showContextUsage: true,
+  autoArchiveInactiveDays: 0
+}
+
+const LEGACY_FONT_SIZE_MAP: Record<string, AppSettings['fontSize']> = {
+  compact: 'standard',
+  default: 'standard',
+  xlarge: 'large'
+}
+
+function normalizeFontSize(value: string): AppSettings['fontSize'] {
+  if (value === 'small' || value === 'standard' || value === 'large') return value
+  return LEGACY_FONT_SIZE_MAP[value] ?? 'standard'
 }
 
 export class GGTermDatabase {
@@ -211,6 +238,21 @@ export class GGTermDatabase {
       project: this.listProjects().find((p) => p.id === projectId) ?? null,
       archivedThreadIds
     }
+  }
+
+  archiveInactiveThreads(cutoff: number): string[] {
+    const rows = this.db
+      .prepare(
+        'SELECT id FROM threads WHERE is_archived = 0 AND is_pinned = 0 AND updated_at < ?'
+      )
+      .all(cutoff) as Array<{ id: string }>
+    if (rows.length === 0) return []
+    this.db
+      .prepare(
+        'UPDATE threads SET is_archived = 1, is_pinned = 0 WHERE is_archived = 0 AND is_pinned = 0 AND updated_at < ?'
+      )
+      .run(cutoff)
+    return rows.map((row) => row.id)
   }
 
   listFolders(): HostFolder[] {
@@ -605,10 +647,26 @@ export class GGTermDatabase {
     if (!row?.value_json) {
       return { ...DEFAULT_SETTINGS }
     }
-    return {
+    const stored = JSON.parse(row.value_json) as Partial<AppSettings>
+    const merged: AppSettings = {
       ...DEFAULT_SETTINGS,
-      ...(JSON.parse(row.value_json) as Partial<AppSettings>)
+      ...stored
     }
+    const storedFontSize = (stored as { fontSize?: string }).fontSize
+    if (storedFontSize) {
+      merged.fontSize = normalizeFontSize(storedFontSize)
+    }
+    if (!stored.contextWindowSource) {
+      const selectedDiscovered = stored.discoveredModels?.find(
+        (model) => model.id === merged.selectedModelId
+      )
+      if (selectedDiscovered) {
+        merged.contextWindowSource =
+          selectedDiscovered.contextWindowSource ??
+          (selectedDiscovered.contextWindow > 0 ? 'api' : 'unknown')
+      }
+    }
+    return merged
   }
 
   saveSettings(patch: Partial<AppSettings>): AppSettings {
@@ -624,6 +682,27 @@ export class GGTermDatabase {
       )
       .run('app_settings', JSON.stringify(merged), Date.now())
     return merged
+  }
+
+  getSecret(key: string): string | null {
+    const row = this.db
+      .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+      .get(key) as { value_json?: string } | undefined
+    return row?.value_json ?? null
+  }
+
+  saveSecret(key: string, value: string | null): void {
+    if (value === null) {
+      this.db.prepare('DELETE FROM app_settings WHERE key = ?').run(key)
+      return
+    }
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+      )
+      .run(key, value, Date.now())
   }
 
   saveContextSummary(

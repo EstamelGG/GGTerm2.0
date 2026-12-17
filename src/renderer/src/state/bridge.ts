@@ -3,6 +3,7 @@ import type {
   CreateFolderInput,
   CreateHostInput,
   CreateProjectInput,
+  EditAction,
   GGTermBridgeAPI,
   SendMessageInput,
   TestHostConnectionInput,
@@ -12,10 +13,26 @@ import type {
 import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
 import { createSampleBootstrapPayload } from '@shared/sample-data'
 import { getApprovalPolicyLabel } from '@shared/approval-policy'
+import { discoverAvailableModels } from '@shared/model-discovery'
+import {
+  listDemoDirectory,
+  openDemoLocalPathExternal,
+  readDemoLocalFile,
+  revealDemoLocalPath,
+  writeDemoLocalFile
+} from './demo-file-system'
+import {
+  listPickedDirectory,
+  readPickedLocalFile,
+  registerPickedDirectory,
+  writePickedLocalFile,
+  type BrowserDirectoryHandle
+} from './browser-picked-directories'
 import type {
   AppSettings,
   BootstrapPayload,
   ChatMessage,
+  DiscoverModelsInput,
   HostFolder,
   HostRecord,
   ProjectRecord,
@@ -27,31 +44,82 @@ import type {
 
 const DEFAULT_WEB_SETTINGS: AppSettings = {
   theme: 'light',
+  themePreset: 'default',
+  accentColor: 'blue',
+  customAccentColor: '#2563eb',
+  customBackground: null,
+  customForeground: null,
+  fontFamily: 'system',
+  fontSize: 'standard',
+  reduceMotion: false,
   defaultApprovalPolicy: 'readonly-auto',
   selectedModelId: 'deepseek-v4-pro',
+  contextWindow: 128000,
+  contextWindowSource: 'preset',
+  reasoningEffort: 'default',
   apiBaseURL: 'https://api.deepseek.com/v1',
-  apiKeyConfigured: false
+  apiKeyConfigured: false,
+  discoveredModels: [],
+  sendShortcut: 'enter',
+  spellCheck: true,
+  showContextUsage: true,
+  autoArchiveInactiveDays: 0
 }
 
 function createWebFallbackBridge(): GGTermBridgeAPI {
   let state: BootstrapPayload = createSampleBootstrapPayload(DEFAULT_WEB_SETTINGS)
+  let savedApiKey = ''
   const streamListeners = new Set<(chunk: StreamCoalescedChunk) => void>()
   const subAgentListeners = new Set<(run: SubAgentRun) => void>()
 
+  const applyAutoArchive = () => {
+    const days = state.settings.autoArchiveInactiveDays
+    if (days <= 0) return
+    const cutoff = Date.now() - days * 86_400_000
+    let changed = false
+    const threads = state.threads.map((thread) => {
+      if (!thread.isArchived && !thread.isPinned && thread.updatedAt < cutoff) {
+        changed = true
+        return { ...thread, isArchived: true, isPinned: false }
+      }
+      return thread
+    })
+    if (changed) {
+      state = { ...state, threads }
+    }
+  }
+
   return {
-    bootstrap: async () => structuredClone(state),
+    bootstrap: async () => {
+      applyAutoArchive()
+      return structuredClone(state)
+    },
     updateSettings: async (patch) => {
       const { apiKey, ...rest } = patch
+      if (apiKey !== undefined) {
+        savedApiKey = apiKey.trim()
+      }
+      const endpointChanged =
+        rest.apiBaseURL !== undefined && rest.apiBaseURL !== state.settings.apiBaseURL
       state = {
         ...state,
         settings: {
           ...state.settings,
           ...rest,
-          ...(apiKey !== undefined ? { apiKeyConfigured: apiKey.trim().length > 0 } : {})
+          ...(endpointChanged && rest.discoveredModels === undefined
+            ? { discoveredModels: [] }
+            : {}),
+          ...(apiKey !== undefined ? { apiKeyConfigured: savedApiKey.length > 0 } : {})
         }
       }
+      applyAutoArchive()
       return { ...state.settings }
     },
+    discoverModels: async (input: DiscoverModelsInput) =>
+      discoverAvailableModels({
+        apiBaseURL: input.apiBaseURL,
+        apiKey: input.apiKey?.trim() || savedApiKey
+      }),
     createProject: async (input: CreateProjectInput) => {
       const now = Date.now()
       const project: ProjectRecord = {
@@ -129,12 +197,16 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     pickLocalDirectory: async () => {
       const picker = (
-        window as unknown as { showDirectoryPicker?: () => Promise<{ name: string }> }
+        window as unknown as {
+          showDirectoryPicker?: (options?: {
+            mode?: 'read' | 'readwrite'
+          }) => Promise<BrowserDirectoryHandle>
+        }
       ).showDirectoryPicker
       if (typeof picker === 'function') {
         try {
-          const handle = await picker()
-          return handle?.name ? `~/${handle.name}` : null
+          const handle = await picker({ mode: 'readwrite' })
+          return handle?.name ? await registerPickedDirectory(handle) : null
         } catch {
           return null
         }
@@ -436,6 +508,26 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       subAgentListeners.add(listener)
       return () => subAgentListeners.delete(listener)
     },
+    windowMinimize: () => {},
+    windowToggleMaximize: () => {},
+    windowClose: () => {},
+    windowToggleFullscreen: () => {},
+    windowIsMaximized: async () => false,
+    onWindowMaximizedChange: () => () => {},
+    quitApp: () => {},
+    editAction: (action: EditAction) => {
+      const command = action === 'select-all' ? 'selectAll' : action
+      if (typeof document !== 'undefined') document.execCommand(command)
+    },
+    listLocalDirectory: async (path, baseDir) =>
+      (await listPickedDirectory(path, baseDir)) ?? listDemoDirectory(path, baseDir),
+    readLocalFile: async (path, baseDir) =>
+      (await readPickedLocalFile(path, baseDir)) ?? readDemoLocalFile(path, baseDir),
+    writeLocalFile: async (path, content, baseDir) =>
+      (await writePickedLocalFile(path, content, baseDir)) ??
+      writeDemoLocalFile(path, content, baseDir),
+    openLocalPathExternal: async () => openDemoLocalPathExternal(),
+    revealLocalPath: async () => revealDemoLocalPath(),
     getPlatform: () => 'web',
     setNativeTheme: (_mode: ThemeMode) => {}
   }

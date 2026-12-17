@@ -3,11 +3,13 @@ import type {
   ApprovalPolicy,
   BootstrapPayload,
   ChatMessage,
+  DiscoverModelsInput,
   HostAccount,
   HostAddress,
   HostFolder,
   HostRecord,
   JumpChain,
+  ModelDiscoveryResult,
   ProjectRecord,
   StreamCoalescedChunk,
   SubAgentRun,
@@ -18,6 +20,7 @@ import type {
 export const IPC_CHANNELS = {
   APP_BOOTSTRAP: 'ggterm:app:bootstrap',
   SETTINGS_UPDATE: 'ggterm:settings:update',
+  MODELS_DISCOVER: 'ggterm:models:discover',
   PROJECT_CREATE: 'ggterm:project:create',
   PROJECT_UPDATE: 'ggterm:project:update',
   PROJECT_DELETE: 'ggterm:project:delete',
@@ -41,8 +44,66 @@ export const IPC_CHANNELS = {
   APPROVAL_DECIDE: 'ggterm:approval:decide',
   SUBAGENT_TOGGLE_PAUSE: 'ggterm:subagent:toggle-pause',
   STREAM_DELTA: 'ggterm:stream:delta',
-  SUBAGENT_UPDATE: 'ggterm:subagent:update'
+  SUBAGENT_UPDATE: 'ggterm:subagent:update',
+  WINDOW_MINIMIZE: 'ggterm:window:minimize',
+  WINDOW_TOGGLE_MAXIMIZE: 'ggterm:window:toggle-maximize',
+  WINDOW_CLOSE: 'ggterm:window:close',
+  WINDOW_TOGGLE_FULLSCREEN: 'ggterm:window:toggle-fullscreen',
+  WINDOW_IS_MAXIMIZED: 'ggterm:window:is-maximized',
+  WINDOW_MAXIMIZED_CHANGED: 'ggterm:window:maximized-changed',
+  APP_QUIT: 'ggterm:app:quit',
+  EDIT_ACTION: 'ggterm:edit:action',
+  FILE_LIST_DIRECTORY: 'ggterm:file:list-directory',
+  FILE_READ: 'ggterm:file:read',
+  FILE_WRITE: 'ggterm:file:write',
+  FILE_OPEN_EXTERNAL: 'ggterm:file:open-external',
+  FILE_REVEAL: 'ggterm:file:reveal'
 } as const
+
+export type EditAction = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'select-all'
+
+export interface LocalFileEntry {
+  name: string
+  path: string
+  isDirectory: boolean
+  size?: number
+  modifiedAt?: number
+}
+
+export interface ListLocalDirectoryResult {
+  ok: boolean
+  path?: string
+  entries?: LocalFileEntry[]
+  total?: number
+  truncated?: boolean
+  error?: string
+}
+
+export type LocalFileReadKind = 'text' | 'binary' | 'directory' | 'too-large'
+
+export interface ReadLocalFileResult {
+  ok: boolean
+  path?: string
+  kind?: LocalFileReadKind
+  content?: string
+  size?: number
+  modifiedAt?: number
+  error?: string
+}
+
+export interface WriteLocalFileResult {
+  ok: boolean
+  path?: string
+  size?: number
+  modifiedAt?: number
+  error?: string
+}
+
+export interface OpenLocalPathResult {
+  ok: boolean
+  path?: string
+  error?: string
+}
 
 export interface CreateProjectInput {
   name: string
@@ -133,6 +194,7 @@ export interface ApprovalDecisionInput {
 export interface GGTermBridgeAPI {
   bootstrap: () => Promise<BootstrapPayload>
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<AppSettings>
+  discoverModels: (input: DiscoverModelsInput) => Promise<ModelDiscoveryResult>
   createProject: (input: CreateProjectInput) => Promise<ProjectRecord>
   updateProject: (projectId: string, patch: Partial<CreateProjectInput>) => Promise<ProjectRecord | null>
   deleteProject: (projectId: string) => Promise<{ deleted: boolean }>
@@ -165,6 +227,23 @@ export interface GGTermBridgeAPI {
   toggleSubAgentPause: (runId: string) => Promise<SubAgentRun | null>
   onStreamDelta: (listener: (chunk: StreamCoalescedChunk) => void) => () => void
   onSubAgentUpdate: (listener: (run: SubAgentRun) => void) => () => void
+  windowMinimize: () => void
+  windowToggleMaximize: () => void
+  windowClose: () => void
+  windowToggleFullscreen: () => void
+  windowIsMaximized: () => Promise<boolean>
+  onWindowMaximizedChange: (listener: (maximized: boolean) => void) => () => void
+  quitApp: () => void
+  editAction: (action: EditAction) => void
+  listLocalDirectory: (path: string, baseDir?: string) => Promise<ListLocalDirectoryResult>
+  readLocalFile: (path: string, baseDir?: string) => Promise<ReadLocalFileResult>
+  writeLocalFile: (
+    path: string,
+    content: string,
+    baseDir?: string
+  ) => Promise<WriteLocalFileResult>
+  openLocalPathExternal: (path: string, baseDir?: string) => Promise<OpenLocalPathResult>
+  revealLocalPath: (path: string, baseDir?: string) => Promise<OpenLocalPathResult>
   getPlatform: () => string
   setNativeTheme?: (mode: ThemeMode) => void
 }

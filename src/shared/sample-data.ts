@@ -6,41 +6,10 @@ import type {
   HostFolder,
   HostMetricSnapshot,
   HostRecord,
-  ModelPreset,
   ProjectRecord,
   SubAgentRun,
   ThreadRecord
 } from './types'
-
-export const DEFAULT_MODEL_PRESETS: ModelPreset[] = [
-  {
-    id: 'deepseek-v4-pro',
-    label: 'DeepSeek-V4-Pro',
-    providerName: 'deepseek',
-    baseURL: 'https://api.deepseek.com/v1',
-    modelId: 'deepseek-reasoner',
-    contextWindow: 128000,
-    effortLabel: '高'
-  },
-  {
-    id: 'deepseek-v4-flash',
-    label: 'DeepSeek-V4-Flash',
-    providerName: 'deepseek',
-    baseURL: 'https://api.deepseek.com/v1',
-    modelId: 'deepseek-chat',
-    contextWindow: 128000,
-    effortLabel: '标准'
-  },
-  {
-    id: 'openai-compatible-custom',
-    label: '自定义 OpenAI 兼容模型',
-    providerName: 'custom',
-    baseURL: 'http://127.0.0.1:11434/v1',
-    modelId: 'qwen2.5-coder:32b',
-    contextWindow: 65536,
-    effortLabel: '本地'
-  }
-]
 
 export function createSampleBootstrapPayload(settings: AppSettings): BootstrapPayload {
   const now = Date.now()
@@ -624,6 +593,6 @@ export function createSampleBootstrapPayload(settings: AppSettings): BootstrapPa
     auditLogs,
     metricsByHost,
     settings,
-    models: DEFAULT_MODEL_PRESETS
+    models: []
   }
 }

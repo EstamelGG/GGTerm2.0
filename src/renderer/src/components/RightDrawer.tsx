@@ -1,4 +1,5 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Minimize2 } from 'lucide-react'
 import { getHostAccounts, getHostAddresses, getHostJumpChains } from '@shared/host-utils'
 import type {
   AuditLogEntry,
@@ -13,13 +14,11 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CloseIcon,
-  CollapseExpandIcon,
   CommandTraceIcon,
   CopyIcon,
   DrawerToggleIcon,
   ExpandIcon,
   FolderIcon,
-  FolderOpenIcon,
   GlobeIcon,
   HostNodeIcon,
   MetricsPulseIcon,
@@ -29,10 +28,16 @@ import {
   SubAgentTreeIcon,
   TerminalPromptIcon
 } from './Icons'
-import { HoverAutoScroll } from './HoverScroll'
+import { HoverAutoScroll, HoverScrollText } from './HoverScroll'
 import { Collapse } from './Collapse'
+import {
+  DrawerTabContextMenu,
+  type DrawerTabContextMenuState
+} from './DrawerTabContextMenu'
 import { formatBrowserTabTitle, normalizeBrowserUrl } from '../utils/browser-url'
 import { Select } from './Select'
+import { isReducedMotion } from '../utils/motion'
+import { LocalFileTree } from './LocalFileTree'
 
 const BrowserPane = lazy(() =>
   import('./BrowserPane').then((m) => ({ default: m.BrowserPane }))
@@ -57,6 +62,9 @@ interface RightDrawerProps {
   auditLogs: AuditLogEntry[]
   onSelectTab: (tabId: string) => void
   onCloseTab: (tabId: string) => void
+  onCloseOtherTabs: (tabId: string) => void
+  onCloseTabsToRight: (tabId: string) => void
+  onCloseAllTabs: () => void
   onAddNewTab: () => void
   onOpenToolInTab: (
     kind: Exclude<DrawerTabKind, 'new-tab'>,
@@ -100,6 +108,11 @@ const ASSET_TILES: Array<{
   { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
   { kind: 'audit', title: '命令记录', Icon: CommandTraceIcon }
 ]
+
+const TAB_DEFAULT_WIDTH = 152
+const TAB_MIN_WIDTH = 96
+const TAB_GAP = 2
+const TAB_CLOSE_ANIMATION_MS = 180
 
 function buildSparkPath(values: number[], width: number, height: number): string {
   if (values.length === 0) return ''
@@ -146,6 +159,9 @@ export function RightDrawer({
   auditLogs,
   onSelectTab,
   onCloseTab,
+  onCloseOtherTabs,
+  onCloseTabsToRight,
+  onCloseAllTabs,
   onAddNewTab,
   onOpenToolInTab,
   onUpdateTabUrl,
@@ -168,9 +184,15 @@ export function RightDrawer({
   const [expandedSubAgentIds, setExpandedSubAgentIds] = useState<Record<string, boolean>>({
     'sample-sa-1': true
   })
-  const [expandedDirs, setExpandedDirs] = useState<Record<string, boolean>>({})
   const [copiedAuditId, setCopiedAuditId] = useState<string | null>(null)
   const [remoteShellHostId, setRemoteShellHostId] = useState<string | null>(null)
+  const [tabContextMenu, setTabContextMenu] = useState<DrawerTabContextMenuState | null>(null)
+  const [tabsViewportWidth, setTabsViewportWidth] = useState(0)
+  const [closingTabIds, setClosingTabIds] = useState<Set<string>>(() => new Set())
+  const closeTimersRef = useRef<number[]>([])
+  const previousTabsRef = useRef(tabs)
+  const previousActiveTabIdRef = useRef(activeTabId)
+  const previousContextKeyRef = useRef(`${contextMode}:${sessionKey}`)
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
 
@@ -180,7 +202,85 @@ export function RightDrawer({
     setAuditCategoryFilter('all')
     setExpandedAuditIds({})
     setRemoteShellHostId(null)
+    setTabContextMenu(null)
+    for (const timer of closeTimersRef.current) window.clearTimeout(timer)
+    closeTimersRef.current = []
+    setClosingTabIds(new Set())
   }, [sessionKey, contextMode])
+
+  useEffect(() => {
+    return () => {
+      for (const timer of closeTimersRef.current) window.clearTimeout(timer)
+      closeTimersRef.current = []
+    }
+  }, [])
+
+  useLayoutEffect(() => {
+    const scrollEl = tabsScrollRef.current
+    if (!scrollEl) return
+    const updateWidth = () => setTabsViewportWidth(scrollEl.clientWidth)
+    updateWidth()
+    const observer = new ResizeObserver(updateWidth)
+    observer.observe(scrollEl)
+    return () => observer.disconnect()
+  }, [])
+
+  useEffect(() => {
+    if (tabContextMenu && !tabs.some((tab) => tab.id === tabContextMenu.tab.id)) {
+      setTabContextMenu(null)
+    }
+  }, [tabs, tabContextMenu])
+
+  useEffect(() => {
+    const contextKey = `${contextMode}:${sessionKey}`
+    const contextChanged = previousContextKeyRef.current !== contextKey
+    previousContextKeyRef.current = contextKey
+
+    const previousTabs = previousTabsRef.current
+    previousTabsRef.current = tabs
+    const activeTabChanged = previousActiveTabIdRef.current !== activeTabId
+    previousActiveTabIdRef.current = activeTabId
+
+    const activeButton = tabsScrollRef.current?.querySelector<HTMLElement>(
+      `[data-drawer-tab-id="${activeTabId}"]`
+    )
+    if (!activeButton) return
+
+    const activeTab = tabs.find((tab) => tab.id === activeTabId)
+    const previousActiveTab = previousTabs.find((tab) => tab.id === activeTabId)
+    const openedByAddTab =
+      !previousTabs.some((tab) => tab.id === activeTabId) && tabs.length > previousTabs.length
+    const openedByReplacingBlankTab =
+      previousActiveTab?.kind === 'new-tab' && activeTab?.kind !== undefined && activeTab.kind !== 'new-tab'
+    const shouldFocusNewTab =
+      !contextChanged &&
+      activeTab !== undefined &&
+      (openedByAddTab || openedByReplacingBlankTab)
+    const shouldRevealActiveTab =
+      contextChanged || activeTabChanged || openedByAddTab || openedByReplacingBlankTab
+
+    if (!shouldRevealActiveTab) return
+
+    const revealActiveTab = () => {
+      activeButton.scrollIntoView({
+        behavior: 'smooth',
+        inline: 'nearest',
+        block: 'nearest'
+      })
+    }
+
+    const frame = requestAnimationFrame(revealActiveTab)
+    const settleTimer = window.setTimeout(revealActiveTab, 240)
+
+    if (shouldFocusNewTab) {
+      activeButton.focus({ preventScroll: true })
+    }
+
+    return () => {
+      cancelAnimationFrame(frame)
+      window.clearTimeout(settleTimer)
+    }
+  }, [tabs, activeTabId, contextMode, sessionKey])
 
   useEffect(() => {
     if (activeTab?.kind === 'subagents' && activeTab.subAgentId) {
@@ -254,7 +354,15 @@ export function RightDrawer({
     }
   }, [searchQuery, contextMode, sessionLocalDirs, scopedHosts, subAgents, auditLogs])
 
-  const launcherTiles = contextMode === 'asset' ? ASSET_TILES : SESSION_TILES
+  const launcherTiles =
+    contextMode === 'asset'
+      ? ASSET_TILES
+      : subAgents.length > 0
+        ? [
+            ...SESSION_TILES,
+            { kind: 'subagents' as const, title: '子 Agent', Icon: SubAgentTreeIcon }
+          ]
+        : SESSION_TILES
 
   const tileCounts: Partial<Record<Exclude<DrawerTabKind, 'new-tab'>, number>> = {
     files: sessionLocalDirs.length,
@@ -267,6 +375,43 @@ export function RightDrawer({
     activeTab?.kind === 'remote-shell'
       ? (activeTab.hostId ?? remoteShellHostId ?? selectedAssetHost?.id ?? scopedHosts[0]?.id ?? null)
       : null
+
+  const computedTabWidth =
+    tabsViewportWidth > 0
+      ? Math.min(
+          TAB_DEFAULT_WIDTH,
+          Math.max(
+            TAB_MIN_WIDTH,
+            (tabsViewportWidth - Math.max(0, tabs.length - 1) * TAB_GAP) / tabs.length
+          )
+        )
+      : TAB_DEFAULT_WIDTH
+
+  const requestCloseTabs = (tabIds: string[], commit: () => void) => {
+    const uniqueIds = Array.from(new Set(tabIds)).filter((id) => !closingTabIds.has(id))
+    if (uniqueIds.length === 0) return
+    if (isReducedMotion()) {
+      commit()
+      return
+    }
+
+    setClosingTabIds((prev) => {
+      const next = new Set(prev)
+      for (const id of uniqueIds) next.add(id)
+      return next
+    })
+
+    const timer = window.setTimeout(() => {
+      closeTimersRef.current = closeTimersRef.current.filter((item) => item !== timer)
+      commit()
+      setClosingTabIds((prev) => {
+        const next = new Set(prev)
+        for (const id of uniqueIds) next.delete(id)
+        return next
+      })
+    }, TAB_CLOSE_ANIMATION_MS)
+    closeTimersRef.current.push(timer)
+  }
 
   return (
     <aside
@@ -283,46 +428,61 @@ export function RightDrawer({
           >
             {tabs.map((tab) => {
               const isSelected = tab.id === activeTab?.id
+              const isClosing = closingTabIds.has(tab.id)
               return (
                 <div
                   key={tab.id}
-                  className={`group inline-flex shrink-0 items-center gap-1 rounded-lg px-2 py-1 text-[13px] transition-colors ${
+                  data-drawer-tab-item={tab.id}
+                  onContextMenu={(event) => {
+                    event.preventDefault()
+                    event.stopPropagation()
+                    setTabContextMenu({ tab, x: event.clientX, y: event.clientY })
+                  }}
+                  style={{
+                    width: isClosing ? 0 : computedTabWidth,
+                    flex: '0 0 auto',
+                    marginRight: isClosing ? -TAB_GAP : 0,
+                    paddingLeft: isClosing ? 0 : undefined,
+                    paddingRight: isClosing ? 0 : undefined,
+                    opacity: isClosing ? 0 : 1,
+                    pointerEvents: isClosing ? 'none' : undefined,
+                    transition:
+                      'width 180ms cubic-bezier(0.22, 1, 0.36, 1), margin-right 180ms cubic-bezier(0.22, 1, 0.36, 1), padding 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease, background-color 150ms ease, color 150ms ease'
+                  }}
+                  className={`group flex items-center gap-1 overflow-hidden rounded-lg px-2 py-1 text-[13px] transition-colors ${
                     isSelected
                       ? 'bg-[var(--bg-subtle)] font-medium text-[var(--ink-primary)]'
                       : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
                   <button
+                    data-drawer-tab-id={tab.id}
                     type="button"
                     role="tab"
                     aria-selected={isSelected}
-                    onClick={(e) => {
-                      e.currentTarget.scrollIntoView({
-                        behavior: 'smooth',
-                        inline: 'nearest',
-                        block: 'nearest'
-                      })
-                      onSelectTab(tab.id)
-                    }}
-                    className="inline-flex items-center gap-1"
+                    onClick={() => onSelectTab(tab.id)}
+                    className="flex min-w-0 flex-1 items-center gap-1 text-left"
                   >
                     {tab.kind === 'new-tab' && <PlusIcon size={12} />}
                     {tab.kind === 'browser' && <GlobeIcon size={11} />}
                     {tab.kind === 'remote-shell' && <TerminalPromptIcon size={11} />}
-                    <span className="max-w-[112px] truncate whitespace-nowrap">{tab.title}</span>
+                    <HoverScrollText
+                      text={tab.title}
+                      title={tab.title}
+                      wheelScroll={false}
+                      className="min-w-0 flex-1"
+                    />
                   </button>
-                  {tabs.length > 1 && (
-                    <button
-                      type="button"
-                      onClick={() => onCloseTab(tab.id)}
-                      aria-label={`关闭 ${tab.title}`}
-                      className={`h-4 w-4 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
-                        isSelected ? 'inline-flex' : 'hidden group-hover:inline-flex focus:inline-flex'
-                      }`}
-                    >
-                      <CloseIcon size={10} />
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() =>
+                      requestCloseTabs([tab.id], () => onCloseTab(tab.id))
+                    }
+                    aria-label={`关闭 ${tab.title}`}
+                    className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <CloseIcon size={10} />
+                  </button>
                 </div>
               )
             })}
@@ -340,24 +500,39 @@ export function RightDrawer({
         </div>
 
         <div className="app-no-drag flex shrink-0 items-center gap-0.5">
-          <button
-            type="button"
-            onClick={onToggleFullscreen}
-            aria-label={isFullscreen ? '恢复分栏' : '全屏'}
-            title={isFullscreen ? '恢复分栏' : '全屏'}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-          >
-            {isFullscreen ? <CollapseExpandIcon size={13} /> : <ExpandIcon size={13} />}
-          </button>
-          <button
-            type="button"
-            onClick={onCollapseDrawer}
-            aria-label="收起右侧面板"
-            title="收起"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <DrawerToggleIcon size={14} />
-          </button>
+          {isFullscreen ? (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              aria-label="退出全屏视图"
+              title="退出全屏视图"
+              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              <Minimize2 size={14} strokeWidth={1.9} />
+              <span>退出全屏视图</span>
+            </button>
+          ) : (
+            <button
+              type="button"
+              onClick={onToggleFullscreen}
+              aria-label="全屏"
+              title="全屏"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <ExpandIcon size={13} />
+            </button>
+          )}
+          {!isFullscreen && (
+            <button
+              type="button"
+              onClick={onCollapseDrawer}
+              aria-label="收起右侧面板"
+              title="收起"
+              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <DrawerToggleIcon size={14} />
+            </button>
+          )}
         </div>
       </div>
 
@@ -553,88 +728,11 @@ export function RightDrawer({
         )}
 
         {activeTab?.kind === 'files' && (
-          <div className="p-3">
-            <div className="mb-2 flex items-center justify-between text-[12.5px] font-medium text-[var(--ink-secondary)]">
-              <span>文件目录 ({sessionLocalDirs.length})</span>
-              <button
-                type="button"
-                onClick={onAddLocalDir}
-                className="text-[var(--ink-primary)] hover:underline"
-              >
-                + 添加
-              </button>
-            </div>
-
-            {sessionLocalDirs.length === 0 ? (
-              <div className="py-10 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                暂无目录
-              </div>
-            ) : (
-              <div className="space-y-1">
-                {sessionLocalDirs.map((dir) => {
-                  const isOpen = expandedDirs[dir] !== false
-                  const sampleEntries = ['nginx.conf', 'deploy.sh', 'docker-compose.yml']
-                  return (
-                    <div key={dir}>
-                      <div className="group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13.5px] hover:bg-[var(--bg-subtle)]">
-                        <button
-                          type="button"
-                          aria-expanded={isOpen}
-                          onClick={() =>
-                            setExpandedDirs((prev) => ({ ...prev, [dir]: !isOpen }))
-                          }
-                          className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
-                        >
-                          <ChevronRightIcon
-                            size={11}
-                            className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                              isOpen ? 'rotate-90' : ''
-                            }`}
-                          />
-                          {isOpen ? (
-                            <FolderOpenIcon
-                              size={13}
-                              className="shrink-0 text-[var(--ink-primary)]"
-                            />
-                          ) : (
-                            <FolderIcon
-                              size={13}
-                              className="shrink-0 text-[var(--ink-secondary)]"
-                            />
-                          )}
-                          <span className="truncate font-mono text-[13px] text-[var(--ink-primary)]" title={dir}>
-                            {dir}
-                          </span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onRemoveLocalDir(dir)}
-                          aria-label={`移除 ${dir}`}
-                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] opacity-0 transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus:opacity-100 group-hover:opacity-100"
-                        >
-                          <CloseIcon size={10} />
-                        </button>
-                      </div>
-
-                      <Collapse open={isOpen}>
-                        <div className="ml-[14px] space-y-0.5 border-l border-[var(--border-hairline)] py-0.5 pl-3">
-                          {sampleEntries.map((fileName) => (
-                            <div
-                              key={fileName}
-                              className="flex h-7 items-center justify-between rounded px-2 font-mono text-[12.5px] text-[var(--ink-secondary)] hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
-                            >
-                              <span className="truncate">{fileName}</span>
-                              <span className="text-[11px] opacity-65">示例</span>
-                            </div>
-                          ))}
-                        </div>
-                      </Collapse>
-                    </div>
-                  )
-                })}
-              </div>
-            )}
-          </div>
+          <LocalFileTree
+            dirs={sessionLocalDirs}
+            onAddDir={onAddLocalDir}
+            onRemoveDir={onRemoveLocalDir}
+          />
         )}
 
         {activeTab?.kind === 'subagents' && (
@@ -688,7 +786,7 @@ export function RightDrawer({
                                 ) : (
                                   <span
                                     aria-hidden="true"
-                                    className="mt-1 block h-1.5 w-1.5 rounded-full bg-[var(--status-warn-dot)]"
+                                    className="mt-1 block h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
                                   />
                                 )}
                               </span>
@@ -1083,6 +1181,32 @@ export function RightDrawer({
           </div>
         )}
       </div>
+      <DrawerTabContextMenu
+        state={tabContextMenu}
+        tabs={tabs}
+        onClose={() => setTabContextMenu(null)}
+        onCloseTab={(tabId) => requestCloseTabs([tabId], () => onCloseTab(tabId))}
+        onCloseOtherTabs={(tabId) =>
+          requestCloseTabs(
+            tabs.filter((tab) => tab.id !== tabId).map((tab) => tab.id),
+            () => onCloseOtherTabs(tabId)
+          )
+        }
+        onCloseTabsToRight={(tabId) => {
+          const index = tabs.findIndex((tab) => tab.id === tabId)
+          if (index < 0) return
+          requestCloseTabs(
+            tabs.slice(index + 1).map((tab) => tab.id),
+            () => onCloseTabsToRight(tabId)
+          )
+        }}
+        onCloseAllTabs={() =>
+          requestCloseTabs(
+            tabs.map((tab) => tab.id),
+            () => onCloseAllTabs()
+          )
+        }
+      />
     </aside>
   )
 }

@@ -1,5 +1,17 @@
 import { memo, useMemo, useState, type ReactNode } from 'react'
-import { CheckIcon, CopyIcon } from './Icons'
+import {
+  findLocalPathRanges,
+  isInlineCodeLocalPath,
+  looksLikeDirectoryPath
+} from '@shared/local-path'
+import {
+  CheckIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  FileTextIcon,
+  FolderOpenIcon
+} from './Icons'
+import { useLocalFileActions } from './LocalFileActions'
 
 type ParsedBlock =
   | { kind: 'heading'; level: number; text: string; raw: string }
@@ -100,28 +112,138 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
   return blocks
 }
 
-function renderInline(text: string): ReactNode[] {
+function LocalPathLink({
+  path,
+  variant
+}: {
+  path: string
+  variant: 'code' | 'plain'
+}) {
+  const { openLocalPath, openExternal } = useLocalFileActions()
+  const isDirectory = looksLikeDirectoryPath(path)
+  const Icon = isDirectory ? FolderOpenIcon : FileTextIcon
+  const openTitle = isDirectory ? `打开目录 ${path}` : `在编辑器中打开 ${path}`
+
+  if (variant === 'code') {
+    return (
+      <span className="group my-0.5 inline-flex max-w-full items-center gap-0.5 rounded-md bg-[var(--accent-soft-bg)] py-0.5 pl-1.5 pr-0.5 align-baseline font-mono text-[13.5px] text-[var(--accent-soft-ink)]">
+        <button
+          type="button"
+          onClick={() => void openLocalPath(path)}
+          title={openTitle}
+          className="inline-flex min-w-0 items-center gap-1 text-left hover:underline"
+        >
+          <Icon size={11} className="shrink-0" />
+          <span className="break-all">{path}</span>
+        </button>
+        <button
+          type="button"
+          onClick={(event) => {
+            event.stopPropagation()
+            void openExternal(path)
+          }}
+          aria-label={`在外部打开 ${path}`}
+          title="使用外部方式打开"
+          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-current opacity-65 transition-all hover:bg-[var(--bg-hover)] hover:opacity-100"
+        >
+          <ExternalLinkIcon size={10} />
+        </button>
+      </span>
+    )
+  }
+
+  return (
+    <span className="group inline-flex max-w-full items-center gap-0.5 rounded px-0.5 align-baseline font-mono text-[14px] text-[var(--accent-link)]">
+      <button
+        type="button"
+        onClick={() => void openLocalPath(path)}
+        title={openTitle}
+        className="inline-flex min-w-0 items-center gap-1 text-left underline decoration-current/35 underline-offset-2 transition-colors hover:decoration-current"
+      >
+        <Icon size={11} className="shrink-0" />
+        <span className="break-all">{path}</span>
+      </button>
+      <button
+        type="button"
+        onClick={(event) => {
+          event.stopPropagation()
+          void openExternal(path)
+        }}
+        aria-label={`在外部打开 ${path}`}
+        title="使用外部方式打开"
+        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-55 transition-all hover:bg-[var(--accent-soft-bg)] hover:opacity-100"
+      >
+        <ExternalLinkIcon size={10} />
+      </button>
+    </span>
+  )
+}
+
+function renderPlainTextWithPaths(text: string, keyPrefix: string): ReactNode[] {
+  const ranges = findLocalPathRanges(text)
+  if (ranges.length === 0) return [text]
+
+  const nodes: ReactNode[] = []
+  let cursor = 0
+  ranges.forEach((range, index) => {
+    if (range.start > cursor) {
+      nodes.push(text.slice(cursor, range.start))
+    }
+    nodes.push(
+      <LocalPathLink
+        key={`${keyPrefix}-path-${index}-${range.start}`}
+        path={range.path}
+        variant="plain"
+      />
+    )
+    cursor = range.end
+  })
+  if (cursor < text.length) {
+    nodes.push(text.slice(cursor))
+  }
+  return nodes
+}
+
+function renderInline(text: string, keyPrefix = 'inline'): ReactNode[] {
   const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g)
-  return tokens.map((token, idx) => {
+  const nodes: ReactNode[] = []
+  tokens.forEach((token, idx) => {
     if (token.startsWith('`') && token.endsWith('`') && token.length >= 2) {
-      return (
+      const code = token.slice(1, -1)
+      if (isInlineCodeLocalPath(code)) {
+        nodes.push(
+          <LocalPathLink
+            key={`${keyPrefix}-code-path-${idx}`}
+            path={code.trim()}
+            variant="code"
+          />
+        )
+        return
+      }
+      nodes.push(
         <code
-          key={idx}
+          key={`${keyPrefix}-code-${idx}`}
           className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[13.5px] text-[var(--ink-primary)]"
         >
-          {token.slice(1, -1)}
+          {code}
         </code>
       )
+      return
     }
     if (token.startsWith('**') && token.endsWith('**') && token.length >= 4) {
-      return (
-        <strong key={idx} className="font-semibold text-[var(--ink-primary)]">
-          {token.slice(2, -2)}
+      nodes.push(
+        <strong key={`${keyPrefix}-bold-${idx}`} className="font-semibold text-[var(--ink-primary)]">
+          {renderPlainTextWithPaths(token.slice(2, -2), `${keyPrefix}-bold-${idx}`)}
         </strong>
       )
+      return
     }
-    return token
+    const plainNodes = renderPlainTextWithPaths(token, `${keyPrefix}-plain-${idx}`)
+    for (const node of plainNodes) {
+      nodes.push(node)
+    }
   })
+  return nodes
 }
 
 interface BlockViewProps {
@@ -138,7 +260,7 @@ const MemoMarkdownBlock = memo(
         block.level === 1
           ? 'text-[17.5px] font-semibold tracking-tight text-[var(--ink-primary)]'
           : 'text-[15.5px] font-semibold text-[var(--ink-primary)]'
-      return <p className={cls}>{renderInline(block.text)}</p>
+      return <p className={cls}>{renderInline(block.text, 'heading')}</p>
     }
 
     if (block.kind === 'list') {
@@ -151,7 +273,7 @@ const MemoMarkdownBlock = memo(
         >
           {block.items.map((item, idx) => (
             <li key={idx} className="marker:text-[var(--ink-secondary)]">
-              {renderInline(item)}
+              {renderInline(item, `list-${idx}`)}
             </li>
           ))}
         </Tag>
@@ -190,7 +312,7 @@ const MemoMarkdownBlock = memo(
 
     return (
       <p className="whitespace-pre-wrap text-[15.5px] leading-[1.7] text-[var(--ink-primary)]">
-        {renderInline(block.text)}
+        {renderInline(block.text, 'paragraph')}
       </p>
     )
   },

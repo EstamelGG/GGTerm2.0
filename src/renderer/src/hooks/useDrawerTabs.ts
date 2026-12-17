@@ -22,6 +22,14 @@ const DEFAULT_SESSION_DRAWER: DrawerTabState = {
   activeTabId: 'tab-initial'
 }
 
+function createBlankTab(): DrawerTab {
+  return {
+    id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    kind: 'new-tab',
+    title: '新标签页'
+  }
+}
+
 interface UseDrawerTabsOptions {
   activeNav: PrimaryNavKey
   sessionKey: string
@@ -173,9 +181,24 @@ export function useDrawerTabs({
 
   const closeTab = useCallback(
     (tabId: string) => {
+      const currentTabs = activeNav === 'hosts' ? assetDrawerTabs : currentSessionDrawer.tabs
+      const targetTabsIndex = currentTabs.findIndex((t) => t.id === tabId)
+      if (targetTabsIndex < 0) return
+
+      if (currentTabs.length <= 1) {
+        const blankTab = createBlankTab()
+        if (activeNav === 'hosts') {
+          setAssetDrawerTabs([blankTab])
+          setActiveAssetTabId(blankTab.id)
+        } else {
+          updateSessionDrawer(() => ({ tabs: [blankTab], activeTabId: blankTab.id }))
+        }
+        setDrawerOpen(false)
+        return
+      }
+
       if (activeNav === 'hosts') {
         setAssetDrawerTabs((prev) => {
-          if (prev.length <= 1) return prev
           const idx = prev.findIndex((t) => t.id === tabId)
           const next = prev.filter((t) => t.id !== tabId)
           if (activeAssetTabId === tabId) {
@@ -187,7 +210,6 @@ export function useDrawerTabs({
         return
       }
       updateSessionDrawer((prev) => {
-        if (prev.tabs.length <= 1) return prev
         const idx = prev.tabs.findIndex((t) => t.id === tabId)
         const next = prev.tabs.filter((t) => t.id !== tabId)
         const nextActive =
@@ -197,8 +219,72 @@ export function useDrawerTabs({
         return { tabs: next, activeTabId: nextActive }
       })
     },
-    [activeNav, activeAssetTabId, updateSessionDrawer]
+    [
+      activeNav,
+      activeAssetTabId,
+      assetDrawerTabs,
+      currentSessionDrawer.activeTabId,
+      currentSessionDrawer.tabs,
+      updateSessionDrawer
+    ]
   )
+
+  const closeOtherTabs = useCallback(
+    (tabId: string) => {
+      if (activeNav === 'hosts') {
+        const target = assetDrawerTabs.find((t) => t.id === tabId)
+        if (!target || assetDrawerTabs.length <= 1) return
+        setAssetDrawerTabs([target])
+        setActiveAssetTabId(target.id)
+        return
+      }
+
+      updateSessionDrawer((prev) => {
+        const target = prev.tabs.find((t) => t.id === tabId)
+        if (!target || prev.tabs.length <= 1) return prev
+        return { tabs: [target], activeTabId: target.id }
+      })
+    },
+    [activeNav, assetDrawerTabs, updateSessionDrawer]
+  )
+
+  const closeTabsToRight = useCallback(
+    (tabId: string) => {
+      if (activeNav === 'hosts') {
+        const idx = assetDrawerTabs.findIndex((t) => t.id === tabId)
+        if (idx < 0 || idx >= assetDrawerTabs.length - 1) return
+        const next = assetDrawerTabs.slice(0, idx + 1)
+        setAssetDrawerTabs(next)
+        if (!next.some((t) => t.id === activeAssetTabId)) {
+          setActiveAssetTabId(tabId)
+        }
+        return
+      }
+
+      updateSessionDrawer((prev) => {
+        const idx = prev.tabs.findIndex((t) => t.id === tabId)
+        if (idx < 0 || idx >= prev.tabs.length - 1) return prev
+        const next = prev.tabs.slice(0, idx + 1)
+        const activeStillExists = next.some((t) => t.id === prev.activeTabId)
+        return {
+          tabs: next,
+          activeTabId: activeStillExists ? prev.activeTabId : tabId
+        }
+      })
+    },
+    [activeNav, activeAssetTabId, assetDrawerTabs, updateSessionDrawer]
+  )
+
+  const closeAllTabs = useCallback(() => {
+    const blankTab = createBlankTab()
+    if (activeNav === 'hosts') {
+      setAssetDrawerTabs([blankTab])
+      setActiveAssetTabId(blankTab.id)
+    } else {
+      updateSessionDrawer(() => ({ tabs: [blankTab], activeTabId: blankTab.id }))
+    }
+    setDrawerOpen(false)
+  }, [activeNav, updateSessionDrawer])
 
   const updateTabUrl = useCallback(
     (tabId: string, url: string, title: string) => {
@@ -224,6 +310,9 @@ export function useDrawerTabs({
     selectTab,
     addNewTab,
     closeTab,
+    closeOtherTabs,
+    closeTabsToRight,
+    closeAllTabs,
     updateTabUrl
   }
 }

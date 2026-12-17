@@ -261,6 +261,26 @@ export function MoonIcon(props: IconProps) {
   )
 }
 
+export function MonitorIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <rect x="2.25" y="3" width="13.5" height="9.5" rx="1.75" />
+      <line x1="6.25" y1="15" x2="11.75" y2="15" />
+      <line x1="9" y1="12.5" x2="9" y2="15" />
+    </BaseIcon>
+  )
+}
+
+export function InfoIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <circle cx="9" cy="9" r="6.5" />
+      <line x1="9" y1="8.25" x2="9" y2="12.5" />
+      <circle cx="9" cy="5.75" r="0.85" fill="currentColor" stroke="none" />
+    </BaseIcon>
+  )
+}
+
 export function PinIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
@@ -388,6 +408,37 @@ export function FolderIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
       <path d="M2.5 5.25A1.5 1.5 0 0 1 4 3.75h3.1l1.4 1.5H14a1.5 1.5 0 0 1 1.5 1.5v6.5A1.5 1.5 0 0 1 14 14.75H4a1.5 1.5 0 0 1-1.5-1.5v-8Z" />
+    </BaseIcon>
+  )
+}
+
+export function FileTextIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M4.25 2.5h6.25l3.25 3.25v9.75a1.25 1.25 0 0 1-1.25 1.25h-8.25A1.25 1.25 0 0 1 3 15.5V3.75A1.25 1.25 0 0 1 4.25 2.5Z" />
+      <path d="M10.25 2.75V6h3.25" />
+      <line x1="6" y1="9.25" x2="12" y2="9.25" />
+      <line x1="6" y1="12" x2="10.5" y2="12" />
+    </BaseIcon>
+  )
+}
+
+export function SaveIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M3.25 4.5A1.25 1.25 0 0 1 4.5 3.25h8.1l2.15 2.15v8.1a1.25 1.25 0 0 1-1.25 1.25h-9A1.25 1.25 0 0 1 3.25 13.5v-9Z" />
+      <path d="M5.75 3.5v3.25h5.25V3.5" />
+      <path d="M6 14.5v-4h6v4" />
+    </BaseIcon>
+  )
+}
+
+export function AlertCircleIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <circle cx="9" cy="9" r="6.25" />
+      <line x1="9" y1="5.5" x2="9" y2="9.75" />
+      <circle cx="9" cy="12.35" r="0.75" fill="currentColor" stroke="none" />
     </BaseIcon>
   )
 }

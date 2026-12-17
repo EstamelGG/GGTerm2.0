@@ -1,6 +1,8 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CreateFolderInput, CreateHostInput, CreateProjectInput } from '@shared/ipc'
 import { applyStreamDelta } from '@shared/streaming'
+import { mergeModelPresets } from '@shared/model-discovery'
+import { getReasoningEffortLabel, normalizeReasoningEffort } from '@shared/reasoning-effort'
 import type {
   AppSettings,
   ApprovalPolicy,
@@ -12,14 +14,19 @@ import type {
   ModelPreset,
   ProjectRecord,
   SubAgentRun,
+  ThemeMode,
   ThreadRecord,
   ViewLoadState
 } from '@shared/types'
 import { CenterStage } from './components/CenterStage'
 import { LeftSidebar } from './components/LeftSidebar'
+import { LocalFileActionsProvider } from './components/LocalFileActions'
 import { RightDrawer } from './components/RightDrawer'
 import { SecondaryViews } from './components/SecondaryViews'
+import { SettingsPage } from './components/SettingsPage'
+import { TitleBar } from './components/TitleBar'
 import { TooltipLayer } from './components/TooltipLayer'
+import { getReadableInk, normalizeHexColor } from './utils/color'
 
 const HostEditorModal = lazy(() =>
   import('./components/HostEditorModal').then((m) => ({ default: m.HostEditorModal }))
@@ -30,20 +37,38 @@ const HostPickerModal = lazy(() =>
 const ProjectSettingsModal = lazy(() =>
   import('./components/ProjectSettingsModal').then((m) => ({ default: m.ProjectSettingsModal }))
 )
-const SettingsModal = lazy(() =>
-  import('./components/SettingsModal').then((m) => ({ default: m.SettingsModal }))
-)
 import { useDrawerTabs } from './hooks/useDrawerTabs'
 import { useNavigationHistory } from './hooks/useNavigationHistory'
 import { getBridge } from './state/bridge'
 
 const INITIAL_SETTINGS: AppSettings = {
   theme: 'light',
+  themePreset: 'default',
+  accentColor: 'blue',
+  customAccentColor: '#2563eb',
+  customBackground: null,
+  customForeground: null,
+  fontFamily: 'system',
+  fontSize: 'standard',
+  reduceMotion: false,
   defaultApprovalPolicy: 'readonly-auto',
   selectedModelId: 'deepseek-v4-pro',
+  contextWindow: 128000,
+  contextWindowSource: 'preset',
+  reasoningEffort: 'default',
   apiBaseURL: 'https://api.deepseek.com/v1',
-  apiKeyConfigured: false
+  apiKeyConfigured: false,
+  discoveredModels: [],
+  sendShortcut: 'enter',
+  spellCheck: true,
+  showContextUsage: true,
+  autoArchiveInactiveDays: 0
 }
+
+const DRAWER_MIN_WIDTH = 280
+const DRAWER_DEFAULT_WIDTH = 340
+const DOCKED_CENTER_MIN_WIDTH = 360
+const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 64
 
 export function App() {
   const bridge = useMemo(() => getBridge(), [])
@@ -60,7 +85,7 @@ export function App() {
   const [subAgents, setSubAgents] = useState<SubAgentRun[]>([])
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [metricsByHost, setMetricsByHost] = useState<Record<string, HostMetricSnapshot>>({})
-  const [models, setModels] = useState<ModelPreset[]>([])
+  const [baseModels, setBaseModels] = useState<ModelPreset[]>([])
   const [settings, setSettings] = useState<AppSettings>(INITIAL_SETTINGS)
   const [systemDark, setSystemDark] = useState(() =>
     window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
@@ -96,16 +121,48 @@ export function App() {
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('readonly-auto')
   const [selectedModelId, setSelectedModelId] = useState<string>('deepseek-v4-pro')
   const [composerDraft, setComposerDraft] = useState('')
+  const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [isSending, setIsSending] = useState(false)
+  const modelPresets = useMemo(
+    () => mergeModelPresets(baseModels, settings.discoveredModels),
+    [baseModels, settings.discoveredModels]
+  )
+  const models = useMemo(
+    () =>
+      modelPresets.map((model) => {
+        if (model.id !== settings.selectedModelId) return model
+        const effort = normalizeReasoningEffort(settings.reasoningEffort)
+        const effortLabel =
+          effort === 'default' ? model.effortLabel : getReasoningEffortLabel(effort)
+        return {
+          ...model,
+          ...(settings.contextWindow > 0
+            ? {
+                contextWindow: settings.contextWindow,
+                contextWindowSource: settings.contextWindowSource ?? model.contextWindowSource
+              }
+            : {}),
+          ...(effortLabel ? { effortLabel } : {})
+        }
+      }),
+    [
+      modelPresets,
+      settings.selectedModelId,
+      settings.contextWindow,
+      settings.contextWindowSource,
+      settings.reasoningEffort
+    ]
+  )
 
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
   const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 460)
+  const [activityView, setActivityView] = useState(false)
   const [sidebarWidth, setSidebarWidth] = useState(() => {
     const saved = Number(window.localStorage.getItem('ggterm2.sidebarWidth.v2'))
     return saved >= 200 && saved <= 480 ? saved : 256
   })
   const [isResizingSidebar, setIsResizingSidebar] = useState(false)
-  const [drawerWidth, setDrawerWidth] = useState(340)
+  const [drawerWidth, setDrawerWidth] = useState(DRAWER_DEFAULT_WIDTH)
   const [isResizingDrawer, setIsResizingDrawer] = useState(false)
   const [selectedAssetHostId, setSelectedAssetHostId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -125,9 +182,14 @@ export function App() {
   const [autoOpenAddHost, setAutoOpenAddHost] = useState(false)
 
   const resizingRef = useRef(false)
+  const dragFullscreenRef = useRef(false)
   const resizingSidebarRef = useRef(false)
   const sidebarWidthRef = useRef(sidebarWidth)
   sidebarWidthRef.current = sidebarWidth
+  const sidebarOpenRef = useRef(sidebarOpen)
+  sidebarOpenRef.current = sidebarOpen
+  const activityViewRef = useRef(activityView)
+  activityViewRef.current = activityView
 
   const handleBeforeOpenDrawer = useCallback(() => {
     if (window.innerWidth < 760) setSidebarOpen(false)
@@ -145,12 +207,17 @@ export function App() {
     selectTab: handleSelectDrawerTab,
     addNewTab: handleAddNewTab,
     closeTab: handleCloseTab,
+    closeOtherTabs: handleCloseOtherDrawerTabs,
+    closeTabsToRight: handleCloseDrawerTabsToRight,
+    closeAllTabs: handleCloseAllDrawerTabs,
     updateTabUrl: handleUpdateTabUrl
   } = useDrawerTabs({
     activeNav,
     sessionKey,
     onBeforeOpenDrawer: handleBeforeOpenDrawer
   })
+  const drawerFullscreenRef = useRef(drawerFullscreen)
+  drawerFullscreenRef.current = drawerFullscreen
 
   const loadWorkspace = useCallback(async () => {
     setLoadState('loading')
@@ -166,7 +233,7 @@ export function App() {
       setSubAgents(data.subAgents)
       setAuditLogs(data.auditLogs)
       setMetricsByHost(data.metricsByHost)
-      setModels(data.models)
+      setBaseModels(data.models)
       setSettings(data.settings)
       setApprovalPolicy(data.settings.defaultApprovalPolicy)
       setSelectedModelId(data.settings.selectedModelId)
@@ -182,9 +249,60 @@ export function App() {
   }, [loadWorkspace])
 
   useEffect(() => {
-    document.documentElement.dataset.theme = effectiveTheme
+    const root = document.documentElement
+    const customBackground = settings.customBackground
+      ? normalizeHexColor(settings.customBackground)
+      : null
+    const customForeground = settings.customForeground
+      ? normalizeHexColor(settings.customForeground)
+      : null
+    const effectiveCustomInk =
+      customForeground ?? (customBackground ? getReadableInk(customBackground) : null)
+    const customAccent =
+      settings.accentColor === 'custom'
+        ? normalizeHexColor(settings.customAccentColor) ?? '#2563eb'
+        : null
+
+    root.dataset.theme = effectiveTheme
+    root.dataset.themePreset = settings.themePreset
+    root.dataset.accent = settings.accentColor
+    root.dataset.fontSize = settings.fontSize
+    root.dataset.fontFamily = settings.fontFamily
+    root.dataset.reduceMotion = String(settings.reduceMotion)
+    root.dataset.customBg = String(Boolean(customBackground))
+    root.dataset.customInk = String(Boolean(effectiveCustomInk))
+
+    if (customBackground) {
+      root.style.setProperty('--custom-bg', customBackground)
+    } else {
+      root.style.removeProperty('--custom-bg')
+    }
+    if (effectiveCustomInk) {
+      root.style.setProperty('--custom-ink', effectiveCustomInk)
+    } else {
+      root.style.removeProperty('--custom-ink')
+    }
+    if (customAccent) {
+      root.style.setProperty('--custom-accent', customAccent)
+      root.style.setProperty('--custom-accent-ink', getReadableInk(customAccent))
+    } else {
+      root.style.removeProperty('--custom-accent')
+      root.style.removeProperty('--custom-accent-ink')
+    }
     bridge.setNativeTheme?.(settings.theme)
-  }, [effectiveTheme, settings.theme, bridge])
+  }, [
+    effectiveTheme,
+    settings.theme,
+    settings.themePreset,
+    settings.accentColor,
+    settings.customAccentColor,
+    settings.customBackground,
+    settings.customForeground,
+    settings.fontFamily,
+    settings.fontSize,
+    settings.reduceMotion,
+    bridge
+  ])
 
   useEffect(() => {
     const offDelta = bridge.onStreamDelta((chunk) => {
@@ -211,6 +329,7 @@ export function App() {
       setViewportWidth(w)
       if (w < 920) {
         setDrawerOpen(false)
+        setDrawerFullscreen(false)
       }
       if (w < 460) {
         setSidebarOpen(false)
@@ -221,9 +340,21 @@ export function App() {
         e.preventDefault()
         setSidebarOpen((open) => {
           const next = !open
-          if (next && window.innerWidth < 880) setDrawerOpen(false)
+          if (next && !drawerFullscreenRef.current && window.innerWidth < 880) {
+            setDrawerOpen(false)
+          }
           return next
         })
+      }
+      if (
+        (e.metaKey || e.ctrlKey) &&
+        e.altKey &&
+        (e.code === 'KeyU' || e.key.toLowerCase() === 'u')
+      ) {
+        e.preventDefault()
+        const next = !activityViewRef.current
+        setActivityView(next)
+        if (next) setSidebarOpen(true)
       }
     }
     const onMouseMove = (e: MouseEvent) => {
@@ -235,8 +366,30 @@ export function App() {
         return
       }
       if (!resizingRef.current) return
-      const nextWidth = Math.min(540, Math.max(280, window.innerWidth - e.clientX))
-      setDrawerWidth(nextWidth)
+      const viewport = window.innerWidth
+      const visibleSidebarWidth = sidebarOpenRef.current
+        ? Math.min(sidebarWidthRef.current, Math.max(200, Math.floor(viewport * 0.55)))
+        : 0
+      const maxDockedWidth = Math.max(
+        DRAWER_MIN_WIDTH,
+        Math.floor(viewport - visibleSidebarWidth - DOCKED_CENTER_MIN_WIDTH)
+      )
+      const requestedWidth = viewport - e.clientX
+      if (dragFullscreenRef.current) {
+        if (requestedWidth <= maxDockedWidth) {
+          dragFullscreenRef.current = false
+          setDrawerFullscreen(false)
+          setDrawerWidth(Math.min(maxDockedWidth, Math.max(DRAWER_MIN_WIDTH, requestedWidth)))
+        }
+        return
+      }
+      if (requestedWidth >= maxDockedWidth + DRAWER_FULLSCREEN_DRAG_OVERSHOOT) {
+        dragFullscreenRef.current = true
+        setDrawerWidth(maxDockedWidth)
+        setDrawerFullscreen(true)
+        return
+      }
+      setDrawerWidth(Math.min(maxDockedWidth, Math.max(DRAWER_MIN_WIDTH, requestedWidth)))
     }
     const onMouseUp = () => {
       if (resizingSidebarRef.current) {
@@ -255,6 +408,7 @@ export function App() {
       }
       if (resizingRef.current) {
         resizingRef.current = false
+        dragFullscreenRef.current = false
         setIsResizingDrawer(false)
         document.body.style.cursor = ''
         document.body.style.userSelect = ''
@@ -265,11 +419,13 @@ export function App() {
     window.addEventListener('keydown', onKeyDown)
     window.addEventListener('mousemove', onMouseMove)
     window.addEventListener('mouseup', onMouseUp)
+    window.addEventListener('blur', onMouseUp)
     return () => {
       window.removeEventListener('resize', onResize)
       window.removeEventListener('keydown', onKeyDown)
       window.removeEventListener('mousemove', onMouseMove)
       window.removeEventListener('mouseup', onMouseUp)
+      window.removeEventListener('blur', onMouseUp)
     }
   }, [])
 
@@ -302,7 +458,7 @@ export function App() {
   }, [messagesByThread, auditLogs, threads])
 
   const openLeftDocked = () => {
-    if (window.innerWidth < 880) setDrawerOpen(false)
+    if (!drawerFullscreen && window.innerWidth < 880) setDrawerOpen(false)
     setSidebarOpen(true)
   }
 
@@ -311,10 +467,13 @@ export function App() {
     setDrawerOpen(true)
   }
 
-  const handleToggleTheme = async () => {
-    const nextTheme = effectiveTheme === 'light' ? 'dark' : 'light'
-    const updated = await bridge.updateSettings({ theme: nextTheme })
+  const handleChangeTheme = async (theme: ThemeMode) => {
+    const updated = await bridge.updateSettings({ theme })
     setSettings(updated)
+  }
+
+  const handleToggleTheme = async () => {
+    await handleChangeTheme(effectiveTheme === 'light' ? 'dark' : 'light')
   }
 
   const handleSaveSettings = async (patch: Partial<AppSettings> & { apiKey?: string }) => {
@@ -322,6 +481,29 @@ export function App() {
     setSettings(updated)
     setApprovalPolicy(updated.defaultApprovalPolicy)
     setSelectedModelId(updated.selectedModelId)
+
+    if (updated.autoArchiveInactiveDays > 0) {
+      const cutoff = Date.now() - updated.autoArchiveInactiveDays * 86_400_000
+      const staleThreads = threads.filter(
+        (thread) => !thread.isArchived && !thread.isPinned && thread.updatedAt < cutoff
+      )
+      if (staleThreads.length > 0) {
+        const staleIds = new Set(staleThreads.map((thread) => thread.id))
+        setThreads((prev) =>
+          prev.map((thread) =>
+            staleIds.has(thread.id) ? { ...thread, isArchived: true, isPinned: false } : thread
+          )
+        )
+        if (activeThreadId && staleIds.has(activeThreadId)) {
+          setSelectedLocalDirs([])
+          setSelectedHostIds([])
+          navigate({ nav: 'chat', projectId: null, threadId: null })
+        }
+        for (const thread of staleThreads) {
+          void bridge.updateThread(thread.id, { isArchived: true, isPinned: false })
+        }
+      }
+    }
   }
 
   const handleCreateProject = async (input: CreateProjectInput) => {
@@ -465,12 +647,14 @@ export function App() {
     setSelectedLocalDirs(project.localDirs)
     setSelectedHostIds(project.hostIds)
     navigate({ nav: 'chat', projectId, threadId: null })
+    setComposerFocusSignal((value) => value + 1)
   }
 
   const handleStartTempChat = () => {
     setSelectedLocalDirs([])
     setSelectedHostIds([])
     navigate({ nav: 'chat', projectId: null, threadId: null })
+    setComposerFocusSignal((value) => value + 1)
   }
 
   const handleAddLocalDir = (dirPath: string) => {
@@ -975,9 +1159,14 @@ export function App() {
   const supportsRightDrawer = isChatView || isHostsView
   const showRightDrawer = supportsRightDrawer && drawerOpen
   const isDrawerFullscreen = supportsRightDrawer && drawerFullscreen
-  const leftVisible = sidebarOpen && !isDrawerFullscreen
+  const leftVisible = sidebarOpen
   const sidebarWidthPx = Math.min(sidebarWidth, Math.max(200, Math.floor(viewportWidth * 0.55)))
-  const effectiveDrawerWidth = Math.min(drawerWidth, Math.max(260, Math.floor(viewportWidth * 0.56)))
+  const visibleSidebarWidth = leftVisible ? sidebarWidthPx : 0
+  const maxDockedDrawerWidth = Math.max(
+    DRAWER_MIN_WIDTH,
+    Math.floor(viewportWidth - visibleSidebarWidth - DOCKED_CENTER_MIN_WIDTH)
+  )
+  const effectiveDrawerWidth = Math.min(drawerWidth, maxDockedDrawerWidth)
 
   const selectedAssetHost =
     hosts.find((h) => h.id === selectedAssetHostId) ?? hosts[0] ?? null
@@ -1027,7 +1216,54 @@ export function App() {
   }, [hosts, selectedHostIds])
 
   return (
-    <div className="flex h-dvh w-screen overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+    <LocalFileActionsProvider localDirs={selectedLocalDirs}>
+      <div className="flex h-dvh w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <TitleBar
+        isElectronDarwin={isElectronDarwin}
+        settingsMode={settingsOpen}
+        sidebarVisible={leftVisible}
+        canGoBack={canGoBack}
+        canGoForward={canGoForward}
+        onGoBack={() => applyHistoryIndex(historyIndex - 1)}
+        onGoForward={() => applyHistoryIndex(historyIndex + 1)}
+        onToggleSidebar={() => {
+          if (leftVisible) setSidebarOpen(false)
+          else openLeftDocked()
+        }}
+        onNewChat={handleStartTempChat}
+        onNewProject={() => {
+          setEditingProjectId(null)
+          setProjectModalSeed({ localDirs: [], hostIds: [] })
+          setProjectModalOpen(true)
+        }}
+        onOpenSettings={() => setSettingsOpen(true)}
+        theme={effectiveTheme}
+        onToggleTheme={() => void handleToggleTheme()}
+        drawerOpen={showRightDrawer}
+        onToggleDrawer={() => {
+          if (isDrawerFullscreen) {
+            setDrawerFullscreen(false)
+            setDrawerOpen(false)
+            return
+          }
+          if (!supportsRightDrawer) return
+          if (drawerOpen) setDrawerOpen(false)
+          else openRightDocked()
+        }}
+      />
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+      {settingsOpen ? (
+        <SettingsPage
+          settings={settings}
+          effectiveTheme={effectiveTheme}
+          models={modelPresets}
+          onClose={() => setSettingsOpen(false)}
+          onSave={handleSaveSettings}
+          onDiscoverModels={(input) => bridge.discoverModels(input)}
+        />
+      ) : (
+      <>
       <div
         aria-hidden={!leftVisible}
         inert={!leftVisible}
@@ -1047,7 +1283,6 @@ export function App() {
           className="h-full"
         >
           <LeftSidebar
-            isElectronDarwin={isElectronDarwin}
             activeNav={activeNav}
             activeProjectId={activeProjectId}
             activeThreadId={activeThreadId}
@@ -1055,12 +1290,8 @@ export function App() {
             threads={threads}
             pendingApprovalProjectIds={pendingApprovalProjectIds}
             pendingApprovalThreadIds={pendingApprovalThreadIds}
-            theme={effectiveTheme}
-            canGoBack={canGoBack}
-            canGoForward={canGoForward}
-            onGoBack={() => applyHistoryIndex(historyIndex - 1)}
-            onGoForward={() => applyHistoryIndex(historyIndex + 1)}
-            onCollapse={() => setSidebarOpen(false)}
+            activityView={activityView}
+            theme={settings.theme}
             onSelectNav={(nav) => {
               setAutoOpenAddHost(false)
               setDrawerFullscreen(false)
@@ -1090,7 +1321,8 @@ export function App() {
             onCopyThreadTranscript={handleCopyThreadTranscript}
             onToggleThreadArchive={(id) => void handleToggleThreadArchive(id)}
             onDeleteThread={(id) => void handleDeleteThread(id)}
-            onToggleTheme={() => void handleToggleTheme()}
+            onToggleActivityView={() => setActivityView((prev) => !prev)}
+            onChangeTheme={(theme) => void handleChangeTheme(theme)}
             onOpenSettings={() => setSettingsOpen(true)}
           />
         </div>
@@ -1108,7 +1340,7 @@ export function App() {
             document.body.style.cursor = 'col-resize'
             document.body.style.userSelect = 'none'
           }}
-          className="group relative z-20 -ml-1 -mr-1 w-2 shrink-0 cursor-col-resize"
+          className="group relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize"
         >
           <span
             className={`pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 transition-colors ${
@@ -1138,6 +1370,10 @@ export function App() {
             models={models}
             selectedModelId={selectedModelId}
             composerDraft={composerDraft}
+            composerFocusSignal={composerFocusSignal}
+            sendShortcut={settings.sendShortcut}
+            spellCheck={settings.spellCheck}
+            showContextUsage={settings.showContextUsage}
             sidebarCollapsed={!sidebarOpen}
             drawerCollapsed={!drawerOpen}
             isSending={isSending}
@@ -1193,12 +1429,21 @@ export function App() {
           aria-label="拖动调整右侧面板宽度"
           onMouseDown={() => {
             resizingRef.current = true
+            dragFullscreenRef.current = false
             setIsResizingDrawer(true)
             document.body.style.cursor = 'col-resize'
             document.body.style.userSelect = 'none'
           }}
-          className="w-1 shrink-0 cursor-col-resize bg-transparent transition-colors hover:bg-[var(--border-hairline)]"
-        />
+          className="group relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize"
+        >
+          <span
+            className={`pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 transition-colors ${
+              isResizingDrawer
+                ? 'bg-[var(--accent)]'
+                : 'bg-transparent group-hover:bg-[var(--border-hairline)]'
+            }`}
+          />
+        </div>
       )}
 
       <div
@@ -1249,6 +1494,9 @@ export function App() {
             auditLogs={isHostsView ? assetHostAuditLogs : scopedAuditLogs}
             onSelectTab={handleSelectDrawerTab}
             onCloseTab={handleCloseTab}
+            onCloseOtherTabs={handleCloseOtherDrawerTabs}
+            onCloseTabsToRight={handleCloseDrawerTabsToRight}
+            onCloseAllTabs={handleCloseAllDrawerTabs}
             onAddNewTab={handleAddNewTab}
             onOpenToolInTab={openDrawerTab}
             onUpdateTabUrl={handleUpdateTabUrl}
@@ -1265,6 +1513,9 @@ export function App() {
             onShellCommandExecuted={handleShellCommandExecuted}
           />
         </div>
+      </div>
+      </>
+      )}
       </div>
 
       {hostPickerOpen && (
@@ -1325,19 +1576,8 @@ export function App() {
         </Suspense>
       )}
 
-      {settingsOpen && (
-        <Suspense fallback={null}>
-          <SettingsModal
-            open={settingsOpen}
-            settings={settings}
-            models={models}
-            onClose={() => setSettingsOpen(false)}
-            onSave={handleSaveSettings}
-          />
-        </Suspense>
-      )}
-
-      <TooltipLayer />
-    </div>
+        <TooltipLayer />
+      </div>
+    </LocalFileActionsProvider>
   )
 }

@@ -1,4 +1,4 @@
-import { useRef } from 'react'
+import { useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useDismissable } from '../hooks/useDismissable'
 import { CloseIcon } from './Icons'
@@ -6,7 +6,7 @@ import { CloseIcon } from './Icons'
 interface ConfirmDialogProps {
   open: boolean
   title: string
-  description: string
+  description: ReactNode
   confirmLabel: string
   cancelLabel?: string
   tone?: 'danger' | 'primary'
@@ -69,9 +69,9 @@ export function ConfirmDialog({
           </button>
         </div>
 
-        <p className="mt-2 text-[14.5px] leading-relaxed text-[var(--ink-secondary)]">
+        <div className="mt-2 whitespace-pre-line text-[14.5px] leading-relaxed text-[var(--ink-secondary)]">
           {description}
-        </p>
+        </div>
 
         <div className="mt-5 flex items-center justify-end gap-2">
           <button

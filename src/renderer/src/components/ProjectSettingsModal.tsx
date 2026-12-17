@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { getHostAccounts } from '@shared/host-utils'
 import type { HostRecord, ProjectRecord } from '@shared/types'
 import { CheckIcon, CloseIcon, FolderIcon, FolderPlusIcon, HostNodeIcon, PlusIcon } from './Icons'
@@ -34,6 +34,8 @@ interface ProjectSettingsModalProps {
   ) => Promise<void>
 }
 
+type ProjectSettingsTab = 'folders' | 'hosts'
+
 export function ProjectSettingsModal({
   open,
   project,
@@ -54,6 +56,7 @@ export function ProjectSettingsModal({
   const [localDirs, setLocalDirs] = useState<string[]>([])
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
   const [accountScope, setAccountScope] = useState<Record<string, string[]>>({})
+  const [activeTab, setActiveTab] = useState<ProjectSettingsTab>('folders')
   const [nameInvalid, setNameInvalid] = useState(false)
   const [nameShaking, setNameShaking] = useState(false)
   const [saving, setSaving] = useState(false)
@@ -86,6 +89,7 @@ export function ProjectSettingsModal({
 
   useEffect(() => {
     if (!open) return
+    setActiveTab('folders')
     setNameInvalid(false)
     setNameShaking(false)
     if (project) {
@@ -104,6 +108,7 @@ export function ProjectSettingsModal({
   useEffect(() => {
     if (pendingHostIds !== null) {
       setSelectedHostIds(pendingHostIds)
+      setActiveTab('hosts')
       onConsumePendingHostIds()
     }
   }, [pendingHostIds, onConsumePendingHostIds])
@@ -196,6 +201,16 @@ export function ProjectSettingsModal({
     }
   }
 
+  const handleTabListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
+    event.preventDefault()
+    const nextTab: ProjectSettingsTab = activeTab === 'folders' ? 'hosts' : 'folders'
+    setActiveTab(nextTab)
+    requestAnimationFrame(() => {
+      document.getElementById(`project-tab-${nextTab}`)?.focus()
+    })
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4"
@@ -207,7 +222,7 @@ export function ProjectSettingsModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="project-settings-title"
-        className="flex max-h-[84dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+        className="@container flex h-[min(580px,86dvh)] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
         style={{ boxShadow: 'var(--shadow-popover)' }}
       >
         <div className="flex shrink-0 items-center justify-between px-5 pb-3 pt-4">
@@ -227,8 +242,8 @@ export function ProjectSettingsModal({
           </button>
         </div>
 
-        <div className="flex-1 space-y-4 overflow-y-auto px-5 pb-4">
-          <div className="space-y-1.5">
+        <div className="flex min-h-0 flex-1 flex-col gap-4 px-5 pb-4">
+          <div className="shrink-0 space-y-1.5">
             <label
               htmlFor="project-edit-name"
               className="block text-[13.5px] font-medium text-[var(--ink-primary)]"
@@ -270,138 +285,243 @@ export function ProjectSettingsModal({
             </div>
           </div>
 
-          <section className="space-y-1.5">
-            <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">源文件夹</div>
-            {localDirs.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-5">
-                <button
-                  type="button"
-                  onClick={() => void handleBrowseDir()}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3.5 text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  <FolderPlusIcon size={14} className="text-[var(--ink-secondary)]" />
-                  <span>添加</span>
-                </button>
-              </div>
-            ) : (
-              <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                {localDirs.map((dir) => (
-                  <div
-                    key={dir}
-                    className="flex h-10 items-center justify-between gap-2 px-3 text-[14px]"
-                  >
-                    <span className="inline-flex min-w-0 items-center gap-2.5 text-[var(--ink-primary)]">
-                      <FolderIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                      <span className="truncate font-mono text-[13.5px]" title={dir}>
-                        {dir}
-                      </span>
+          <div
+            role="tablist"
+            aria-label="项目设置"
+            onKeyDown={handleTabListKeyDown}
+            className="grid shrink-0 grid-cols-2 gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1"
+          >
+            <button
+              id="project-tab-folders"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'folders'}
+              aria-controls="project-tabpanel-folders"
+              tabIndex={activeTab === 'folders' ? 0 : -1}
+              onClick={() => setActiveTab('folders')}
+              className={`flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg px-3 text-[13.5px] font-medium transition-colors ${
+                activeTab === 'folders'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <FolderIcon
+                size={14}
+                className={`shrink-0 ${
+                  activeTab === 'folders'
+                    ? 'text-[var(--accent)]'
+                    : 'text-[var(--ink-secondary)]'
+                }`}
+              />
+              <span className="truncate">源文件夹</span>
+              <span
+                className={`inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[11.5px] leading-none tabular-nums ${
+                  activeTab === 'folders'
+                    ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                    : 'bg-[var(--bg-active)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                {localDirs.length}
+              </span>
+            </button>
+
+            <button
+              id="project-tab-hosts"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'hosts'}
+              aria-controls="project-tabpanel-hosts"
+              tabIndex={activeTab === 'hosts' ? 0 : -1}
+              onClick={() => setActiveTab('hosts')}
+              className={`flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg px-3 text-[13.5px] font-medium transition-colors ${
+                activeTab === 'hosts'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <HostNodeIcon
+                size={14}
+                className={`shrink-0 ${
+                  activeTab === 'hosts'
+                    ? 'text-[var(--accent)]'
+                    : 'text-[var(--ink-secondary)]'
+                }`}
+              />
+              <span className="truncate">远程主机</span>
+              <span
+                className={`inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[11.5px] leading-none tabular-nums ${
+                  activeTab === 'hosts'
+                    ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                    : 'bg-[var(--bg-active)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                {selectedHosts.length}
+              </span>
+            </button>
+          </div>
+
+          {activeTab === 'folders' ? (
+            <section
+              id="project-tabpanel-folders"
+              role="tabpanel"
+              aria-labelledby="project-tab-folders"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+            >
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                {localDirs.length === 0 ? (
+                  <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2.5 px-6 text-center">
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                      <FolderIcon size={18} />
                     </span>
-                    <button
-                      type="button"
-                      onClick={() => setLocalDirs((prev) => prev.filter((d) => d !== dir))}
-                      aria-label={`移除 ${dir}`}
-                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      <CloseIcon size={11} />
-                    </button>
+                    <div>
+                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                        暂无源文件夹
+                      </div>
+                      <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
+                        添加项目关联的本地目录，便于 Agent 读取和编辑文件。
+                      </div>
+                    </div>
                   </div>
-                ))}
-
-                <button
-                  type="button"
-                  onClick={() => void handleBrowseDir()}
-                  className="flex h-10 w-full items-center gap-2.5 px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
-                >
-                  <FolderPlusIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <span>添加文件夹</span>
-                </button>
-              </div>
-            )}
-          </section>
-
-          <section className="space-y-1.5">
-            <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">远程主机</div>
-            {selectedHosts.length === 0 ? (
-              <div className="flex flex-col items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-5">
-                <button
-                  type="button"
-                  onClick={() => onOpenHostPickerForProject(selectedHostIds)}
-                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3.5 text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  <PlusIcon size={13} className="text-[var(--ink-secondary)]" />
-                  <span>选择主机</span>
-                </button>
-              </div>
-            ) : (
-              <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
-                {selectedHosts.map((host) => {
-                  const hostAccounts = getHostAccounts(host)
-                  const scopedIds = accountScope[host.id]
-                  const activeAccountSet = new Set(
-                    scopedIds && scopedIds.length > 0 ? scopedIds : hostAccounts.map((a) => a.id)
-                  )
-                  return (
-                    <div key={host.id} className="px-3 py-2 text-[14px]">
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
-                          <HostNodeIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-                          <span className="truncate font-mono text-[13.5px] text-[var(--ink-primary)]">
-                            {host.alias}
+                ) : (
+                  <div className="divide-y divide-[var(--border-hairline)]">
+                    {localDirs.map((dir) => (
+                      <div
+                        key={dir}
+                        className="flex h-11 items-center justify-between gap-2 px-3 text-[14px]"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-2.5 text-[var(--ink-primary)]">
+                          <FolderIcon
+                            size={15}
+                            className="shrink-0 text-[var(--ink-secondary)]"
+                          />
+                          <span className="truncate font-mono text-[13.5px]" title={dir}>
+                            {dir}
                           </span>
-                          <span className="truncate font-mono text-[12.5px] text-[var(--ink-secondary)]">
-                            {host.hostname}
-                          </span>
-                        </div>
+                        </span>
                         <button
                           type="button"
-                          onClick={() =>
-                            setSelectedHostIds((prev) => prev.filter((id) => id !== host.id))
-                          }
-                          aria-label={`移除 ${host.alias}`}
-                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                          onClick={() => setLocalDirs((prev) => prev.filter((d) => d !== dir))}
+                          aria-label={`移除 ${dir}`}
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <CloseIcon size={11} />
                         </button>
                       </div>
-
-                      {hostAccounts.length > 1 && (
-                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-6">
-                          {hostAccounts.map((acc) => {
-                            const checked = activeAccountSet.has(acc.id)
-                            return (
-                              <button
-                                key={acc.id}
-                                type="button"
-                                aria-pressed={checked}
-                                onClick={() => toggleHostAccount(host, acc.id)}
-                                className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 font-mono text-[12px] transition-colors ${
-                                  checked
-                                    ? 'border-[var(--ink-primary)]/30 bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
-                                    : 'border-[var(--border-hairline)] bg-transparent text-[var(--ink-secondary)] opacity-60 hover:opacity-100'
-                                }`}
-                              >
-                                {checked && <CheckIcon size={10} />}
-                                <span>{acc.username}</span>
-                              </button>
-                            )
-                          })}
-                        </div>
-                      )}
-                    </div>
-                  )
-                })}
-
-                <button
-                  type="button"
-                  onClick={() => onOpenHostPickerForProject(selectedHostIds)}
-                  className="flex h-10 w-full items-center gap-2.5 px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
-                >
-                  <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <span>选择主机</span>
-                </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            )}
-          </section>
+
+              <button
+                type="button"
+                onClick={() => void handleBrowseDir()}
+                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+              >
+                <FolderPlusIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
+                <span>添加文件夹</span>
+              </button>
+            </section>
+          ) : (
+            <section
+              id="project-tabpanel-hosts"
+              role="tabpanel"
+              aria-labelledby="project-tab-hosts"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+            >
+              <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+                {selectedHosts.length === 0 ? (
+                  <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2.5 px-6 text-center">
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                      <HostNodeIcon size={18} />
+                    </span>
+                    <div>
+                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                        暂无远程主机
+                      </div>
+                      <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
+                        选择项目可访问的远程主机，并配置可用账号范围。
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="divide-y divide-[var(--border-hairline)]">
+                    {selectedHosts.map((host) => {
+                      const hostAccounts = getHostAccounts(host)
+                      const scopedIds = accountScope[host.id]
+                      const activeAccountSet = new Set(
+                        scopedIds && scopedIds.length > 0
+                          ? scopedIds
+                          : hostAccounts.map((a) => a.id)
+                      )
+                      return (
+                        <div key={host.id} className="px-3 py-2.5 text-[14px]">
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                              <HostNodeIcon
+                                size={14}
+                                className="shrink-0 text-[var(--ink-secondary)]"
+                              />
+                              <span className="truncate font-mono text-[13.5px] text-[var(--ink-primary)]">
+                                {host.alias}
+                              </span>
+                              <span className="truncate font-mono text-[12.5px] text-[var(--ink-secondary)]">
+                                {host.hostname}
+                              </span>
+                            </div>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedHostIds((prev) =>
+                                  prev.filter((id) => id !== host.id)
+                                )
+                              }
+                              aria-label={`移除 ${host.alias}`}
+                              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                            >
+                              <CloseIcon size={11} />
+                            </button>
+                          </div>
+
+                          {hostAccounts.length > 1 && (
+                            <div className="mt-2 flex flex-wrap items-center gap-1.5 pl-6">
+                              {hostAccounts.map((acc) => {
+                                const checked = activeAccountSet.has(acc.id)
+                                return (
+                                  <button
+                                    key={acc.id}
+                                    type="button"
+                                    aria-pressed={checked}
+                                    onClick={() => toggleHostAccount(host, acc.id)}
+                                    className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 font-mono text-[12px] transition-colors ${
+                                      checked
+                                        ? 'border-[var(--ink-primary)]/30 bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                                        : 'border-[var(--border-hairline)] bg-transparent text-[var(--ink-secondary)] opacity-60 hover:opacity-100'
+                                    }`}
+                                  >
+                                    {checked && <CheckIcon size={10} />}
+                                    <span>{acc.username}</span>
+                                  </button>
+                                )
+                              })}
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </div>
+
+              <button
+                type="button"
+                onClick={() => onOpenHostPickerForProject(selectedHostIds)}
+                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+              >
+                <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
+                <span>选择主机</span>
+              </button>
+            </section>
+          )}
         </div>
 
         <div className="flex shrink-0 items-center justify-between px-5 pb-4 pt-2">

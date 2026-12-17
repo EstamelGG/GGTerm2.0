@@ -301,7 +301,181 @@ export function SecondaryViews({
     audit: '操作审计'
   }
 
-  const renderAssetTree = (parentId: string | null): React.ReactNode => {
+  const renderHostRow = (host: HostRecord, depth: number) => {
+    const isSelected = selectedHostId === host.id
+    const isMenuOpen = openHostMenuId === host.id
+    const isLeaving = leavingHostIds.has(host.id)
+    const addr = `${host.username}@${host.hostname}:${host.port}`
+    const isRoot = depth === 0
+
+    return (
+      <Collapse key={host.id} open={!isLeaving} allowOverflowWhenOpen>
+        <div
+          onClick={() => onSelectHost(host.id)}
+          aria-selected={isSelected}
+          className={`group relative flex h-10 cursor-pointer items-center gap-2 rounded-xl px-2 text-[13.5px] transition-colors ${
+            isRoot ? 'mx-1.5' : 'mr-2'
+          } ${
+            isSelected ? 'bg-[var(--accent-soft-bg)]' : 'hover:bg-[var(--bg-subtle)]/65'
+          }`}
+        >
+          <span aria-hidden="true" className="h-3 w-3 shrink-0" />
+          <span
+            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-colors ${
+              isSelected
+                ? 'bg-[var(--bg-elevated)] text-[var(--accent-soft-ink)]'
+                : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+            }`}
+          >
+            <HostNodeIcon size={13} />
+          </span>
+          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
+            <span
+              title={`${host.alias} (${addr})`}
+              className="min-w-0 truncate whitespace-nowrap font-mono font-medium text-[var(--ink-primary)]"
+            >
+              {host.alias}
+            </span>
+            {host.isPinned && (
+              <PinIcon size={10} className="shrink-0 text-[var(--ink-secondary)]" />
+            )}
+            {host.isSample && (
+              <span className="hidden shrink-0 whitespace-nowrap rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ink-secondary)] @[360px]:inline-block">
+                示例
+              </span>
+            )}
+            {hostTestStatus[host.id] && (
+              <span
+                className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[11.5px] tabular-nums ${
+                  hostTestStatus[host.id]!.status === 'ok'
+                    ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
+                    : hostTestStatus[host.id]!.status === 'fail'
+                      ? 'bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
+                      : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                {hostTestStatus[host.id]!.status === 'testing' ? (
+                  <ActivityRingIcon size={10} />
+                ) : hostTestStatus[host.id]!.status === 'ok' ? (
+                  <CheckIcon size={10} />
+                ) : (
+                  <CloseIcon size={8} />
+                )}
+                <span>{hostTestStatus[host.id]!.label}</span>
+              </span>
+            )}
+          </div>
+
+          <span
+            title={addr}
+            className="hidden w-[168px] shrink-0 truncate whitespace-nowrap font-mono text-[12.5px] text-[var(--ink-secondary)] @[640px]:block"
+          >
+            {addr}
+          </span>
+
+          <div
+            data-host-menu="true"
+            onClick={(e) => e.stopPropagation()}
+            className="relative flex shrink-0 items-center gap-1 whitespace-nowrap"
+          >
+            <button
+              type="button"
+              onClick={() => onConnectHost(host)}
+              className="inline-flex h-7 items-center whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft-bg)] hover:text-[var(--accent-soft-ink)]"
+            >
+              连接
+            </button>
+            <button
+              type="button"
+              aria-expanded={isMenuOpen}
+              aria-haspopup="menu"
+              aria-label={`主机 ${host.alias} 更多操作`}
+              title="更多"
+              onClick={() => setOpenHostMenuId((cur) => (cur === host.id ? null : host.id))}
+              className={`inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
+                isMenuOpen ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]' : ''
+              }`}
+            >
+              <MoreHorizontalIcon size={13} />
+            </button>
+
+            {isMenuOpen && (
+              <div
+                role="menu"
+                aria-label={`${host.alias} 操作`}
+                className="absolute right-0 top-8 z-30 flex w-28 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
+                style={{ boxShadow: 'var(--shadow-popover)' }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenHostMenuId(null)
+                    onOpenEditHost(host)
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+                  <span>编辑</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenHostMenuId(null)
+                    void handleTestHostDefault(host)
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <MetricsPulseIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+                  <span>测试连接</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenHostMenuId(null)
+                    void onToggleHostPin(host.id)
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  {host.isPinned ? (
+                    <PinOffIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+                  ) : (
+                    <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+                  )}
+                  <span>{host.isPinned ? '取消置顶' : '置顶'}</span>
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    setOpenHostMenuId(null)
+                    setLeavingHostIds((prev) => new Set(prev).add(host.id))
+                    window.setTimeout(() => {
+                      void onDeleteHost(host.id)
+                      setLeavingHostIds((prev) => {
+                        const next = new Set(prev)
+                        next.delete(host.id)
+                        return next
+                      })
+                    }, 185)
+                  }}
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <TrashIcon size={12} className="shrink-0" />
+                  <span>删除</span>
+                </button>
+              </div>
+            )}
+          </div>
+        </div>
+      </Collapse>
+    )
+  }
+
+  const renderAssetTree = (parentId: string | null, depth = 0): React.ReactNode => {
+    const isRoot = depth === 0
     const childFolders = folders.filter((f) => {
       if (f.parentId !== parentId) return false
       if (searchFilter && !searchFilter.matchedFolders.has(f.id)) return false
@@ -315,7 +489,7 @@ export function SecondaryViews({
 
     if (parentId !== null && childFolders.length === 0 && directHosts.length === 0) {
       return (
-        <div className="flex h-9 items-center px-3 text-[13px] text-[var(--ink-secondary)]">
+        <div className="flex h-9 items-center px-2 text-[13px] text-[var(--ink-secondary)]">
           空目录
         </div>
       )
@@ -327,17 +501,29 @@ export function SecondaryViews({
           const folderHosts = folderHostIdsMap.get(folder.id) ?? []
           const subFolderCount = folders.filter((f) => f.parentId === folder.id).length
           const isExpanded = Boolean(searchFilter) || Boolean(expandedAssetFolders[folder.id])
+          const isFolderRoot = depth === 0
 
           return (
-            <div key={folder.id}>
-              <div className="group relative flex h-10 items-center text-[14px] transition-colors hover:bg-[var(--bg-subtle)]/70">
+            <div
+              key={folder.id}
+              className={
+                isFolderRoot ? 'border-b border-[var(--border-hairline)] last:border-b-0' : ''
+              }
+            >
+              <div
+                className={`group relative flex items-center transition-colors ${
+                  isFolderRoot
+                    ? 'mx-1.5 h-11 rounded-xl px-2 hover:bg-[var(--bg-subtle)]/55'
+                    : 'mr-2 h-10 rounded-xl px-2 hover:bg-[var(--bg-subtle)]/65'
+                }`}
+              >
                 <button
                   type="button"
                   aria-expanded={isExpanded}
                   onClick={() =>
                     setExpandedAssetFolders((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }))
                   }
-                  className="flex h-full w-full min-w-0 items-center gap-2 pl-3 pr-16 text-left"
+                  className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2 text-left @[440px]:pr-[66px]"
                 >
                   <ChevronRightIcon
                     size={12}
@@ -345,21 +531,46 @@ export function SecondaryViews({
                       isExpanded ? 'rotate-90' : ''
                     }`}
                   />
-                  {isExpanded ? (
-                    <FolderOpenIcon size={15} className="shrink-0 text-[var(--ink-primary)]" />
-                  ) : (
-                    <FolderIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                  )}
-                  <span className="min-w-0 truncate whitespace-nowrap font-medium text-[var(--ink-primary)]">
+                  <span
+                    className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-colors ${
+                      isFolderRoot
+                        ? isExpanded
+                          ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                          : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                        : isExpanded
+                          ? 'text-[var(--accent-soft-ink)]'
+                          : 'text-[var(--ink-secondary)]'
+                    }`}
+                  >
+                    {isExpanded ? <FolderOpenIcon size={15} /> : <FolderIcon size={15} />}
+                  </span>
+                  <span
+                    className={`min-w-0 truncate whitespace-nowrap text-[var(--ink-primary)] ${
+                      isFolderRoot ? 'text-[14.5px] font-semibold' : 'text-[13.5px] font-medium'
+                    }`}
+                  >
                     {folder.name}
                   </span>
-                  <span className="shrink-0 whitespace-nowrap font-mono text-[12.5px] tabular-nums text-[var(--ink-secondary)]">
-                    {folderHosts.length} 台
-                    {subFolderCount > 0 ? ` · ${subFolderCount} 目录` : ''}
-                  </span>
+                  {isFolderRoot ? (
+                    <span className="ml-0.5 inline-flex shrink-0 items-center gap-1.5">
+                      <span className="inline-flex h-5 items-center rounded-full bg-[var(--bg-subtle)] px-2 font-mono text-[11.5px] font-normal tabular-nums text-[var(--ink-secondary)]">
+                        {folderHosts.length} 台
+                      </span>
+                      {subFolderCount > 0 && (
+                        <span className="inline-flex h-5 items-center rounded-full bg-[var(--bg-subtle)] px-2 font-mono text-[11.5px] font-normal tabular-nums text-[var(--ink-secondary)]">
+                          {subFolderCount} 目录
+                        </span>
+                      )}
+                    </span>
+                  ) : (
+                    <span className="ml-0.5 shrink-0 whitespace-nowrap font-mono text-[12px] font-normal tabular-nums text-[var(--ink-secondary)]">
+                      {folderHosts.length} 台
+                      {subFolderCount > 0 ? ` · ${subFolderCount} 目录` : ''}
+                    </span>
+                  )}
                 </button>
 
-                <div className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-1 whitespace-nowrap opacity-0 transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
+                <div className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center gap-0.5 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-0.5 opacity-0 shadow-sm transition-opacity focus-within:pointer-events-auto focus-within:opacity-100 group-hover:pointer-events-auto group-hover:opacity-100">
                   <button
                     type="button"
                     onClick={() => {
@@ -368,7 +579,7 @@ export function SecondaryViews({
                     }}
                     aria-label={`在 ${folder.name} 下新建子目录`}
                     title="新目录"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <PlusIcon size={12} />
                   </button>
@@ -377,7 +588,7 @@ export function SecondaryViews({
                     onClick={() => void onDeleteFolder(folder.id)}
                     aria-label={`删除目录 ${folder.name}`}
                     title="删除"
-                    className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <TrashIcon size={12} />
                   </button>
@@ -385,179 +596,36 @@ export function SecondaryViews({
               </div>
 
               <Collapse open={isExpanded} allowOverflowWhenOpen>
-                <div className="ml-[20px] divide-y divide-[var(--border-hairline)] border-l border-t border-[var(--border-hairline)] pl-2.5">
-                  {renderAssetTree(folder.id)}
+                <div
+                  className={`border-l border-[var(--border-hairline)] pb-2 pl-2.5 ${
+                    isFolderRoot ? 'ml-[20px]' : 'ml-[14px]'
+                  }`}
+                >
+                  {renderAssetTree(folder.id, depth + 1)}
                 </div>
               </Collapse>
             </div>
           )
         })}
 
-        {directHosts.map((host) => {
-          const isSelected = selectedHostId === host.id
-          const isMenuOpen = openHostMenuId === host.id
-          const isLeaving = leavingHostIds.has(host.id)
-          const addr = `${host.username}@${host.hostname}:${host.port}`
-
-          return (
-            <Collapse key={host.id} open={!isLeaving} allowOverflowWhenOpen>
-              <div
-                onClick={() => onSelectHost(host.id)}
-                aria-selected={isSelected}
-                className={`relative flex h-10 cursor-pointer items-center gap-2.5 px-3 text-[13.5px] transition-colors ${
-                  isSelected ? 'bg-[var(--bg-active)]' : 'hover:bg-[var(--bg-subtle)]/60'
-                }`}
-              >
-              <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-                <HostNodeIcon
-                  size={13}
-                  className={`shrink-0 ${
-                    isSelected ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-secondary)]'
-                  }`}
-                />
-                <span
-                  title={`${host.alias} (${addr})`}
-                  className="min-w-0 truncate whitespace-nowrap font-mono font-medium text-[var(--ink-primary)]"
-                >
-                  {host.alias}
-                </span>
-                {host.isPinned && (
-                  <PinIcon size={10} className="shrink-0 text-[var(--ink-secondary)]" />
-                )}
-                {host.isSample && (
-                  <span className="hidden shrink-0 whitespace-nowrap rounded bg-[var(--bg-subtle)] px-1 py-0.5 text-[11px] text-[var(--ink-secondary)] @[360px]:inline-block">
-                    示例
+        {directHosts.length > 0 &&
+          (isRoot ? (
+            <div className="last:border-b-0">
+              {childFolders.length > 0 && (
+                <div className="flex h-9 items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/30 px-4 text-[12px] font-medium text-[var(--ink-secondary)]">
+                  <span>未分组</span>
+                  <span className="font-mono text-[11.5px] tabular-nums opacity-80">
+                    {directHosts.length} 台
                   </span>
-                )}
-                {hostTestStatus[host.id] && (
-                  <span
-                    className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded px-1.5 py-0.5 font-mono text-[11.5px] tabular-nums ${
-                      hostTestStatus[host.id]!.status === 'ok'
-                        ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
-                        : hostTestStatus[host.id]!.status === 'fail'
-                          ? 'bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
-                          : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
-                    }`}
-                  >
-                    {hostTestStatus[host.id]!.status === 'testing' ? (
-                      <ActivityRingIcon size={10} />
-                    ) : hostTestStatus[host.id]!.status === 'ok' ? (
-                      <CheckIcon size={10} />
-                    ) : (
-                      <CloseIcon size={8} />
-                    )}
-                    <span>{hostTestStatus[host.id]!.label}</span>
-                  </span>
-                )}
+                </div>
+              )}
+              <div className="py-1.5">
+                {directHosts.map((host) => renderHostRow(host, depth))}
               </div>
-
-              <span
-                title={addr}
-                className="hidden min-w-0 flex-1 truncate whitespace-nowrap font-mono text-[13px] text-[var(--ink-secondary)] @[460px]:block"
-              >
-                {addr}
-              </span>
-
-              <div
-                data-host-menu="true"
-                onClick={(e) => e.stopPropagation()}
-                className="relative flex shrink-0 items-center gap-1 whitespace-nowrap"
-              >
-                <button
-                  type="button"
-                  onClick={() => onConnectHost(host)}
-                  className="inline-flex h-7 items-center whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                >
-                  连接
-                </button>
-                <button
-                  type="button"
-                  aria-expanded={isMenuOpen}
-                  aria-haspopup="menu"
-                  aria-label={`主机 ${host.alias} 更多操作`}
-                  title="更多"
-                  onClick={() => setOpenHostMenuId((cur) => (cur === host.id ? null : host.id))}
-                  className={`inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
-                    isMenuOpen ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]' : ''
-                  }`}
-                >
-                  <MoreHorizontalIcon size={13} />
-                </button>
-
-                {isMenuOpen && (
-                  <div
-                    role="menu"
-                    aria-label={`${host.alias} 操作`}
-                    className="absolute right-0 top-8 z-30 flex w-28 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
-                    style={{ boxShadow: 'var(--shadow-popover)' }}
-                  >
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenHostMenuId(null)
-                        onOpenEditHost(host)
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-                      <span>编辑</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenHostMenuId(null)
-                        void handleTestHostDefault(host)
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      <MetricsPulseIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-                      <span>测试连接</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenHostMenuId(null)
-                        void onToggleHostPin(host.id)
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      {host.isPinned ? (
-                        <PinOffIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                      ) : (
-                        <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                      )}
-                      <span>{host.isPinned ? '取消置顶' : '置顶'}</span>
-                    </button>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setOpenHostMenuId(null)
-                        setLeavingHostIds((prev) => new Set(prev).add(host.id))
-                        window.setTimeout(() => {
-                          void onDeleteHost(host.id)
-                          setLeavingHostIds((prev) => {
-                            const next = new Set(prev)
-                            next.delete(host.id)
-                            return next
-                          })
-                        }, 185)
-                      }}
-                      className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      <TrashIcon size={12} className="shrink-0" />
-                      <span>删除</span>
-                    </button>
-                  </div>
-                )}
-              </div>
-              </div>
-            </Collapse>
-          )
-        })}
+            </div>
+          ) : (
+            directHosts.map((host) => renderHostRow(host, depth))
+          ))}
       </>
     )
   }
@@ -680,7 +748,7 @@ export function SecondaryViews({
                   value={hostQuery}
                   onChange={(e) => setHostQuery(e.target.value)}
                   placeholder="搜索主机或目录"
-                  className="h-7 w-52 max-w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-7 pr-2.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
+                  className="h-8 w-60 max-w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-3 text-[13px] text-[var(--ink-primary)] transition-colors placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft-bg)]"
                 />
               </div>
 
@@ -763,7 +831,7 @@ export function SecondaryViews({
                   {searchFilter ? '无匹配结果' : '暂无主机'}
                 </div>
               ) : (
-                <div className="divide-y divide-[var(--border-hairline)] overflow-visible rounded-xl border border-[var(--border-hairline)]">
+                <div className="overflow-visible rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
                   {renderAssetTree(null)}
                 </div>
               )}
@@ -824,7 +892,7 @@ export function SecondaryViews({
                         ) : (
                           <span
                             aria-hidden="true"
-                            className="h-1.5 w-1.5 rounded-full bg-[var(--status-warn-dot)]"
+                            className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
                           />
                         )}
                         <span>{step.label}</span>

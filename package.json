@@ -16,7 +16,10 @@
   },
   "dependencies": {
     "@ai-sdk/openai-compatible": "^3.0.107",
+    "@hookform/resolvers": "^7.0.21",
     "ai": "^7.1.9",
+    "lucide-react": "^1.93.0",
+    "react-hook-form": "^7.93.0",
     "ssh2": "^1.17.0",
     "zod": "^4.6.7"
   },

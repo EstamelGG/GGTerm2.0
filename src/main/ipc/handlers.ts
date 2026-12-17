@@ -1,24 +1,37 @@
 import { randomUUID } from 'node:crypto'
-import { dialog, ipcMain, nativeTheme, type BrowserWindow } from 'electron'
+import { promises as fs } from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { TextDecoder } from 'node:util'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
 import {
   IPC_CHANNELS,
   type ApprovalDecisionInput,
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
+  type EditAction,
+  type ListLocalDirectoryResult,
+  type LocalFileEntry,
+  type OpenLocalPathResult,
+  type ReadLocalFileResult,
   type SendMessageInput,
   type TestHostConnectionInput,
-  type UpdateThreadPatch
+  type UpdateThreadPatch,
+  type WriteLocalFileResult
 } from '@shared/ipc'
-import { createSampleBootstrapPayload, DEFAULT_MODEL_PRESETS } from '@shared/sample-data'
+import { createSampleBootstrapPayload } from '@shared/sample-data'
 import { getApprovalPolicyLabel } from '@shared/approval-policy'
+import { discoverAvailableModels } from '@shared/model-discovery'
 import type {
   AppSettings,
   AuditLogEntry,
   BootstrapPayload,
   ChatMessage,
+  DiscoverModelsInput,
   HostFolder,
   HostRecord,
+  ModelDiscoveryResult,
   ProjectRecord,
   StreamCoalescedChunk,
   ThemeMode,
@@ -30,6 +43,259 @@ import type { GGTermDatabase } from '../db/database'
 import type { SshManager } from '../ssh/ssh-manager'
 import { IpcDeltaCoalescer } from './delta-coalescer'
 
+const MAX_DIRECTORY_ENTRIES = 500
+const MAX_EDITABLE_FILE_BYTES = 4 * 1024 * 1024
+
+function formatFileError(error: unknown): string {
+  const code = (error as NodeJS.ErrnoException | null)?.code
+  switch (code) {
+    case 'ENOENT':
+      return '路径不存在'
+    case 'EACCES':
+    case 'EPERM':
+      return '没有访问该路径的权限'
+    case 'ENOTDIR':
+      return '目标不是目录'
+    case 'EISDIR':
+      return '目标是目录，无法按文件处理'
+    case 'ENOSPC':
+      return '磁盘空间不足'
+    case 'ELOOP':
+      return '符号链接层级过多'
+    default:
+      return error instanceof Error && error.message ? error.message : '文件操作失败'
+  }
+}
+
+function expandHomePath(input: string): string {
+  if (input === '~') return os.homedir()
+  if (input.startsWith('~/') || input.startsWith('~\\')) {
+    return path.join(os.homedir(), input.slice(2))
+  }
+  return input
+}
+
+function resolveLocalPath(rawPath: string, baseDir?: string): string {
+  const cleaned = typeof rawPath === 'string' ? rawPath.trim() : ''
+  if (!cleaned) {
+    throw Object.assign(new Error('路径不能为空'), { code: 'EINVAL' })
+  }
+
+  let target = expandHomePath(cleaned)
+  if (!path.isAbsolute(target)) {
+    const expandedBase = typeof baseDir === 'string' && baseDir.trim() ? expandHomePath(baseDir.trim()) : ''
+    target =
+      expandedBase && path.isAbsolute(expandedBase)
+        ? path.resolve(expandedBase, target)
+        : path.resolve(target)
+  }
+  return path.normalize(target)
+}
+
+function decodeTextBuffer(buffer: Buffer): { content: string; binary: boolean } {
+  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
+    return { content: buffer.subarray(2).toString('utf16le'), binary: false }
+  }
+  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
+    const payload = buffer.subarray(2)
+    const swapped = Buffer.alloc(payload.length - (payload.length % 2))
+    for (let i = 0; i + 1 < payload.length; i += 2) {
+      swapped[i] = payload[i + 1]!
+      swapped[i + 1] = payload[i]!
+    }
+    return { content: swapped.toString('utf16le'), binary: false }
+  }
+
+  const payload =
+    buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
+      ? buffer.subarray(3)
+      : buffer
+  const sniffLength = Math.min(payload.length, 8192)
+  for (let i = 0; i < sniffLength; i += 1) {
+    if (payload[i] === 0) {
+      return { content: '', binary: true }
+    }
+  }
+  try {
+    const decoder = new TextDecoder('utf-8', { fatal: true })
+    return { content: decoder.decode(payload), binary: false }
+  } catch {
+    return { content: '', binary: true }
+  }
+}
+
+async function listLocalDirectory(
+  rawPath: string,
+  baseDir?: string
+): Promise<ListLocalDirectoryResult> {
+  let resolved = ''
+  try {
+    resolved = resolveLocalPath(rawPath, baseDir)
+    const stats = await fs.stat(resolved)
+    if (!stats.isDirectory()) {
+      return { ok: false, path: resolved, error: '目标不是目录' }
+    }
+
+    const dirents = await fs.readdir(resolved, { withFileTypes: true })
+    const visible = dirents.slice(0, MAX_DIRECTORY_ENTRIES)
+    const entries = await Promise.all(
+      visible.map(async (dirent): Promise<LocalFileEntry> => {
+        const childPath = path.join(resolved, dirent.name)
+        try {
+          const childStats = await fs.stat(childPath)
+          const isDirectory = childStats.isDirectory()
+          return {
+            name: dirent.name,
+            path: childPath,
+            isDirectory,
+            ...(isDirectory ? {} : { size: childStats.size }),
+            modifiedAt: childStats.mtimeMs
+          }
+        } catch {
+          return {
+            name: dirent.name,
+            path: childPath,
+            isDirectory: dirent.isDirectory()
+          }
+        }
+      })
+    )
+    entries.sort((left, right) => {
+      if (left.isDirectory !== right.isDirectory) return left.isDirectory ? -1 : 1
+      return left.name.localeCompare(right.name, 'zh-CN', {
+        numeric: true,
+        sensitivity: 'base'
+      })
+    })
+
+    return {
+      ok: true,
+      path: resolved,
+      entries,
+      total: dirents.length,
+      truncated: dirents.length > visible.length
+    }
+  } catch (error) {
+    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
+  }
+}
+
+async function readLocalFile(rawPath: string, baseDir?: string): Promise<ReadLocalFileResult> {
+  let resolved = ''
+  try {
+    resolved = resolveLocalPath(rawPath, baseDir)
+    const stats = await fs.stat(resolved)
+    if (stats.isDirectory()) {
+      return {
+        ok: true,
+        path: resolved,
+        kind: 'directory',
+        modifiedAt: stats.mtimeMs
+      }
+    }
+    if (stats.size > MAX_EDITABLE_FILE_BYTES) {
+      return {
+        ok: true,
+        path: resolved,
+        kind: 'too-large',
+        size: stats.size,
+        modifiedAt: stats.mtimeMs,
+        error: '文件超过内置编辑器大小上限，请使用外部方式打开'
+      }
+    }
+
+    const buffer = await fs.readFile(resolved)
+    const { content, binary } = decodeTextBuffer(buffer)
+    if (binary) {
+      return {
+        ok: true,
+        path: resolved,
+        kind: 'binary',
+        size: buffer.length,
+        modifiedAt: stats.mtimeMs
+      }
+    }
+    return {
+      ok: true,
+      path: resolved,
+      kind: 'text',
+      content,
+      size: buffer.length,
+      modifiedAt: stats.mtimeMs
+    }
+  } catch (error) {
+    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
+  }
+}
+
+async function writeLocalFile(
+  rawPath: string,
+  content: string,
+  baseDir?: string
+): Promise<WriteLocalFileResult> {
+  let resolved = ''
+  try {
+    if (typeof content !== 'string') {
+      return { ok: false, error: '写入内容格式无效' }
+    }
+    resolved = resolveLocalPath(rawPath, baseDir)
+    const stats = await fs.stat(resolved)
+    if (stats.isDirectory()) {
+      return { ok: false, path: resolved, error: '目标是目录，无法写入' }
+    }
+    await fs.writeFile(resolved, content, 'utf8')
+    const nextStats = await fs.stat(resolved)
+    return {
+      ok: true,
+      path: resolved,
+      size: nextStats.size,
+      modifiedAt: nextStats.mtimeMs
+    }
+  } catch (error) {
+    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
+  }
+}
+
+async function openLocalPathExternal(
+  rawPath: string,
+  baseDir?: string
+): Promise<OpenLocalPathResult> {
+  let resolved = ''
+  try {
+    resolved = resolveLocalPath(rawPath, baseDir)
+    await fs.access(resolved)
+    const openError = await shell.openPath(resolved)
+    if (openError) {
+      return { ok: false, path: resolved, error: `无法调用系统应用打开：${openError}` }
+    }
+    return { ok: true, path: resolved }
+  } catch (error) {
+    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
+  }
+}
+
+async function revealLocalPath(
+  rawPath: string,
+  baseDir?: string
+): Promise<OpenLocalPathResult> {
+  let resolved = ''
+  try {
+    resolved = resolveLocalPath(rawPath, baseDir)
+    const stats = await fs.stat(resolved)
+    if (stats.isDirectory()) {
+      const openError = await shell.openPath(resolved)
+      if (openError) {
+        return { ok: false, path: resolved, error: `无法调用系统文件管理器：${openError}` }
+      }
+      return { ok: true, path: resolved }
+    }
+    shell.showItemInFolder(resolved)
+    return { ok: true, path: resolved }
+  } catch (error) {
+    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
+  }
+}
+
 export function registerIpcHandlers(
   db: GGTermDatabase,
   runtime: AgentRuntime,
@@ -37,6 +303,37 @@ export function registerIpcHandlers(
   sshManager: SshManager,
   getWindow: () => BrowserWindow | null
 ): void {
+  const API_KEY_SECRET = 'model_api_key'
+
+  const readStoredApiKey = (): string => {
+    const stored = db.getSecret(API_KEY_SECRET)
+    if (!stored) return ''
+    try {
+      if (stored.startsWith('safe:')) {
+        if (!safeStorage.isEncryptionAvailable()) return ''
+        return safeStorage.decryptString(Buffer.from(stored.slice(5), 'base64'))
+      }
+      if (stored.startsWith('plain:')) {
+        return Buffer.from(stored.slice(6), 'base64').toString('utf8')
+      }
+    } catch {
+      return ''
+    }
+    return ''
+  }
+
+  const saveStoredApiKey = (apiKey: string): void => {
+    const normalized = apiKey.trim()
+    if (!normalized) {
+      db.saveSecret(API_KEY_SECRET, null)
+      return
+    }
+    const stored = safeStorage.isEncryptionAvailable()
+      ? `safe:${safeStorage.encryptString(normalized).toString('base64')}`
+      : `plain:${Buffer.from(normalized, 'utf8').toString('base64')}`
+    db.saveSecret(API_KEY_SECRET, stored)
+  }
+
   const coalescer = new IpcDeltaCoalescer((chunks: StreamCoalescedChunk[]) => {
     const win = getWindow()
     if (!win || win.isDestroyed()) return
@@ -53,7 +350,10 @@ export function registerIpcHandlers(
   })
 
   ipcMain.handle(IPC_CHANNELS.APP_BOOTSTRAP, (): BootstrapPayload => {
-    const settings = db.getSettings()
+    const settings: AppSettings = {
+      ...db.getSettings(),
+      apiKeyConfigured: Boolean(readStoredApiKey())
+    }
     const existingHosts = db.listHosts()
     if (existingHosts.length === 0 && db.listThreads().length === 0) {
       const sample = createSampleBootstrapPayload(settings)
@@ -67,6 +367,11 @@ export function registerIpcHandlers(
       for (const run of sample.subAgents) db.upsertSubAgent(run)
       for (const entry of sample.auditLogs) db.insertAuditLog(entry)
       return sample
+    }
+
+    if (settings.autoArchiveInactiveDays > 0) {
+      const cutoff = Date.now() - settings.autoArchiveInactiveDays * 86_400_000
+      db.archiveInactiveThreads(cutoff)
     }
 
     const threads = db.listThreads()
@@ -86,7 +391,7 @@ export function registerIpcHandlers(
       auditLogs: db.listAuditLogs(),
       metricsByHost: sampleRef.metricsByHost,
       settings,
-      models: DEFAULT_MODEL_PRESETS
+      models: []
     }
   })
 
@@ -94,14 +399,36 @@ export function registerIpcHandlers(
     IPC_CHANNELS.SETTINGS_UPDATE,
     (_event, patch: Partial<AppSettings> & { apiKey?: string }): AppSettings => {
       const { apiKey, ...rest } = patch
+      const currentSettings = db.getSettings()
+      const normalizedKey = apiKey?.trim() ?? ''
+      if (apiKey !== undefined) {
+        saveStoredApiKey(normalizedKey)
+      }
+      const endpointChanged =
+        rest.apiBaseURL !== undefined && rest.apiBaseURL !== currentSettings.apiBaseURL
       const nextPatch: Partial<AppSettings> = {
         ...rest,
-        ...(apiKey !== undefined ? { apiKeyConfigured: apiKey.trim().length > 0 } : {})
+        ...(endpointChanged && rest.discoveredModels === undefined
+          ? { discoveredModels: [] }
+          : {}),
+        apiKeyConfigured:
+          apiKey !== undefined ? normalizedKey.length > 0 : Boolean(readStoredApiKey())
       }
       if (rest.theme) {
         nativeTheme.themeSource = rest.theme
       }
       return db.saveSettings(nextPatch)
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.MODELS_DISCOVER,
+    async (_event, input: DiscoverModelsInput): Promise<ModelDiscoveryResult> => {
+      const providedKey = typeof input?.apiKey === 'string' ? input.apiKey.trim() : ''
+      return discoverAvailableModels({
+        apiBaseURL: typeof input?.apiBaseURL === 'string' ? input.apiBaseURL : '',
+        apiKey: providedKey || readStoredApiKey()
+      })
     }
   )
 
@@ -147,7 +474,7 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.DIALOG_PICK_DIRECTORY, async () => {
     const win = getWindow()
     const options: Electron.OpenDialogOptions = {
-      properties: ['openDirectory', 'openFile', 'createDirectory']
+      properties: ['openDirectory', 'createDirectory']
     }
     const result = win
       ? await dialog.showOpenDialog(win, options)
@@ -155,6 +482,33 @@ export function registerIpcHandlers(
     if (result.canceled || result.filePaths.length === 0) return null
     return result.filePaths[0] ?? null
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_LIST_DIRECTORY,
+    (_event, targetPath: string, baseDir?: string) => listLocalDirectory(targetPath, baseDir)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_READ,
+    (_event, targetPath: string, baseDir?: string) => readLocalFile(targetPath, baseDir)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_WRITE,
+    (_event, targetPath: string, content: string, baseDir?: string) =>
+      writeLocalFile(targetPath, content, baseDir)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_OPEN_EXTERNAL,
+    (_event, targetPath: string, baseDir?: string) =>
+      openLocalPathExternal(targetPath, baseDir)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_REVEAL,
+    (_event, targetPath: string, baseDir?: string) => revealLocalPath(targetPath, baseDir)
+  )
 
   ipcMain.handle(IPC_CHANNELS.HOST_CREATE, (_event, input: CreateHostInput): HostRecord => {
     const now = Date.now()
@@ -383,5 +737,58 @@ export function registerIpcHandlers(
 
   ipcMain.on('ggterm:theme:native', (_event, mode: ThemeMode) => {
     nativeTheme.themeSource = mode
+  })
+
+  ipcMain.on(IPC_CHANNELS.WINDOW_MINIMIZE, (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.minimize()
+  })
+
+  ipcMain.on(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return
+    if (win.isMaximized()) win.unmaximize()
+    else win.maximize()
+  })
+
+  ipcMain.on(IPC_CHANNELS.WINDOW_CLOSE, (event) => {
+    BrowserWindow.fromWebContents(event.sender)?.close()
+  })
+
+  ipcMain.on(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN, (event) => {
+    const win = BrowserWindow.fromWebContents(event.sender)
+    if (!win) return
+    win.setFullScreen(!win.isFullScreen())
+  })
+
+  ipcMain.handle(IPC_CHANNELS.WINDOW_IS_MAXIMIZED, (event) => {
+    return BrowserWindow.fromWebContents(event.sender)?.isMaximized() ?? false
+  })
+
+  ipcMain.on(IPC_CHANNELS.APP_QUIT, () => {
+    app.quit()
+  })
+
+  ipcMain.on(IPC_CHANNELS.EDIT_ACTION, (event, action: EditAction) => {
+    const contents = event.sender
+    switch (action) {
+      case 'undo':
+        contents.undo()
+        break
+      case 'redo':
+        contents.redo()
+        break
+      case 'cut':
+        contents.cut()
+        break
+      case 'copy':
+        contents.copy()
+        break
+      case 'paste':
+        contents.paste()
+        break
+      case 'select-all':
+        contents.selectAll()
+        break
+    }
   })
 }

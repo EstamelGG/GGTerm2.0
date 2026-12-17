@@ -1,5 +1,17 @@
 export type ThemeMode = 'light' | 'dark' | 'system'
 
+export type ThemePreset = 'default' | 'graphite' | 'warm' | 'ocean'
+
+export type AccentColor = 'blue' | 'violet' | 'emerald' | 'amber' | 'rose' | 'custom'
+
+export type FontFamily = 'system' | 'humanist' | 'serif' | 'mono'
+
+export type FontSizeScale = 'small' | 'standard' | 'large'
+
+export type SendShortcut = 'enter' | 'mod-enter'
+
+export type AutoArchiveDays = 0 | 30 | 60 | 90
+
 export type ApprovalPolicy = 'readonly-auto' | 'confirm-all' | 'full-auto'
 
 export type PrimaryNavKey = 'chat' | 'hosts' | 'tasks' | 'audit'
@@ -199,6 +211,18 @@ export interface HostMetricSnapshot {
   memorySeries: number[]
 }
 
+export type ContextWindowSource = 'api' | 'models.dev' | 'preset' | 'manual' | 'unknown'
+
+export type ReasoningEffort =
+  | 'default'
+  | 'none'
+  | 'minimal'
+  | 'low'
+  | 'medium'
+  | 'high'
+  | 'xhigh'
+  | 'max'
+
 export interface ModelPreset {
   id: string
   label: string
@@ -206,15 +230,47 @@ export interface ModelPreset {
   baseURL: string
   modelId: string
   contextWindow: number
+  contextWindowSource?: ContextWindowSource
+  reasoningEfforts?: ReasoningEffort[]
   effortLabel?: string
+}
+
+export interface DiscoverModelsInput {
+  apiBaseURL: string
+  apiKey?: string
+}
+
+export interface ModelDiscoveryResult {
+  ok: boolean
+  models: ModelPreset[]
+  baseURL?: string
+  error?: string
+  catalogUsed?: boolean
+  catalogError?: string
 }
 
 export interface AppSettings {
   theme: ThemeMode
+  themePreset: ThemePreset
+  accentColor: AccentColor
+  customAccentColor: string
+  customBackground: string | null
+  customForeground: string | null
+  fontFamily: FontFamily
+  fontSize: FontSizeScale
+  reduceMotion: boolean
   defaultApprovalPolicy: ApprovalPolicy
   selectedModelId: string
+  contextWindow: number
+  contextWindowSource: ContextWindowSource
+  reasoningEffort: ReasoningEffort
   apiBaseURL: string
   apiKeyConfigured: boolean
+  discoveredModels: ModelPreset[]
+  sendShortcut: SendShortcut
+  spellCheck: boolean
+  showContextUsage: boolean
+  autoArchiveInactiveDays: AutoArchiveDays
 }
 
 export interface DrawerTab {

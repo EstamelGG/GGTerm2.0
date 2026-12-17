@@ -134,11 +134,6 @@ export function HostPickerModal({
       })
   }, [hosts, folders, scope, query, draftSet])
 
-  const selectedHosts = useMemo(
-    () => hosts.filter((h) => draftSet.has(h.id)),
-    [hosts, draftSet]
-  )
-
   const allVisibleSelected =
     filteredHosts.length > 0 && filteredHosts.every((h) => draftSet.has(h.id))
 
@@ -183,9 +178,9 @@ export function HostPickerModal({
       return (
         <div key={folder.id}>
           <div
-            className={`group flex h-8 items-center rounded-md text-[13px] transition-colors ${
+            className={`group flex h-8 items-center rounded-lg text-[13px] transition-colors ${
               isActive
-                ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
+                ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--accent-soft-ink)]'
                 : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
             }`}
           >
@@ -198,7 +193,7 @@ export function HostPickerModal({
               }`}
             >
               <ChevronRightIcon
-                size={10}
+                size={11}
                 className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${isExpanded ? 'rotate-90' : ''}`}
               />
             </button>
@@ -209,12 +204,13 @@ export function HostPickerModal({
                 setScope(folder.id)
                 if (hasChildren) setExpanded((prev) => ({ ...prev, [folder.id]: true }))
               }}
+              title={folder.name}
               className="flex h-full min-w-0 flex-1 items-center gap-1.5 pr-1 text-left"
             >
               {isExpanded && hasChildren ? (
-                <FolderOpenIcon size={12} className="shrink-0 text-[var(--ink-primary)]" />
+                <FolderOpenIcon size={13} className="shrink-0" />
               ) : (
-                <FolderIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+                <FolderIcon size={13} className="shrink-0 opacity-80" />
               )}
               <span className="truncate">{folder.name}</span>
             </button>
@@ -227,7 +223,11 @@ export function HostPickerModal({
                   ? `取消全选「${folder.name}」`
                   : `全选「${folder.name}」下全部 ${ids.length} 台主机`
               }
-              className="mr-1 inline-flex h-6 shrink-0 items-center rounded px-1.5 font-mono text-[11.5px] tabular-nums text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+              className={`mr-1 inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-[11.5px] leading-none tabular-nums transition-colors ${
+                selectedCount > 0
+                  ? 'font-medium text-[var(--accent-soft-ink)]'
+                  : 'text-[var(--ink-secondary)]'
+              } hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]`}
             >
               {selectedCount > 0 ? `${selectedCount}/${ids.length}` : ids.length}
             </button>
@@ -235,7 +235,7 @@ export function HostPickerModal({
 
           {hasChildren && (
             <Collapse open={isExpanded}>
-              <div className="ml-[13px] mt-0.5 space-y-0.5 border-l border-[var(--border-hairline)] pl-2">
+              <div className="ml-[11px] mt-0.5 space-y-0.5 border-l border-[var(--border-hairline)] pl-2">
                 {renderFolderTree(folder.id)}
               </div>
             </Collapse>
@@ -267,7 +267,7 @@ export function HostPickerModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby="host-picker-title"
-        className="@container flex h-[min(560px,84dvh)] w-full max-w-[680px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+        className="@container flex h-[min(580px,84dvh)] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
         style={{ boxShadow: 'var(--shadow-popover)' }}
       >
         {/* Header & Search */}
@@ -326,20 +326,20 @@ export function HostPickerModal({
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden @[520px]:flex-row">
           <aside
             aria-label="按文件夹筛选主机"
-            className="flex max-h-36 shrink-0 flex-col border-b border-[var(--border-panel)] bg-[var(--bg-sidebar)]/60 p-2 select-none @[520px]:max-h-none @[520px]:w-[186px] @[520px]:border-b-0 @[520px]:border-r"
+            className="flex max-h-40 shrink-0 flex-col border-b border-[var(--border-panel)] bg-[var(--bg-sidebar)]/60 p-2.5 select-none @[520px]:max-h-none @[520px]:w-[228px] @[520px]:border-b-0 @[520px]:border-r"
           >
             <div className="space-y-0.5">
               <button
                 type="button"
                 onClick={() => setScope('all')}
-                className={`flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-[13px] transition-colors ${
+                className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-left text-[13.5px] transition-colors ${
                   scope === 'all'
-                    ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
+                    ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--accent-soft-ink)]'
                     : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <span>全部主机</span>
-                <span className="font-mono text-[12px] tabular-nums text-[var(--ink-secondary)]">
+                <span className="font-mono text-[12px] leading-none tabular-nums opacity-80">
                   {hosts.length}
                 </span>
               </button>
@@ -347,14 +347,14 @@ export function HostPickerModal({
               <button
                 type="button"
                 onClick={() => setScope('selected')}
-                className={`flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-[13px] transition-colors ${
+                className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-left text-[13.5px] transition-colors ${
                   scope === 'selected'
-                    ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
+                    ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--accent-soft-ink)]'
                     : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <span>已选主机</span>
-                <span className="font-mono text-[12px] tabular-nums text-[var(--ink-secondary)]">
+                <span className="font-mono text-[12px] leading-none tabular-nums opacity-80">
                   {draftIds.length}
                 </span>
               </button>
@@ -362,20 +362,20 @@ export function HostPickerModal({
               <button
                 type="button"
                 onClick={() => setScope('ungrouped')}
-                className={`flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-[13px] transition-colors ${
+                className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-left text-[13.5px] transition-colors ${
                   scope === 'ungrouped'
-                    ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
+                    ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--accent-soft-ink)]'
                     : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <span>未分组</span>
-                <span className="font-mono text-[12px] tabular-nums text-[var(--ink-secondary)]">
+                <span className="font-mono text-[12px] leading-none tabular-nums opacity-80">
                   {hosts.filter((h) => h.folderId === null).length}
                 </span>
               </button>
             </div>
 
-            <div className="my-1.5 border-t border-[var(--border-panel)]" />
+            <div className="my-2 border-t border-[var(--border-panel)]" />
 
             <div className="flex-1 space-y-0.5 overflow-y-auto">{renderFolderTree(null)}</div>
           </aside>
@@ -468,56 +468,21 @@ export function HostPickerModal({
           </div>
         </div>
 
-        {/* Footer with selected chips preview & confirm */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-panel)] bg-[var(--bg-sidebar)]/40 px-4 py-2.5">
-          <div className="no-scrollbar flex min-w-0 flex-1 items-center gap-1.5 overflow-x-auto">
-            {selectedHosts.length > 0 && (
-              <>
-                {selectedHosts.map((h) => (
-                  <span
-                    key={h.id}
-                    className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md bg-[var(--bg-elevated)] px-1.5 font-mono text-[12.5px] text-[var(--ink-primary)] ring-1 ring-[var(--border-hairline)]"
-                  >
-                    <span>{h.alias}</span>
-                    <button
-                      type="button"
-                      onClick={() => toggleOne(h.id)}
-                      aria-label={`取消选择 ${h.alias}`}
-                      className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      <CloseIcon size={9} />
-                    </button>
-                  </span>
-                ))}
-                {selectedHosts.length > 1 && (
-                  <button
-                    type="button"
-                    onClick={() => setDraftIds([])}
-                    className="shrink-0 whitespace-nowrap px-1.5 text-[12.5px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]"
-                  >
-                    清空
-                  </button>
-                )}
-              </>
-            )}
-          </div>
-
-          <div className="flex shrink-0 items-center gap-1.5">
-            <button
-              type="button"
-              onClick={onClose}
-              className="h-8 whitespace-nowrap rounded-lg px-3 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              取消
-            </button>
-            <button
-              type="button"
-              onClick={() => onConfirm(draftIds)}
-              className="h-8 whitespace-nowrap rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-            >
-              确定 ({draftIds.length})
-            </button>
-          </div>
+        <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-[var(--border-panel)] bg-[var(--bg-sidebar)]/40 px-4 py-2.5">
+          <button
+            type="button"
+            onClick={onClose}
+            className="h-8 whitespace-nowrap rounded-lg px-3 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+          >
+            取消
+          </button>
+          <button
+            type="button"
+            onClick={() => onConfirm(draftIds)}
+            className="h-8 whitespace-nowrap rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+          >
+            确定 ({draftIds.length})
+          </button>
         </div>
       </div>
     </div>
