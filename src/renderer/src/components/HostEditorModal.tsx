@@ -708,7 +708,7 @@ export function HostEditorModal({
                       setAlias(e.target.value)
                       clearInvalid('alias')
                     }}
-                    placeholder="prod-api-01"
+                    placeholder="例如：生产网关"
                     className={`h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono text-[14px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass('alias')}`}
                   />
                 </div>
@@ -810,7 +810,7 @@ export function HostEditorModal({
                               )
                             )
                           }}
-                          placeholder="10.24.1.11"
+                          placeholder="IP 地址或域名"
                           className={`h-8 min-w-[140px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass(`addr-host-${addr.id}`)}`}
                         />
                         <input

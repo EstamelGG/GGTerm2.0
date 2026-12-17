@@ -31,6 +31,7 @@ import {
   TrashIcon
 } from './Icons'
 import { Collapse } from './Collapse'
+import { ConfirmDialog } from './ConfirmDialog'
 
 interface SecondaryViewsProps {
   activeNav: Exclude<PrimaryNavKey, 'chat'>
@@ -97,6 +98,21 @@ function getAncestorFolderIds(folders: HostFolder[], folderId: string | null): s
   return chain
 }
 
+function buildDeleteFolderDescription(
+  folder: HostFolder,
+  descendantFolderCount: number,
+  hostCount: number
+): string {
+  const scope =
+    descendantFolderCount > 0
+      ? `目录「${folder.name}」及其中的 ${descendantFolderCount} 个子目录`
+      : `目录「${folder.name}」`
+  if (hostCount > 0) {
+    return `${scope}将被永久删除，无法恢复；其中的 ${hostCount} 台主机将移至未分组，不会被删除。`
+  }
+  return `${scope}将被永久删除，无法恢复。`
+}
+
 export function SecondaryViews({
   activeNav,
   hosts,
@@ -135,6 +151,8 @@ export function SecondaryViews({
     Record<string, { status: 'testing' | 'ok' | 'fail'; label: string }>
   >({})
   const [leavingHostIds, setLeavingHostIds] = useState<Set<string>>(() => new Set())
+  const [confirmDeleteHost, setConfirmDeleteHost] = useState<HostRecord | null>(null)
+  const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<HostFolder | null>(null)
 
   const [creatingFolderParent, setCreatingFolderParent] = useState<string | null | undefined>(
     undefined
@@ -191,6 +209,17 @@ export function SecondaryViews({
     }
     return map
   }, [folders, hosts])
+
+  const pendingFolderDeleteImpact = useMemo(() => {
+    if (!confirmDeleteFolder) return null
+    const folderIds = getDescendantFolderIds(folders, confirmDeleteFolder.id)
+    return {
+      descendantFolderCount: folderIds.size - 1,
+      hostCount: hosts.filter(
+        (host) => host.folderId !== null && folderIds.has(host.folderId)
+      ).length
+    }
+  }, [confirmDeleteFolder, folders, hosts])
 
   const activeSubAgentCountByHost = useMemo(() => {
     const counts = new Map<string, number>()
@@ -365,11 +394,6 @@ export function SecondaryViews({
                 <span className="hidden @[420px]:inline">Agent</span>
               </span>
             )}
-            {host.isSample && (
-              <span className="hidden shrink-0 whitespace-nowrap rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ink-secondary)] @[360px]:inline-block">
-                示例
-              </span>
-            )}
             {hostTestStatus[host.id] && (
               <span
                 className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[11.5px] tabular-nums ${
@@ -477,15 +501,7 @@ export function SecondaryViews({
                   role="menuitem"
                   onClick={() => {
                     setOpenHostMenuId(null)
-                    setLeavingHostIds((prev) => new Set(prev).add(host.id))
-                    window.setTimeout(() => {
-                      void onDeleteHost(host.id)
-                      setLeavingHostIds((prev) => {
-                        const next = new Set(prev)
-                        next.delete(host.id)
-                        return next
-                      })
-                    }, 185)
+                    setConfirmDeleteHost(host)
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
@@ -611,7 +627,7 @@ export function SecondaryViews({
                   </button>
                   <button
                     type="button"
-                    onClick={() => void onDeleteFolder(folder.id)}
+                    onClick={() => setConfirmDeleteFolder(folder)}
                     aria-label={`删除目录 ${folder.name}`}
                     title="删除"
                     className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
@@ -885,7 +901,6 @@ export function SecondaryViews({
                       </div>
                       <div className="mt-0.5 font-mono text-[13px] text-[var(--ink-secondary)]">
                         {run.hostAlias}
-                        {run.isSample ? ' · 示例' : ''}
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
@@ -1019,6 +1034,60 @@ export function SecondaryViews({
           </div>
         </div>
       )}
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteHost)}
+        title={confirmDeleteHost ? `删除主机「${confirmDeleteHost.alias}」？` : ''}
+        description={
+          confirmDeleteHost
+            ? `主机资产「${confirmDeleteHost.alias}」（${confirmDeleteHost.username}@${confirmDeleteHost.hostname}:${confirmDeleteHost.port}）将被永久删除，无法恢复。`
+            : ''
+        }
+        confirmLabel="删除主机"
+        tone="danger"
+        onCancel={() => setConfirmDeleteHost(null)}
+        onConfirm={() => {
+          const host = confirmDeleteHost
+          setConfirmDeleteHost(null)
+          if (!host) return
+          setLeavingHostIds((prev) => {
+            const next = new Set(prev)
+            next.add(host.id)
+            return next
+          })
+          window.setTimeout(() => {
+            void onDeleteHost(host.id)
+            setLeavingHostIds((prev) => {
+              const next = new Set(prev)
+              next.delete(host.id)
+              return next
+            })
+          }, 185)
+        }}
+      />
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteFolder)}
+        title={confirmDeleteFolder ? `删除目录「${confirmDeleteFolder.name}」？` : ''}
+        description={
+          confirmDeleteFolder && pendingFolderDeleteImpact
+            ? buildDeleteFolderDescription(
+                confirmDeleteFolder,
+                pendingFolderDeleteImpact.descendantFolderCount,
+                pendingFolderDeleteImpact.hostCount
+              )
+            : ''
+        }
+        confirmLabel="删除目录"
+        tone="danger"
+        onCancel={() => setConfirmDeleteFolder(null)}
+        onConfirm={() => {
+          const folder = confirmDeleteFolder
+          setConfirmDeleteFolder(null)
+          if (!folder) return
+          void onDeleteFolder(folder.id)
+        }}
+      />
     </main>
   )
 }

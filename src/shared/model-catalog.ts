@@ -1,5 +1,5 @@
 import type { ReasoningEffort } from './types'
-import { normalizeReasoningEfforts } from './reasoning-effort'
+import { extractModelReasoningEfforts } from './reasoning-effort'
 
 const MODELS_DEV_URL = 'https://models.dev/api.json'
 const CATALOG_TIMEOUT_MS = 8_000
@@ -9,10 +9,16 @@ export interface ModelCatalogRecord {
   reasoningEfforts?: ReasoningEffort[]
 }
 
+export interface ModelCatalogCandidate {
+  providerId: string
+  canonicalProvider?: string
+  record: ModelCatalogRecord
+}
+
 export interface ModelContextCatalog {
   byProvider: Map<string, Map<string, ModelCatalogRecord>>
   byFullId: Map<string, ModelCatalogRecord>
-  byModelId: Map<string, ModelCatalogRecord | null>
+  byModelId: Map<string, ModelCatalogCandidate[]>
 }
 
 export interface ModelMetadataMatch {
@@ -106,16 +112,15 @@ function pickContextValue(value: unknown): number | undefined {
   return undefined
 }
 
-function parseReasoningOptions(value: unknown): ReasoningEffort[] {
-  if (!Array.isArray(value)) return []
-  const efforts: ReasoningEffort[] = []
-  for (const option of value) {
-    if (!option || typeof option !== 'object') continue
-    const record = option as Record<string, unknown>
-    if (record.type !== 'effort' || !Array.isArray(record.values)) continue
-    efforts.push(...normalizeReasoningEfforts(record.values))
+function pickMaxContextValue(...values: unknown[]): number | undefined {
+  let maximum: number | undefined
+  for (const value of values) {
+    const candidate = pickContextValue(value)
+    if (candidate !== undefined) {
+      maximum = maximum === undefined ? candidate : Math.max(maximum, candidate)
+    }
   }
-  return normalizeReasoningEfforts(efforts)
+  return maximum
 }
 
 function sameReasoningEfforts(
@@ -132,6 +137,23 @@ function sameCatalogRecord(left: ModelCatalogRecord, right: ModelCatalogRecord):
     (left.contextWindow ?? 0) === (right.contextWindow ?? 0) &&
     sameReasoningEfforts(left.reasoningEfforts, right.reasoningEfforts)
   )
+}
+
+function selectModelIdCandidate(
+  candidates: readonly ModelCatalogCandidate[]
+): ModelCatalogRecord | undefined {
+  const canonical = candidates.find(
+    (candidate) =>
+      candidate.canonicalProvider !== undefined &&
+      candidate.canonicalProvider === candidate.providerId
+  )
+  if (canonical) return canonical.record
+  return [...candidates].sort(
+    (left, right) =>
+      (right.record.contextWindow ?? 0) - (left.record.contextWindow ?? 0) ||
+      (right.record.reasoningEfforts?.length ?? 0) -
+        (left.record.reasoningEfforts?.length ?? 0)
+  )[0]?.record
 }
 
 function addProviderHints(target: Set<string>, rawHints: Array<string | undefined>): void {
@@ -205,7 +227,7 @@ function buildModelIdVariants(rawModelId: string): {
 function parseModelsDevCatalog(payload: unknown): ModelContextCatalog {
   const byProvider = new Map<string, Map<string, ModelCatalogRecord>>()
   const byFullId = new Map<string, ModelCatalogRecord>()
-  const byModelId = new Map<string, ModelCatalogRecord | null>()
+  const byModelId = new Map<string, ModelCatalogCandidate[]>()
 
   if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
     return { byProvider, byFullId, byModelId }
@@ -227,17 +249,17 @@ function parseModelsDevCatalog(payload: unknown): ModelContextCatalog {
         modelRecord.limit && typeof modelRecord.limit === 'object'
           ? (modelRecord.limit as Record<string, unknown>)
           : null
-      const contextWindow = pickContextValue(
-        limit?.context ?? modelRecord.context_length ?? modelRecord.context_window
+      const contextWindow = pickMaxContextValue(
+        limit?.context,
+        limit?.input,
+        limit?.max_input_tokens,
+        limit?.maxInputTokens,
+        modelRecord.context_length,
+        modelRecord.context_window,
+        modelRecord.max_context_length,
+        modelRecord.maxContextLength
       )
-      const reasoningEfforts = normalizeReasoningEfforts([
-        ...parseReasoningOptions(modelRecord.reasoning_options ?? modelRecord.reasoningOptions),
-        ...normalizeReasoningEfforts(
-          modelRecord.reasoning_efforts ??
-            modelRecord.reasoningEfforts ??
-            modelRecord.supported_reasoning_efforts
-        )
-      ])
+      const reasoningEfforts = extractModelReasoningEfforts(modelRecord)
       if (!contextWindow && reasoningEfforts.length === 0) continue
 
       const rawModelId =
@@ -251,15 +273,29 @@ function parseModelsDevCatalog(payload: unknown): ModelContextCatalog {
         ...(contextWindow ? { contextWindow } : {}),
         ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {})
       }
+      const canonicalProvider =
+        typeof modelRecord.canonical_model_id === 'string' &&
+        modelRecord.canonical_model_id.includes('/')
+          ? normalizeToken(modelRecord.canonical_model_id.split('/')[0] ?? '')
+          : undefined
       providerModels.set(modelId, catalogRecord)
       byFullId.set(`${providerId}/${modelId}`, catalogRecord)
 
-      const existing = byModelId.get(modelId)
-      if (existing === undefined) {
-        byModelId.set(modelId, catalogRecord)
-      } else if (existing === null || !sameCatalogRecord(existing, catalogRecord)) {
-        byModelId.set(modelId, null)
+      const candidates = byModelId.get(modelId) ?? []
+      if (
+        !candidates.some(
+          (candidate) =>
+            candidate.providerId === providerId &&
+            sameCatalogRecord(candidate.record, catalogRecord)
+        )
+      ) {
+        candidates.push({
+          providerId,
+          ...(canonicalProvider ? { canonicalProvider } : {}),
+          record: catalogRecord
+        })
       }
+      byModelId.set(modelId, candidates)
     }
 
     if (providerModels.size > 0) {
@@ -361,7 +397,9 @@ export function resolveModelMetadataFromCatalog(
   }
 
   for (const candidate of bare) {
-    const resolved = toMetadataMatch(catalog.byModelId.get(candidate))
+    const resolved = toMetadataMatch(
+      selectModelIdCandidate(catalog.byModelId.get(candidate) ?? [])
+    )
     if (resolved) return resolved
   }
 

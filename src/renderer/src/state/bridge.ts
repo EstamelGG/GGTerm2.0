@@ -1,26 +1,25 @@
 import type {
   ApprovalDecisionInput,
+  BrowserOpenRequestEvent,
+  BrowserRegisterViewInput,
   CreateFolderInput,
   CreateHostInput,
   CreateProjectInput,
+  DataChangedScope,
   EditAction,
   GGTermBridgeAPI,
+  LocalOpenRequestEvent,
+  RunAgentInput,
   SendMessageInput,
   TestHostConnectionInput,
   TestHostConnectionResult,
   UpdateThreadPatch
 } from '@shared/ipc'
 import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
-import { createSampleBootstrapPayload } from '@shared/sample-data'
-import { getApprovalPolicyLabel } from '@shared/approval-policy'
+import { createEmptyBootstrapPayload } from '@shared/bootstrap'
 import { discoverAvailableModels } from '@shared/model-discovery'
-import {
-  listDemoDirectory,
-  openDemoLocalPathExternal,
-  readDemoLocalFile,
-  revealDemoLocalPath,
-  writeDemoLocalFile
-} from './demo-file-system'
+import { DEFAULT_CONTEXT_WINDOW, resolveModelContextWindow } from '@shared/context-window'
+import { normalizeReasoningEffort, resolveReasoningEffortForModel } from '@shared/reasoning-effort'
 import {
   listPickedDirectory,
   readPickedLocalFile,
@@ -30,13 +29,17 @@ import {
 } from './browser-picked-directories'
 import type {
   AppSettings,
+  AuditLogEntry,
   BootstrapPayload,
   ChatMessage,
   DiscoverModelsInput,
   HostFolder,
   HostRecord,
+  MessagePart,
   ProjectRecord,
   StreamCoalescedChunk,
+  StreamDoneEvent,
+  StreamPartUpdate,
   SubAgentRun,
   ThemeMode,
   ThreadRecord
@@ -54,8 +57,8 @@ const DEFAULT_WEB_SETTINGS: AppSettings = {
   reduceMotion: false,
   defaultApprovalPolicy: 'readonly-auto',
   selectedModelId: 'deepseek-v4-pro',
-  contextWindow: 128000,
-  contextWindowSource: 'preset',
+  contextWindow: DEFAULT_CONTEXT_WINDOW,
+  contextWindowSource: 'default',
   reasoningEffort: 'default',
   apiBaseURL: 'https://api.deepseek.com/v1',
   apiKeyConfigured: false,
@@ -67,10 +70,23 @@ const DEFAULT_WEB_SETTINGS: AppSettings = {
 }
 
 function createWebFallbackBridge(): GGTermBridgeAPI {
-  let state: BootstrapPayload = createSampleBootstrapPayload(DEFAULT_WEB_SETTINGS)
+  let state: BootstrapPayload = createEmptyBootstrapPayload(DEFAULT_WEB_SETTINGS)
   let savedApiKey = ''
   const streamListeners = new Set<(chunk: StreamCoalescedChunk) => void>()
+  const streamPartListeners = new Set<(event: StreamPartUpdate) => void>()
+  const streamDoneListeners = new Set<(event: StreamDoneEvent) => void>()
+  const auditLogListeners = new Set<(entry: AuditLogEntry) => void>()
   const subAgentListeners = new Set<(run: SubAgentRun) => void>()
+
+  const emitPartUpdate = (event: StreamPartUpdate) => {
+    for (const listener of streamPartListeners) listener(event)
+  }
+  const emitStreamDone = (event: StreamDoneEvent) => {
+    for (const listener of streamDoneListeners) listener(event)
+  }
+  const emitAuditLogUpdate = (entry: AuditLogEntry) => {
+    for (const listener of auditLogListeners) listener(entry)
+  }
 
   const applyAutoArchive = () => {
     const days = state.settings.autoArchiveInactiveDays
@@ -101,16 +117,23 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       }
       const endpointChanged =
         rest.apiBaseURL !== undefined && rest.apiBaseURL !== state.settings.apiBaseURL
+      const nextSettings: AppSettings = {
+        ...state.settings,
+        ...rest,
+        ...(endpointChanged && rest.discoveredModels === undefined
+          ? { discoveredModels: [] }
+          : {}),
+        ...(apiKey !== undefined ? { apiKeyConfigured: savedApiKey.length > 0 } : {})
+      }
+      const selectedModel = nextSettings.discoveredModels.find(
+        (model) => model.id === nextSettings.selectedModelId
+      )
+      const resolvedContext = resolveModelContextWindow(selectedModel)
+      nextSettings.contextWindow = resolvedContext.contextWindow
+      nextSettings.contextWindowSource = resolvedContext.contextWindowSource
       state = {
         ...state,
-        settings: {
-          ...state.settings,
-          ...rest,
-          ...(endpointChanged && rest.discoveredModels === undefined
-            ? { discoveredModels: [] }
-            : {}),
-          ...(apiKey !== undefined ? { apiKeyConfigured: savedApiKey.length > 0 } : {})
-        }
+        settings: nextSettings
       }
       applyAutoArchive()
       return { ...state.settings }
@@ -339,12 +362,23 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     createThread: async (options) => {
       const now = Date.now()
+      const requestedModelId = options.modelId?.trim() || state.settings.selectedModelId
+      const selectedModel = state.settings.discoveredModels.find(
+        (model) => model.id === requestedModelId || model.modelId === requestedModelId
+      )
+      const storedModelId = selectedModel?.id ?? requestedModelId
+      const reasoningEffort = resolveReasoningEffortForModel(
+        selectedModel,
+        options.reasoningEffort ?? state.settings.reasoningEffort
+      )
       const thread: ThreadRecord = {
         id: `thread-${Math.random().toString(36).slice(2, 10)}`,
         title: options.title?.trim() || '临时对话',
         projectId: options.projectId ?? null,
         localDirs: options.localDirs ?? [],
         hostIds: options.hostIds ?? [],
+        modelId: storedModelId,
+        reasoningEffort,
         isPinned: false,
         isSample: false,
         activeSubAgentCount: 0,
@@ -369,6 +403,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             ...t,
             ...(patch.title !== undefined ? { title: patch.title.trim() || t.title } : {}),
             ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
+            ...(patch.modelId !== undefined ? { modelId: patch.modelId } : {}),
+            ...(patch.reasoningEffort !== undefined
+              ? { reasoningEffort: normalizeReasoningEffort(patch.reasoningEffort) }
+              : {}),
             ...(patch.isPinned !== undefined ? { isPinned: patch.isPinned } : {}),
             ...(patch.isUnread !== undefined ? { isUnread: patch.isUnread } : {}),
             ...(patch.isArchived !== undefined ? { isArchived: patch.isArchived } : {}),
@@ -428,60 +466,156 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         createdAt: now,
         parts: [{ id: `p-${now}-u`, type: 'text', text: input.content }]
       }
-      const hostNames = state.hosts
-        .filter((h) => input.hostIds.includes(h.id))
-        .map((h) => h.alias)
-      const dirScope =
-        input.localDirs.length > 0 ? `本地目录：${input.localDirs.join(', ')}` : '未挂载本地目录'
-      const hostScope = hostNames.length > 0 ? `远程主机：${hostNames.join(', ')}` : '未绑定远程主机'
-      const reply = state.settings.apiKeyConfigured
-        ? `已收到请求（${dirScope}；${hostScope}；策略：${getApprovalPolicyLabel(input.approvalPolicy)}）。当前处于阶段 1 交互外壳，阶段 2 将接入真实 SSH / SFTP 与流式诊断。`
-        : `已记录你的请求（${dirScope}；${hostScope}）。当前尚未配置模型 API Key，请点击左下角「设置」配置 OpenAI 兼容接口，或在阶段 2 接入真实 SSH 主机后执行本地部署与远程排查。`
-
       const partId = `p-${now}-a`
-      const assistantMessage: ChatMessage = {
+      const hasModelConfig = Boolean(savedApiKey.trim() && state.settings.apiBaseURL.trim())
+      const placeholder: ChatMessage = {
         id: `msg-${Math.random().toString(36).slice(2, 10)}`,
         threadId: input.threadId,
         role: 'assistant',
         createdAt: now + 1,
-        parts: [{ id: partId, type: 'text', text: '' }],
-        isStreaming: true
+        parts: [],
+        isStreaming: hasModelConfig
       }
 
       const prevList = state.messagesByThread[input.threadId] ?? []
+      if (!hasModelConfig) {
+        const assistantMessage: ChatMessage = {
+          ...placeholder,
+          isStreaming: false,
+          parts: [
+            {
+              id: partId,
+              type: 'text',
+              text: '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+            }
+          ]
+        }
+        state = {
+          ...state,
+          messagesByThread: {
+            ...state.messagesByThread,
+            [input.threadId]: [...prevList, userMessage, assistantMessage]
+          }
+        }
+        return { userMessage, assistantMessage, shouldRun: false }
+      }
+
+      const reply =
+        '当前为浏览器预览模式，未连接 Electron 主进程，无法运行 ToolLoopAgent 或执行 SSH 工具。请使用桌面端启动应用后发送消息。'
       state = {
         ...state,
         messagesByThread: {
           ...state.messagesByThread,
-          [input.threadId]: [...prevList, userMessage, { ...assistantMessage, parts: [{ id: partId, type: 'text', text: reply }], isStreaming: false }]
+          [input.threadId]: [...prevList, userMessage, placeholder]
         }
       }
 
-      // Emit coalesced chunks asynchronously to exercise structural sharing in the UI.
-      const chunks = reply.match(/.{1,14}/g) ?? [reply]
+      const chunks = reply.match(/.{1,12}/g) ?? [reply]
       chunks.forEach((delta, idx) => {
         setTimeout(() => {
           for (const listener of streamListeners) {
             listener({
               threadId: input.threadId,
-              messageId: assistantMessage.id,
+              messageId: placeholder.id,
               partId,
               kind: 'text-delta',
               delta
             })
           }
+          if (idx === chunks.length - 1) {
+            const finalMessage: ChatMessage = {
+              ...placeholder,
+              isStreaming: false,
+              parts: [{ id: partId, type: 'text', text: reply }]
+            }
+            state = {
+              ...state,
+              messagesByThread: {
+                ...state.messagesByThread,
+                [input.threadId]: (state.messagesByThread[input.threadId] ?? []).map((msg) =>
+                  msg.id === placeholder.id ? finalMessage : msg
+                )
+              }
+            }
+            emitStreamDone({ threadId: input.threadId, messageId: placeholder.id })
+          }
         }, 18 * (idx + 1))
       })
 
-      return { userMessage, assistantMessage }
+      return { userMessage, assistantMessage: placeholder, shouldRun: false }
+    },
+    runAgent: async (_input: RunAgentInput) => {
+      return {
+        started: false,
+        error: '当前处于浏览器预览模式，真实 Agent 运行时仅在 Electron 桌面端可用'
+      }
     },
     decideApproval: async (input: ApprovalDecisionInput) => {
+      const decisionStatus = input.decision === 'approve' ? 'approved' : 'rejected'
       const status = input.decision === 'approve' ? 'executed' : 'rejected'
       const summary =
         status === 'executed'
-          ? '服务重载已完成（示例流程），502 报错归零，worker 内存占用已回落至平稳区间。'
-          : '已拒绝执行该变更命令，未对目标主机进行任何修改。'
-      return { status, summary }
+          ? '浏览器预览模式下已记录批准（未执行真实 SSH）'
+          : '已拒绝执行该变更命令'
+      const list = state.messagesByThread[input.threadId] ?? []
+      let updatedPart: MessagePart | null = null
+      const nextMessage = list.find((msg) => msg.id === input.messageId)
+      const targetPart = nextMessage?.parts.find(
+        (part) => part.type === 'approval-request' && part.toolCallId === input.toolCallId
+      )
+      if (targetPart && targetPart.type === 'approval-request') {
+        updatedPart = { ...targetPart, status, resultSummary: summary }
+      }
+      if (updatedPart) {
+        state = {
+          ...state,
+          messagesByThread: {
+            ...state.messagesByThread,
+            [input.threadId]: list.map((msg) =>
+              msg.id !== input.messageId
+                ? msg
+                : {
+                    ...msg,
+                    parts: msg.parts.map((part) =>
+                      part.id === updatedPart!.id ? updatedPart! : part
+                    )
+                  }
+            )
+          }
+        }
+        emitPartUpdate({
+          threadId: input.threadId,
+          messageId: input.messageId,
+          part: updatedPart
+        })
+      }
+
+      const existingAudit = state.auditLogs.find(
+        (entry) =>
+          entry.toolCallId === input.toolCallId ||
+          (entry.threadId === input.threadId && entry.status === 'pending')
+      )
+      if (existingAudit) {
+        const updatedAudit: AuditLogEntry = {
+          ...existingAudit,
+          timestamp: new Date().toTimeString().slice(0, 5),
+          status: status === 'executed' ? 'completed' : 'rejected',
+          outputPreview: summary
+        }
+        state = {
+          ...state,
+          auditLogs: state.auditLogs.map((entry) =>
+            entry.id === existingAudit.id ? updatedAudit : entry
+          )
+        }
+        emitAuditLogUpdate(updatedAudit)
+      }
+
+      return {
+        accepted: Boolean(updatedPart),
+        status: decisionStatus,
+        summary
+      }
     },
     toggleSubAgentPause: async (runId: string) => {
       let updated: SubAgentRun | null = null
@@ -504,10 +638,30 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       streamListeners.add(listener)
       return () => streamListeners.delete(listener)
     },
+    onStreamPartUpdate: (listener) => {
+      streamPartListeners.add(listener)
+      return () => streamPartListeners.delete(listener)
+    },
+    onStreamDone: (listener) => {
+      streamDoneListeners.add(listener)
+      return () => streamDoneListeners.delete(listener)
+    },
+    onAuditLogUpdate: (listener) => {
+      auditLogListeners.add(listener)
+      return () => auditLogListeners.delete(listener)
+    },
     onSubAgentUpdate: (listener) => {
       subAgentListeners.add(listener)
       return () => subAgentListeners.delete(listener)
     },
+    registerBrowserView: async (_input: BrowserRegisterViewInput) => ({
+      ok: false,
+      error: '浏览器预览模式不使用 Electron webview'
+    }),
+    unregisterBrowserView: (_tabId: string) => {},
+    onBrowserOpenRequest: (_listener: (event: BrowserOpenRequestEvent) => void) => () => {},
+    onDataChanged: (_listener: (scope: DataChangedScope) => void) => () => {},
+    onOpenLocalPathRequest: (_listener: (event: LocalOpenRequestEvent) => void) => () => {},
     windowMinimize: () => {},
     windowToggleMaximize: () => {},
     windowClose: () => {},
@@ -520,14 +674,33 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       if (typeof document !== 'undefined') document.execCommand(command)
     },
     listLocalDirectory: async (path, baseDir) =>
-      (await listPickedDirectory(path, baseDir)) ?? listDemoDirectory(path, baseDir),
+      (await listPickedDirectory(path, baseDir)) ?? {
+        ok: false,
+        path,
+        error: '浏览器预览仅支持访问已授权的本地目录，请在桌面端查看真实文件系统'
+      },
     readLocalFile: async (path, baseDir) =>
-      (await readPickedLocalFile(path, baseDir)) ?? readDemoLocalFile(path, baseDir),
+      (await readPickedLocalFile(path, baseDir)) ?? {
+        ok: false,
+        path,
+        error: '浏览器预览仅支持访问已授权的本地文件，请在桌面端查看真实文件'
+      },
     writeLocalFile: async (path, content, baseDir) =>
-      (await writePickedLocalFile(path, content, baseDir)) ??
-      writeDemoLocalFile(path, content, baseDir),
-    openLocalPathExternal: async () => openDemoLocalPathExternal(),
-    revealLocalPath: async () => revealDemoLocalPath(),
+      (await writePickedLocalFile(path, content, baseDir)) ?? {
+        ok: false,
+        path,
+        error: '浏览器预览仅支持保存已授权的本地文件，请在桌面端编辑真实文件'
+      },
+    openLocalPathExternal: async (path) => ({
+      ok: false,
+      path,
+      error: '浏览器预览模式无法调用系统程序打开文件'
+    }),
+    revealLocalPath: async (path) => ({
+      ok: false,
+      path,
+      error: '浏览器预览模式无法打开文件管理器'
+    }),
     getPlatform: () => 'web',
     setNativeTheme: (_mode: ThemeMode) => {}
   }

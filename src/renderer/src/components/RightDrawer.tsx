@@ -79,13 +79,6 @@ interface RightDrawerProps {
   onRemoveLocalDir: (dirPath: string) => void
   onOpenHostPicker: () => void
   onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject') => void
-  onShellCommandExecuted: (payload: {
-    mode: 'remote' | 'local'
-    host?: HostRecord
-    cwd?: string
-    command: string
-    output: string
-  }) => void
 }
 
 const SESSION_TILES: Array<{
@@ -172,8 +165,7 @@ export function RightDrawer({
   onAddLocalDir,
   onRemoveLocalDir,
   onOpenHostPicker,
-  onDecideAuditApproval,
-  onShellCommandExecuted
+  onDecideAuditApproval
 }: RightDrawerProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [auditHostFilter, setAuditHostFilter] = useState<string>('all')
@@ -182,9 +174,7 @@ export function RightDrawer({
     'all'
   )
   const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({})
-  const [expandedSubAgentIds, setExpandedSubAgentIds] = useState<Record<string, boolean>>({
-    'sample-sa-1': true
-  })
+  const [expandedSubAgentIds, setExpandedSubAgentIds] = useState<Record<string, boolean>>({})
   const [copiedAuditId, setCopiedAuditId] = useState<string | null>(null)
   const [remoteShellHostId, setRemoteShellHostId] = useState<string | null>(null)
   const [tabContextMenu, setTabContextMenu] = useState<DrawerTabContextMenuState | null>(null)
@@ -719,18 +709,13 @@ export function RightDrawer({
                 contextMode === 'session' ? (id) => setRemoteShellHostId(id) : undefined
               }
               onOpenHostPicker={contextMode === 'session' ? onOpenHostPicker : undefined}
-              onCommandExecuted={onShellCommandExecuted}
             />
           </Suspense>
         )}
 
         {activeTab?.kind === 'local-shell' && (
           <Suspense fallback={<div className="h-full bg-[var(--term-bg)]" />}>
-            <ShellPane
-              mode="local"
-              localDirs={sessionLocalDirs}
-              onCommandExecuted={onShellCommandExecuted}
-            />
+            <ShellPane mode="local" localDirs={sessionLocalDirs} />
           </Suspense>
         )}
 
@@ -1066,7 +1051,7 @@ export function RightDrawer({
                           </div>
                         </div>
                         <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--ink-secondary)]">
-                          {snapshot ? (snapshot.isSample ? '示例数据' : snapshot.updatedAt) : '未采样'}
+                          {snapshot ? snapshot.updatedAt : '未采样'}
                         </span>
                       </div>
 
@@ -1097,7 +1082,7 @@ export function RightDrawer({
                             viewBox="0 0 280 68"
                             className="mt-1 h-[68px] w-full"
                             role="img"
-                            aria-label={`${host.alias} CPU 与内存趋势图${snapshot.isSample ? '（示例数据）' : ''}`}
+                            aria-label={`${host.alias} CPU 与内存趋势图`}
                           >
                             <line
                               x1="0"

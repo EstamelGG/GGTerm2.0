@@ -7,6 +7,7 @@ import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } 
 import {
   IPC_CHANNELS,
   type ApprovalDecisionInput,
+  type ApprovalDecisionResult,
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
@@ -15,14 +16,19 @@ import {
   type LocalFileEntry,
   type OpenLocalPathResult,
   type ReadLocalFileResult,
+  type RunAgentInput,
   type SendMessageInput,
+  type SendMessageResult,
   type TestHostConnectionInput,
   type UpdateThreadPatch,
   type WriteLocalFileResult
 } from '@shared/ipc'
-import { createSampleBootstrapPayload } from '@shared/sample-data'
-import { getApprovalPolicyLabel } from '@shared/approval-policy'
+import { getLocalFileMediaFormat } from '@shared/local-file-format'
 import { discoverAvailableModels } from '@shared/model-discovery'
+import {
+  normalizeReasoningEffort,
+  resolveReasoningEffortForModel
+} from '@shared/reasoning-effort'
 import type {
   AppSettings,
   AuditLogEntry,
@@ -31,9 +37,13 @@ import type {
   DiscoverModelsInput,
   HostFolder,
   HostRecord,
+  MessagePart,
   ModelDiscoveryResult,
   ProjectRecord,
+  ReasoningEffort,
   StreamCoalescedChunk,
+  StreamDoneEvent,
+  StreamPartUpdate,
   ThemeMode,
   ThreadRecord
 } from '@shared/types'
@@ -45,6 +55,8 @@ import { IpcDeltaCoalescer } from './delta-coalescer'
 
 const MAX_DIRECTORY_ENTRIES = 500
 const MAX_EDITABLE_FILE_BYTES = 4 * 1024 * 1024
+const MAX_MEDIA_FILE_BYTES = 80 * 1024 * 1024
+const MAX_MEDIA_FILE_MEGABYTES = Math.floor(MAX_MEDIA_FILE_BYTES / (1024 * 1024))
 
 function formatFileError(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | null)?.code
@@ -124,6 +136,13 @@ function decodeTextBuffer(buffer: Buffer): { content: string; binary: boolean } 
   }
 }
 
+function toArrayBuffer(buffer: Buffer): ArrayBuffer {
+  return buffer.buffer.slice(
+    buffer.byteOffset,
+    buffer.byteOffset + buffer.byteLength
+  ) as ArrayBuffer
+}
+
 async function listLocalDirectory(
   rawPath: string,
   baseDir?: string
@@ -193,6 +212,32 @@ async function readLocalFile(rawPath: string, baseDir?: string): Promise<ReadLoc
         modifiedAt: stats.mtimeMs
       }
     }
+
+    const mediaFormat = getLocalFileMediaFormat(resolved)
+    if (mediaFormat) {
+      if (stats.size > MAX_MEDIA_FILE_BYTES) {
+        return {
+          ok: true,
+          path: resolved,
+          kind: 'too-large',
+          size: stats.size,
+          modifiedAt: stats.mtimeMs,
+          error: `文件超过内置预览大小上限（${MAX_MEDIA_FILE_MEGABYTES} MB），请使用外部方式打开`
+        }
+      }
+
+      const mediaBuffer = await fs.readFile(resolved)
+      return {
+        ok: true,
+        path: resolved,
+        kind: mediaFormat.kind,
+        data: toArrayBuffer(mediaBuffer),
+        mimeType: mediaFormat.mimeType,
+        size: mediaBuffer.length,
+        modifiedAt: stats.mtimeMs
+      }
+    }
+
     if (stats.size > MAX_EDITABLE_FILE_BYTES) {
       return {
         ok: true,
@@ -200,7 +245,7 @@ async function readLocalFile(rawPath: string, baseDir?: string): Promise<ReadLoc
         kind: 'too-large',
         size: stats.size,
         modifiedAt: stats.mtimeMs,
-        error: '文件超过内置编辑器大小上限，请使用外部方式打开'
+        error: '文件超过内置文本查看大小上限（4 MB），请使用外部方式打开'
       }
     }
 
@@ -342,6 +387,63 @@ export function registerIpcHandlers(
     }
   })
 
+  const sendPartUpdate = (update: StreamPartUpdate): void => {
+    const win = getWindow()
+    if (!win || win.isDestroyed()) return
+    win.webContents.send(IPC_CHANNELS.STREAM_PART_UPDATE, update)
+  }
+
+  const sendStreamDone = (event: StreamDoneEvent): void => {
+    const win = getWindow()
+    if (!win || win.isDestroyed()) return
+    win.webContents.send(IPC_CHANNELS.STREAM_DONE, event)
+  }
+
+  const sendAuditUpdate = (entry: AuditLogEntry): void => {
+    const win = getWindow()
+    if (!win || win.isDestroyed()) return
+    win.webContents.send(IPC_CHANNELS.AUDIT_LOG_UPDATE, entry)
+  }
+
+  const resolveRuntimeModel = (
+    settings: AppSettings,
+    requestedModelId: string
+  ): {
+    baseURL: string
+    modelId: string
+    providerName?: string
+    reasoningEfforts?: ReasoningEffort[]
+  } => {
+    const discovered = settings.discoveredModels ?? []
+    const findModel = (id: string) =>
+      discovered.find((model) => model.id === id) ??
+      discovered.find((model) => model.modelId === id)
+    const target =
+      findModel(requestedModelId) ??
+      findModel(settings.selectedModelId) ??
+      discovered[0]
+
+    if (target) {
+      return {
+        baseURL: target.baseURL || settings.apiBaseURL,
+        modelId: target.modelId,
+        providerName: target.providerName,
+        ...(target.reasoningEfforts?.length
+          ? { reasoningEfforts: target.reasoningEfforts }
+          : {})
+      }
+    }
+
+    const fallbackModelId = (requestedModelId || settings.selectedModelId || '').replace(
+      /^remote:/,
+      ''
+    )
+    return {
+      baseURL: settings.apiBaseURL,
+      modelId: fallbackModelId
+    }
+  }
+
   subAgentManager.subscribe((run) => {
     const win = getWindow()
     if (win && !win.isDestroyed()) {
@@ -355,19 +457,6 @@ export function registerIpcHandlers(
       apiKeyConfigured: Boolean(readStoredApiKey())
     }
     const existingHosts = db.listHosts()
-    if (existingHosts.length === 0 && db.listThreads().length === 0) {
-      const sample = createSampleBootstrapPayload(settings)
-      for (const project of sample.projects) db.insertProject(project)
-      for (const folder of sample.folders) db.insertFolder(folder)
-      for (const host of sample.hosts) db.insertHost(host)
-      for (const thread of sample.threads) db.insertThread(thread)
-      for (const messages of Object.values(sample.messagesByThread)) {
-        for (const msg of messages) db.upsertMessage(msg)
-      }
-      for (const run of sample.subAgents) db.upsertSubAgent(run)
-      for (const entry of sample.auditLogs) db.insertAuditLog(entry)
-      return sample
-    }
 
     if (settings.autoArchiveInactiveDays > 0) {
       const cutoff = Date.now() - settings.autoArchiveInactiveDays * 86_400_000
@@ -379,7 +468,6 @@ export function registerIpcHandlers(
     for (const thread of threads) {
       messagesByThread[thread.id] = db.listMessagesByThread(thread.id)
     }
-    const sampleRef = createSampleBootstrapPayload(settings)
 
     return {
       projects: db.listProjects(),
@@ -389,7 +477,7 @@ export function registerIpcHandlers(
       messagesByThread,
       subAgents: db.listSubAgents(),
       auditLogs: db.listAuditLogs(),
-      metricsByHost: sampleRef.metricsByHost,
+      metricsByHost: {},
       settings,
       models: []
     }
@@ -587,15 +675,34 @@ export function registerIpcHandlers(
     IPC_CHANNELS.THREAD_CREATE,
     (
       _event,
-      options: { projectId?: string | null; localDirs: string[]; hostIds: string[]; title?: string }
+      options: {
+        projectId?: string | null
+        localDirs: string[]
+        hostIds: string[]
+        title?: string
+        modelId?: string
+        reasoningEffort?: ReasoningEffort
+      }
     ): ThreadRecord => {
       const now = Date.now()
+      const settings = db.getSettings()
+      const requestedModelId = options.modelId?.trim() || settings.selectedModelId
+      const selectedModel = settings.discoveredModels.find(
+        (model) => model.id === requestedModelId || model.modelId === requestedModelId
+      )
+      const storedModelId = selectedModel?.id ?? requestedModelId
+      const reasoningEffort = resolveReasoningEffortForModel(
+        selectedModel,
+        options.reasoningEffort ?? settings.reasoningEffort
+      )
       const thread: ThreadRecord = {
         id: `thread-${randomUUID().slice(0, 8)}`,
         title: options.title?.trim() || '临时对话',
         projectId: options.projectId ?? null,
         localDirs: options.localDirs ?? [],
         hostIds: options.hostIds ?? [],
+        modelId: storedModelId,
+        reasoningEffort,
         isPinned: false,
         isSample: false,
         activeSubAgentCount: 0,
@@ -648,88 +755,211 @@ export function registerIpcHandlers(
     return { deleted: db.deleteThread(threadId) }
   })
 
-  ipcMain.handle(IPC_CHANNELS.THREAD_SEND_MESSAGE, (_event, input: SendMessageInput) => {
-    const now = Date.now()
-    const userMessage: ChatMessage = {
-      id: `msg-${randomUUID().slice(0, 8)}`,
-      threadId: input.threadId,
-      role: 'user',
-      createdAt: now,
-      parts: [{ id: `part-${randomUUID().slice(0, 8)}`, type: 'text', text: input.content }]
-    }
-    db.upsertMessage(userMessage)
-
-    const settings = db.getSettings()
-    const targetHosts = db
-      .listHosts()
-      .filter((h) => input.hostIds.includes(h.id))
-      .map((h) => h.alias)
-    const dirLabel = input.localDirs.length > 0 ? `本地目录：${input.localDirs.join(', ')}` : '未挂载本地目录'
-    const hostLabel = targetHosts.length > 0 ? `远程主机：${targetHosts.join(', ')}` : '未绑定远程主机'
-
-    const replyText = settings.apiKeyConfigured
-      ? `已收到请求（${dirLabel}；${hostLabel}；策略：${getApprovalPolicyLabel(input.approvalPolicy)}）。AgentRuntime 已就绪，将在阶段 2 接入实时 SSH / SFTP 部署与工具流。`
-      : `已记录你的请求（${dirLabel}；${hostLabel}）。当前尚未在「设置」中配置模型 API Key，请先配置 OpenAI 兼容接口地址与密钥，或在阶段 2 接入真实 SSH 通道后执行本地文件同步与远程操作。`
-
-    const partId = `part-${randomUUID().slice(0, 8)}`
-    const assistantMessage: ChatMessage = {
-      id: `msg-${randomUUID().slice(0, 8)}`,
-      threadId: input.threadId,
-      role: 'assistant',
-      createdAt: now + 1,
-      parts: [{ id: partId, type: 'text', text: '' }]
-    }
-    db.upsertMessage(assistantMessage)
-
-    // Exercise the IPC delta coalescer end-to-end even in phase-1 shell replies.
-    const segments = replyText.match(/.{1,12}/g) ?? [replyText]
-    for (const segment of segments) {
-      coalescer.push({
+  ipcMain.handle(
+    IPC_CHANNELS.THREAD_SEND_MESSAGE,
+    (_event, input: SendMessageInput): SendMessageResult => {
+      const now = Date.now()
+      const userMessage: ChatMessage = {
+        id: `msg-${randomUUID().slice(0, 8)}`,
         threadId: input.threadId,
-        messageId: assistantMessage.id,
-        partId,
-        kind: 'text-delta',
-        delta: segment
+        role: 'user',
+        createdAt: now,
+        parts: [{ id: `part-${randomUUID().slice(0, 8)}`, type: 'text', text: input.content }]
+      }
+      db.upsertMessage(userMessage)
+
+      const settings = db.getSettings()
+      const apiKey = readStoredApiKey().trim()
+      const shouldRun = Boolean(apiKey && settings.apiBaseURL.trim())
+
+      const partId = `part-${randomUUID().slice(0, 8)}`
+      const assistantMessage: ChatMessage = shouldRun
+        ? {
+            id: `msg-${randomUUID().slice(0, 8)}`,
+            threadId: input.threadId,
+            role: 'assistant',
+            createdAt: now + 1,
+            parts: [],
+            isStreaming: true
+          }
+        : {
+            id: `msg-${randomUUID().slice(0, 8)}`,
+            threadId: input.threadId,
+            role: 'assistant',
+            createdAt: now + 1,
+            isStreaming: false,
+            parts: [
+              {
+                id: partId,
+                type: 'text',
+                text: '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+              }
+            ]
+          }
+      db.upsertMessage(assistantMessage)
+
+      return { userMessage, assistantMessage, shouldRun }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.THREAD_RUN_AGENT,
+    (_event, input: RunAgentInput): { started: boolean; error?: string } => {
+      const thread = db.listThreads().find((item) => item.id === input.threadId)
+      if (!thread) {
+        return { started: false, error: '会话不存在' }
+      }
+
+      const existingMessages = db.listMessagesByThread(input.threadId)
+      const assistantMessage = existingMessages.find((msg) => msg.id === input.assistantMessageId)
+      if (!assistantMessage || assistantMessage.role !== 'assistant') {
+        return { started: false, error: '目标助手消息不存在' }
+      }
+
+      const finishWithError = (message: string) => {
+        const current = db
+          .listMessagesByThread(input.threadId)
+          .find((msg) => msg.id === input.assistantMessageId) ?? assistantMessage
+        const errorPart: MessagePart = {
+          id: `part-error-${randomUUID().slice(0, 8)}`,
+          type: 'text',
+          text: `> Agent 执行失败：${message}`
+        }
+        const hasSameError = current.parts.some(
+          (part) => part.type === 'text' && part.text === errorPart.text
+        )
+        const nextParts = hasSameError ? current.parts : [...current.parts, errorPart]
+        db.upsertMessage({ ...current, parts: nextParts, isStreaming: false })
+        if (!hasSameError) {
+          sendPartUpdate({
+            threadId: input.threadId,
+            messageId: assistantMessage.id,
+            part: errorPart
+          })
+        }
+        sendStreamDone({ threadId: input.threadId, messageId: assistantMessage.id })
+      }
+
+      const settings = db.getSettings()
+      const apiKey = readStoredApiKey().trim()
+      if (!apiKey || !settings.apiBaseURL.trim()) {
+        finishWithError('尚未配置模型接口地址或 API Key')
+        return { started: false, error: '尚未配置模型接口地址或 API Key' }
+      }
+
+      const runtimeModel = resolveRuntimeModel(
+        settings,
+        input.modelId || thread.modelId || settings.selectedModelId
+      )
+      if (!runtimeModel.modelId) {
+        finishWithError('当前没有可用模型，请先在「设置 → 模型与接口」中扫描并选择模型')
+        return { started: false, error: '当前没有可用模型' }
+      }
+
+      const hostsById = new Map(db.listHosts().map((host) => [host.id, host]))
+      const scopedHosts = input.hostIds
+        .map((hostId) => hostsById.get(hostId))
+        .filter((host): host is HostRecord => Boolean(host))
+      const history = db.listMessagesByThread(input.threadId)
+      const requestedReasoningEffort = normalizeReasoningEffort(
+        input.reasoningEffort ?? thread.reasoningEffort ?? settings.reasoningEffort
+      )
+      const reasoningEffort = resolveReasoningEffortForModel(
+        runtimeModel,
+        requestedReasoningEffort
+      )
+
+      setImmediate(() => {
+        void (async () => {
+          try {
+            const parts = await runtime.run({
+              threadId: input.threadId,
+              messageId: input.assistantMessageId,
+              config: {
+                baseURL: runtimeModel.baseURL,
+                apiKey,
+                modelId: runtimeModel.modelId,
+                providerName: runtimeModel.providerName
+              },
+              reasoningEffort,
+              approvalPolicy: input.approvalPolicy,
+              localDirs: input.localDirs,
+              hosts: scopedHosts,
+              history,
+              onDelta: (kind, partId, delta) => {
+                coalescer.push({
+                  threadId: input.threadId,
+                  messageId: input.assistantMessageId,
+                  partId,
+                  kind,
+                  delta
+                })
+              },
+              onPartUpdate: (part, snapshot) => {
+                coalescer.flush()
+                const current = db
+                  .listMessagesByThread(input.threadId)
+                  .find((msg) => msg.id === input.assistantMessageId)
+                db.upsertMessage({
+                  ...(current ?? assistantMessage),
+                  parts: [...snapshot],
+                  isStreaming: true
+                })
+                sendPartUpdate({
+                  threadId: input.threadId,
+                  messageId: input.assistantMessageId,
+                  part
+                })
+              },
+              onAuditUpdate: (entry) => {
+                db.insertAuditLog(entry)
+                sendAuditUpdate(entry)
+              }
+            })
+
+            coalescer.flush()
+            db.upsertMessage({
+              ...assistantMessage,
+              parts,
+              isStreaming: false
+            })
+            sendStreamDone({
+              threadId: input.threadId,
+              messageId: input.assistantMessageId
+            })
+          } catch (error) {
+            coalescer.flush()
+            finishWithError(error instanceof Error ? error.message : '未知错误')
+          }
+        })()
       })
+
+      return { started: true }
     }
-    coalescer.flush()
+  )
 
-    assistantMessage.parts = [{ id: partId, type: 'text', text: replyText }]
-    db.upsertMessage(assistantMessage)
-
-    return { userMessage, assistantMessage }
-  })
-
-  ipcMain.handle(IPC_CHANNELS.APPROVAL_DECIDE, (_event, input: ApprovalDecisionInput) => {
-    const status = input.decision === 'approve' ? 'executed' : 'rejected'
-    runtime.approvalGate.recordDecision(
-      input.toolCallId,
-      input.decision === 'approve' ? 'approved' : 'rejected'
-    )
-
-    const summary =
-      status === 'executed'
-        ? '已批准并在后台完成执行（示例确认流程）'
-        : '已拒绝本次变更命令，未对主机做任何修改'
-
-    const nowTime = new Date().toTimeString().slice(0, 5)
-    const audit: AuditLogEntry = {
-      id: `audit-${randomUUID().slice(0, 8)}`,
-      threadId: input.threadId,
-      hostId: 'sample-host-api-01',
-      hostAlias: 'prod-api-01',
-      timestamp: nowTime,
-      command: 'systemctl reload api-gateway',
-      summary,
-      category: 'mutation',
-      status: status === 'executed' ? 'completed' : 'rejected',
-      durationMs: status === 'executed' ? 320 : 0,
-      isSample: true
+  ipcMain.handle(
+    IPC_CHANNELS.APPROVAL_DECIDE,
+    (_event, input: ApprovalDecisionInput): ApprovalDecisionResult => {
+      const decision = input.decision === 'approve' ? 'approved' : 'rejected'
+      const context = runtime.decideApproval(input.toolCallId, decision, {
+        threadId: input.threadId,
+        messageId: input.messageId
+      })
+      if (!context) {
+        return {
+          accepted: false,
+          status: decision,
+          summary: '审批请求不存在或已处理'
+        }
+      }
+      return {
+        accepted: true,
+        status: decision,
+        summary: decision === 'approved' ? '已批准，正在后台执行' : '已拒绝本次操作'
+      }
     }
-    db.insertAuditLog(audit)
-
-    return { status, summary }
-  })
+  )
 
   ipcMain.handle(IPC_CHANNELS.SUBAGENT_TOGGLE_PAUSE, (_event, runId: string) => {
     return subAgentManager.togglePause(runId)

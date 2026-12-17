@@ -2,6 +2,23 @@ import type { ApprovalPolicy } from '@shared/types'
 
 export type GateDecision = 'allow' | 'require-confirmation' | 'deny'
 
+export interface ApprovalRequestContext {
+  threadId: string
+  messageId: string
+  toolCallId: string
+  hostId: string
+  hostAlias: string
+  command: string
+  reason: string
+  category: 'readonly' | 'mutation'
+}
+
+interface PendingApproval {
+  context: ApprovalRequestContext
+  resolve: (decision: 'approved' | 'rejected') => void
+  cleanup: () => void
+}
+
 const READONLY_PREFIXES = [
   'ls',
   'cat',
@@ -35,6 +52,7 @@ const SHELL_WRITE_OPERATORS = /[>|&;`]|\$\(|rm\s|mv\s|chmod\s|chown\s|kill\s|reb
  */
 export class ApprovalGate {
   private readonly decisionCache = new Map<string, 'approved' | 'rejected'>()
+  private readonly pending = new Map<string, PendingApproval>()
 
   classifyCommand(command: string): 'readonly' | 'mutation' {
     const trimmed = command.trim()
@@ -63,5 +81,75 @@ export class ApprovalGate {
 
   getCachedDecision(toolCallId: string): 'approved' | 'rejected' | undefined {
     return this.decisionCache.get(toolCallId)
+  }
+
+  waitForDecision(
+    context: ApprovalRequestContext,
+    abortSignal?: AbortSignal
+  ): Promise<'approved' | 'rejected'> {
+    const cached = this.decisionCache.get(context.toolCallId)
+    if (cached) return Promise.resolve(cached)
+    if (abortSignal?.aborted) {
+      this.recordDecision(context.toolCallId, 'rejected')
+      return Promise.resolve('rejected')
+    }
+
+    return new Promise((resolve) => {
+      let abortHandler: (() => void) | undefined
+      const cleanup = () => {
+        if (abortSignal && abortHandler) {
+          abortSignal.removeEventListener('abort', abortHandler)
+        }
+      }
+
+      const pending: PendingApproval = {
+        context,
+        resolve: (decision) => {
+          cleanup()
+          resolve(decision)
+        },
+        cleanup
+      }
+
+      if (abortSignal) {
+        abortHandler = () => {
+          if (!this.pending.has(context.toolCallId)) return
+          this.pending.delete(context.toolCallId)
+          this.recordDecision(context.toolCallId, 'rejected')
+          pending.resolve('rejected')
+        }
+        abortSignal.addEventListener('abort', abortHandler, { once: true })
+      }
+
+      this.pending.set(context.toolCallId, pending)
+    })
+  }
+
+  decide(
+    toolCallId: string,
+    decision: 'approved' | 'rejected',
+    scope?: { threadId?: string; messageId?: string }
+  ): ApprovalRequestContext | null {
+    const pending = this.pending.get(toolCallId)
+    if (!pending) return null
+    if (scope?.threadId && pending.context.threadId !== scope.threadId) return null
+    if (scope?.messageId && pending.context.messageId !== scope.messageId) return null
+
+    this.pending.delete(toolCallId)
+    this.recordDecision(toolCallId, decision)
+    pending.resolve(decision)
+    return pending.context
+  }
+
+  getPendingContext(toolCallId: string): ApprovalRequestContext | undefined {
+    return this.pending.get(toolCallId)?.context
+  }
+
+  rejectAllPending(): void {
+    for (const [toolCallId, pending] of this.pending) {
+      this.pending.delete(toolCallId)
+      this.recordDecision(toolCallId, 'rejected')
+      pending.resolve('rejected')
+    }
   }
 }

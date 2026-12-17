@@ -4,7 +4,6 @@ import type {
   AppSettings,
   ApprovalPolicy,
   AutoArchiveDays,
-  ContextWindowSource,
   DiscoverModelsInput,
   FontFamily,
   FontSizeScale,
@@ -16,10 +15,11 @@ import type {
   ThemePreset
 } from '@shared/types'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
+import { resolveModelContextWindow } from '@shared/context-window'
 import { mergeModelPresets } from '@shared/model-discovery'
 import {
-  normalizeReasoningEffort,
-  REASONING_EFFORT_LABELS
+  getReasoningEffortLabel,
+  resolveReasoningEffortForModel
 } from '@shared/reasoning-effort'
 import { zodResolver } from '@hookform/resolvers/zod'
 import {
@@ -33,6 +33,7 @@ import {
   KeyRound,
   Loader2,
   RotateCcw,
+  RotateCw,
   ShieldCheck,
   ShieldOff
 } from 'lucide-react'
@@ -56,18 +57,25 @@ interface SettingsPageProps {
   settings: AppSettings
   effectiveTheme: 'light' | 'dark'
   models: ModelPreset[]
+  initialSection?: SettingsSection
   onClose: () => void
   onSave: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<void>
   onDiscoverModels: (input: DiscoverModelsInput) => Promise<ModelDiscoveryResult>
 }
 
-type SettingsSection = 'appearance' | 'editor' | 'approval' | 'models' | 'general' | 'about'
+export type SettingsSection = 'appearance' | 'editor' | 'approval' | 'models' | 'general' | 'about'
+
+interface SettingJumpTarget {
+  section: SettingsSection
+  name: string
+}
 
 interface NavItem {
   id: SettingsSection
   label: string
   icon: typeof SunIcon
   keywords: string
+  settingNames: string[]
 }
 
 const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
@@ -78,25 +86,32 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
         id: 'appearance',
         label: '外观',
         icon: SunIcon,
-        keywords: '主题 外观 浅色 深色 自动 跟随系统 强调色 颜色 字号 字体 动画 theme appearance accent font'
+        keywords:
+          '主题 外观 浅色 深色 自动 跟随系统 强调色 颜色 字号 字体 动画 视觉风格 界面与动效 theme appearance accent font',
+        settingNames: ['颜色模式', '主题', '强调色', '背景', '前景', '字体', '界面字号', '减少动态效果']
       },
       {
         id: 'editor',
         label: '编辑器',
         icon: ComposeIcon,
-        keywords: '编辑器 发送 enter 快捷键 换行 拼写 上下文 editor shortcut spell context'
+        keywords:
+          '编辑器 发送 enter 快捷键 换行 拼写 上下文 发送消息 输入辅助 editor shortcut spell context',
+        settingNames: ['发送方式', '拼写检查', '显示上下文使用情况']
       },
       {
         id: 'approval',
         label: '审批策略',
         icon: PolicyOctagonIcon,
-        keywords: '审批 策略 严格 自动 宽松 确认 权限 approval policy'
+        keywords: '审批 策略 严格 自动 宽松 确认 权限 approval policy',
+        settingNames: ['默认策略', '严格模式', '自动模式', '宽松模式']
       },
       {
         id: 'models',
         label: '模型与接口',
         icon: ModelChipIcon,
-        keywords: '模型 接口 token api key 密钥 地址 思维强度 推理 上下文 deepseek openai model api reasoning'
+        keywords:
+          '模型 接口 token api key 密钥 地址 思维强度 推理 上下文 接口连接 模型配置 deepseek openai model api reasoning',
+        settingNames: ['接口地址', 'API Key', '默认模型', '默认思维强度', '上下文窗口']
       }
     ]
   },
@@ -107,13 +122,15 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
         id: 'general',
         label: '常规',
         icon: SettingsGearIcon,
-        keywords: '常规 通用 归档 自动归档 不活跃 archive general'
+        keywords: '常规 通用 归档 自动归档 不活跃 会话 archive general',
+        settingNames: ['自动归档']
       },
       {
         id: 'about',
         label: '关于',
         icon: InfoIcon,
-        keywords: '关于 版本 信息 应用 about version'
+        keywords: '关于 版本 信息 应用 应用信息 about version',
+        settingNames: ['版本', '更新地址']
       }
     ]
   }
@@ -201,46 +218,9 @@ const APPROVAL_POLICY_ICONS: Record<ApprovalPolicy, typeof ShieldCheck> = {
   'full-auto': ShieldOff
 }
 
-const DEFAULT_CONTEXT_WINDOW = 128000
-
-const CONTEXT_WINDOW_PRESETS: Array<{ value: number; label: string }> = [
-  { value: 8192, label: '8K · 8,192 tokens' },
-  { value: 16384, label: '16K · 16,384 tokens' },
-  { value: 32768, label: '32K · 32,768 tokens' },
-  { value: 65536, label: '64K · 65,536 tokens' },
-  { value: 128000, label: '128K · 128,000 tokens' },
-  { value: 200000, label: '200K · 200,000 tokens' },
-  { value: 256000, label: '256K · 256,000 tokens' },
-  { value: 1000000, label: '1M · 1,000,000 tokens' }
-]
-
-const FALLBACK_REASONING_EFFORTS: ReasoningEffort[] = ['low', 'medium', 'high']
-
-const CONTEXT_WINDOW_SOURCE_LABELS: Record<ContextWindowSource, string> = {
-  api: '接口返回',
-  'models.dev': 'models.dev',
-  preset: '模型预设',
-  manual: '手动设置',
-  unknown: '未检测'
-}
-
-const CONTEXT_WINDOW_SOURCE_STYLES: Record<ContextWindowSource, string> = {
-  api: 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]',
-  'models.dev': 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]',
-  preset: 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]',
-  manual: 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]',
-  unknown: 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
-}
-
 const modelConfigSchema = z.object({
   modelId: z.string().min(1, '请选择默认模型'),
-  contextWindow: z
-    .number()
-    .int('上下文窗口必须是整数')
-    .min(1024, '上下文窗口不能小于 1K')
-    .max(10_000_000, '上下文窗口不能超过 10M'),
-  contextWindowSource: z.enum(['api', 'models.dev', 'preset', 'manual', 'unknown']),
-  reasoningEffort: z.enum(['default', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max']),
+  reasoningEffort: z.string().trim().min(1, '请选择思维强度'),
   apiBaseURL: z
     .string()
     .trim()
@@ -258,20 +238,8 @@ const modelConfigSchema = z.object({
 
 type ModelConfigFormValues = z.infer<typeof modelConfigSchema>
 
-function getModelContextSource(model?: ModelPreset): ContextWindowSource {
-  if (model?.contextWindowSource) return model.contextWindowSource
-  if (model && model.contextWindow > 0) return 'preset'
-  return 'unknown'
-}
-
 function getModelReasoningEfforts(model?: ModelPreset): ReasoningEffort[] {
-  return model?.reasoningEfforts?.length ? model.reasoningEfforts : FALLBACK_REASONING_EFFORTS
-}
-
-function resolveReasoningEffort(model: ModelPreset | undefined, value: unknown): ReasoningEffort {
-  const normalized = normalizeReasoningEffort(value)
-  if (normalized === 'default') return 'default'
-  return getModelReasoningEfforts(model).includes(normalized) ? normalized : 'default'
+  return model?.reasoningEfforts?.length ? model.reasoningEfforts : []
 }
 
 function formatContextWindow(tokens?: number): string {
@@ -419,27 +387,39 @@ function SettingGroup({
 
 function SettingRow({
   title,
+  searchName,
   description,
   htmlFor,
   children
 }: {
-  title: string
+  title: ReactNode
+  searchName?: string
   description?: ReactNode
   htmlFor?: string
   children: ReactNode
 }) {
+  const resolvedSearchName = searchName ?? (typeof title === 'string' ? title : undefined)
   return (
-    <div className="flex flex-col gap-3 border-b border-[var(--border-hairline)] py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-8">
+    <div
+      data-setting-name={resolvedSearchName}
+      className="flex flex-col gap-3 border-b border-[var(--border-hairline)] py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-8"
+    >
       <div className="min-w-0 max-w-[360px]">
         {htmlFor ? (
           <label
             htmlFor={htmlFor}
             className="block text-[13.5px] font-medium text-[var(--ink-primary)]"
           >
-            {title}
+            <span data-setting-title className="inline-block">
+              {title}
+            </span>
           </label>
         ) : (
-          <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">{title}</div>
+          <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
+            <span data-setting-title className="inline-block">
+              {title}
+            </span>
+          </div>
         )}
         {description ? (
           <div className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
@@ -493,12 +473,14 @@ export function SettingsPage({
   settings,
   effectiveTheme,
   models,
+  initialSection = 'appearance',
   onClose,
   onSave,
   onDiscoverModels
 }: SettingsPageProps) {
-  const [activeSection, setActiveSection] = useState<SettingsSection>('appearance')
+  const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection)
   const [query, setQuery] = useState('')
+  const [pendingJump, setPendingJump] = useState<SettingJumpTarget | null>(null)
 
   const [showApiKey, setShowApiKey] = useState(false)
   const [urlShaking, setUrlShaking] = useState(false)
@@ -507,22 +489,20 @@ export function SettingsPage({
   const [scannedModels, setScannedModels] = useState<ModelPreset[]>([])
   const [scanState, setScanState] = useState<'idle' | 'saving' | 'scanning'>('idle')
   const [scanError, setScanError] = useState<string | null>(null)
-  const [scanNotice, setScanNotice] = useState<string | null>(null)
+  const [apiKeyConfirmed, setApiKeyConfirmed] = useState(
+    settings.apiKeyConfigured && settings.discoveredModels.length > 0
+  )
   const [scanCatalogError, setScanCatalogError] = useState<string | null>(null)
   const shakeTimerRef = useRef<number | null>(null)
   const savedTimerRef = useRef<number | null>(null)
+  const flashTimerRef = useRef<number | null>(null)
   const scanRunIdRef = useRef(0)
   const scannedOnceRef = useRef(settings.discoveredModels.length > 0)
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const mainRef = useRef<HTMLElement | null>(null)
 
   const initialSavedModel = models.find((m) => m.id === settings.selectedModelId) ?? models[0]
-  const savedContextSource: ContextWindowSource =
-    settings.contextWindowSource ?? getModelContextSource(initialSavedModel)
-  const savedContextWindow =
-    settings.contextWindow > 0
-      ? settings.contextWindow
-      : initialSavedModel?.contextWindow || DEFAULT_CONTEXT_WINDOW
-  const savedReasoningEffort = resolveReasoningEffort(
+  const savedReasoningEffort = resolveReasoningEffortForModel(
     initialSavedModel,
     settings.reasoningEffort
   )
@@ -539,8 +519,6 @@ export function SettingsPage({
     mode: 'onTouched',
     defaultValues: {
       modelId: settings.selectedModelId,
-      contextWindow: savedContextWindow,
-      contextWindowSource: savedContextSource,
       reasoningEffort: savedReasoningEffort,
       apiBaseURL: settings.apiBaseURL,
       apiKey: ''
@@ -548,32 +526,94 @@ export function SettingsPage({
   })
 
   const watchedModelId = useWatch({ control, name: 'modelId' })
-  const watchedContextWindow = useWatch({ control, name: 'contextWindow' })
-  const watchedContextWindowSource = useWatch({ control, name: 'contextWindowSource' })
   const watchedApiKey = useWatch({ control, name: 'apiKey' })
 
   useEffect(() => {
     return () => {
       if (shakeTimerRef.current !== null) window.clearTimeout(shakeTimerRef.current)
       if (savedTimerRef.current !== null) window.clearTimeout(savedTimerRef.current)
+      if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
     }
   }, [])
 
+  useEffect(() => {
+    if (!pendingJump || activeSection !== pendingJump.section) return
+
+    const frame = window.requestAnimationFrame(() => {
+      const target = mainRef.current
+        ? Array.from(
+            mainRef.current.querySelectorAll<HTMLElement>('[data-setting-name]')
+          ).find((element) => element.dataset.settingName === pendingJump.name)
+        : undefined
+
+      target?.scrollIntoView({
+        behavior: settings.reduceMotion ? 'auto' : 'smooth',
+        block: 'center'
+      })
+      const flashTarget = target
+        ? target.matches('[data-setting-title]')
+          ? target
+          : target.querySelector<HTMLElement>('[data-setting-title]')
+        : undefined
+      if (flashTarget) {
+        if (flashTimerRef.current !== null) window.clearTimeout(flashTimerRef.current)
+        document
+          .querySelectorAll('.setting-flash')
+          .forEach((element) => element.classList.remove('setting-flash'))
+        void flashTarget.offsetWidth
+        flashTarget.classList.add('setting-flash')
+        flashTimerRef.current = window.setTimeout(() => {
+          flashTarget.classList.remove('setting-flash')
+          flashTimerRef.current = null
+        }, 1400)
+      }
+      setPendingJump(null)
+    })
+
+    return () => window.cancelAnimationFrame(frame)
+  }, [activeSection, pendingJump, settings.reduceMotion])
+
   const normalizedQuery = query.trim().toLowerCase()
-  const filteredGroups = useMemo(
-    () =>
-      NAV_GROUPS.map((group) => ({
+  const filteredGroups = useMemo(() => {
+    const terms = normalizedQuery.split(/\s+/).filter(Boolean)
+
+    if (terms.length === 0) {
+      return NAV_GROUPS.map((group) => ({
         ...group,
-        items: group.items.filter((item) => {
-          if (!normalizedQuery) return true
-          return (
-            item.label.toLowerCase().includes(normalizedQuery) ||
-            item.keywords.toLowerCase().includes(normalizedQuery)
-          )
+        items: group.items.map((item) => ({ ...item, matchedSettingNames: [] as string[] }))
+      }))
+    }
+
+    return NAV_GROUPS.map((group) => ({
+      ...group,
+      items: group.items
+        .map((item) => {
+          const searchableText = [item.label, item.keywords, ...item.settingNames]
+            .join(' ')
+            .toLowerCase()
+          if (!terms.every((term) => searchableText.includes(term))) return null
+
+          return {
+            ...item,
+            matchedSettingNames: item.settingNames.filter((name) => {
+              const normalizedName = name.toLowerCase()
+              return terms.every((term) => normalizedName.includes(term))
+            })
+          }
         })
-      })).filter((group) => group.items.length > 0),
-    [normalizedQuery]
-  )
+        .filter((item): item is NavItem & { matchedSettingNames: string[] } => item !== null)
+    })).filter((group) => group.items.length > 0)
+  }, [normalizedQuery])
+
+  const selectSection = (section: SettingsSection) => {
+    setPendingJump(null)
+    setActiveSection(section)
+  }
+
+  const jumpToSetting = (section: SettingsSection, name: string) => {
+    setActiveSection(section)
+    setPendingJump({ section, name })
+  }
 
   const modelCatalog = useMemo(
     () => mergeModelPresets(models, scannedModels),
@@ -585,58 +625,36 @@ export function SettingsPage({
       modelCatalog.map((m) => ({
         value: m.id,
         label: m.label,
-        sublabel: m.modelId
+        sublabel: [m.providerName, m.modelId].filter(Boolean).join(' · ')
       })),
     [modelCatalog]
   )
 
   const selectedModel = modelCatalog.find((m) => m.id === watchedModelId) ?? modelCatalog[0]
-  const contextWindowOptions = useMemo<SelectOption[]>(() => {
-    const current = Number(watchedContextWindow)
-    const supported = selectedModel?.contextWindow ?? 0
-    const options = new Map<number, SelectOption>()
-
-    for (const preset of CONTEXT_WINDOW_PRESETS) {
-      if (supported > 0 && preset.value > supported) continue
-      options.set(preset.value, {
-        value: String(preset.value),
-        label: preset.label
-      })
-    }
-
-    if (supported > 0) {
-      options.set(supported, {
-        value: String(supported),
-        label: `${formatContextWindow(supported)} · ${supported.toLocaleString('en-US')} tokens`,
-        sublabel: '模型支持'
-      })
-    }
-
-    if (current > 0 && !options.has(current)) {
-      const exceedsSupport = supported > 0 && current > supported
-      options.set(current, {
-        value: String(current),
-        label: `${exceedsSupport ? '当前值（超出模型支持）' : '当前值'} · ${current.toLocaleString('en-US')} tokens`,
-        disabled: exceedsSupport
-      })
-    }
-
-    return Array.from(options.values()).sort((left, right) => Number(left.value) - Number(right.value))
-  }, [selectedModel, watchedContextWindow])
-  const activeContextSource: ContextWindowSource =
-    watchedContextWindowSource ?? getModelContextSource(selectedModel)
+  const resolvedContext = useMemo(
+    () => resolveModelContextWindow(selectedModel),
+    [selectedModel]
+  )
+  const activeContextWindow = resolvedContext.contextWindow
+  const activeReasoningEfforts = getModelReasoningEfforts(selectedModel)
   const actualApiKeyConfigured = settings.apiKeyConfigured
   const apiKeyPending = (watchedApiKey ?? '').trim().length > 0
   const modelBusy = scanState !== 'idle'
+  const showApiKeyConfirmed =
+    apiKeyConfirmed && actualApiKeyConfigured && !apiKeyPending && !modelBusy
 
   const reasoningEffortOptions = useMemo<SelectOption[]>(() => {
     const efforts = getModelReasoningEfforts(selectedModel)
     return [
-      { value: 'default', label: REASONING_EFFORT_LABELS.default },
-      ...efforts.map((effort) => ({
-        value: effort,
-        label: REASONING_EFFORT_LABELS[effort]
-      }))
+      { value: 'default', label: getReasoningEffortLabel('default') },
+      ...efforts.map((effort) => {
+        const label = getReasoningEffortLabel(effort)
+        return {
+          value: effort,
+          label,
+          ...(label !== effort ? { sublabel: effort } : {})
+        }
+      })
     ]
   }, [selectedModel])
 
@@ -686,13 +704,11 @@ export function SettingsPage({
     setSavedFlash(false)
     setSaveError(null)
     setScanError(null)
-    setScanNotice(null)
     setScanCatalogError(null)
   }
 
   const scanModels = async (rawBaseURL: string, typedApiKey: string, runId: number) => {
     setScanError(null)
-    setScanNotice(null)
     setScanCatalogError(null)
     try {
       const result = await onDiscoverModels({
@@ -701,7 +717,8 @@ export function SettingsPage({
       })
       if (runId !== scanRunIdRef.current) return
       if (!result.ok) {
-        setScanError(result.error ?? '扫描失败，请检查接口地址与 Token')
+        setApiKeyConfirmed(false)
+        setScanError(result.error ?? '扫描失败，请检查接口地址与 API Key')
         return
       }
 
@@ -716,78 +733,83 @@ export function SettingsPage({
         ? result.models.find((m) => m.modelId === currentModel.modelId)
         : undefined
       let nextModelId = currentValues.modelId
-      let nextWindow = currentValues.contextWindow
-      let nextSource = currentValues.contextWindowSource
-      if (currentScanned) {
-        const matchingPreset = baseModels.find((m) => m.modelId === currentScanned.modelId)
-        if (currentScanned.contextWindow > 0) {
-          nextWindow = currentScanned.contextWindow
-          nextSource = getModelContextSource(currentScanned)
-        } else if (matchingPreset && matchingPreset.contextWindow > 0) {
-          nextWindow = matchingPreset.contextWindow
-          nextSource = getModelContextSource(matchingPreset)
-        } else {
-          nextSource = 'unknown'
-        }
-      } else {
+      if (!currentScanned) {
         const firstScanned = result.models[0]
         if (firstScanned) {
           const matchingPreset = baseModels.find((m) => m.modelId === firstScanned.modelId)
           nextModelId = matchingPreset?.id ?? firstScanned.id
-          nextWindow =
-            firstScanned.contextWindow ||
-            matchingPreset?.contextWindow ||
-            DEFAULT_CONTEXT_WINDOW
-          nextSource =
-            firstScanned.contextWindow > 0
-              ? getModelContextSource(firstScanned)
-              : matchingPreset
-                ? getModelContextSource(matchingPreset)
-                : 'unknown'
         }
       }
       const nextModel = nextCatalog.find((m) => m.id === nextModelId) ?? nextCatalog[0]
-      const nextEffort = resolveReasoningEffort(nextModel, currentValues.reasoningEffort)
+      const nextContext = resolveModelContextWindow(nextModel)
+      const nextEffort = resolveReasoningEffortForModel(
+        nextModel,
+        currentValues.reasoningEffort
+      )
 
       setValue('apiBaseURL', resolvedBaseURL, { shouldDirty: false, shouldValidate: true })
       setValue('modelId', nextModelId, { shouldDirty: false, shouldValidate: true })
-      setValue('contextWindow', nextWindow, { shouldDirty: false, shouldValidate: true })
-      setValue('contextWindowSource', nextSource, { shouldDirty: false, shouldValidate: true })
       setValue('reasoningEffort', nextEffort, { shouldDirty: false, shouldValidate: true })
 
       const saved = await persistModelPatch({
         apiBaseURL: resolvedBaseURL,
         selectedModelId: nextModelId,
-        contextWindow: nextWindow,
-        contextWindowSource: nextSource,
+        contextWindow: nextContext.contextWindow,
+        contextWindowSource: nextContext.contextWindowSource,
         reasoningEffort: nextEffort,
         discoveredModels: result.models
       })
       if (runId !== scanRunIdRef.current || !saved) return
       scannedOnceRef.current = true
-
-      const apiCount = result.models.filter((m) => m.contextWindowSource === 'api').length
-      const catalogCount = result.models.filter(
-        (m) => m.contextWindowSource === 'models.dev'
-      ).length
-      const unknownCount = result.models.filter(
-        (m) => m.contextWindowSource === 'unknown' || m.contextWindow <= 0
-      ).length
-      const sourceSummary = [
-        apiCount > 0 ? `接口返回 ${apiCount}` : null,
-        catalogCount > 0 ? `models.dev 补齐 ${catalogCount}` : null,
-        unknownCount > 0 ? `未检测 ${unknownCount}` : null
-      ].filter(Boolean)
-      setScanNotice(
-        `已发现 ${result.models.length} 个可用模型${
-          sourceSummary.length > 0 ? ` · ${sourceSummary.join(' · ')}` : ''
-        }`
-      )
+      setApiKeyConfirmed(true)
       setScanCatalogError(result.catalogError ?? null)
     } catch (error) {
       if (runId === scanRunIdRef.current) {
+        setApiKeyConfirmed(false)
         setScanError(error instanceof Error ? error.message : '扫描失败，请稍后重试')
       }
+    }
+  }
+
+  const handleRescanModels = async () => {
+    if (scanState !== 'idle') return
+    const valid = await trigger('apiBaseURL')
+    if (!valid) {
+      triggerUrlShake()
+      return
+    }
+
+    const values = getValues()
+    const rawBaseURL = values.apiBaseURL.trim()
+    const typedApiKey = values.apiKey.trim()
+    if (!typedApiKey && !settings.apiKeyConfigured) {
+      setScanError('请先填写 API Key 再扫描模型')
+      return
+    }
+
+    const runId = ++scanRunIdRef.current
+    setSaveError(null)
+    setScanError(null)
+    setScanCatalogError(null)
+
+    try {
+      const endpointChanged =
+        normalizeEndpoint(rawBaseURL) !== normalizeEndpoint(settings.apiBaseURL)
+      if (endpointChanged || typedApiKey) {
+        if (endpointChanged) setScannedModels([])
+        setScanState('saving')
+        const saved = await persistModelPatch({
+          apiBaseURL: rawBaseURL,
+          ...(typedApiKey ? { apiKey: typedApiKey } : {})
+        })
+        if (runId !== scanRunIdRef.current || !saved) return
+        if (typedApiKey) setValue('apiKey', '', { shouldDirty: false })
+      }
+
+      setScanState('scanning')
+      await scanModels(rawBaseURL, typedApiKey, runId)
+    } finally {
+      if (runId === scanRunIdRef.current) setScanState('idle')
     }
   }
 
@@ -838,7 +860,6 @@ export function SettingsPage({
       }
 
       if (!keyAvailable) {
-        setScanNotice(null)
         return
       }
 
@@ -854,51 +875,23 @@ export function SettingsPage({
   const handleModelChange = (nextId: string) => {
     if (modelBusy || nextId === getValues('modelId')) return
     const nextModel = modelCatalog.find((m) => m.id === nextId)
-    const nextWindow =
-      nextModel && nextModel.contextWindow > 0
-        ? nextModel.contextWindow
-        : DEFAULT_CONTEXT_WINDOW
-    const nextSource: ContextWindowSource =
-      nextModel && nextModel.contextWindow > 0
-        ? getModelContextSource(nextModel)
-        : 'unknown'
-    const nextEffort = resolveReasoningEffort(nextModel, getValues('reasoningEffort'))
+    const nextContext = resolveModelContextWindow(nextModel)
+    const nextEffort = resolveReasoningEffortForModel(nextModel, getValues('reasoningEffort'))
 
     setValue('modelId', nextId, { shouldDirty: true, shouldValidate: true })
-    setValue('contextWindow', nextWindow, { shouldDirty: true, shouldValidate: true })
-    setValue('contextWindowSource', nextSource, { shouldDirty: true, shouldValidate: true })
     setValue('reasoningEffort', nextEffort, { shouldDirty: true, shouldValidate: true })
-    setScanNotice(null)
     void persistModelPatch({
       selectedModelId: nextId,
-      contextWindow: nextWindow,
-      contextWindowSource: nextSource,
+      contextWindow: nextContext.contextWindow,
+      contextWindowSource: nextContext.contextWindowSource,
       reasoningEffort: nextEffort
-    })
-  }
-
-  const handleContextWindowChange = (nextValue: string) => {
-    if (modelBusy) return
-    const nextWindow = Number(nextValue)
-    const supported = selectedModel?.contextWindow ?? 0
-    const nextSource: ContextWindowSource =
-      supported > 0 && nextWindow === supported
-        ? getModelContextSource(selectedModel)
-        : 'manual'
-    setValue('contextWindow', nextWindow, { shouldDirty: true, shouldValidate: true })
-    setValue('contextWindowSource', nextSource, { shouldDirty: true, shouldValidate: true })
-    setScanNotice(null)
-    void persistModelPatch({
-      contextWindow: nextWindow,
-      contextWindowSource: nextSource
     })
   }
 
   const handleReasoningEffortChange = (nextValue: string) => {
     if (modelBusy) return
-    const nextEffort = normalizeReasoningEffort(nextValue)
+    const nextEffort = resolveReasoningEffortForModel(selectedModel, nextValue)
     setValue('reasoningEffort', nextEffort, { shouldDirty: true, shouldValidate: true })
-    setScanNotice(null)
     void persistModelPatch({ reasoningEffort: nextEffort })
   }
 
@@ -1254,7 +1247,16 @@ export function SettingsPage({
         title="审批策略"
         description="选择新会话默认的确认方式，也可在输入框左下角随时切换。"
       />
-      <SettingGroup label="默认策略">
+      <section>
+        <div
+          data-setting-name="默认策略"
+          className="mb-3 text-[13px] font-medium text-[var(--ink-secondary)]"
+        >
+          <span data-setting-title className="inline-block">
+            默认策略
+          </span>
+        </div>
+        <div className="space-y-2.5">
         {APPROVAL_POLICY_OPTIONS.map((option) => {
           const selected = settings.defaultApprovalPolicy === option.value
           const PolicyIcon = APPROVAL_POLICY_ICONS[option.value as ApprovalPolicy]
@@ -1262,11 +1264,16 @@ export function SettingsPage({
             <button
               key={option.value}
               type="button"
+              data-setting-name={option.label}
               aria-pressed={selected}
               onClick={() =>
                 void onSave({ defaultApprovalPolicy: option.value as ApprovalPolicy })
               }
-              className="flex w-full items-center justify-between gap-6 border-b border-[var(--border-hairline)] py-4 text-left transition-colors hover:bg-[var(--bg-hover)]/40"
+              className={`flex w-full items-center justify-between gap-5 rounded-xl border px-4 py-3.5 text-left transition-all ${
+                selected
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--border-control)] hover:bg-[var(--bg-hover)]'
+              }`}
             >
               <div className="flex min-w-0 items-start gap-3">
                 <span
@@ -1275,7 +1282,10 @@ export function SettingsPage({
                   <PolicyIcon size={16} strokeWidth={1.9} />
                 </span>
                 <div className="min-w-0">
-                  <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
+                  <div
+                    data-setting-title
+                    className="inline-block text-[13.5px] font-medium text-[var(--ink-primary)]"
+                  >
                     {option.label}
                   </div>
                   <div className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
@@ -1295,7 +1305,8 @@ export function SettingsPage({
             </button>
           )
         })}
-      </SettingGroup>
+        </div>
+      </section>
       {settings.defaultApprovalPolicy === 'full-auto' && (
         <div
           role="note"
@@ -1320,20 +1331,10 @@ export function SettingsPage({
       scanState === 'saving'
         ? '正在保存...'
         : scanState === 'scanning'
-          ? '正在扫描可用模型与上下文...'
+          ? '正在扫描可用模型、上下文与思维强度...'
           : null
     const modelDisabled = scanState !== 'idle'
     const connectionReady = actualApiKeyConfigured || apiKeyPending
-    const tokenStatusLabel = apiKeyPending
-      ? '待保存'
-      : actualApiKeyConfigured
-        ? '已配置'
-        : '未配置'
-    const tokenStatusClassName = apiKeyPending
-      ? 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
-      : actualApiKeyConfigured
-        ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
-        : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
     const baseUrlDescription = errors.apiBaseURL ? (
       <span
         id="settings-baseurl-error"
@@ -1347,14 +1348,7 @@ export function SettingsPage({
       <span id="settings-baseurl-hint">OpenAI 兼容接口地址，通常以 /v1 结尾。</span>
     )
     const tokenDescription = (
-      <span id="settings-apikey-hint" className="flex flex-wrap items-center gap-1.5">
-        <span>仅保存在本机；失焦后自动保存并扫描。</span>
-        <span
-          className={`rounded-full px-2 py-0.5 text-[11px] font-medium ${tokenStatusClassName}`}
-        >
-          {tokenStatusLabel}
-        </span>
-      </span>
+      <span id="settings-apikey-hint">仅保存在本机；失焦后自动保存并扫描。</span>
     )
     const modelDescription = errors.modelId ? (
       <span role="alert" className="flex items-center gap-1.5 text-[var(--status-err-ink)]">
@@ -1362,25 +1356,16 @@ export function SettingsPage({
         {errors.modelId.message}
       </span>
     ) : (
-      '切换后自动保存，上下文与思维强度会同步更新。'
+      '用于默认会话与新会话；切换后自动保存，可在输入框按会话单独调整。'
     )
-    const contextDescription = errors.contextWindow ? (
-      <span role="alert" className="flex items-center gap-1.5 text-[var(--status-err-ink)]">
-        <AlertCircle size={12} className="shrink-0" />
-        {errors.contextWindow.message}
-      </span>
-    ) : (
-      <span className="flex flex-wrap items-center gap-1.5">
-        <span
-          className={`rounded-full px-1.5 py-0.5 text-[10.5px] font-medium ${CONTEXT_WINDOW_SOURCE_STYLES[activeContextSource]}`}
-        >
-          来源：{CONTEXT_WINDOW_SOURCE_LABELS[activeContextSource]}
-        </span>
-        <span>
-          {activeContextSource === 'unknown'
-            ? '未检测到建议值，可手动选择'
-            : '优先采用接口返回，缺失时由 models.dev 补全'}
-        </span>
+    const contextDescription = (
+      <span>自动使用模型最大可用上下文；优先接口返回，缺失时由 models.dev 补全，仍无来源则默认 128K</span>
+    )
+    const reasoningDescription = (
+      <span>
+        {activeReasoningEfforts.length === 0
+          ? '接口与 models.dev 均未返回可选档位，默认会话使用服务端默认值'
+          : '设置仅作用于默认会话，当前会话可在输入框调整'}
       </span>
     )
 
@@ -1388,7 +1373,7 @@ export function SettingsPage({
       <>
         <SectionHeader
           title="模型与接口"
-          description="配置默认模型与 OpenAI 兼容接口；接口地址和 Token 失焦后会自动保存并扫描可用模型。"
+          description="配置默认会话使用的接口、模型与思维强度；接口地址和 API Key 失焦后会自动保存并扫描可用模型，也可手动重新扫描元数据。"
         />
 
         <SettingGroup label="接口连接">
@@ -1431,7 +1416,19 @@ export function SettingsPage({
 
           <SettingRow
             htmlFor="settings-apikey"
-            title="Token"
+            searchName="API Key"
+            title={
+              <span className="inline-flex items-center gap-1.5">
+                API Key
+                {showApiKeyConfirmed && (
+                  <CheckCircle2
+                    size={14}
+                    className="text-[var(--status-ok-dot)]"
+                    aria-label="API Key 已确认有效"
+                  />
+                )}
+              </span>
+            }
             description={tokenDescription}
           >
             <div className="relative w-full sm:w-[300px]">
@@ -1445,9 +1442,12 @@ export function SettingsPage({
                 autoComplete="off"
                 spellCheck={false}
                 aria-describedby="settings-apikey-hint"
-                placeholder={actualApiKeyConfigured ? '已配置，留空保持不变' : 'sk-...'}
+                placeholder={actualApiKeyConfigured ? 'API Key 已配置，留空保持不变' : 'sk-...'}
                 {...register('apiKey', {
-                  onChange: handleConnectionInputChange,
+                  onChange: () => {
+                    handleConnectionInputChange()
+                    setApiKeyConfirmed(false)
+                  },
                   onBlur: () => {
                     void handleConnectionBlur()
                   }
@@ -1461,8 +1461,8 @@ export function SettingsPage({
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => setShowApiKey((visible) => !visible)}
-                aria-label={showApiKey ? '隐藏 Token' : '显示 Token'}
-                title={showApiKey ? '隐藏 Token' : '显示 Token'}
+                aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
+                title={showApiKey ? '隐藏 API Key' : '显示 API Key'}
                 className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
                 {showApiKey ? <EyeOff size={13} /> : <Eye size={13} />}
@@ -1498,7 +1498,7 @@ export function SettingsPage({
               >
                 <AlertCircle size={14} className="mt-0.5 shrink-0" />
                 <span className="min-w-0 break-words">
-                  models.dev 兜底未完成：{scanCatalogError}，部分模型的上下文窗口仍为未检测。
+                  models.dev 兜底未完成：{scanCatalogError}，部分模型的上下文窗口或思维强度仍为未检测。
                 </span>
               </p>
             )}
@@ -1506,7 +1506,7 @@ export function SettingsPage({
         )}
 
         <SettingGroup label="模型配置" className="mt-8">
-          <SettingRow title="模型" description={modelDescription}>
+          <SettingRow title="默认模型" description={modelDescription}>
             <Controller
               control={control}
               name="modelId"
@@ -1530,8 +1530,8 @@ export function SettingsPage({
           </SettingRow>
 
           <SettingRow
-            title="思维强度"
-            description="控制模型推理投入程度；可选项由当前模型决定。"
+            title="默认思维强度"
+            description={reasoningDescription}
           >
             <Controller
               control={control}
@@ -1543,11 +1543,11 @@ export function SettingsPage({
                   value={field.value}
                   options={reasoningEffortOptions}
                   onChange={handleReasoningEffortChange}
-                  disabled={modelDisabled}
+                  disabled={modelDisabled || activeReasoningEfforts.length === 0}
                   size="sm"
                   variant="elevated"
                   pill
-                  minMenuWidth={180}
+                  minMenuWidth={200}
                   className="min-w-[140px]"
                 />
               )}
@@ -1555,26 +1555,14 @@ export function SettingsPage({
           </SettingRow>
 
           <SettingRow title="上下文窗口" description={contextDescription}>
-            <Controller
-              control={control}
-              name="contextWindow"
-              render={({ field }) => (
-                <Select
-                  id="settings-context-window"
-                  ariaLabel="上下文窗口"
-                  value={String(field.value)}
-                  options={contextWindowOptions}
-                  onChange={handleContextWindowChange}
-                  disabled={modelDisabled}
-                  size="sm"
-                  variant="elevated"
-                  pill
-                  minMenuWidth={260}
-                  invalid={Boolean(errors.contextWindow)}
-                  className="min-w-[210px]"
-                />
-              )}
-            />
+            <div className="inline-flex h-8 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12.5px] text-[var(--ink-primary)]">
+              <span className="text-[var(--ink-secondary)]">自动</span>
+              <span className="text-[var(--ink-secondary)]">·</span>
+              <span className="font-medium">{formatContextWindow(activeContextWindow)}</span>
+              <span className="text-[var(--ink-secondary)]">
+                · {activeContextWindow.toLocaleString('en-US')} tokens
+              </span>
+            </div>
           </SettingRow>
         </SettingGroup>
 
@@ -1587,11 +1575,6 @@ export function SettingsPage({
               <Loader2 size={13} className="shrink-0 animate-spin text-[var(--accent-link)]" />
               <span>{busyLabel}</span>
             </>
-          ) : scanNotice ? (
-            <>
-              <CheckCircle2 size={13} className="shrink-0 text-[var(--status-ok-dot)]" />
-              <span className="min-w-0 break-words text-[var(--status-ok-ink)]">{scanNotice}</span>
-            </>
           ) : savedFlash ? (
             <>
               <CheckCircle2 size={13} className="shrink-0 text-[var(--status-ok-dot)]" />
@@ -1600,13 +1583,26 @@ export function SettingsPage({
           ) : connectionReady ? (
             <>
               <CheckCircle2 size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-              <span>更改会自动保存，模型与上下文会随扫描结果更新</span>
+              <span>设置会自动保存并作用于默认会话；当前会话可在输入框单独调整模型与思维强度</span>
             </>
           ) : (
             <>
               <AlertCircle size={13} className="shrink-0" />
-              <span>填写接口地址与 Token 后，失焦会自动保存并扫描可用模型</span>
+              <span>填写接口地址与 API Key 后，失焦会自动保存并扫描可用模型</span>
             </>
+          )}
+          {connectionReady && (
+            <button
+              type="button"
+              onClick={() => {
+                void handleRescanModels()
+              }}
+              disabled={modelBusy}
+              className="ml-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RotateCw size={12} className={modelBusy ? 'animate-spin' : undefined} />
+              重新扫描
+            </button>
           )}
         </div>
       </>
@@ -1661,7 +1657,10 @@ export function SettingsPage({
             <input
               type="search"
               value={query}
-              onChange={(event) => setQuery(event.target.value)}
+              onChange={(event) => {
+                setQuery(event.target.value)
+                setPendingJump(null)
+              }}
               placeholder="搜索设置"
               aria-label="搜索设置"
               className="h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-2.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
@@ -1683,20 +1682,36 @@ export function SettingsPage({
                     const ItemIcon = item.icon
                     const selected = activeSection === item.id
                     return (
-                      <button
-                        key={item.id}
-                        type="button"
-                        onClick={() => setActiveSection(item.id)}
-                        aria-current={selected ? 'page' : undefined}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] transition-colors ${
-                          selected
-                            ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
-                            : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
-                        }`}
-                      >
-                        <ItemIcon size={14} className="shrink-0" />
-                        <span className="truncate">{item.label}</span>
-                      </button>
+                      <div key={item.id}>
+                        <button
+                          type="button"
+                          onClick={() => selectSection(item.id)}
+                          aria-current={selected ? 'page' : undefined}
+                          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] transition-colors ${
+                            selected
+                              ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
+                              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                          }`}
+                        >
+                          <ItemIcon size={14} className="shrink-0" />
+                          <span className="truncate">{item.label}</span>
+                        </button>
+                        {item.matchedSettingNames.length > 0 && (
+                          <div className="ml-[17px] mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-2.5">
+                            {item.matchedSettingNames.map((settingName) => (
+                              <button
+                                key={settingName}
+                                type="button"
+                                title={settingName}
+                                onClick={() => jumpToSetting(item.id, settingName)}
+                                className="w-full rounded-lg px-2 py-1 text-left text-[12.5px] leading-5 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                              >
+                                <span className="block truncate">{settingName}</span>
+                              </button>
+                            ))}
+                          </div>
+                        )}
+                      </div>
                     )
                   })}
                 </div>
@@ -1706,7 +1721,7 @@ export function SettingsPage({
         </nav>
       </aside>
 
-      <main className="min-w-0 flex-1 overflow-y-auto">
+      <main ref={mainRef} className="min-w-0 flex-1 overflow-y-auto">
         <div className="mx-auto w-full max-w-[780px] px-5 py-8 sm:px-8 sm:py-9">
           {activeSection === 'appearance' && renderAppearance()}
           {activeSection === 'editor' && renderEditor()}

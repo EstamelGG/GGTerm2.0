@@ -1,4 +1,10 @@
-import type { ChatMessage, MessagePart, StreamCoalescedChunk } from './types'
+import type {
+  ChatMessage,
+  MessagePart,
+  StreamCoalescedChunk,
+  StreamDoneEvent,
+  StreamPartUpdate
+} from './types'
 
 /**
  * Applies a coalesced streaming delta using structural sharing so unchanged
@@ -26,6 +32,66 @@ export function applyStreamDelta(
   const nextMessages = messages.slice()
   nextMessages[msgIndex] = {
     ...target,
+    parts: nextParts
+  }
+  return nextMessages
+}
+
+export function applyStreamPartUpdate(
+  messages: readonly ChatMessage[],
+  update: StreamPartUpdate
+): ChatMessage[] {
+  const msgIndex = messages.findIndex((message) => message.id === update.messageId)
+  if (msgIndex === -1) {
+    return messages as ChatMessage[]
+  }
+
+  const target = messages[msgIndex]
+  if (!target) {
+    return messages as ChatMessage[]
+  }
+
+  const partIndex = target.parts.findIndex((part) => part.id === update.part.id)
+  if (partIndex !== -1 && target.parts[partIndex] === update.part) {
+    return messages as ChatMessage[]
+  }
+
+  const nextParts = target.parts.slice()
+  if (partIndex === -1) {
+    nextParts.push(update.part)
+  } else {
+    nextParts[partIndex] = update.part
+  }
+
+  const nextMessages = messages.slice()
+  nextMessages[msgIndex] = {
+    ...target,
+    parts: nextParts
+  }
+  return nextMessages
+}
+
+export function applyStreamDone(
+  messages: readonly ChatMessage[],
+  event: StreamDoneEvent
+): ChatMessage[] {
+  const msgIndex = messages.findIndex((message) => message.id === event.messageId)
+  if (msgIndex === -1) {
+    return messages as ChatMessage[]
+  }
+
+  const target = messages[msgIndex]
+  if (!target || !target.isStreaming) {
+    return messages as ChatMessage[]
+  }
+
+  const nextParts = target.parts.map((part) =>
+    part.type === 'reasoning' && !part.isComplete ? { ...part, isComplete: true } : part
+  )
+  const nextMessages = messages.slice()
+  nextMessages[msgIndex] = {
+    ...target,
+    isStreaming: false,
     parts: nextParts
   }
   return nextMessages

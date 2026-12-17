@@ -1,6 +1,7 @@
 import type {
   AppSettings,
   ApprovalPolicy,
+  AuditLogEntry,
   BootstrapPayload,
   ChatMessage,
   DiscoverModelsInput,
@@ -11,7 +12,10 @@ import type {
   JumpChain,
   ModelDiscoveryResult,
   ProjectRecord,
+  ReasoningEffort,
   StreamCoalescedChunk,
+  StreamDoneEvent,
+  StreamPartUpdate,
   SubAgentRun,
   ThemeMode,
   ThreadRecord
@@ -41,10 +45,19 @@ export const IPC_CHANNELS = {
   THREAD_FORK: 'ggterm:thread:fork',
   THREAD_DELETE: 'ggterm:thread:delete',
   THREAD_SEND_MESSAGE: 'ggterm:thread:send-message',
+  THREAD_RUN_AGENT: 'ggterm:thread:run-agent',
   APPROVAL_DECIDE: 'ggterm:approval:decide',
   SUBAGENT_TOGGLE_PAUSE: 'ggterm:subagent:toggle-pause',
   STREAM_DELTA: 'ggterm:stream:delta',
+  STREAM_PART_UPDATE: 'ggterm:stream:part-update',
+  STREAM_DONE: 'ggterm:stream:done',
+  AUDIT_LOG_UPDATE: 'ggterm:audit:log-update',
   SUBAGENT_UPDATE: 'ggterm:subagent:update',
+  DATA_CHANGED: 'ggterm:data:changed',
+  BROWSER_REGISTER_VIEW: 'ggterm:browser:register-view',
+  BROWSER_UNREGISTER_VIEW: 'ggterm:browser:unregister-view',
+  BROWSER_OPEN_REQUEST: 'ggterm:browser:open-request',
+  LOCAL_OPEN_REQUEST: 'ggterm:local:open-request',
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'ggterm:window:toggle-maximize',
   WINDOW_CLOSE: 'ggterm:window:close',
@@ -61,6 +74,28 @@ export const IPC_CHANNELS = {
 } as const
 
 export type EditAction = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'select-all'
+
+export type DataChangedScope = 'all' | 'hosts' | 'folders' | 'projects' | 'threads'
+
+export interface BrowserRegisterViewInput {
+  tabId: string
+  webContentsId: number
+}
+
+export interface BrowserRegisterViewResult {
+  ok: boolean
+  error?: string
+}
+
+export interface BrowserOpenRequestEvent {
+  requestId: string
+  url: string
+}
+
+export interface LocalOpenRequestEvent {
+  path: string
+  mode?: 'auto' | 'editor' | 'external'
+}
 
 export interface LocalFileEntry {
   name: string
@@ -79,13 +114,15 @@ export interface ListLocalDirectoryResult {
   error?: string
 }
 
-export type LocalFileReadKind = 'text' | 'binary' | 'directory' | 'too-large'
+export type LocalFileReadKind = 'text' | 'image' | 'pdf' | 'binary' | 'directory' | 'too-large'
 
 export interface ReadLocalFileResult {
   ok: boolean
   path?: string
   kind?: LocalFileReadKind
   content?: string
+  data?: ArrayBuffer
+  mimeType?: string
   size?: number
   modifiedAt?: number
   error?: string
@@ -170,6 +207,8 @@ export interface TestHostConnectionResult {
 export interface UpdateThreadPatch {
   title?: string
   projectId?: string | null
+  modelId?: string
+  reasoningEffort?: ReasoningEffort
   isPinned?: boolean
   isUnread?: boolean
   isArchived?: boolean
@@ -182,6 +221,17 @@ export interface SendMessageInput {
   hostIds: string[]
   approvalPolicy: ApprovalPolicy
   modelId: string
+  reasoningEffort: ReasoningEffort
+}
+
+export interface RunAgentInput extends SendMessageInput {
+  assistantMessageId: string
+}
+
+export interface SendMessageResult {
+  userMessage: ChatMessage
+  assistantMessage: ChatMessage
+  shouldRun: boolean
 }
 
 export interface ApprovalDecisionInput {
@@ -189,6 +239,12 @@ export interface ApprovalDecisionInput {
   messageId: string
   toolCallId: string
   decision: 'approve' | 'reject'
+}
+
+export interface ApprovalDecisionResult {
+  accepted: boolean
+  status: 'approved' | 'rejected'
+  summary: string
 }
 
 export interface GGTermBridgeAPI {
@@ -218,15 +274,26 @@ export interface GGTermBridgeAPI {
     localDirs: string[]
     hostIds: string[]
     title?: string
+    modelId?: string
+    reasoningEffort?: ReasoningEffort
   }) => Promise<ThreadRecord>
   updateThread: (threadId: string, patch: UpdateThreadPatch) => Promise<ThreadRecord | null>
   forkThread: (threadId: string) => Promise<{ thread: ThreadRecord; messages: ChatMessage[] } | null>
   deleteThread: (threadId: string) => Promise<{ deleted: boolean }>
-  sendMessage: (input: SendMessageInput) => Promise<{ userMessage: ChatMessage; assistantMessage: ChatMessage }>
-  decideApproval: (input: ApprovalDecisionInput) => Promise<{ status: 'executed' | 'rejected'; summary: string }>
+  sendMessage: (input: SendMessageInput) => Promise<SendMessageResult>
+  runAgent: (input: RunAgentInput) => Promise<{ started: boolean; error?: string }>
+  decideApproval: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>
   toggleSubAgentPause: (runId: string) => Promise<SubAgentRun | null>
   onStreamDelta: (listener: (chunk: StreamCoalescedChunk) => void) => () => void
+  onStreamPartUpdate: (listener: (event: StreamPartUpdate) => void) => () => void
+  onStreamDone: (listener: (event: StreamDoneEvent) => void) => () => void
+  onAuditLogUpdate: (listener: (entry: AuditLogEntry) => void) => () => void
   onSubAgentUpdate: (listener: (run: SubAgentRun) => void) => () => void
+  registerBrowserView: (input: BrowserRegisterViewInput) => Promise<BrowserRegisterViewResult>
+  unregisterBrowserView: (tabId: string) => void
+  onBrowserOpenRequest: (listener: (event: BrowserOpenRequestEvent) => void) => () => void
+  onDataChanged: (listener: (scope: DataChangedScope) => void) => () => void
+  onOpenLocalPathRequest: (listener: (event: LocalOpenRequestEvent) => void) => () => void
   windowMinimize: () => void
   windowToggleMaximize: () => void
   windowClose: () => void

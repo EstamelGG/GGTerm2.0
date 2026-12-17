@@ -20,6 +20,7 @@ import {
 
 export interface ThreadContextMenuState {
   thread: ThreadRecord
+  threads?: ThreadRecord[]
   x: number
   y: number
 }
@@ -29,14 +30,14 @@ interface ThreadContextMenuProps {
   projects: ProjectRecord[]
   onClose: () => void
   onRename: (thread: ThreadRecord) => void
-  onTogglePin: (thread: ThreadRecord) => void
-  onToggleUnread: (thread: ThreadRecord) => void
-  onMoveToProject: (thread: ThreadRecord, projectId: string | null) => void
+  onSetPinned: (threads: ThreadRecord[], pinned: boolean) => void
+  onSetUnread: (threads: ThreadRecord[], unread: boolean) => void
+  onMoveToProject: (threads: ThreadRecord[], projectId: string | null) => void
   onFork: (thread: ThreadRecord) => void
   onCopyTitle: (thread: ThreadRecord) => void
   onCopyTranscript: (thread: ThreadRecord) => void
-  onToggleArchive: (thread: ThreadRecord) => void
-  onDelete: (thread: ThreadRecord) => void
+  onSetArchived: (threads: ThreadRecord[], archived: boolean) => void
+  onDelete: (threads: ThreadRecord[]) => void
 }
 
 export function ThreadContextMenu({
@@ -44,13 +45,13 @@ export function ThreadContextMenu({
   projects,
   onClose,
   onRename,
-  onTogglePin,
-  onToggleUnread,
+  onSetPinned,
+  onSetUnread,
   onMoveToProject,
   onFork,
   onCopyTitle,
   onCopyTranscript,
-  onToggleArchive,
+  onSetArchived,
   onDelete
 }: ThreadContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
@@ -65,7 +66,7 @@ export function ThreadContextMenu({
       return
     }
     const menuW = 216
-    const menuH = 310
+    const menuH = (state.threads?.length ?? 1) > 1 ? 250 : 310
     const pad = 8
     const left = Math.min(Math.max(pad, state.x), window.innerWidth - menuW - pad)
     const top = Math.min(Math.max(pad, state.y), window.innerHeight - menuH - pad)
@@ -83,28 +84,32 @@ export function ThreadContextMenu({
 
   useEffect(() => {
     if (!state) return
-    const { thread } = state
+    const targets = state.threads?.length ? state.threads : [state.thread]
+    const primary = state.thread
+    const allPinned = targets.every((thread) => Boolean(thread.isPinned))
+    const allUnread = targets.every((thread) => Boolean(thread.isUnread))
+    const allArchived = targets.every((thread) => Boolean(thread.isArchived))
 
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const key = e.key.toLowerCase()
-      if (key === 'r') {
+      if (key === 'r' && targets.length === 1) {
         e.preventDefault()
         onClose()
-        onRename(thread)
+        onRename(primary)
       } else if (key === 'p') {
         e.preventDefault()
         onClose()
-        onTogglePin(thread)
+        onSetPinned(targets, !allPinned)
       } else if (key === 'u') {
         e.preventDefault()
         onClose()
-        onToggleUnread(thread)
+        onSetUnread(targets, !allUnread)
       } else if (key === 'a') {
         e.preventDefault()
         onClose()
-        onToggleArchive(thread)
+        onSetArchived(targets, !allArchived)
       }
     }
     const onScrollOrResize = () => onClose()
@@ -115,13 +120,20 @@ export function ThreadContextMenu({
       document.removeEventListener('keydown', onKeyDown, true)
       window.removeEventListener('resize', onScrollOrResize)
     }
-  }, [state, onClose, onRename, onTogglePin, onToggleUnread, onToggleArchive])
+  }, [state, onClose, onRename, onSetPinned, onSetUnread, onSetArchived])
 
   if (!state || !pos) return null
 
   const { thread } = state
-  const isArchived = Boolean(thread.isArchived)
-  const isUnread = Boolean(thread.isUnread)
+  const targets = state.threads?.length ? state.threads : [thread]
+  const isMulti = targets.length > 1
+  const allArchived = targets.every((target) => Boolean(target.isArchived))
+  const allPinned = targets.every((target) => Boolean(target.isPinned))
+  const allUnread = targets.every((target) => Boolean(target.isUnread))
+  const firstProjectId = targets[0]?.projectId ?? null
+  const commonProjectId = targets.every((target) => target.projectId === firstProjectId)
+    ? firstProjectId
+    : undefined
 
   const submenuSideClass = openLeft ? 'right-full mr-1' : 'left-full ml-1'
 
@@ -129,7 +141,9 @@ export function ThreadContextMenu({
     <div
       ref={menuRef}
       role="menu"
-      aria-label={`${thread.title} 会话操作`}
+      aria-label={
+        isMulti ? `已选择 ${targets.length} 个会话的操作` : `${thread.title} 会话操作`
+      }
       onMouseDown={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
       style={{
@@ -139,22 +153,30 @@ export function ThreadContextMenu({
       }}
       className="fixed z-[90] flex w-[216px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[14px] text-[var(--ink-primary)] select-none"
     >
-      <button
-        type="button"
-        role="menuitem"
-        onMouseEnter={() => setSubmenu(null)}
-        onClick={() => {
-          onClose()
-          onRename(thread)
-        }}
-        className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-      >
-        <span className="inline-flex items-center gap-2.5">
-          <EditPencilIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>重命名</span>
-        </span>
-        <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">R</span>
-      </button>
+      {isMulti && (
+        <div className="px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-secondary)]">
+          已选择 {targets.length} 个会话
+        </div>
+      )}
+
+      {!isMulti && (
+        <button
+          type="button"
+          role="menuitem"
+          onMouseEnter={() => setSubmenu(null)}
+          onClick={() => {
+            onClose()
+            onRename(thread)
+          }}
+          className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <EditPencilIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
+            <span>重命名</span>
+          </span>
+          <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">R</span>
+        </button>
+      )}
 
       <button
         type="button"
@@ -162,17 +184,25 @@ export function ThreadContextMenu({
         onMouseEnter={() => setSubmenu(null)}
         onClick={() => {
           onClose()
-          onTogglePin(thread)
+          onSetPinned(targets, !allPinned)
         }}
         className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
       >
         <span className="inline-flex items-center gap-2.5">
-          {thread.isPinned ? (
+          {allPinned ? (
             <PinOffIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
           ) : (
             <PinIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
           )}
-          <span>{thread.isPinned ? '取消置顶' : '置顶'}</span>
+          <span>
+            {isMulti
+              ? allPinned
+                ? '取消置顶所选会话'
+                : '置顶所选会话'
+              : allPinned
+                ? '取消置顶'
+                : '置顶'}
+          </span>
         </span>
         <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">P</span>
       </button>
@@ -183,13 +213,13 @@ export function ThreadContextMenu({
         onMouseEnter={() => setSubmenu(null)}
         onClick={() => {
           onClose()
-          onToggleUnread(thread)
+          onSetUnread(targets, !allUnread)
         }}
         className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
       >
         <span className="inline-flex items-center gap-2.5">
           <EyeIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>{isUnread ? '标记为已读' : '标记为未读'}</span>
+          <span>{allUnread ? '标记为已读' : '标记为未读'}</span>
         </span>
         <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">U</span>
       </button>
@@ -225,15 +255,15 @@ export function ThreadContextMenu({
             <button
               type="button"
               role="menuitemradio"
-              aria-checked={thread.projectId === null}
+              aria-checked={commonProjectId === null}
               onClick={() => {
                 onClose()
-                onMoveToProject(thread, null)
+                onMoveToProject(targets, null)
               }}
               className="flex w-full shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
             >
               <span className="truncate text-[var(--ink-secondary)]">无项目（临时对话）</span>
-              {thread.projectId === null && (
+              {commonProjectId === null && (
                 <CheckIcon size={12} className="shrink-0 text-[var(--ink-primary)]" />
               )}
             </button>
@@ -245,10 +275,10 @@ export function ThreadContextMenu({
                 key={p.id}
                 type="button"
                 role="menuitemradio"
-                aria-checked={thread.projectId === p.id}
+                aria-checked={commonProjectId === p.id}
                 onClick={() => {
                   onClose()
-                  onMoveToProject(thread, p.id)
+                  onMoveToProject(targets, p.id)
                 }}
                 className="flex w-full shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
               >
@@ -256,7 +286,7 @@ export function ThreadContextMenu({
                   <FolderIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
                   <span className="truncate">{p.name}</span>
                 </span>
-                {thread.projectId === p.id && (
+                {commonProjectId === p.id && (
                   <CheckIcon size={12} className="shrink-0 text-[var(--ink-primary)]" />
                 )}
               </button>
@@ -267,75 +297,79 @@ export function ThreadContextMenu({
 
       <div className="my-1 border-t border-[var(--border-hairline)]" />
 
-      <button
-        type="button"
-        role="menuitem"
-        onMouseEnter={() => setSubmenu(null)}
-        onClick={() => {
-          onClose()
-          onFork(thread)
-        }}
-        className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-      >
-        <BranchForkIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-        <span>创建聊天分支</span>
-      </button>
+      {!isMulti && (
+        <>
+          <button
+            type="button"
+            role="menuitem"
+            onMouseEnter={() => setSubmenu(null)}
+            onClick={() => {
+              onClose()
+              onFork(thread)
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            <BranchForkIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
+            <span>创建聊天分支</span>
+          </button>
 
-      {/* Copy submenu */}
-      <div
-        className="relative"
-        onMouseEnter={() => setSubmenu('copy')}
-      >
-        <button
-          type="button"
-          role="menuitem"
-          aria-haspopup="menu"
-          aria-expanded={submenu === 'copy'}
-          onClick={() => setSubmenu((cur) => (cur === 'copy' ? null : 'copy'))}
-          className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
-            submenu === 'copy' ? 'bg-[var(--bg-hover)]' : 'hover:bg-[var(--bg-hover)]'
-          }`}
-        >
-          <span className="inline-flex items-center gap-2.5">
-            <CopyIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-            <span>复制</span>
-          </span>
-          <ChevronRightIcon size={12} className="text-[var(--ink-secondary)]" />
-        </button>
-
-        {submenu === 'copy' && (
+          {/* Copy submenu */}
           <div
-            role="menu"
-            className={`absolute top-0 z-[95] flex w-40 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13.5px] ${submenuSideClass}`}
-            style={{ boxShadow: 'var(--shadow-popover)' }}
+            className="relative"
+            onMouseEnter={() => setSubmenu('copy')}
           >
             <button
               type="button"
               role="menuitem"
-              onClick={() => {
-                onClose()
-                onCopyTitle(thread)
-              }}
-              className="block w-full rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+              aria-haspopup="menu"
+              aria-expanded={submenu === 'copy'}
+              onClick={() => setSubmenu((cur) => (cur === 'copy' ? null : 'copy'))}
+              className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
+                submenu === 'copy' ? 'bg-[var(--bg-hover)]' : 'hover:bg-[var(--bg-hover)]'
+              }`}
             >
-              复制标题
+              <span className="inline-flex items-center gap-2.5">
+                <CopyIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
+                <span>复制</span>
+              </span>
+              <ChevronRightIcon size={12} className="text-[var(--ink-secondary)]" />
             </button>
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                onClose()
-                onCopyTranscript(thread)
-              }}
-              className="block w-full rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-            >
-              复制对话内容
-            </button>
-          </div>
-        )}
-      </div>
 
-      <div className="my-1 border-t border-[var(--border-hairline)]" />
+            {submenu === 'copy' && (
+              <div
+                role="menu"
+                className={`absolute top-0 z-[95] flex w-40 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13.5px] ${submenuSideClass}`}
+                style={{ boxShadow: 'var(--shadow-popover)' }}
+              >
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onClose()
+                    onCopyTitle(thread)
+                  }}
+                  className="block w-full rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  复制标题
+                </button>
+                <button
+                  type="button"
+                  role="menuitem"
+                  onClick={() => {
+                    onClose()
+                    onCopyTranscript(thread)
+                  }}
+                  className="block w-full rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  复制对话内容
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="my-1 border-t border-[var(--border-hairline)]" />
+        </>
+      )}
 
       <button
         type="button"
@@ -343,17 +377,25 @@ export function ThreadContextMenu({
         onMouseEnter={() => setSubmenu(null)}
         onClick={() => {
           onClose()
-          onToggleArchive(thread)
+          onSetArchived(targets, !allArchived)
         }}
         className="flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
       >
         <span className="inline-flex items-center gap-2.5">
-          {isArchived ? (
+          {allArchived ? (
             <ArchiveRestoreIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
           ) : (
             <ArchiveIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
           )}
-          <span>{isArchived ? '取消归档' : '归档'}</span>
+          <span>
+            {isMulti
+              ? allArchived
+                ? '取消归档所选会话'
+                : '归档所选会话'
+              : allArchived
+                ? '取消归档'
+                : '归档'}
+          </span>
         </span>
         <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">A</span>
       </button>
@@ -364,12 +406,12 @@ export function ThreadContextMenu({
         onMouseEnter={() => setSubmenu(null)}
         onClick={() => {
           onClose()
-          onDelete(thread)
+          onDelete(targets)
         }}
         className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
       >
         <TrashIcon size={14} className="shrink-0" />
-        <span>永久删除</span>
+        <span>{isMulti ? `永久删除 ${targets.length} 个会话` : '永久删除'}</span>
       </button>
     </div>,
     document.body

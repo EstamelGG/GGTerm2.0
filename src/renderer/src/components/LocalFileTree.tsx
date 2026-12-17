@@ -179,7 +179,7 @@ export function LocalFileTree({ dirs, onAddDir, onRemoveDir }: LocalFileTreeProp
               <button
                 type="button"
                 onClick={() => void openLocalPath(entry.path)}
-                title={`在编辑器中打开 ${entry.path}`}
+                title={`在本地文件查看器中打开 ${entry.path}`}
                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
               >
                 <FileTextIcon size={12} className="shrink-0 opacity-75" />

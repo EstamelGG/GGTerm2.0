@@ -1,11 +1,10 @@
 import type {
   DiscoverModelsInput,
   ModelDiscoveryResult,
-  ModelPreset,
-  ReasoningEffort
+  ModelPreset
 } from './types'
 import { getModelsDevCatalog, resolveModelMetadataFromCatalog } from './model-catalog'
-import { normalizeReasoningEfforts } from './reasoning-effort'
+import { extractModelReasoningEfforts } from './reasoning-effort'
 
 const REQUEST_TIMEOUT_MS = 15_000
 
@@ -72,20 +71,24 @@ function pickString(record: Record<string, unknown>, keys: string[]): string | u
   return undefined
 }
 
-function pickPositiveNumber(record: Record<string, unknown>, keys: string[]): number | undefined {
+function pickMaxPositiveNumber(record: Record<string, unknown>, keys: string[]): number | undefined {
+  let maximum: number | undefined
   for (const key of keys) {
     const value = record[key]
     if (typeof value === 'number' && Number.isFinite(value) && value > 0) {
-      return Math.round(value)
+      const rounded = Math.round(value)
+      maximum = maximum === undefined ? rounded : Math.max(maximum, rounded)
+      continue
     }
     if (typeof value === 'string' && value.trim()) {
       const parsed = Number(value)
       if (Number.isFinite(parsed) && parsed > 0) {
-        return Math.round(parsed)
+        const rounded = Math.round(parsed)
+        maximum = maximum === undefined ? rounded : Math.max(maximum, rounded)
       }
     }
   }
-  return undefined
+  return maximum
 }
 
 function inferProviderName(baseURL: URL, ownedBy?: string): string {
@@ -121,8 +124,7 @@ const CONTEXT_WINDOW_KEYS = [
 ]
 
 function extractApiContextWindow(record: Record<string, unknown>): number | undefined {
-  const direct = pickPositiveNumber(record, CONTEXT_WINDOW_KEYS)
-  if (direct) return direct
+  let maximum = pickMaxPositiveNumber(record, CONTEXT_WINDOW_KEYS)
 
   const nestedContainers = [
     record.top_provider,
@@ -135,39 +137,13 @@ function extractApiContextWindow(record: Record<string, unknown>): number | unde
   ]
   for (const container of nestedContainers) {
     if (!container || typeof container !== 'object' || Array.isArray(container)) continue
-    const nested = pickPositiveNumber(container as Record<string, unknown>, CONTEXT_WINDOW_KEYS)
-    if (nested) return nested
+    const nested = pickMaxPositiveNumber(container as Record<string, unknown>, CONTEXT_WINDOW_KEYS)
+    if (nested !== undefined) {
+      maximum = maximum === undefined ? nested : Math.max(maximum, nested)
+    }
   }
 
-  return undefined
-}
-
-function extractApiReasoningEfforts(record: Record<string, unknown>): ReasoningEffort[] {
-  const direct = normalizeReasoningEfforts(
-    record.reasoning_efforts ??
-      record.reasoningEfforts ??
-      record.supported_reasoning_efforts ??
-      record.supportedReasoningEfforts ??
-      record.reasoning_effort_levels ??
-      record.reasoningEffortLevels
-  )
-  if (direct.length > 0) return direct
-
-  const single = normalizeReasoningEfforts([
-    record.reasoning_effort ?? record.reasoningEffort
-  ])
-  if (single.length > 0) return single
-
-  const options = record.reasoning_options ?? record.reasoningOptions
-  if (!Array.isArray(options)) return []
-  const values: unknown[] = []
-  for (const option of options) {
-    if (!option || typeof option !== 'object') continue
-    const optionRecord = option as Record<string, unknown>
-    if (optionRecord.type !== 'effort' || !Array.isArray(optionRecord.values)) continue
-    values.push(...optionRecord.values)
-  }
-  return normalizeReasoningEfforts(values)
+  return maximum
 }
 
 interface ParsedModelEntry {
@@ -209,7 +185,7 @@ function toModelPreset(
         ? record.ownedBy
         : undefined
   const contextWindow = extractApiContextWindow(record)
-  const reasoningEfforts = extractApiReasoningEfforts(record)
+  const reasoningEfforts = extractModelReasoningEfforts(record)
 
   return {
     preset: {
@@ -220,7 +196,9 @@ function toModelPreset(
       modelId,
       contextWindow: contextWindow ?? 0,
       contextWindowSource: contextWindow ? 'api' : 'unknown',
-      ...(reasoningEfforts.length > 0 ? { reasoningEfforts } : {})
+      ...(reasoningEfforts.length > 0
+        ? { reasoningEfforts, reasoningEffortSource: 'api' as const }
+        : {})
     },
     providerHint: ownedBy
   }
@@ -385,6 +363,7 @@ export async function discoverAvailableModels(
             }
             if (!preset.reasoningEfforts?.length && resolved.reasoningEfforts?.length) {
               preset.reasoningEfforts = resolved.reasoningEfforts
+              preset.reasoningEffortSource = 'models.dev'
               catalogUsed = true
             }
           }
@@ -441,11 +420,19 @@ export function mergeModelPresets(
     const nextReasoningEfforts = scanned.reasoningEfforts?.length
       ? scanned.reasoningEfforts
       : model.reasoningEfforts
+    const nextReasoningEffortSource = scanned.reasoningEfforts?.length
+      ? (scanned.reasoningEffortSource ?? 'unknown')
+      : (model.reasoningEffortSource ?? (model.reasoningEfforts?.length ? 'unknown' : undefined))
     return {
       ...model,
       contextWindow: nextContextWindow,
       contextWindowSource: nextContextWindowSource,
-      ...(nextReasoningEfforts?.length ? { reasoningEfforts: nextReasoningEfforts } : {})
+      ...(nextReasoningEfforts?.length
+        ? {
+            reasoningEfforts: nextReasoningEfforts,
+            reasoningEffortSource: nextReasoningEffortSource ?? 'unknown'
+          }
+        : {})
     }
   })
 

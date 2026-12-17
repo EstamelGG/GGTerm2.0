@@ -102,6 +102,8 @@ export interface ThreadRecord {
   localDirs: string[]
   hostIds: string[]
   hostAccountScope?: Record<string, string[]>
+  modelId?: string
+  reasoningEffort?: ReasoningEffort
   isPinned: boolean
   isUnread?: boolean
   isArchived?: boolean
@@ -111,7 +113,7 @@ export interface ThreadRecord {
   updatedAt: number
 }
 
-export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'executed'
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'executed' | 'failed'
 
 export type MessagePart =
   | {
@@ -150,6 +152,16 @@ export type MessagePart =
       hostAlias: string
       command: string
       status: 'completed' | 'failed'
+    }
+  | {
+      id: string
+      type: 'context-compaction'
+      status: 'running' | 'completed' | 'failed'
+      summary?: string
+      beforeTokens?: number
+      afterTokens?: number
+      compactedMessageCount?: number
+      error?: string
     }
 
 export interface ChatMessage {
@@ -220,17 +232,17 @@ export interface HostMetricSnapshot {
   memorySeries: number[]
 }
 
-export type ContextWindowSource = 'api' | 'models.dev' | 'preset' | 'manual' | 'unknown'
-
-export type ReasoningEffort =
+export type ContextWindowSource =
+  | 'api'
+  | 'models.dev'
+  | 'preset'
+  | 'manual'
   | 'default'
-  | 'none'
-  | 'minimal'
-  | 'low'
-  | 'medium'
-  | 'high'
-  | 'xhigh'
-  | 'max'
+  | 'unknown'
+
+export type ReasoningEffortSource = 'api' | 'models.dev' | 'unknown'
+
+export type ReasoningEffort = string
 
 export interface ModelPreset {
   id: string
@@ -241,6 +253,7 @@ export interface ModelPreset {
   contextWindow: number
   contextWindowSource?: ContextWindowSource
   reasoningEfforts?: ReasoningEffort[]
+  reasoningEffortSource?: ReasoningEffortSource
   effortLabel?: string
 }
 
@@ -297,6 +310,17 @@ export interface StreamCoalescedChunk {
   partId: string
   kind: 'text-delta' | 'reasoning-delta' | 'tool-input-delta'
   delta: string
+}
+
+export interface StreamPartUpdate {
+  threadId: string
+  messageId: string
+  part: MessagePart
+}
+
+export interface StreamDoneEvent {
+  threadId: string
+  messageId: string
 }
 
 export interface BootstrapPayload {

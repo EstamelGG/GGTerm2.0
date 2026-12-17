@@ -122,11 +122,11 @@ function LocalPathLink({
   const { openLocalPath, openExternal } = useLocalFileActions()
   const isDirectory = looksLikeDirectoryPath(path)
   const Icon = isDirectory ? FolderOpenIcon : FileTextIcon
-  const openTitle = isDirectory ? `打开目录 ${path}` : `在编辑器中打开 ${path}`
+  const openTitle = isDirectory ? `打开目录 ${path}` : `在本地文件查看器中打开 ${path}`
 
   if (variant === 'code') {
     return (
-      <span className="group my-0.5 inline-flex max-w-full items-center gap-0.5 rounded-md bg-[var(--accent-soft-bg)] py-0.5 pl-1.5 pr-0.5 align-baseline font-mono text-[13.5px] text-[var(--accent-soft-ink)]">
+      <span className="group my-0.5 inline-flex max-w-full items-center gap-0.5 rounded-md bg-[var(--accent-soft-bg)] py-0.5 pl-1.5 pr-0.5 align-baseline font-mono text-[12.5px] text-[var(--accent-soft-ink)]">
         <button
           type="button"
           onClick={() => void openLocalPath(path)}
@@ -153,7 +153,7 @@ function LocalPathLink({
   }
 
   return (
-    <span className="group inline-flex max-w-full items-center gap-0.5 rounded px-0.5 align-baseline font-mono text-[14px] text-[var(--accent-link)]">
+    <span className="group inline-flex max-w-full items-center gap-0.5 rounded px-0.5 align-baseline font-mono text-[13px] text-[var(--accent-link)]">
       <button
         type="button"
         onClick={() => void openLocalPath(path)}
@@ -223,7 +223,7 @@ function renderInline(text: string, keyPrefix = 'inline'): ReactNode[] {
       nodes.push(
         <code
           key={`${keyPrefix}-code-${idx}`}
-          className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[13.5px] text-[var(--ink-primary)]"
+          className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ink-primary)]"
         >
           {code}
         </code>
@@ -258,8 +258,8 @@ const MemoMarkdownBlock = memo(
     if (block.kind === 'heading') {
       const cls =
         block.level === 1
-          ? 'text-[17.5px] font-semibold tracking-tight text-[var(--ink-primary)]'
-          : 'text-[15.5px] font-semibold text-[var(--ink-primary)]'
+          ? 'text-[16px] font-semibold tracking-tight text-[var(--ink-primary)]'
+          : 'text-[14.5px] font-semibold text-[var(--ink-primary)]'
       return <p className={cls}>{renderInline(block.text, 'heading')}</p>
     }
 
@@ -267,7 +267,7 @@ const MemoMarkdownBlock = memo(
       const Tag = block.ordered ? 'ol' : 'ul'
       return (
         <Tag
-          className={`space-y-1.5 pl-5 text-[15.5px] leading-[1.65] text-[var(--ink-primary)] ${
+          className={`space-y-1 pl-5 text-[14px] leading-[1.65] text-[var(--ink-primary)] ${
             block.ordered ? 'list-decimal' : 'list-disc'
           }`}
         >
@@ -289,13 +289,13 @@ const MemoMarkdownBlock = memo(
 
       return (
         <div className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
-          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[13px] text-[var(--ink-secondary)]">
+          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[12px] text-[var(--ink-secondary)]">
             <span className="font-mono">{block.language || 'shell'}</span>
             {!deferCodeDecor && (
               <button
                 type="button"
                 onClick={handleCopy}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 aria-label="复制代码块"
               >
                 {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
@@ -303,7 +303,7 @@ const MemoMarkdownBlock = memo(
               </button>
             )}
           </div>
-          <pre className="overflow-x-auto p-3 font-mono text-[14px] leading-relaxed text-[var(--ink-primary)]">
+          <pre className="overflow-x-auto p-3 font-mono text-[13px] leading-[1.6] text-[var(--ink-primary)]">
             <code>{block.code}</code>
           </pre>
         </div>
@@ -311,7 +311,7 @@ const MemoMarkdownBlock = memo(
     }
 
     return (
-      <p className="whitespace-pre-wrap text-[15.5px] leading-[1.7] text-[var(--ink-primary)]">
+      <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-[var(--ink-primary)]">
         {renderInline(block.text, 'paragraph')}
       </p>
     )

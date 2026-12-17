@@ -53,6 +53,8 @@ CREATE TABLE IF NOT EXISTS threads (
   local_dirs_json TEXT NOT NULL DEFAULT '[]',
   host_ids_json TEXT NOT NULL DEFAULT '[]',
   host_account_scope_json TEXT NOT NULL DEFAULT '{}',
+  model_id TEXT,
+  reasoning_effort TEXT,
   is_pinned INTEGER NOT NULL DEFAULT 0,
   is_unread INTEGER NOT NULL DEFAULT 0,
   is_archived INTEGER NOT NULL DEFAULT 0,
@@ -94,6 +96,8 @@ CREATE INDEX IF NOT EXISTS idx_subagent_runs_thread
 CREATE TABLE IF NOT EXISTS audit_logs (
   id TEXT PRIMARY KEY,
   thread_id TEXT,
+  message_id TEXT,
+  tool_call_id TEXT,
   host_id TEXT NOT NULL,
   host_alias TEXT NOT NULL,
   timestamp_label TEXT NOT NULL,

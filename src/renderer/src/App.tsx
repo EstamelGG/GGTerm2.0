@@ -1,8 +1,9 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CreateFolderInput, CreateHostInput, CreateProjectInput } from '@shared/ipc'
-import { applyStreamDelta } from '@shared/streaming'
+import { applyStreamDelta, applyStreamDone, applyStreamPartUpdate } from '@shared/streaming'
 import { mergeModelPresets } from '@shared/model-discovery'
-import { getReasoningEffortLabel, normalizeReasoningEffort } from '@shared/reasoning-effort'
+import { DEFAULT_CONTEXT_WINDOW, resolveModelContextWindow } from '@shared/context-window'
+import { resolveReasoningEffortForModel } from '@shared/reasoning-effort'
 import type {
   AppSettings,
   ApprovalPolicy,
@@ -13,6 +14,7 @@ import type {
   HostRecord,
   ModelPreset,
   ProjectRecord,
+  ReasoningEffort,
   SubAgentRun,
   ThemeMode,
   ThreadRecord,
@@ -23,7 +25,7 @@ import { LeftSidebar } from './components/LeftSidebar'
 import { LocalFileActionsProvider } from './components/LocalFileActions'
 import { RightDrawer } from './components/RightDrawer'
 import { SecondaryViews } from './components/SecondaryViews'
-import { SettingsPage } from './components/SettingsPage'
+import { SettingsPage, type SettingsSection } from './components/SettingsPage'
 import { TitleBar } from './components/TitleBar'
 import { TooltipLayer } from './components/TooltipLayer'
 import { getReadableInk, normalizeHexColor } from './utils/color'
@@ -53,8 +55,8 @@ const INITIAL_SETTINGS: AppSettings = {
   reduceMotion: false,
   defaultApprovalPolicy: 'readonly-auto',
   selectedModelId: 'deepseek-v4-pro',
-  contextWindow: 128000,
-  contextWindowSource: 'preset',
+  contextWindow: DEFAULT_CONTEXT_WINDOW,
+  contextWindowSource: 'default',
   reasoningEffort: 'default',
   apiBaseURL: 'https://api.deepseek.com/v1',
   apiKeyConfigured: false,
@@ -119,7 +121,9 @@ export function App() {
   const [selectedLocalDirs, setSelectedLocalDirs] = useState<string[]>([])
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('readonly-auto')
-  const [selectedModelId, setSelectedModelId] = useState<string>('deepseek-v4-pro')
+  const [draftModelSelections, setDraftModelSelections] = useState<
+    Record<string, { modelId?: string; reasoningEffort?: ReasoningEffort }>
+  >({})
   const [composerDraft, setComposerDraft] = useState('')
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [isSending, setIsSending] = useState(false)
@@ -130,28 +134,33 @@ export function App() {
   const models = useMemo(
     () =>
       modelPresets.map((model) => {
-        if (model.id !== settings.selectedModelId) return model
-        const effort = normalizeReasoningEffort(settings.reasoningEffort)
-        const effortLabel =
-          effort === 'default' ? model.effortLabel : getReasoningEffortLabel(effort)
+        const resolvedContext = resolveModelContextWindow(model)
         return {
           ...model,
-          ...(settings.contextWindow > 0
-            ? {
-                contextWindow: settings.contextWindow,
-                contextWindowSource: settings.contextWindowSource ?? model.contextWindowSource
-              }
-            : {}),
-          ...(effortLabel ? { effortLabel } : {})
+          contextWindow: resolvedContext.contextWindow,
+          contextWindowSource: resolvedContext.contextWindowSource
         }
       }),
-    [
-      modelPresets,
-      settings.selectedModelId,
-      settings.contextWindow,
-      settings.contextWindowSource,
+    [modelPresets]
+  )
+  const activeThread = useMemo(
+    () => (activeThreadId ? threads.find((thread) => thread.id === activeThreadId) ?? null : null),
+    [activeThreadId, threads]
+  )
+  const draftModelSelection = activeThreadId ? undefined : draftModelSelections[sessionKey]
+  const preferredModelId =
+    activeThread?.modelId ?? draftModelSelection?.modelId ?? settings.selectedModelId
+  const selectedModel =
+    models.find((model) => model.id === preferredModelId) ??
+    models.find((model) => model.id === settings.selectedModelId) ??
+    models[0] ??
+    null
+  const selectedModelId = selectedModel?.id ?? preferredModelId
+  const selectedReasoningEffort = resolveReasoningEffortForModel(
+    selectedModel,
+    activeThread?.reasoningEffort ??
+      draftModelSelection?.reasoningEffort ??
       settings.reasoningEffort
-    ]
   )
 
   const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
@@ -166,6 +175,7 @@ export function App() {
   const [isResizingDrawer, setIsResizingDrawer] = useState(false)
   const [selectedAssetHostId, setSelectedAssetHostId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
   const [hostPickerOpen, setHostPickerOpen] = useState(false)
   const [hostPickerMode, setHostPickerMode] = useState<'session' | 'project'>('session')
   const [hostPickerSeedIds, setHostPickerSeedIds] = useState<string[]>([])
@@ -236,7 +246,6 @@ export function App() {
       setBaseModels(data.models)
       setSettings(data.settings)
       setApprovalPolicy(data.settings.defaultApprovalPolicy)
-      setSelectedModelId(data.settings.selectedModelId)
       setLoadState('ready')
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : '初始化工作区失败')
@@ -314,11 +323,42 @@ export function App() {
         return { ...prev, [chunk.threadId]: nextList }
       })
     })
+    const offPart = bridge.onStreamPartUpdate((update) => {
+      setMessagesByThread((prev) => {
+        const list = prev[update.threadId]
+        if (!list) return prev
+        const nextList = applyStreamPartUpdate(list, update)
+        if (nextList === list) return prev
+        return { ...prev, [update.threadId]: nextList }
+      })
+    })
+    const offDone = bridge.onStreamDone((event) => {
+      setMessagesByThread((prev) => {
+        const list = prev[event.threadId]
+        if (!list) return prev
+        const nextList = applyStreamDone(list, event)
+        if (nextList === list) return prev
+        return { ...prev, [event.threadId]: nextList }
+      })
+    })
+    const offAudit = bridge.onAuditLogUpdate((entry) => {
+      setAuditLogs((prev) => {
+        const index = prev.findIndex((item) => item.id === entry.id)
+        if (index === -1) return [entry, ...prev]
+        if (prev[index] === entry) return prev
+        const next = prev.slice()
+        next[index] = entry
+        return next
+      })
+    })
     const offSub = bridge.onSubAgentUpdate((run) => {
       setSubAgents((prev) => prev.map((item) => (item.id === run.id ? run : item)))
     })
     return () => {
       offDelta()
+      offPart()
+      offDone()
+      offAudit()
       offSub()
     }
   }, [bridge])
@@ -476,11 +516,15 @@ export function App() {
     await handleChangeTheme(effectiveTheme === 'light' ? 'dark' : 'light')
   }
 
+  const openSettings = (section: SettingsSection = 'appearance') => {
+    setSettingsSection(section)
+    setSettingsOpen(true)
+  }
+
   const handleSaveSettings = async (patch: Partial<AppSettings> & { apiKey?: string }) => {
     const updated = await bridge.updateSettings(patch)
     setSettings(updated)
     setApprovalPolicy(updated.defaultApprovalPolicy)
-    setSelectedModelId(updated.selectedModelId)
 
     if (updated.autoArchiveInactiveDays > 0) {
       const cutoff = Date.now() - updated.autoArchiveInactiveDays * 86_400_000
@@ -644,6 +688,13 @@ export function App() {
   const handleNewProjectThread = (projectId: string) => {
     const project = projects.find((p) => p.id === projectId)
     if (!project) return
+    setDraftModelSelections((prev) => {
+      const draftKey = `draft:${projectId}`
+      if (!(draftKey in prev)) return prev
+      const next = { ...prev }
+      delete next[draftKey]
+      return next
+    })
     setSelectedLocalDirs(project.localDirs)
     setSelectedHostIds(project.hostIds)
     navigate({ nav: 'chat', projectId, threadId: null })
@@ -651,6 +702,12 @@ export function App() {
   }
 
   const handleStartTempChat = () => {
+    setDraftModelSelections((prev) => {
+      if (!('draft:temp' in prev)) return prev
+      const next = { ...prev }
+      delete next['draft:temp']
+      return next
+    })
     setSelectedLocalDirs([])
     setSelectedHostIds([])
     navigate({ nav: 'chat', projectId: null, threadId: null })
@@ -797,31 +854,6 @@ export function App() {
     }
   }
 
-  const handleShellCommandExecuted = (payload: {
-    mode: 'remote' | 'local'
-    host?: HostRecord
-    cwd?: string
-    command: string
-    output: string
-  }) => {
-    const nowTime = new Date().toTimeString().slice(0, 5)
-    const entry: AuditLogEntry = {
-      id: `audit-shell-${Date.now()}`,
-      threadId: activeNav === 'chat' ? activeThreadId : null,
-      hostId: payload.mode === 'remote' ? (payload.host?.id ?? 'local') : 'local',
-      hostAlias:
-        payload.mode === 'remote' ? (payload.host?.alias ?? 'remote') : (payload.cwd ?? 'local'),
-      timestamp: nowTime,
-      command: payload.command,
-      summary: payload.command,
-      category: 'readonly',
-      status: 'completed',
-      durationMs: 24,
-      outputPreview: payload.output
-    }
-    setAuditLogs((prev) => [entry, ...prev])
-  }
-
   const handleSelectThread = (threadId: string) => {
     const target = threads.find((t) => t.id === threadId)
     if (target) {
@@ -843,43 +875,70 @@ export function App() {
     setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, ...updated } : t)))
   }
 
-  const handleToggleThreadPin = async (threadId: string) => {
-    const existing = threads.find((t) => t.id === threadId)
-    if (!existing) return
-    const nextPinned = !existing.isPinned
-    setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, isPinned: nextPinned } : t))
+  const applyThreadUpdates = (
+    updates: Array<{ id: string; updated: ThreadRecord | null }>
+  ) => {
+    const updatedById = new Map(
+      updates.flatMap((entry) => (entry.updated ? [[entry.id, entry.updated] as const] : []))
     )
-    const updated = await bridge.updateThread(threadId, { isPinned: nextPinned })
-    if (updated) {
-      setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, ...updated } : t)))
-    }
+    if (updatedById.size === 0) return
+    setThreads((prev) =>
+      prev.map((thread) => {
+        const updated = updatedById.get(thread.id)
+        return updated ? { ...thread, ...updated } : thread
+      })
+    )
   }
 
-  const handleToggleThreadUnread = async (threadId: string) => {
-    const existing = threads.find((t) => t.id === threadId)
-    if (!existing) return
-    const nextUnread = !existing.isUnread
+  const handleSetThreadsPinned = async (threadIds: string[], isPinned: boolean) => {
+    if (threadIds.length === 0) return
+    const idSet = new Set(threadIds)
     setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, isUnread: nextUnread } : t))
+      prev.map((thread) => (idSet.has(thread.id) ? { ...thread, isPinned } : thread))
     )
-    const updated = await bridge.updateThread(threadId, { isUnread: nextUnread })
-    if (updated) {
-      setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, ...updated } : t)))
-    }
+    const updates = await Promise.all(
+      threadIds.map(async (threadId) => ({
+        id: threadId,
+        updated: await bridge.updateThread(threadId, { isPinned })
+      }))
+    )
+    applyThreadUpdates(updates)
   }
 
-  const handleMoveThreadToProject = async (threadId: string, projectId: string | null) => {
+  const handleSetThreadsUnread = async (threadIds: string[], isUnread: boolean) => {
+    if (threadIds.length === 0) return
+    const idSet = new Set(threadIds)
     setThreads((prev) =>
-      prev.map((t) => (t.id === threadId ? { ...t, projectId } : t))
+      prev.map((thread) => (idSet.has(thread.id) ? { ...thread, isUnread } : thread))
     )
-    if (activeThreadId === threadId) {
-      navigate({ nav: 'chat', projectId, threadId })
+    const updates = await Promise.all(
+      threadIds.map(async (threadId) => ({
+        id: threadId,
+        updated: await bridge.updateThread(threadId, { isUnread })
+      }))
+    )
+    applyThreadUpdates(updates)
+  }
+
+  const handleMoveThreadsToProject = async (
+    threadIds: string[],
+    projectId: string | null
+  ) => {
+    if (threadIds.length === 0) return
+    const idSet = new Set(threadIds)
+    setThreads((prev) =>
+      prev.map((thread) => (idSet.has(thread.id) ? { ...thread, projectId } : thread))
+    )
+    if (activeThreadId && idSet.has(activeThreadId)) {
+      navigate({ nav: 'chat', projectId, threadId: activeThreadId })
     }
-    const updated = await bridge.updateThread(threadId, { projectId })
-    if (updated) {
-      setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, ...updated } : t)))
-    }
+    const updates = await Promise.all(
+      threadIds.map(async (threadId) => ({
+        id: threadId,
+        updated: await bridge.updateThread(threadId, { projectId })
+      }))
+    )
+    applyThreadUpdates(updates)
   }
 
   const handleForkThread = async (threadId: string) => {
@@ -920,40 +979,99 @@ export function App() {
     void navigator.clipboard?.writeText(lines.join('\n').trim())
   }
 
-  const handleToggleThreadArchive = async (threadId: string) => {
-    const existing = threads.find((t) => t.id === threadId)
-    if (!existing) return
-    const nextArchived = !existing.isArchived
+  const handleSetThreadsArchived = async (threadIds: string[], isArchived: boolean) => {
+    if (threadIds.length === 0) return
+    const idSet = new Set(threadIds)
     setThreads((prev) =>
-      prev.map((t) =>
-        t.id === threadId
-          ? { ...t, isArchived: nextArchived, ...(nextArchived ? { isPinned: false } : {}) }
-          : t
+      prev.map((thread) =>
+        idSet.has(thread.id)
+          ? { ...thread, isArchived, ...(isArchived ? { isPinned: false } : {}) }
+          : thread
       )
     )
-    if (nextArchived && activeThreadId === threadId) {
+    if (isArchived && activeThreadId && idSet.has(activeThreadId)) {
       handleStartTempChat()
     }
-    const updated = await bridge.updateThread(threadId, {
-      isArchived: nextArchived,
-      ...(nextArchived ? { isPinned: false } : {})
+    const patch = { isArchived, ...(isArchived ? { isPinned: false } : {}) }
+    const updates = await Promise.all(
+      threadIds.map(async (threadId) => ({
+        id: threadId,
+        updated: await bridge.updateThread(threadId, patch)
+      }))
+    )
+    applyThreadUpdates(updates)
+  }
+
+  const handleDeleteThreads = async (threadIds: string[]) => {
+    if (threadIds.length === 0) return
+    const idSet = new Set(threadIds)
+    await Promise.all(threadIds.map((threadId) => bridge.deleteThread(threadId)))
+    setThreads((prev) => prev.filter((thread) => !idSet.has(thread.id)))
+    setMessagesByThread((prev) => {
+      const next = { ...prev }
+      for (const threadId of threadIds) {
+        delete next[threadId]
+      }
+      return next
     })
-    if (updated) {
-      setThreads((prev) => prev.map((t) => (t.id === threadId ? { ...t, ...updated } : t)))
+    if (activeThreadId && idSet.has(activeThreadId)) {
+      handleStartTempChat()
     }
   }
 
-  const handleDeleteThread = async (threadId: string) => {
-    await bridge.deleteThread(threadId)
-    setThreads((prev) => prev.filter((t) => t.id !== threadId))
-    setMessagesByThread((prev) => {
-      const next = { ...prev }
-      delete next[threadId]
-      return next
-    })
-    if (activeThreadId === threadId) {
-      handleStartTempChat()
+  const persistSessionModelSelection = async (selection: {
+    modelId: string
+    reasoningEffort: ReasoningEffort
+  }) => {
+    if (activeThreadId) {
+      setThreads((prev) =>
+        prev.map((thread) =>
+          thread.id === activeThreadId ? { ...thread, ...selection } : thread
+        )
+      )
+      const updated = await bridge.updateThread(activeThreadId, selection)
+      if (updated) {
+        setThreads((prev) =>
+          prev.map((thread) => (thread.id === activeThreadId ? { ...thread, ...updated } : thread))
+        )
+      }
+      return
     }
+
+    setDraftModelSelections((prev) => ({
+      ...prev,
+      [sessionKey]: {
+        ...prev[sessionKey],
+        ...selection
+      }
+    }))
+  }
+
+  const handleChangeModel = (nextModelId: string) => {
+    const nextModel = models.find((model) => model.id === nextModelId)
+    if (!nextModel) return
+    const nextEffort = resolveReasoningEffortForModel(nextModel, selectedReasoningEffort)
+    void persistSessionModelSelection({
+      modelId: nextModelId,
+      reasoningEffort: nextEffort
+    })
+  }
+
+  const handleChangeReasoningEffort = (nextEffort: ReasoningEffort) => {
+    if (!selectedModelId) return
+    const resolvedEffort = resolveReasoningEffortForModel(selectedModel, nextEffort)
+    const alreadyStored = activeThread
+      ? activeThread.modelId === selectedModelId &&
+        activeThread.reasoningEffort === resolvedEffort
+      : draftModelSelection?.modelId === selectedModelId &&
+        draftModelSelection?.reasoningEffort === resolvedEffort
+    if (alreadyStored) {
+      return
+    }
+    void persistSessionModelSelection({
+      modelId: selectedModelId,
+      reasoningEffort: resolvedEffort
+    })
   }
 
   const handleSendMessage = async () => {
@@ -973,27 +1091,90 @@ export function App() {
           projectId: activeProjectId,
           localDirs: selectedLocalDirs,
           hostIds: selectedHostIds,
-          title
+          title,
+          modelId: selectedModelId,
+          reasoningEffort: selectedReasoningEffort
         })
         setThreads((prev) => [created, ...prev])
         setMessagesByThread((prev) => ({ ...prev, [created.id]: [] }))
+        setDraftModelSelections((prev) => {
+          if (!(sessionKey in prev)) return prev
+          const next = { ...prev }
+          delete next[sessionKey]
+          return next
+        })
         threadId = created.id
         navigate({ nav: 'chat', projectId: activeProjectId, threadId })
+      } else if (activeThread && (!activeThread.modelId || !activeThread.reasoningEffort)) {
+        const selection = {
+          modelId: selectedModelId,
+          reasoningEffort: selectedReasoningEffort
+        }
+        setThreads((prev) =>
+          prev.map((thread) =>
+            thread.id === activeThread.id ? { ...thread, ...selection } : thread
+          )
+        )
+        void bridge.updateThread(activeThread.id, selection)
       }
 
-      const { userMessage, assistantMessage } = await bridge.sendMessage({
+      const targetThreadId = threadId
+      const { userMessage, assistantMessage, shouldRun } = await bridge.sendMessage({
         threadId,
         content: trimmed,
         localDirs: selectedLocalDirs,
         hostIds: selectedHostIds,
         approvalPolicy,
-        modelId: selectedModelId
+        modelId: selectedModelId,
+        reasoningEffort: selectedReasoningEffort
       })
 
       setMessagesByThread((prev) => ({
         ...prev,
-        [threadId!]: [...(prev[threadId!] ?? []), userMessage, assistantMessage]
+        [targetThreadId]: [...(prev[targetThreadId] ?? []), userMessage, assistantMessage]
       }))
+
+      if (shouldRun) {
+        const failAssistant = (message: string) => {
+          const errorPart = {
+            id: `part-error-${Date.now()}`,
+            type: 'text' as const,
+            text: `> Agent 执行失败：${message}`
+          }
+          setMessagesByThread((prev) => {
+            const list = prev[targetThreadId] ?? []
+            const withError = applyStreamPartUpdate(list, {
+              threadId: targetThreadId,
+              messageId: assistantMessage.id,
+              part: errorPart
+            })
+            const nextList = applyStreamDone(withError, {
+              threadId: targetThreadId,
+              messageId: assistantMessage.id
+            })
+            return nextList === list ? prev : { ...prev, [targetThreadId]: nextList }
+          })
+        }
+
+        void bridge
+          .runAgent({
+            threadId: targetThreadId,
+            assistantMessageId: assistantMessage.id,
+            content: trimmed,
+            localDirs: selectedLocalDirs,
+            hostIds: selectedHostIds,
+            approvalPolicy,
+            modelId: selectedModelId,
+            reasoningEffort: selectedReasoningEffort
+          })
+          .then((result) => {
+            if (result.started || !result.error) return
+            failAssistant(result.error)
+          })
+          .catch((error) => {
+            failAssistant(error instanceof Error ? error.message : '无法启动 Agent')
+          })
+      }
     } finally {
       setIsSending(false)
     }
@@ -1013,102 +1194,7 @@ export function App() {
       toolCallId,
       decision
     })
-
-    setMessagesByThread((prev) => {
-      const list = prev[targetThreadId] ?? []
-      const updated = list.map((msg) => {
-        if (msg.id !== messageId) return msg
-        return {
-          ...msg,
-          parts: msg.parts.map((part) => {
-            if (part.type === 'approval-request' && part.toolCallId === toolCallId) {
-              return { ...part, status: result.status, resultSummary: result.summary }
-            }
-            if (part.type === 'subagent-summary' && decision === 'approve') {
-              return {
-                ...part,
-                runningCount: 0,
-                label: '后台 3 个子 Agent 已完成排查与重载验证'
-              }
-            }
-            return part
-          })
-        }
-      })
-
-      const followup: ChatMessage = {
-        id: `msg-followup-${Date.now()}`,
-        threadId: targetThreadId,
-        role: 'assistant',
-        createdAt: Date.now(),
-        parts: [{ id: `part-followup-${Date.now()}`, type: 'text', text: result.summary }]
-      }
-      return { ...prev, [targetThreadId]: [...updated, followup] }
-    })
-
-    const nowTime = new Date().toTimeString().slice(0, 5)
-    setAuditLogs((prev) => {
-      let matched = false
-      const updated = prev.map((entry) => {
-        if (
-          entry.status === 'pending' &&
-          (entry.toolCallId === toolCallId ||
-            (entry.threadId === targetThreadId && entry.category === 'mutation'))
-        ) {
-          matched = true
-          return {
-            ...entry,
-            timestamp: nowTime,
-            summary: decision === 'approve' ? entry.command : `已拒绝: ${entry.command}`,
-            status: (decision === 'approve' ? 'completed' : 'rejected') as AuditLogEntry['status'],
-            durationMs: decision === 'approve' ? 320 : 0,
-            outputPreview: result.summary
-          }
-        }
-        return entry
-      })
-
-      if (matched) return updated
-      return [
-        {
-          id: `audit-${Date.now()}`,
-          threadId: targetThreadId,
-          messageId,
-          toolCallId,
-          hostId: 'sample-host-api-01',
-          hostAlias: 'prod-api-01',
-          timestamp: nowTime,
-          command: 'systemctl reload api-gateway',
-          summary: decision === 'approve' ? 'systemctl reload api-gateway' : '拒绝执行 reload',
-          category: 'mutation',
-          status: decision === 'approve' ? 'completed' : 'rejected',
-          durationMs: decision === 'approve' ? 320 : 0,
-          outputPreview: result.summary,
-          isSample: true
-        },
-        ...prev
-      ]
-    })
-
-    if (decision === 'approve') {
-      setSubAgents((prev) =>
-        prev.map((run) =>
-          run.threadId === targetThreadId
-            ? {
-                ...run,
-                status: 'completed',
-                steps: run.steps.map((s) => ({ ...s, status: 'done' }))
-              }
-            : run
-        )
-      )
-      setProjects((prev) =>
-        prev.map((p) => (p.id === activeProjectId ? { ...p, activeSubAgentCount: 0 } : p))
-      )
-      setThreads((prev) =>
-        prev.map((t) => (t.id === targetThreadId ? { ...t, activeSubAgentCount: 0 } : t))
-      )
-    }
+    if (!result.accepted) return
   }
 
   const handleDecideAuditApproval = async (
@@ -1146,7 +1232,6 @@ export function App() {
   }
 
   const activeProject = projects.find((p) => p.id === activeProjectId) ?? null
-  const activeThread = threads.find((t) => t.id === activeThreadId) ?? null
   const activeMessages = activeThreadId ? messagesByThread[activeThreadId] ?? [] : []
   const isChatView = activeNav === 'chat'
   const isHostsView = activeNav === 'hosts'
@@ -1247,7 +1332,7 @@ export function App() {
           setProjectModalSeed({ localDirs: [], hostIds: [] })
           setProjectModalOpen(true)
         }}
-        onOpenSettings={() => setSettingsOpen(true)}
+        onOpenSettings={() => openSettings()}
         theme={effectiveTheme}
         onToggleTheme={() => void handleToggleTheme()}
         drawerOpen={showRightDrawer}
@@ -1269,6 +1354,7 @@ export function App() {
           settings={settings}
           effectiveTheme={effectiveTheme}
           models={modelPresets}
+          initialSection={settingsSection}
           onClose={() => setSettingsOpen(false)}
           onSave={handleSaveSettings}
           onDiscoverModels={(input) => bridge.discoverModels(input)}
@@ -1324,17 +1410,17 @@ export function App() {
             onSetProjectArchived={(id, archived) => void handleSetProjectArchived(id, archived)}
             onSelectThread={handleSelectThread}
             onRenameThread={(id, title) => void handleRenameThread(id, title)}
-            onToggleThreadPin={(id) => void handleToggleThreadPin(id)}
-            onToggleThreadUnread={(id) => void handleToggleThreadUnread(id)}
-            onMoveThreadToProject={(id, pid) => void handleMoveThreadToProject(id, pid)}
+            onSetThreadsPinned={(ids, pinned) => void handleSetThreadsPinned(ids, pinned)}
+            onSetThreadsUnread={(ids, unread) => void handleSetThreadsUnread(ids, unread)}
+            onMoveThreadsToProject={(ids, pid) => void handleMoveThreadsToProject(ids, pid)}
             onForkThread={(id) => void handleForkThread(id)}
             onCopyThreadTitle={handleCopyThreadTitle}
             onCopyThreadTranscript={handleCopyThreadTranscript}
-            onToggleThreadArchive={(id) => void handleToggleThreadArchive(id)}
-            onDeleteThread={(id) => void handleDeleteThread(id)}
+            onSetThreadsArchived={(ids, archived) => void handleSetThreadsArchived(ids, archived)}
+            onDeleteThreads={(ids) => void handleDeleteThreads(ids)}
             onToggleActivityView={() => setActivityView((prev) => !prev)}
             onChangeTheme={(theme) => void handleChangeTheme(theme)}
-            onOpenSettings={() => setSettingsOpen(true)}
+            onOpenSettings={() => openSettings()}
           />
         </div>
       </div>
@@ -1380,6 +1466,7 @@ export function App() {
             approvalPolicy={approvalPolicy}
             models={models}
             selectedModelId={selectedModelId}
+            reasoningEffort={selectedReasoningEffort}
             composerDraft={composerDraft}
             composerFocusSignal={composerFocusSignal}
             sendShortcut={settings.sendShortcut}
@@ -1397,10 +1484,12 @@ export function App() {
             onOpenHostPicker={openSessionHostPicker}
             onInspectHostMetrics={handleOpenHostMetricsView}
             onChangeApprovalPolicy={setApprovalPolicy}
-            onChangeModel={setSelectedModelId}
+            onChangeModel={handleChangeModel}
+            onChangeReasoningEffort={handleChangeReasoningEffort}
             onSendMessage={() => void handleSendMessage()}
             onOpenSubAgentsDrawer={(subAgentId) => openDrawerTab('subagents', { subAgentId })}
             onOpenAuditDrawer={() => openDrawerTab('audit')}
+            onOpenSettings={() => openSettings('models')}
             onDecideApproval={(msgId, tcId, dec) => void handleDecideApproval(msgId, tcId, dec)}
           />
         ) : (
@@ -1521,7 +1610,6 @@ export function App() {
             onRemoveLocalDir={handleRemoveLocalDir}
             onOpenHostPicker={openSessionHostPicker}
             onDecideAuditApproval={(entry, dec) => void handleDecideAuditApproval(entry, dec)}
-            onShellCommandExecuted={handleShellCommandExecuted}
           />
         </div>
       </div>

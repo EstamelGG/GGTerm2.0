@@ -6,6 +6,8 @@ import { useDismissable } from '../hooks/useDismissable'
 import { ConfirmDialog } from './ConfirmDialog'
 import {
   AlertCircleIcon,
+  FileImageIcon,
+  FilePdfIcon,
   CloseIcon,
   ExternalLinkIcon,
   FileTextIcon,
@@ -37,6 +39,13 @@ function normalizeLineEndings(value: string): string {
   return value.replace(/\r\n?/g, '\n')
 }
 
+function formatFileSize(bytes?: number): string {
+  if (bytes === undefined || !Number.isFinite(bytes)) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes >= 10 * 1024 ? 0 : 1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB`
+}
+
 export function FileEditorModal({
   target,
   onClose,
@@ -48,11 +57,19 @@ export function FileEditorModal({
   const initialRawContent = target.initial.kind === 'text' ? (target.initial.content ?? '') : ''
   const initialLineEnding = initialRawContent.includes('\r\n') ? 'crlf' : 'lf'
   const initialText = normalizeLineEndings(initialRawContent)
+  const isImage = target.initial.kind === 'image'
+  const isPdf = target.initial.kind === 'pdf'
+  const isMedia = isImage || isPdf
 
   const [content, setContent] = useState(initialText)
   const [savedContent, setSavedContent] = useState(initialText)
   const [saving, setSaving] = useState(false)
   const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false)
+  const [mediaUrl, setMediaUrl] = useState<string | null>(null)
+  const [mediaError, setMediaError] = useState<string | null>(null)
+  const [imageLoaded, setImageLoaded] = useState(false)
+  const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null)
+  const [pdfLoaded, setPdfLoaded] = useState(false)
 
   const panelRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
@@ -62,6 +79,8 @@ export function FileEditorModal({
   const fileName = getPathDisplayName(displayPath)
   const editable = target.initial.kind === 'text'
   const dirty = editable && content !== savedContent
+  const usingMediaPreview = isMedia && !mediaError && mediaUrl !== null
+  const fileSizeLabel = formatFileSize(target.initial.size)
   const lineCount = useMemo(() => content.split('\n').length, [content])
   const lineNumbers = useMemo(() => {
     const lines: string[] = []
@@ -127,29 +146,67 @@ export function FileEditorModal({
     return () => cancelAnimationFrame(frame)
   }, [editable])
 
+  useEffect(() => {
+    if (!isMedia) return
+    setMediaUrl(null)
+    setMediaError(null)
+    setImageLoaded(false)
+    setImageSize(null)
+    setPdfLoaded(false)
+
+    const data = target.initial.data
+    if (!data) {
+      setMediaError('没有可用的预览数据，请重新打开文件或使用外部应用查看。')
+      return
+    }
+
+    const mimeType =
+      target.initial.mimeType ?? (isPdf ? 'application/pdf' : 'application/octet-stream')
+    let objectUrl = ''
+    try {
+      const blob = new Blob([data], { type: mimeType })
+      objectUrl = URL.createObjectURL(blob)
+      setMediaUrl(objectUrl)
+    } catch (error) {
+      setMediaError(error instanceof Error ? error.message : '创建预览数据失败')
+    }
+
+    return () => {
+      if (objectUrl) URL.revokeObjectURL(objectUrl)
+    }
+  }, [isMedia, isPdf, target.initial.data, target.initial.mimeType])
+
   const syncGutterScroll = () => {
     if (gutterRef.current && textareaRef.current) {
       gutterRef.current.scrollTop = textareaRef.current.scrollTop
     }
   }
 
+  const HeaderIcon = isPdf ? FilePdfIcon : isImage ? FileImageIcon : FileTextIcon
+
   const unavailableTitle =
-    target.initial.kind === 'binary'
-      ? '无法以文本方式预览'
-      : target.initial.kind === 'too-large'
-        ? '文件超过编辑器大小上限'
-        : target.initial.kind === 'directory'
-          ? '目标是目录'
-          : '无法打开文件'
+    isMedia && mediaError
+      ? isImage
+        ? '图片预览失败'
+        : 'PDF 预览失败'
+      : target.initial.kind === 'binary'
+        ? '暂不支持该文件格式'
+        : target.initial.kind === 'too-large'
+          ? '文件超过内置预览大小上限'
+          : target.initial.kind === 'directory'
+            ? '目标是目录'
+            : '无法打开文件'
 
   const unavailableDescription =
-    target.initial.kind === 'binary'
-      ? '该文件包含二进制内容或非 UTF-8 / UTF-16 编码，内置编辑器无法安全修改。可以使用系统默认应用打开。'
-      : target.initial.kind === 'too-large'
-        ? target.initial.error ?? '文件过大，请使用系统默认应用打开。'
-        : target.initial.kind === 'directory'
-          ? '目录不会载入文本编辑器，请在系统文件管理器中查看。'
-          : target.initial.error ?? '读取文件失败'
+    isMedia && mediaError
+      ? `${mediaError} 可以使用系统默认应用打开。`
+      : target.initial.kind === 'binary'
+        ? '该文件不是受支持的图片、PDF 或 UTF-8 / UTF-16 纯文本格式。可以使用系统默认应用打开。'
+        : target.initial.kind === 'too-large'
+          ? target.initial.error ?? '文件过大，请使用系统默认应用打开。'
+          : target.initial.kind === 'directory'
+            ? '目录不会载入文件查看器，请在系统文件管理器中查看。'
+            : target.initial.error ?? '读取文件失败'
 
   const modal = createPortal(
     <>
@@ -163,14 +220,14 @@ export function FileEditorModal({
           ref={panelRef}
           role="dialog"
           aria-modal="true"
-          aria-label={`文件编辑器：${fileName}`}
+          aria-label={`本地文件查看器：${fileName}`}
           className="@container flex h-[min(86vh,820px)] w-full max-w-[1080px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
           style={{ boxShadow: 'var(--shadow-popover)' }}
         >
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
               <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
-                <FileTextIcon size={18} />
+                <HeaderIcon size={18} />
               </span>
               <div className="min-w-0">
                 <div className="flex min-w-0 items-center gap-2">
@@ -241,7 +298,7 @@ export function FileEditorModal({
               <button
                 type="button"
                 onClick={requestClose}
-                aria-label="关闭文件编辑器"
+                aria-label="关闭文件查看器"
                 title="关闭"
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
@@ -281,6 +338,60 @@ export function FileEditorModal({
                 }}
               />
             </div>
+          ) : usingMediaPreview && isPdf ? (
+            <div className="relative min-h-0 flex-1 bg-[var(--bg-subtle)]">
+              {!pdfLoaded && (
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[var(--bg-subtle)]/80">
+                  <span className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12.5px] text-[var(--ink-secondary)]">
+                    <RefreshIcon size={13} className="animate-spin" />
+                    正在加载 PDF…
+                  </span>
+                </div>
+              )}
+              <iframe
+                key={mediaUrl ?? 'pdf-preview'}
+                src={mediaUrl ?? undefined}
+                title={`PDF 预览：${fileName}`}
+                onLoad={() => setPdfLoaded(true)}
+                className="relative z-0 h-full w-full border-0 bg-white"
+              />
+            </div>
+          ) : usingMediaPreview && isImage ? (
+            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-subtle)]/60 p-5">
+              {!imageLoaded && (
+                <span className="pointer-events-none absolute inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12.5px] text-[var(--ink-secondary)]">
+                  <RefreshIcon size={13} className="animate-spin" />
+                  正在加载图片…
+                </span>
+              )}
+              <img
+                key={mediaUrl ?? 'image-preview'}
+                src={mediaUrl ?? undefined}
+                alt={fileName}
+                draggable={false}
+                onLoad={(event) => {
+                  setImageLoaded(true)
+                  setImageSize({
+                    width: event.currentTarget.naturalWidth,
+                    height: event.currentTarget.naturalHeight
+                  })
+                }}
+                onError={() =>
+                  setMediaError('图片无法解码，可能已损坏或并非该扩展名对应的图片格式。')
+                }
+                className={`max-h-full max-w-full select-none rounded-[2px] object-contain transition-opacity duration-150 ${
+                  imageLoaded ? 'opacity-100' : 'opacity-0'
+                }`}
+                style={{ boxShadow: '0 8px 28px rgba(0, 0, 0, 0.18)' }}
+              />
+            </div>
+          ) : isMedia && !mediaError ? (
+            <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
+              <RefreshIcon size={22} className="animate-spin text-[var(--ink-secondary)]" />
+              <p className="text-[13.5px] text-[var(--ink-secondary)]">
+                {isPdf ? '正在准备 PDF 预览…' : '正在准备图片预览…'}
+              </p>
+            </div>
           ) : (
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
               <span className="inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
@@ -317,13 +428,26 @@ export function FileEditorModal({
 
           <div className="flex shrink-0 items-center justify-between gap-3 border-t border-[var(--border-panel)] bg-[var(--bg-elevated)] px-4 py-2 text-[12px] text-[var(--ink-secondary)]">
             <span>
-              {editable ? 'Ctrl/⌘ + S 保存 · 关闭时会提示未保存修改' : '仅支持查看文本与源码文件'}
+              {editable
+                ? 'Ctrl/⌘ + S 保存 · 关闭时会提示未保存修改'
+                : isPdf
+                  ? 'PDF 预览 · 可使用工具栏缩放、翻页与搜索'
+                  : isImage
+                    ? '图片预览 · 仅支持查看'
+                    : '支持图片、PDF 与纯文本 / 源码文件'}
             </span>
-            {editable && (
+            {editable ? (
               <span className="font-mono tabular-nums">
                 {lineCount} 行 · UTF-8 · {initialLineEnding === 'crlf' ? 'CRLF' : 'LF'}
               </span>
-            )}
+            ) : isImage && imageSize ? (
+              <span className="font-mono tabular-nums">
+                {imageSize.width} × {imageSize.height}
+                {fileSizeLabel ? ` · ${fileSizeLabel}` : ''}
+              </span>
+            ) : isPdf && fileSizeLabel ? (
+              <span className="font-mono tabular-nums">{fileSizeLabel}</span>
+            ) : null}
           </div>
         </div>
       </div>

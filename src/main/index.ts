@@ -31,7 +31,8 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
       preload: join(__dirname, '../preload/index.cjs'),
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: true
+      sandbox: true,
+      plugins: true
     }
   })
 

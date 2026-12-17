@@ -4,7 +4,6 @@ import path from 'node:path'
 import { Client, type ConnectConfig } from 'ssh2'
 import type { Duplex } from 'node:stream'
 import { buildTestHopFromHost, resolveHostConnectionTarget } from '@shared/host-utils'
-import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
 import type {
   TestConnectionHopInput,
   TestConnectionStepResult,
@@ -54,16 +53,6 @@ export class SshManager {
       typeof timeoutOrOptions === 'number' ? { timeoutMs: timeoutOrOptions } : timeoutOrOptions
     const timeoutMs = opts.timeoutMs ?? 15000
     const started = Date.now()
-    if (host.isSample) {
-      return {
-        ok: false,
-        stdout: '',
-        stderr: 'Sample host is for interface preview only. Configure a real SSH host in 主机资产 to run commands.',
-        exitCode: 1,
-        durationMs: Date.now() - started,
-        error: 'SAMPLE_HOST'
-      }
-    }
 
     const { address, account, jumpChain } = resolveHostConnectionTarget(host, {
       addressId: opts.addressId,
@@ -339,11 +328,6 @@ export class SshManager {
       ...hops.map((hop) => ({ role: 'hop' as const, hop })),
       { role: 'target' as const, hop: input.target }
     ]
-
-    const hasSample = chain.some((item) => item.hop.isSample)
-    if (hasSample) {
-      return runSimulatedConnectionTest(input, { delayBaseMs: 90, delayStepMs: 45 })
-    }
 
     const openedClients: Client[] = []
     const steps: TestConnectionStepResult[] = []

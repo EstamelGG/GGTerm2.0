@@ -12,10 +12,7 @@ export interface SimulatedTestOptions {
   delayStepMs?: number
 }
 
-/**
- * Shared deterministic connection-test simulator used by both the browser preview
- * bridge and Electron main-process sample hosts so validation rules never drift.
- */
+/** Deterministic connection-test simulator used by the browser preview bridge. */
 export async function runSimulatedConnectionTest(
   input: TestHostConnectionInput,
   options: SimulatedTestOptions = {}
@@ -75,7 +72,7 @@ export async function runSimulatedConnectionTest(
     if (hop.hostname.trim() === '0.0.0.0' || hop.hostname.includes('timeout')) {
       return fail(i, role, hop, endpoint, '连接超时', 1200)
     }
-    if (!hop.isSample && hop.authMethod === 'password' && !hop.password) {
+    if (hop.authMethod === 'password' && !hop.password) {
       return fail(i, role, hop, endpoint, '未填密码', 42)
     }
 
@@ -96,7 +93,7 @@ export async function runSimulatedConnectionTest(
     ok: true,
     totalMs,
     steps,
-    summary: `示例连通 · ${totalMs}ms`,
+    summary: `模拟连通 · ${totalMs}ms`,
     isSimulated: true
   }
 }

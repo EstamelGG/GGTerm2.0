@@ -16,6 +16,8 @@ import type {
   SubAgentStep,
   ThreadRecord
 } from '@shared/types'
+import { DEFAULT_CONTEXT_WINDOW, resolveModelContextWindow } from '@shared/context-window'
+import { normalizeReasoningEffort } from '@shared/reasoning-effort'
 import { SCHEMA_SQL } from './schema'
 
 const DEFAULT_SETTINGS: AppSettings = {
@@ -30,8 +32,8 @@ const DEFAULT_SETTINGS: AppSettings = {
   reduceMotion: false,
   defaultApprovalPolicy: 'readonly-auto',
   selectedModelId: 'deepseek-v4-pro',
-  contextWindow: 128000,
-  contextWindowSource: 'preset',
+  contextWindow: DEFAULT_CONTEXT_WINDOW,
+  contextWindowSource: 'default',
   reasoningEffort: 'default',
   apiBaseURL: 'https://api.deepseek.com/v1',
   apiKeyConfigured: false,
@@ -61,6 +63,7 @@ export class GGTermDatabase {
     this.db = new DatabaseSync(dbPath)
     this.db.exec(SCHEMA_SQL)
     this.migrateColumns()
+    this.purgeSampleData()
   }
 
   private migrateColumns(): void {
@@ -107,6 +110,85 @@ export class GGTermDatabase {
     }
     if (!threadNames.has('is_archived')) {
       this.db.exec('ALTER TABLE threads ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!threadNames.has('model_id')) {
+      this.db.exec('ALTER TABLE threads ADD COLUMN model_id TEXT')
+    }
+    if (!threadNames.has('reasoning_effort')) {
+      this.db.exec('ALTER TABLE threads ADD COLUMN reasoning_effort TEXT')
+    }
+
+    const auditCols = this.db.prepare('PRAGMA table_info(audit_logs)').all() as Array<{ name: string }>
+    const auditNames = new Set(auditCols.map((c) => c.name))
+    if (!auditNames.has('message_id')) {
+      this.db.exec('ALTER TABLE audit_logs ADD COLUMN message_id TEXT')
+    }
+    if (!auditNames.has('tool_call_id')) {
+      this.db.exec('ALTER TABLE audit_logs ADD COLUMN tool_call_id TEXT')
+    }
+  }
+
+  private purgeSampleData(): void {
+    const sampleFolderIds = [
+      'folder-prod',
+      'folder-prod-east',
+      'folder-prod-gw',
+      'folder-prod-db',
+      'folder-prod-k8s',
+      'folder-staging'
+    ]
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.db
+        .prepare(
+          `DELETE FROM audit_logs
+           WHERE is_sample = 1
+              OR id LIKE 'sample-audit-%'
+              OR host_id LIKE 'sample-host-%'
+              OR thread_id LIKE 'sample-thread-%'`
+        )
+        .run()
+      this.db
+        .prepare(
+          `DELETE FROM subagent_runs
+           WHERE is_sample = 1
+              OR id LIKE 'sample-sa-%'
+              OR thread_id LIKE 'sample-thread-%'`
+        )
+        .run()
+      this.db
+        .prepare(
+          `DELETE FROM messages
+           WHERE thread_id LIKE 'sample-thread-%'
+              OR id LIKE 'sample-msg-%'
+              OR id LIKE 'sample-rl-%'`
+        )
+        .run()
+      this.db
+        .prepare("DELETE FROM context_summaries WHERE thread_id LIKE 'sample-thread-%'")
+        .run()
+      this.db
+        .prepare(
+          "DELETE FROM threads WHERE is_sample = 1 OR id LIKE 'sample-thread-%'"
+        )
+        .run()
+      this.db
+        .prepare(
+          "DELETE FROM projects WHERE is_sample = 1 OR id LIKE 'sample-proj-%'"
+        )
+        .run()
+      this.db
+        .prepare("DELETE FROM hosts WHERE is_sample = 1 OR id LIKE 'sample-host-%'")
+        .run()
+      const deleteFolder = this.db.prepare('DELETE FROM host_folders WHERE id = ?')
+      for (const folderId of sampleFolderIds) {
+        deleteFolder.run(folderId)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
     }
   }
 
@@ -426,7 +508,7 @@ export class GGTermDatabase {
   listThreads(): ThreadRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, title, project_id, local_dirs_json, host_ids_json, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at
+        `SELECT id, title, project_id, local_dirs_json, host_ids_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at
          FROM threads
          ORDER BY is_pinned DESC, updated_at DESC`
       )
@@ -438,6 +520,10 @@ export class GGTermDatabase {
       projectId: row.project_id ? String(row.project_id) : null,
       localDirs: JSON.parse(String(row.local_dirs_json || '[]')) as string[],
       hostIds: JSON.parse(String(row.host_ids_json)) as string[],
+      ...(row.model_id ? { modelId: String(row.model_id) } : {}),
+      ...(row.reasoning_effort
+        ? { reasoningEffort: normalizeReasoningEffort(String(row.reasoning_effort)) }
+        : {}),
       isPinned: Boolean(row.is_pinned),
       isUnread: Boolean(row.is_unread),
       isArchived: Boolean(row.is_archived),
@@ -451,8 +537,8 @@ export class GGTermDatabase {
   insertThread(thread: ThreadRecord): ThreadRecord {
     this.db
       .prepare(
-        `INSERT INTO threads (id, title, project_id, local_dirs_json, host_ids_json, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO threads (id, title, project_id, local_dirs_json, host_ids_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         thread.id,
@@ -460,6 +546,8 @@ export class GGTermDatabase {
         thread.projectId,
         JSON.stringify(thread.localDirs),
         JSON.stringify(thread.hostIds),
+        thread.modelId ?? null,
+        thread.reasoningEffort ? normalizeReasoningEffort(thread.reasoningEffort) : null,
         thread.isPinned ? 1 : 0,
         thread.isUnread ? 1 : 0,
         thread.isArchived ? 1 : 0,
@@ -475,6 +563,8 @@ export class GGTermDatabase {
     patch: Partial<{
       title: string
       projectId: string | null
+      modelId: string
+      reasoningEffort: string
       isPinned: boolean
       isUnread: boolean
       isArchived: boolean
@@ -484,6 +574,12 @@ export class GGTermDatabase {
     if (!existing) return null
     const nextTitle = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title
     const nextProjectId = patch.projectId !== undefined ? patch.projectId : existing.projectId
+    const nextModelId =
+      patch.modelId !== undefined ? patch.modelId.trim() || existing.modelId : existing.modelId
+    const nextReasoningEffort =
+      patch.reasoningEffort !== undefined
+        ? normalizeReasoningEffort(patch.reasoningEffort)
+        : existing.reasoningEffort
     const nextPinned = patch.isPinned !== undefined ? patch.isPinned : existing.isPinned
     const nextUnread = patch.isUnread !== undefined ? patch.isUnread : Boolean(existing.isUnread)
     const nextArchived = patch.isArchived !== undefined ? patch.isArchived : Boolean(existing.isArchived)
@@ -493,12 +589,14 @@ export class GGTermDatabase {
     this.db
       .prepare(
         `UPDATE threads
-         SET title = ?, project_id = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
+         SET title = ?, project_id = ?, model_id = ?, reasoning_effort = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
         nextTitle,
         nextProjectId,
+        nextModelId ?? null,
+        nextReasoningEffort ?? null,
         nextPinned ? 1 : 0,
         nextUnread ? 1 : 0,
         nextArchived ? 1 : 0,
@@ -593,7 +691,7 @@ export class GGTermDatabase {
   listAuditLogs(limit = 100): AuditLogEntry[] {
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, duration_ms, is_sample
+        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, duration_ms, is_sample
          FROM audit_logs
          ORDER BY created_at DESC
          LIMIT ?`
@@ -603,6 +701,8 @@ export class GGTermDatabase {
     return rows.map((row) => ({
       id: String(row.id),
       threadId: row.thread_id ? String(row.thread_id) : null,
+      messageId: row.message_id ? String(row.message_id) : undefined,
+      toolCallId: row.tool_call_id ? String(row.tool_call_id) : undefined,
       hostId: String(row.host_id),
       hostAlias: String(row.host_alias),
       timestamp: String(row.timestamp_label),
@@ -619,12 +719,28 @@ export class GGTermDatabase {
   insertAuditLog(entry: AuditLogEntry, createdAt = Date.now()): void {
     this.db
       .prepare(
-        `INSERT INTO audit_logs (id, thread_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, duration_ms, created_at, is_sample)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO audit_logs (id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, duration_ms, created_at, is_sample)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           thread_id = excluded.thread_id,
+           message_id = excluded.message_id,
+           tool_call_id = excluded.tool_call_id,
+           host_id = excluded.host_id,
+           host_alias = excluded.host_alias,
+           timestamp_label = excluded.timestamp_label,
+           command = excluded.command,
+           summary = excluded.summary,
+           category = excluded.category,
+           status = excluded.status,
+           output_preview = excluded.output_preview,
+           duration_ms = excluded.duration_ms,
+           is_sample = excluded.is_sample`
       )
       .run(
         entry.id,
         entry.threadId,
+        entry.messageId ?? null,
+        entry.toolCallId ?? null,
         entry.hostId,
         entry.hostAlias,
         entry.timestamp,
@@ -656,16 +772,12 @@ export class GGTermDatabase {
     if (storedFontSize) {
       merged.fontSize = normalizeFontSize(storedFontSize)
     }
-    if (!stored.contextWindowSource) {
-      const selectedDiscovered = stored.discoveredModels?.find(
-        (model) => model.id === merged.selectedModelId
-      )
-      if (selectedDiscovered) {
-        merged.contextWindowSource =
-          selectedDiscovered.contextWindowSource ??
-          (selectedDiscovered.contextWindow > 0 ? 'api' : 'unknown')
-      }
-    }
+    const selectedDiscovered = merged.discoveredModels?.find(
+      (model) => model.id === merged.selectedModelId
+    )
+    const resolvedContext = resolveModelContextWindow(selectedDiscovered)
+    merged.contextWindow = resolvedContext.contextWindow
+    merged.contextWindowSource = resolvedContext.contextWindowSource
     return merged
   }
 
@@ -674,6 +786,12 @@ export class GGTermDatabase {
       ...this.getSettings(),
       ...patch
     }
+    const selectedDiscovered = merged.discoveredModels.find(
+      (model) => model.id === merged.selectedModelId
+    )
+    const resolvedContext = resolveModelContextWindow(selectedDiscovered)
+    merged.contextWindow = resolvedContext.contextWindow
+    merged.contextWindowSource = resolvedContext.contextWindowSource
     this.db
       .prepare(
         `INSERT INTO app_settings (key, value_json, updated_at)

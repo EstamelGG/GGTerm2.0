@@ -423,6 +423,29 @@ export function FileTextIcon(props: IconProps) {
   )
 }
 
+export function FileImageIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M4.25 2.5h6.25l3.25 3.25v9.75a1.25 1.25 0 0 1-1.25 1.25h-8.25A1.25 1.25 0 0 1 3 15.5V3.75A1.25 1.25 0 0 1 4.25 2.5Z" />
+      <path d="M10.25 2.75V6h3.25" />
+      <circle cx="6.8" cy="9.55" r="1.05" />
+      <path d="M5.25 13.2l2.15-2.2 1.55 1.5 1.25-1.25 2.55 2.2" />
+    </BaseIcon>
+  )
+}
+
+export function FilePdfIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M4.25 2.5h6.25l3.25 3.25v9.75a1.25 1.25 0 0 1-1.25 1.25h-8.25A1.25 1.25 0 0 1 3 15.5V3.75A1.25 1.25 0 0 1 4.25 2.5Z" />
+      <path d="M10.25 2.75V6h3.25" />
+      <path d="M5.35 12.25V8.8h1.05a1.05 1.05 0 0 1 0 2.1H5.35" />
+      <path d="M8.55 8.8h1.1a1.45 1.45 0 0 1 0 2.9h-1.1Z" />
+      <path d="M11.95 8.8v2.9M11.95 8.8h1.25M11.95 10.15h.95" />
+    </BaseIcon>
+  )
+}
+
 export function SaveIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

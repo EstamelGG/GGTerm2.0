@@ -37,58 +37,6 @@ interface ShellPaneProps {
   localDirs?: string[]
   onSelectHost?: (hostId: string) => void
   onOpenHostPicker?: () => void
-  onCommandExecuted?: (payload: {
-    mode: 'remote' | 'local'
-    host?: HostRecord
-    cwd?: string
-    command: string
-    output: string
-  }) => void
-}
-
-function buildPreviewOutput(
-  command: string,
-  mode: 'remote' | 'local',
-  username: string,
-  alias: string,
-  cwd: string
-): string {
-  const cmd = command.trim()
-  if (cmd === 'help') {
-    return '可用预览命令: pwd, ls, whoami, uptime, free -m, df -h, uname -a, clear'
-  }
-  if (cmd === 'pwd') {
-    return mode === 'remote' ? (username === 'root' ? '/root' : `/home/${username}`) : cwd
-  }
-  if (cmd === 'whoami') {
-    return mode === 'remote' ? username : 'local'
-  }
-  if (cmd === 'uname -a') {
-    return mode === 'remote'
-      ? `Linux ${alias} 6.6.32-generic #1 SMP x86_64 GNU/Linux`
-      : 'Darwin MacBook-Pro 24.1.0 arm64'
-  }
-  if (cmd === 'uptime') {
-    return '13:58:12 up 42 days,  6:18,  1 user,  load average: 0.42, 0.39, 0.35'
-  }
-  if (cmd.startsWith('free')) {
-    return [
-      '              total        used        free      shared  buff/cache   available',
-      'Mem:          16384        7840        2140         256        6404        8012'
-    ].join('\n')
-  }
-  if (cmd.startsWith('df')) {
-    return [
-      'Filesystem      Size  Used Avail Use% Mounted on',
-      '/dev/vda1       100G   58G   42G  58% /'
-    ].join('\n')
-  }
-  if (cmd.startsWith('ls')) {
-    return mode === 'remote'
-      ? 'app.conf  deploy.sh  logs/  nginx.conf  releases/'
-      : 'Dockerfile  README.md  deploy/  nginx.conf  package.json'
-  }
-  return `[预览] ${cmd}`
 }
 
 export function ShellPane({
@@ -99,8 +47,7 @@ export function ShellPane({
   hostAccountScope,
   localDirs = [],
   onSelectHost,
-  onOpenHostPicker,
-  onCommandExecuted
+  onOpenHostPicker
 }: ShellPaneProps) {
   const activeHost =
     mode === 'remote'
@@ -245,8 +192,8 @@ export function ShellPane({
       kind: 'system',
       text:
         mode === 'remote' && activeHost && activeAccount && activeRoute
-          ? `${activeAccount.username}@${activeRoute.detail}（预览终端，输入 help）`
-          : `${selectedDir}（预览终端，输入 help）`
+          ? `${activeAccount.username}@${activeRoute.detail}（终端执行后端尚未接入）`
+          : `${selectedDir}（终端执行后端尚未接入）`
     }
   ]
 
@@ -333,26 +280,15 @@ export function ShellPane({
       return
     }
 
-    const output = buildPreviewOutput(
-      cmd,
-      mode,
-      effectiveUsername,
-      activeHost?.alias ?? 'host',
-      selectedDir
-    )
     const ts = Date.now()
     appendLines([
       { id: `in-${ts}`, kind: 'input', text: `${promptPrefix} ${cmd}` },
-      { id: `out-${ts}`, kind: 'output', text: output }
+      {
+        id: `out-${ts}`,
+        kind: 'output',
+        text: `终端执行后端尚未接入，无法执行命令：${cmd}`
+      }
     ])
-
-    onCommandExecuted?.({
-      mode,
-      host: activeHost ?? undefined,
-      cwd: mode === 'local' ? selectedDir : undefined,
-      command: cmd,
-      output
-    })
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {

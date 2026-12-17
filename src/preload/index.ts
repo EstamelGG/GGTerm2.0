@@ -2,14 +2,19 @@ import { contextBridge, ipcRenderer } from 'electron'
 import {
   IPC_CHANNELS,
   type ApprovalDecisionInput,
+  type BrowserOpenRequestEvent,
+  type BrowserRegisterViewInput,
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
+  type DataChangedScope,
   type EditAction,
   type GGTermBridgeAPI,
   type ListLocalDirectoryResult,
+  type LocalOpenRequestEvent,
   type OpenLocalPathResult,
   type ReadLocalFileResult,
+  type RunAgentInput,
   type SendMessageInput,
   type TestHostConnectionInput,
   type UpdateThreadPatch,
@@ -17,8 +22,11 @@ import {
 } from '@shared/ipc'
 import type {
   AppSettings,
+  AuditLogEntry,
   DiscoverModelsInput,
   StreamCoalescedChunk,
+  StreamDoneEvent,
+  StreamPartUpdate,
   SubAgentRun,
   ThemeMode
 } from '@shared/types'
@@ -58,6 +66,8 @@ const bridge: GGTermBridgeAPI = {
   deleteThread: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_DELETE, threadId),
   sendMessage: (input: SendMessageInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_SEND_MESSAGE, input),
+  runAgent: (input: RunAgentInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.THREAD_RUN_AGENT, input),
   decideApproval: (input: ApprovalDecisionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.APPROVAL_DECIDE, input),
   toggleSubAgentPause: (runId: string) =>
@@ -69,12 +79,58 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.on(IPC_CHANNELS.STREAM_DELTA, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.STREAM_DELTA, handler)
   },
+  onStreamPartUpdate: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, update: StreamPartUpdate) => {
+      listener(update)
+    }
+    ipcRenderer.on(IPC_CHANNELS.STREAM_PART_UPDATE, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.STREAM_PART_UPDATE, handler)
+  },
+  onStreamDone: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, event: StreamDoneEvent) => {
+      listener(event)
+    }
+    ipcRenderer.on(IPC_CHANNELS.STREAM_DONE, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.STREAM_DONE, handler)
+  },
+  onAuditLogUpdate: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, entry: AuditLogEntry) => {
+      listener(entry)
+    }
+    ipcRenderer.on(IPC_CHANNELS.AUDIT_LOG_UPDATE, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.AUDIT_LOG_UPDATE, handler)
+  },
   onSubAgentUpdate: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, run: SubAgentRun) => {
       listener(run)
     }
     ipcRenderer.on(IPC_CHANNELS.SUBAGENT_UPDATE, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.SUBAGENT_UPDATE, handler)
+  },
+  registerBrowserView: (input: BrowserRegisterViewInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_REGISTER_VIEW, input),
+  unregisterBrowserView: (tabId: string) =>
+    ipcRenderer.send(IPC_CHANNELS.BROWSER_UNREGISTER_VIEW, tabId),
+  onBrowserOpenRequest: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, request: BrowserOpenRequestEvent) => {
+      listener(request)
+    }
+    ipcRenderer.on(IPC_CHANNELS.BROWSER_OPEN_REQUEST, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_OPEN_REQUEST, handler)
+  },
+  onDataChanged: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, scope: DataChangedScope) => {
+      listener(scope)
+    }
+    ipcRenderer.on(IPC_CHANNELS.DATA_CHANGED, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.DATA_CHANGED, handler)
+  },
+  onOpenLocalPathRequest: (listener) => {
+    const handler = (_event: Electron.IpcRendererEvent, request: LocalOpenRequestEvent) => {
+      listener(request)
+    }
+    ipcRenderer.on(IPC_CHANNELS.LOCAL_OPEN_REQUEST, handler)
+    return () => ipcRenderer.removeListener(IPC_CHANNELS.LOCAL_OPEN_REQUEST, handler)
   },
   windowMinimize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_MINIMIZE),
   windowToggleMaximize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
