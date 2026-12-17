@@ -1,0 +1,69 @@
+import type { ChatMessage, MessagePart, StreamCoalescedChunk } from './types'
+
+/**
+ * Applies a coalesced streaming delta using structural sharing so unchanged
+ * messages and unchanged historical parts preserve exact object identity.
+ */
+export function applyStreamDelta(
+  messages: readonly ChatMessage[],
+  chunk: StreamCoalescedChunk
+): ChatMessage[] {
+  const msgIndex = messages.findIndex((m) => m.id === chunk.messageId)
+  if (msgIndex === -1) {
+    return messages as ChatMessage[]
+  }
+
+  const target = messages[msgIndex]
+  if (!target) {
+    return messages as ChatMessage[]
+  }
+
+  const nextParts = applyPartDelta(target.parts, chunk)
+  if (nextParts === target.parts) {
+    return messages as ChatMessage[]
+  }
+
+  const nextMessages = messages.slice()
+  nextMessages[msgIndex] = {
+    ...target,
+    parts: nextParts
+  }
+  return nextMessages
+}
+
+function applyPartDelta(
+  parts: readonly MessagePart[],
+  chunk: StreamCoalescedChunk
+): MessagePart[] {
+  if (chunk.kind === 'tool-input-delta' || chunk.delta.length === 0) {
+    return parts as MessagePart[]
+  }
+
+  const partIndex = parts.findIndex((p) => p.id === chunk.partId)
+  if (partIndex === -1) {
+    const newPart: MessagePart =
+      chunk.kind === 'reasoning-delta'
+        ? { id: chunk.partId, type: 'reasoning', text: chunk.delta, isComplete: false }
+        : { id: chunk.partId, type: 'text', text: chunk.delta }
+    return [...parts, newPart]
+  }
+
+  const existing = parts[partIndex]
+  if (!existing) {
+    return parts as MessagePart[]
+  }
+
+  if (existing.type === 'text' && chunk.kind === 'text-delta') {
+    const next = parts.slice()
+    next[partIndex] = { ...existing, text: existing.text + chunk.delta }
+    return next
+  }
+
+  if (existing.type === 'reasoning' && chunk.kind === 'reasoning-delta') {
+    const next = parts.slice()
+    next[partIndex] = { ...existing, text: existing.text + chunk.delta }
+    return next
+  }
+
+  return parts as MessagePart[]
+}

@@ -1,0 +1,248 @@
+export type ThemeMode = 'light' | 'dark' | 'system'
+
+export type ApprovalPolicy = 'readonly-auto' | 'confirm-all' | 'full-auto'
+
+export type PrimaryNavKey = 'chat' | 'hosts' | 'tasks' | 'audit'
+
+export type DrawerTabKind =
+  | 'new-tab'
+  | 'browser'
+  | 'remote-shell'
+  | 'local-shell'
+  | 'files'
+  | 'audit'
+  | 'subagents'
+  | 'metrics'
+
+export type ViewLoadState = 'ready' | 'loading' | 'error'
+
+export interface HostFolder {
+  id: string
+  name: string
+  parentId: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+export interface HostAccount {
+  id: string
+  label?: string
+  username: string
+  authMethod: 'key' | 'password'
+  password?: string
+  privateKeyPath?: string
+  isDefault: boolean
+}
+
+export interface HostAddress {
+  id: string
+  label?: string
+  hostname: string
+  port: number
+  isDefault: boolean
+}
+
+export interface JumpChain {
+  id: string
+  name: string
+  addressId: string
+  hopHostIds: string[]
+}
+
+export interface HostRecord {
+  id: string
+  alias: string
+  hostname: string
+  port: number
+  username: string
+  groupName: string
+  folderId: string | null
+  authMethod: 'key' | 'password'
+  accounts?: HostAccount[]
+  addresses?: HostAddress[]
+  jumpChains?: JumpChain[]
+  isPinned: boolean
+  isSample: boolean
+  activeSubAgentCount: number
+  lastUsedAt: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ProjectRecord {
+  id: string
+  name: string
+  localDirs: string[]
+  hostIds: string[]
+  hostAccountScope?: Record<string, string[]>
+  isPinned: boolean
+  isArchived?: boolean
+  isSample: boolean
+  activeSubAgentCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+export interface ThreadRecord {
+  id: string
+  title: string
+  projectId: string | null
+  localDirs: string[]
+  hostIds: string[]
+  hostAccountScope?: Record<string, string[]>
+  isPinned: boolean
+  isUnread?: boolean
+  isArchived?: boolean
+  isSample: boolean
+  activeSubAgentCount: number
+  createdAt: number
+  updatedAt: number
+}
+
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'executed'
+
+export type MessagePart =
+  | {
+      id: string
+      type: 'text'
+      text: string
+    }
+  | {
+      id: string
+      type: 'reasoning'
+      text: string
+      isComplete: boolean
+    }
+  | {
+      id: string
+      type: 'subagent-summary'
+      runIds: string[]
+      totalCount: number
+      runningCount: number
+      label: string
+    }
+  | {
+      id: string
+      type: 'approval-request'
+      toolCallId: string
+      hostId: string
+      hostAlias: string
+      command: string
+      reason: string
+      status: ApprovalStatus
+      resultSummary?: string
+    }
+  | {
+      id: string
+      type: 'execution-badge'
+      hostAlias: string
+      command: string
+      status: 'completed' | 'failed'
+    }
+
+export interface ChatMessage {
+  id: string
+  threadId: string
+  role: 'user' | 'assistant'
+  parts: MessagePart[]
+  createdAt: number
+  isStreaming?: boolean
+}
+
+export interface SubAgentStep {
+  id: string
+  label: string
+  status: 'done' | 'running' | 'waiting' | 'paused'
+}
+
+export interface SubAgentRun {
+  id: string
+  threadId: string
+  title: string
+  hostId: string
+  hostAlias: string
+  status: 'running' | 'waiting-approval' | 'completed' | 'paused' | 'failed'
+  steps: SubAgentStep[]
+  startedAt: number
+  updatedAt: number
+  isSample?: boolean
+}
+
+export interface AuditLogEntry {
+  id: string
+  threadId: string | null
+  messageId?: string
+  toolCallId?: string
+  hostId: string
+  hostAlias: string
+  timestamp: string
+  command: string
+  summary: string
+  category: 'readonly' | 'mutation'
+  status: 'completed' | 'pending' | 'rejected' | 'failed'
+  outputPreview?: string
+  durationMs?: number
+  isSample?: boolean
+}
+
+export interface HostMetricSnapshot {
+  hostId: string
+  hostAlias: string
+  hostname: string
+  isSample: boolean
+  updatedAt: string
+  cpuPercent: number
+  memoryPercent: number
+  diskPercent: number
+  networkMBps: number
+  cpuSeries: number[]
+  memorySeries: number[]
+}
+
+export interface ModelPreset {
+  id: string
+  label: string
+  providerName: string
+  baseURL: string
+  modelId: string
+  contextWindow: number
+  effortLabel?: string
+}
+
+export interface AppSettings {
+  theme: ThemeMode
+  defaultApprovalPolicy: ApprovalPolicy
+  selectedModelId: string
+  apiBaseURL: string
+  apiKeyConfigured: boolean
+}
+
+export interface DrawerTab {
+  id: string
+  kind: DrawerTabKind
+  title: string
+  hostId?: string
+  subAgentId?: string
+  url?: string
+}
+
+export interface StreamCoalescedChunk {
+  threadId: string
+  messageId: string
+  partId: string
+  kind: 'text-delta' | 'reasoning-delta' | 'tool-input-delta'
+  delta: string
+}
+
+export interface BootstrapPayload {
+  projects: ProjectRecord[]
+  hosts: HostRecord[]
+  folders: HostFolder[]
+  threads: ThreadRecord[]
+  messagesByThread: Record<string, ChatMessage[]>
+  subAgents: SubAgentRun[]
+  auditLogs: AuditLogEntry[]
+  metricsByHost: Record<string, HostMetricSnapshot>
+  settings: AppSettings
+  models: ModelPreset[]
+}

@@ -1,0 +1,649 @@
+import { mkdirSync } from 'node:fs'
+import { dirname } from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
+import type {
+  AppSettings,
+  AuditLogEntry,
+  ChatMessage,
+  HostAccount,
+  HostAddress,
+  HostFolder,
+  HostRecord,
+  JumpChain,
+  MessagePart,
+  ProjectRecord,
+  SubAgentRun,
+  SubAgentStep,
+  ThreadRecord
+} from '@shared/types'
+import { SCHEMA_SQL } from './schema'
+
+const DEFAULT_SETTINGS: AppSettings = {
+  theme: 'light',
+  defaultApprovalPolicy: 'readonly-auto',
+  selectedModelId: 'deepseek-v4-pro',
+  apiBaseURL: 'https://api.deepseek.com/v1',
+  apiKeyConfigured: false
+}
+
+export class GGTermDatabase {
+  private readonly db: DatabaseSync
+
+  constructor(dbPath: string) {
+    mkdirSync(dirname(dbPath), { recursive: true })
+    this.db = new DatabaseSync(dbPath)
+    this.db.exec(SCHEMA_SQL)
+    this.migrateColumns()
+  }
+
+  private migrateColumns(): void {
+    const hostCols = this.db.prepare('PRAGMA table_info(hosts)').all() as Array<{ name: string }>
+    const hostNames = new Set(hostCols.map((c) => c.name))
+    if (!hostNames.has('folder_id')) {
+      this.db.exec('ALTER TABLE hosts ADD COLUMN folder_id TEXT')
+    }
+    if (!hostNames.has('last_used_at')) {
+      this.db.exec('ALTER TABLE hosts ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!hostNames.has('accounts_json')) {
+      this.db.exec("ALTER TABLE hosts ADD COLUMN accounts_json TEXT NOT NULL DEFAULT '[]'")
+    }
+    if (!hostNames.has('addresses_json')) {
+      this.db.exec("ALTER TABLE hosts ADD COLUMN addresses_json TEXT NOT NULL DEFAULT '[]'")
+    }
+    if (!hostNames.has('jump_chains_json')) {
+      this.db.exec("ALTER TABLE hosts ADD COLUMN jump_chains_json TEXT NOT NULL DEFAULT '[]'")
+    }
+
+    const projectCols = this.db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>
+    const projectNames = new Set(projectCols.map((c) => c.name))
+    if (!projectNames.has('host_account_scope_json')) {
+      this.db.exec("ALTER TABLE projects ADD COLUMN host_account_scope_json TEXT NOT NULL DEFAULT '{}'")
+    }
+    if (!projectNames.has('is_archived')) {
+      this.db.exec('ALTER TABLE projects ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0')
+    }
+
+    const threadCols = this.db.prepare('PRAGMA table_info(threads)').all() as Array<{ name: string }>
+    const threadNames = new Set(threadCols.map((c) => c.name))
+    if (!threadNames.has('project_id')) {
+      this.db.exec('ALTER TABLE threads ADD COLUMN project_id TEXT')
+    }
+    if (!threadNames.has('local_dirs_json')) {
+      this.db.exec("ALTER TABLE threads ADD COLUMN local_dirs_json TEXT NOT NULL DEFAULT '[]'")
+    }
+    if (!threadNames.has('host_account_scope_json')) {
+      this.db.exec("ALTER TABLE threads ADD COLUMN host_account_scope_json TEXT NOT NULL DEFAULT '{}'")
+    }
+    if (!threadNames.has('is_unread')) {
+      this.db.exec('ALTER TABLE threads ADD COLUMN is_unread INTEGER NOT NULL DEFAULT 0')
+    }
+    if (!threadNames.has('is_archived')) {
+      this.db.exec('ALTER TABLE threads ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0')
+    }
+  }
+
+  close(): void {
+    this.db.close()
+  }
+
+  listProjects(): ProjectRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, name, local_dirs_json, host_ids_json, host_account_scope_json, is_pinned, is_archived, is_sample, created_at, updated_at
+         FROM projects
+         ORDER BY is_pinned DESC, updated_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>
+
+    return rows.map((row) => {
+      const scope = JSON.parse(String(row.host_account_scope_json || '{}')) as Record<
+        string,
+        string[]
+      >
+      return {
+        id: String(row.id),
+        name: String(row.name),
+        localDirs: JSON.parse(String(row.local_dirs_json)) as string[],
+        hostIds: JSON.parse(String(row.host_ids_json)) as string[],
+        hostAccountScope: Object.keys(scope).length > 0 ? scope : undefined,
+        isPinned: Boolean(row.is_pinned),
+        isArchived: Boolean(row.is_archived),
+        isSample: Boolean(row.is_sample),
+        activeSubAgentCount: 0,
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at)
+      }
+    })
+  }
+
+  insertProject(project: ProjectRecord): ProjectRecord {
+    this.db
+      .prepare(
+        `INSERT INTO projects (id, name, local_dirs_json, host_ids_json, host_account_scope_json, is_pinned, is_sample, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        project.id,
+        project.name,
+        JSON.stringify(project.localDirs),
+        JSON.stringify(project.hostIds),
+        JSON.stringify(project.hostAccountScope ?? {}),
+        project.isPinned ? 1 : 0,
+        project.isSample ? 1 : 0,
+        project.createdAt,
+        project.updatedAt
+      )
+    return project
+  }
+
+  updateProject(
+    projectId: string,
+    patch: {
+      name?: string
+      localDirs?: string[]
+      hostIds?: string[]
+      hostAccountScope?: Record<string, string[]>
+    }
+  ): ProjectRecord | null {
+    const existing = this.listProjects().find((p) => p.id === projectId)
+    if (!existing) return null
+    const updated: ProjectRecord = {
+      ...existing,
+      name: patch.name !== undefined ? patch.name : existing.name,
+      localDirs: patch.localDirs !== undefined ? patch.localDirs : existing.localDirs,
+      hostIds: patch.hostIds !== undefined ? patch.hostIds : existing.hostIds,
+      hostAccountScope:
+        patch.hostAccountScope !== undefined ? patch.hostAccountScope : existing.hostAccountScope,
+      updatedAt: Date.now()
+    }
+    this.db
+      .prepare(
+        `UPDATE projects SET name = ?, local_dirs_json = ?, host_ids_json = ?, host_account_scope_json = ?, updated_at = ? WHERE id = ?`
+      )
+      .run(
+        updated.name,
+        JSON.stringify(updated.localDirs),
+        JSON.stringify(updated.hostIds),
+        JSON.stringify(updated.hostAccountScope ?? {}),
+        updated.updatedAt,
+        projectId
+      )
+    return updated
+  }
+
+  deleteProject(projectId: string): boolean {
+    const res = this.db.prepare('DELETE FROM projects WHERE id = ?').run(projectId)
+    return Number(res.changes) > 0
+  }
+
+  toggleProjectPin(projectId: string): ProjectRecord | null {
+    const now = Date.now()
+    this.db
+      .prepare(
+        'UPDATE projects SET is_pinned = CASE WHEN is_pinned = 1 THEN 0 ELSE 1 END, updated_at = ? WHERE id = ?'
+      )
+      .run(now, projectId)
+    return this.listProjects().find((p) => p.id === projectId) ?? null
+  }
+
+  setProjectArchived(
+    projectId: string,
+    archived: boolean
+  ): { project: ProjectRecord | null; archivedThreadIds: string[] } {
+    const now = Date.now()
+    const archivedThreadIds: string[] = []
+    if (archived) {
+      const matching = this.listThreads().filter((t) => t.projectId === projectId && !t.isArchived)
+      for (const t of matching) archivedThreadIds.push(t.id)
+      this.db
+        .prepare('UPDATE projects SET is_archived = 1, is_pinned = 0, updated_at = ? WHERE id = ?')
+        .run(now, projectId)
+      this.db
+        .prepare('UPDATE threads SET is_archived = 1, is_pinned = 0 WHERE project_id = ?')
+        .run(projectId)
+    } else {
+      this.db
+        .prepare('UPDATE projects SET is_archived = 0, updated_at = ? WHERE id = ?')
+        .run(now, projectId)
+    }
+    return {
+      project: this.listProjects().find((p) => p.id === projectId) ?? null,
+      archivedThreadIds
+    }
+  }
+
+  listFolders(): HostFolder[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, name, parent_id, created_at, updated_at
+         FROM host_folders
+         ORDER BY name ASC`
+      )
+      .all() as Array<Record<string, unknown>>
+
+    return rows.map((row) => ({
+      id: String(row.id),
+      name: String(row.name),
+      parentId: row.parent_id ? String(row.parent_id) : null,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at)
+    }))
+  }
+
+  insertFolder(folder: HostFolder): HostFolder {
+    this.db
+      .prepare(
+        `INSERT INTO host_folders (id, name, parent_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      .run(folder.id, folder.name, folder.parentId, folder.createdAt, folder.updatedAt)
+    return folder
+  }
+
+  deleteFolder(folderId: string): boolean {
+    const res = this.db.prepare('DELETE FROM host_folders WHERE id = ?').run(folderId)
+    return Number(res.changes) > 0
+  }
+
+  listHosts(): HostRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, alias, hostname, port, username, group_name, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, is_pinned, is_sample, last_used_at, created_at, updated_at
+         FROM hosts
+         ORDER BY last_used_at DESC, updated_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>
+
+    return rows.map((row) => {
+      const rawAccounts = JSON.parse(String(row.accounts_json || '[]')) as HostAccount[]
+      const accounts = rawAccounts.map((acc) => ({
+        ...acc,
+        authMethod: (acc.authMethod === 'password' ? 'password' : 'key') as HostAccount['authMethod']
+      }))
+      const addresses = JSON.parse(String(row.addresses_json || '[]')) as HostAddress[]
+      const jumpChains = JSON.parse(String(row.jump_chains_json || '[]')) as JumpChain[]
+      return {
+        id: String(row.id),
+        alias: String(row.alias),
+        hostname: String(row.hostname),
+        port: Number(row.port),
+        username: String(row.username),
+        groupName: String(row.group_name),
+        folderId: row.folder_id ? String(row.folder_id) : null,
+        authMethod: row.auth_method === 'password' ? 'password' : 'key',
+        accounts: accounts.length > 0 ? accounts : undefined,
+        addresses: addresses.length > 0 ? addresses : undefined,
+        jumpChains: jumpChains.length > 0 ? jumpChains : undefined,
+        isPinned: Boolean(row.is_pinned),
+        isSample: Boolean(row.is_sample),
+        activeSubAgentCount: 0,
+        lastUsedAt: Number(row.last_used_at || row.updated_at),
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at)
+      }
+    })
+  }
+
+  insertHost(host: HostRecord): HostRecord {
+    this.db
+      .prepare(
+        `INSERT INTO hosts (id, alias, hostname, port, username, group_name, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, is_pinned, is_sample, last_used_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        host.id,
+        host.alias,
+        host.hostname,
+        host.port,
+        host.username,
+        host.groupName,
+        host.folderId,
+        host.authMethod,
+        JSON.stringify(host.accounts ?? []),
+        JSON.stringify(host.addresses ?? []),
+        JSON.stringify(host.jumpChains ?? []),
+        host.isPinned ? 1 : 0,
+        host.isSample ? 1 : 0,
+        host.lastUsedAt,
+        host.createdAt,
+        host.updatedAt
+      )
+    return host
+  }
+
+  updateHost(
+    hostId: string,
+    patch: Partial<{
+      alias: string
+      hostname: string
+      port: number
+      username: string
+      groupName: string
+      folderId: string | null
+      authMethod: HostRecord['authMethod']
+      accounts: HostAccount[]
+      addresses: HostAddress[]
+      jumpChains: JumpChain[]
+    }>
+  ): HostRecord | null {
+    const existing = this.listHosts().find((h) => h.id === hostId)
+    if (!existing) return null
+    const now = Date.now()
+    const nextAccounts = patch.accounts !== undefined ? patch.accounts : existing.accounts
+    const nextAddresses = patch.addresses !== undefined ? patch.addresses : existing.addresses
+    const nextJumpChains = patch.jumpChains !== undefined ? patch.jumpChains : existing.jumpChains
+    this.db
+      .prepare(
+        `UPDATE hosts
+         SET alias = ?, hostname = ?, port = ?, username = ?, group_name = ?, folder_id = ?, auth_method = ?, accounts_json = ?, addresses_json = ?, jump_chains_json = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        patch.alias !== undefined ? patch.alias : existing.alias,
+        patch.hostname !== undefined ? patch.hostname : existing.hostname,
+        patch.port !== undefined ? patch.port : existing.port,
+        patch.username !== undefined ? patch.username : existing.username,
+        patch.groupName !== undefined ? patch.groupName : existing.groupName,
+        patch.folderId !== undefined ? patch.folderId : existing.folderId,
+        patch.authMethod !== undefined ? patch.authMethod : existing.authMethod,
+        JSON.stringify(nextAccounts ?? []),
+        JSON.stringify(nextAddresses ?? []),
+        JSON.stringify(nextJumpChains ?? []),
+        now,
+        hostId
+      )
+    return this.listHosts().find((h) => h.id === hostId) ?? null
+  }
+
+  deleteHost(hostId: string): boolean {
+    const res = this.db.prepare('DELETE FROM hosts WHERE id = ?').run(hostId)
+    return Number(res.changes) > 0
+  }
+
+  toggleHostPin(hostId: string): HostRecord | null {
+    const now = Date.now()
+    this.db
+      .prepare('UPDATE hosts SET is_pinned = CASE WHEN is_pinned = 1 THEN 0 ELSE 1 END, updated_at = ? WHERE id = ?')
+      .run(now, hostId)
+    return this.listHosts().find((h) => h.id === hostId) ?? null
+  }
+
+  touchHost(hostId: string): HostRecord | null {
+    const now = Date.now()
+    this.db.prepare('UPDATE hosts SET last_used_at = ?, updated_at = ? WHERE id = ?').run(now, now, hostId)
+    return this.listHosts().find((h) => h.id === hostId) ?? null
+  }
+
+  moveHostFolder(hostId: string, folderId: string | null): HostRecord | null {
+    const now = Date.now()
+    this.db.prepare('UPDATE hosts SET folder_id = ?, updated_at = ? WHERE id = ?').run(folderId, now, hostId)
+    return this.listHosts().find((h) => h.id === hostId) ?? null
+  }
+
+  listThreads(): ThreadRecord[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, title, project_id, local_dirs_json, host_ids_json, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at
+         FROM threads
+         ORDER BY is_pinned DESC, updated_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>
+
+    return rows.map((row) => ({
+      id: String(row.id),
+      title: String(row.title),
+      projectId: row.project_id ? String(row.project_id) : null,
+      localDirs: JSON.parse(String(row.local_dirs_json || '[]')) as string[],
+      hostIds: JSON.parse(String(row.host_ids_json)) as string[],
+      isPinned: Boolean(row.is_pinned),
+      isUnread: Boolean(row.is_unread),
+      isArchived: Boolean(row.is_archived),
+      isSample: Boolean(row.is_sample),
+      activeSubAgentCount: 0,
+      createdAt: Number(row.created_at),
+      updatedAt: Number(row.updated_at)
+    }))
+  }
+
+  insertThread(thread: ThreadRecord): ThreadRecord {
+    this.db
+      .prepare(
+        `INSERT INTO threads (id, title, project_id, local_dirs_json, host_ids_json, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        thread.id,
+        thread.title,
+        thread.projectId,
+        JSON.stringify(thread.localDirs),
+        JSON.stringify(thread.hostIds),
+        thread.isPinned ? 1 : 0,
+        thread.isUnread ? 1 : 0,
+        thread.isArchived ? 1 : 0,
+        thread.isSample ? 1 : 0,
+        thread.createdAt,
+        thread.updatedAt
+      )
+    return thread
+  }
+
+  updateThread(
+    threadId: string,
+    patch: Partial<{
+      title: string
+      projectId: string | null
+      isPinned: boolean
+      isUnread: boolean
+      isArchived: boolean
+    }>
+  ): ThreadRecord | null {
+    const existing = this.listThreads().find((t) => t.id === threadId)
+    if (!existing) return null
+    const nextTitle = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title
+    const nextProjectId = patch.projectId !== undefined ? patch.projectId : existing.projectId
+    const nextPinned = patch.isPinned !== undefined ? patch.isPinned : existing.isPinned
+    const nextUnread = patch.isUnread !== undefined ? patch.isUnread : Boolean(existing.isUnread)
+    const nextArchived = patch.isArchived !== undefined ? patch.isArchived : Boolean(existing.isArchived)
+    const shouldTouchTime = patch.title !== undefined || patch.projectId !== undefined
+    const nextUpdatedAt = shouldTouchTime ? Date.now() : existing.updatedAt
+
+    this.db
+      .prepare(
+        `UPDATE threads
+         SET title = ?, project_id = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(
+        nextTitle,
+        nextProjectId,
+        nextPinned ? 1 : 0,
+        nextUnread ? 1 : 0,
+        nextArchived ? 1 : 0,
+        nextUpdatedAt,
+        threadId
+      )
+    return this.listThreads().find((t) => t.id === threadId) ?? null
+  }
+
+  deleteThread(threadId: string): boolean {
+    const result = this.db.prepare('DELETE FROM threads WHERE id = ?').run(threadId)
+    return Number(result.changes) > 0
+  }
+
+  listMessagesByThread(threadId: string): ChatMessage[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, role, parts_json, created_at
+         FROM messages
+         WHERE thread_id = ?
+         ORDER BY created_at ASC`
+      )
+      .all(threadId) as Array<Record<string, unknown>>
+
+    return rows.map((row) => ({
+      id: String(row.id),
+      threadId: String(row.thread_id),
+      role: row.role as ChatMessage['role'],
+      parts: JSON.parse(String(row.parts_json)) as MessagePart[],
+      createdAt: Number(row.created_at)
+    }))
+  }
+
+  upsertMessage(message: ChatMessage): void {
+    this.db
+      .prepare(
+        `INSERT INTO messages (id, thread_id, role, parts_json, created_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET parts_json = excluded.parts_json`
+      )
+      .run(message.id, message.threadId, message.role, JSON.stringify(message.parts), message.createdAt)
+    this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(Date.now(), message.threadId)
+  }
+
+  listSubAgents(): SubAgentRun[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, title, host_id, host_alias, status, steps_json, started_at, updated_at, is_sample
+         FROM subagent_runs
+         ORDER BY updated_at DESC`
+      )
+      .all() as Array<Record<string, unknown>>
+
+    return rows.map((row) => ({
+      id: String(row.id),
+      threadId: String(row.thread_id),
+      title: String(row.title),
+      hostId: String(row.host_id),
+      hostAlias: String(row.host_alias),
+      status: row.status as SubAgentRun['status'],
+      steps: JSON.parse(String(row.steps_json)) as SubAgentStep[],
+      startedAt: Number(row.started_at),
+      updatedAt: Number(row.updated_at),
+      isSample: Boolean(row.is_sample)
+    }))
+  }
+
+  upsertSubAgent(run: SubAgentRun): void {
+    this.db
+      .prepare(
+        `INSERT INTO subagent_runs (id, thread_id, title, host_id, host_alias, status, steps_json, started_at, updated_at, is_sample)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           status = excluded.status,
+           steps_json = excluded.steps_json,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        run.id,
+        run.threadId,
+        run.title,
+        run.hostId,
+        run.hostAlias,
+        run.status,
+        JSON.stringify(run.steps),
+        run.startedAt,
+        run.updatedAt,
+        run.isSample ? 1 : 0
+      )
+  }
+
+  listAuditLogs(limit = 100): AuditLogEntry[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, duration_ms, is_sample
+         FROM audit_logs
+         ORDER BY created_at DESC
+         LIMIT ?`
+      )
+      .all(limit) as Array<Record<string, unknown>>
+
+    return rows.map((row) => ({
+      id: String(row.id),
+      threadId: row.thread_id ? String(row.thread_id) : null,
+      hostId: String(row.host_id),
+      hostAlias: String(row.host_alias),
+      timestamp: String(row.timestamp_label),
+      command: String(row.command),
+      summary: String(row.summary),
+      category: row.category as AuditLogEntry['category'],
+      status: row.status as AuditLogEntry['status'],
+      outputPreview: row.output_preview ? String(row.output_preview) : undefined,
+      durationMs: row.duration_ms !== null && row.duration_ms !== undefined ? Number(row.duration_ms) : undefined,
+      isSample: Boolean(row.is_sample)
+    }))
+  }
+
+  insertAuditLog(entry: AuditLogEntry, createdAt = Date.now()): void {
+    this.db
+      .prepare(
+        `INSERT INTO audit_logs (id, thread_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, duration_ms, created_at, is_sample)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      )
+      .run(
+        entry.id,
+        entry.threadId,
+        entry.hostId,
+        entry.hostAlias,
+        entry.timestamp,
+        entry.command,
+        entry.summary,
+        entry.category,
+        entry.status,
+        entry.outputPreview ?? null,
+        entry.durationMs ?? null,
+        createdAt,
+        entry.isSample ? 1 : 0
+      )
+  }
+
+  getSettings(): AppSettings {
+    const row = this.db
+      .prepare('SELECT value_json FROM app_settings WHERE key = ?')
+      .get('app_settings') as { value_json?: string } | undefined
+
+    if (!row?.value_json) {
+      return { ...DEFAULT_SETTINGS }
+    }
+    return {
+      ...DEFAULT_SETTINGS,
+      ...(JSON.parse(row.value_json) as Partial<AppSettings>)
+    }
+  }
+
+  saveSettings(patch: Partial<AppSettings>): AppSettings {
+    const merged: AppSettings = {
+      ...this.getSettings(),
+      ...patch
+    }
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+      )
+      .run('app_settings', JSON.stringify(merged), Date.now())
+    return merged
+  }
+
+  saveContextSummary(
+    threadId: string,
+    prefixHash: string,
+    summaryText: string,
+    compactedMessageCount: number,
+    estimatedTokens: number
+  ): void {
+    this.db
+      .prepare(
+        `INSERT INTO context_summaries (thread_id, prefix_hash, summary_text, compacted_message_count, estimated_tokens, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           prefix_hash = excluded.prefix_hash,
+           summary_text = excluded.summary_text,
+           compacted_message_count = excluded.compacted_message_count,
+           estimated_tokens = excluded.estimated_tokens,
+           updated_at = excluded.updated_at`
+      )
+      .run(threadId, prefixHash, summaryText, compactedMessageCount, estimatedTokens, Date.now())
+  }
+}

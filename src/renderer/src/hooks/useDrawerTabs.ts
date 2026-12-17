@@ -1,0 +1,229 @@
+import { useCallback, useState } from 'react'
+import type { DrawerTab, DrawerTabKind, PrimaryNavKey } from '@shared/types'
+
+const TAB_TITLES: Record<DrawerTabKind, string> = {
+  'new-tab': '新标签页',
+  browser: '网页',
+  'remote-shell': '远程 Shell',
+  'local-shell': '本地 Shell',
+  files: '文件目录',
+  audit: '命令记录',
+  subagents: '子 Agent',
+  metrics: '性能卡片'
+}
+
+interface DrawerTabState {
+  tabs: DrawerTab[]
+  activeTabId: string
+}
+
+const DEFAULT_SESSION_DRAWER: DrawerTabState = {
+  tabs: [{ id: 'tab-initial', kind: 'new-tab', title: '新标签页' }],
+  activeTabId: 'tab-initial'
+}
+
+interface UseDrawerTabsOptions {
+  activeNav: PrimaryNavKey
+  sessionKey: string
+  onBeforeOpenDrawer?: () => void
+}
+
+export function useDrawerTabs({
+  activeNav,
+  sessionKey,
+  onBeforeOpenDrawer
+}: UseDrawerTabsOptions) {
+  const [drawerOpen, setDrawerOpen] = useState(() => window.innerWidth >= 960)
+  const [drawerFullscreen, setDrawerFullscreen] = useState(false)
+  const [sessionDrawerByKey, setSessionDrawerByKey] = useState<Record<string, DrawerTabState>>({})
+  const [assetDrawerTabs, setAssetDrawerTabs] = useState<DrawerTab[]>([
+    { id: 'asset-metrics', kind: 'metrics', title: '性能卡片' }
+  ])
+  const [activeAssetTabId, setActiveAssetTabId] = useState('asset-metrics')
+
+  const currentSessionDrawer = sessionDrawerByKey[sessionKey] ?? DEFAULT_SESSION_DRAWER
+
+  const updateSessionDrawer = useCallback(
+    (updater: (prev: DrawerTabState) => DrawerTabState) => {
+      setSessionDrawerByKey((prevMap) => {
+        const current = prevMap[sessionKey] ?? DEFAULT_SESSION_DRAWER
+        return { ...prevMap, [sessionKey]: updater(current) }
+      })
+    },
+    [sessionKey]
+  )
+
+  const openTabInStack = useCallback(
+    (
+      stack: 'session' | 'asset',
+      kind: Exclude<DrawerTabKind, 'new-tab'>,
+      options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
+    ) => {
+      onBeforeOpenDrawer?.()
+      setDrawerOpen(true)
+
+      const applyTabOpen = (prev: DrawerTabState): DrawerTabState => {
+        const existing =
+          kind === 'remote-shell' && options?.hostId
+            ? prev.tabs.find((t) => t.kind === 'remote-shell' && t.hostId === options.hostId)
+            : kind === 'browser'
+              ? options?.url
+                ? prev.tabs.find((t) => t.kind === 'browser' && t.url === options.url)
+                : undefined
+              : prev.tabs.find((t) => t.kind === kind)
+
+        if (existing) {
+          const updatedTabs =
+            options?.hostId || options?.subAgentId || options?.title || options?.url
+              ? prev.tabs.map((t) =>
+                  t.id === existing.id
+                    ? {
+                        ...t,
+                        ...(options.title ? { title: options.title } : {}),
+                        ...(options.hostId ? { hostId: options.hostId } : {}),
+                        ...(options.subAgentId ? { subAgentId: options.subAgentId } : {}),
+                        ...(options.url ? { url: options.url } : {})
+                      }
+                    : t
+                )
+              : prev.tabs
+          return { tabs: updatedTabs, activeTabId: existing.id }
+        }
+
+        const activeIsNewTab = prev.tabs.find((t) => t.id === prev.activeTabId)?.kind === 'new-tab'
+        if (activeIsNewTab) {
+          return {
+            activeTabId: prev.activeTabId,
+            tabs: prev.tabs.map((t) =>
+              t.id === prev.activeTabId
+                ? {
+                    ...t,
+                    kind,
+                    title: options?.title ?? TAB_TITLES[kind],
+                    hostId: options?.hostId,
+                    subAgentId: options?.subAgentId,
+                    url: options?.url
+                  }
+                : t
+            )
+          }
+        }
+
+        const newTab: DrawerTab = {
+          id: `tab-${Date.now()}-${kind}${options?.hostId ? `-${options.hostId}` : ''}`,
+          kind,
+          title: options?.title ?? TAB_TITLES[kind],
+          hostId: options?.hostId,
+          subAgentId: options?.subAgentId,
+          url: options?.url
+        }
+        return { tabs: [...prev.tabs, newTab], activeTabId: newTab.id }
+      }
+
+      if (stack === 'asset') {
+        setAssetDrawerTabs((prevTabs) => {
+          const res = applyTabOpen({ tabs: prevTabs, activeTabId: activeAssetTabId })
+          setActiveAssetTabId(res.activeTabId)
+          return res.tabs
+        })
+      } else {
+        updateSessionDrawer(applyTabOpen)
+      }
+    },
+    [activeAssetTabId, onBeforeOpenDrawer, updateSessionDrawer]
+  )
+
+  const openDrawerTab = useCallback(
+    (
+      kind: Exclude<DrawerTabKind, 'new-tab'>,
+      options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
+    ) => {
+      openTabInStack(activeNav === 'hosts' ? 'asset' : 'session', kind, options)
+    },
+    [activeNav, openTabInStack]
+  )
+
+  const selectTab = useCallback(
+    (tabId: string) => {
+      if (activeNav === 'hosts') {
+        setActiveAssetTabId(tabId)
+      } else {
+        updateSessionDrawer((prev) => ({ ...prev, activeTabId: tabId }))
+      }
+    },
+    [activeNav, updateSessionDrawer]
+  )
+
+  const addNewTab = useCallback(() => {
+    const newTab: DrawerTab = {
+      id: `tab-${Date.now()}`,
+      kind: 'new-tab',
+      title: '新标签页'
+    }
+    if (activeNav === 'hosts') {
+      setAssetDrawerTabs((prev) => [...prev, newTab])
+      setActiveAssetTabId(newTab.id)
+    } else {
+      updateSessionDrawer((prev) => ({
+        tabs: [...prev.tabs, newTab],
+        activeTabId: newTab.id
+      }))
+    }
+  }, [activeNav, updateSessionDrawer])
+
+  const closeTab = useCallback(
+    (tabId: string) => {
+      if (activeNav === 'hosts') {
+        setAssetDrawerTabs((prev) => {
+          if (prev.length <= 1) return prev
+          const idx = prev.findIndex((t) => t.id === tabId)
+          const next = prev.filter((t) => t.id !== tabId)
+          if (activeAssetTabId === tabId) {
+            const fallback = next[Math.max(0, idx - 1)] ?? next[0]
+            if (fallback) setActiveAssetTabId(fallback.id)
+          }
+          return next
+        })
+        return
+      }
+      updateSessionDrawer((prev) => {
+        if (prev.tabs.length <= 1) return prev
+        const idx = prev.tabs.findIndex((t) => t.id === tabId)
+        const next = prev.tabs.filter((t) => t.id !== tabId)
+        const nextActive =
+          prev.activeTabId === tabId
+            ? (next[Math.max(0, idx - 1)] ?? next[0])?.id ?? prev.activeTabId
+            : prev.activeTabId
+        return { tabs: next, activeTabId: nextActive }
+      })
+    },
+    [activeNav, activeAssetTabId, updateSessionDrawer]
+  )
+
+  const updateTabUrl = useCallback(
+    (tabId: string, url: string, title: string) => {
+      updateSessionDrawer((prev) => ({
+        ...prev,
+        tabs: prev.tabs.map((t) => (t.id === tabId ? { ...t, url, title } : t))
+      }))
+    },
+    [updateSessionDrawer]
+  )
+
+  const isHostsView = activeNav === 'hosts'
+
+  return {
+    drawerOpen,
+    setDrawerOpen,
+    drawerFullscreen,
+    setDrawerFullscreen,
+    tabs: isHostsView ? assetDrawerTabs : currentSessionDrawer.tabs,
+    activeTabId: isHostsView ? activeAssetTabId : currentSessionDrawer.activeTabId,
+    openTabInStack,
+    openDrawerTab,
+    selectTab,
+    addNewTab,
+    closeTab,
+    updateTabUrl
+  }
+}

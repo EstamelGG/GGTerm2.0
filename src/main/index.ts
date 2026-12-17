@@ -1,0 +1,78 @@
+import { join } from 'node:path'
+import { app, BrowserWindow, nativeTheme, shell } from 'electron'
+import type { ThemeMode } from '@shared/types'
+import { AgentRuntime } from './agent/runtime'
+import { SubAgentManager } from './agent/subagent-manager'
+import { GGTermDatabase } from './db/database'
+import { registerIpcHandlers } from './ipc/handlers'
+import { SshManager } from './ssh/ssh-manager'
+
+let mainWindow: BrowserWindow | null = null
+let db: GGTermDatabase | null = null
+const sshManager = new SshManager()
+
+function createMainWindow(theme: ThemeMode): BrowserWindow {
+  nativeTheme.themeSource = theme
+
+  const win = new BrowserWindow({
+    width: 1320,
+    height: 840,
+    minWidth: 480,
+    minHeight: 560,
+    show: false,
+    title: 'GGTerm2.0',
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1C1C1F' : '#FFFFFF',
+    titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 14 } : undefined,
+    webPreferences: {
+      preload: join(__dirname, '../preload/index.cjs'),
+      contextIsolation: true,
+      nodeIntegration: false,
+      sandbox: true
+    }
+  })
+
+  win.on('ready-to-show', () => {
+    win.show()
+  })
+
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    void shell.openExternal(url)
+    return { action: 'deny' }
+  })
+
+  if (process.env.ELECTRON_RENDERER_URL) {
+    void win.loadURL(process.env.ELECTRON_RENDERER_URL)
+  } else {
+    void win.loadFile(join(__dirname, '../renderer/index.html'))
+  }
+
+  return win
+}
+
+app.whenReady().then(() => {
+  const dbPath = join(app.getPath('userData'), 'ggterm2.db')
+  db = new GGTermDatabase(dbPath)
+  const runtime = new AgentRuntime(sshManager)
+  const subAgentManager = new SubAgentManager(db)
+
+  registerIpcHandlers(db, runtime, subAgentManager, sshManager, () => mainWindow)
+  mainWindow = createMainWindow(db.getSettings().theme)
+
+  app.on('activate', () => {
+    if (BrowserWindow.getAllWindows().length === 0 && db) {
+      mainWindow = createMainWindow(db.getSettings().theme)
+    }
+  })
+})
+
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') {
+    app.quit()
+  }
+})
+
+app.on('before-quit', () => {
+  sshManager.disposeAll()
+  db?.close()
+})

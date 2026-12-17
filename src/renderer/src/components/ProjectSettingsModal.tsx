@@ -1,0 +1,442 @@
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { getHostAccounts } from '@shared/host-utils'
+import type { HostRecord, ProjectRecord } from '@shared/types'
+import { CheckIcon, CloseIcon, FolderIcon, FolderPlusIcon, HostNodeIcon, PlusIcon } from './Icons'
+import { useDismissable } from '../hooks/useDismissable'
+
+interface ProjectSettingsModalProps {
+  open: boolean
+  project: ProjectRecord | null
+  initialLocalDirs?: string[]
+  initialHostIds?: string[]
+  hosts: HostRecord[]
+  hostPickerOpen: boolean
+  pendingHostIds: string[] | null
+  onConsumePendingHostIds: () => void
+  onClose: () => void
+  onPickLocalDir: () => Promise<string | null>
+  onOpenHostPickerForProject: (currentHostIds: string[]) => void
+  onDelete: (projectId: string) => Promise<void>
+  onCreate: (input: {
+    name: string
+    localDirs: string[]
+    hostIds: string[]
+    hostAccountScope?: Record<string, string[]>
+  }) => Promise<void>
+  onSave: (
+    projectId: string,
+    patch: {
+      name: string
+      localDirs: string[]
+      hostIds: string[]
+      hostAccountScope?: Record<string, string[]>
+    }
+  ) => Promise<void>
+}
+
+export function ProjectSettingsModal({
+  open,
+  project,
+  initialLocalDirs = [],
+  initialHostIds = [],
+  hosts,
+  hostPickerOpen,
+  pendingHostIds,
+  onConsumePendingHostIds,
+  onClose,
+  onPickLocalDir,
+  onOpenHostPickerForProject,
+  onDelete,
+  onCreate,
+  onSave
+}: ProjectSettingsModalProps) {
+  const [name, setName] = useState('')
+  const [localDirs, setLocalDirs] = useState<string[]>([])
+  const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
+  const [accountScope, setAccountScope] = useState<Record<string, string[]>>({})
+  const [nameInvalid, setNameInvalid] = useState(false)
+  const [nameShaking, setNameShaking] = useState(false)
+  const [saving, setSaving] = useState(false)
+  const nameInputRef = useRef<HTMLInputElement>(null)
+  const shakeTimerRef = useRef<number | null>(null)
+
+  const triggerNameInvalid = () => {
+    setNameInvalid(true)
+    setNameShaking(false)
+    if (shakeTimerRef.current !== null) {
+      window.clearTimeout(shakeTimerRef.current)
+    }
+    requestAnimationFrame(() => {
+      setNameShaking(true)
+      shakeTimerRef.current = window.setTimeout(() => {
+        setNameShaking(false)
+        shakeTimerRef.current = null
+      }, 360)
+    })
+    nameInputRef.current?.focus()
+  }
+
+  useEffect(() => {
+    return () => {
+      if (shakeTimerRef.current !== null) {
+        window.clearTimeout(shakeTimerRef.current)
+      }
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    setNameInvalid(false)
+    setNameShaking(false)
+    if (project) {
+      setName(project.name)
+      setLocalDirs(project.localDirs)
+      setSelectedHostIds(project.hostIds)
+      setAccountScope(project.hostAccountScope ? { ...project.hostAccountScope } : {})
+    } else {
+      setName('')
+      setLocalDirs(initialLocalDirs)
+      setSelectedHostIds(initialHostIds)
+      setAccountScope({})
+    }
+  }, [open, project, initialLocalDirs, initialHostIds])
+
+  useEffect(() => {
+    if (pendingHostIds !== null) {
+      setSelectedHostIds(pendingHostIds)
+      onConsumePendingHostIds()
+    }
+  }, [pendingHostIds, onConsumePendingHostIds])
+
+  useDismissable({
+    open: open && !hostPickerOpen,
+    onDismiss: onClose,
+    closeOnOutsideClick: false,
+    restoreFocus: true
+  })
+
+  const selectedHosts = useMemo(() => {
+    const byId = new Map(hosts.map((h) => [h.id, h]))
+    return selectedHostIds
+      .map((id) => byId.get(id))
+      .filter((item): item is HostRecord => Boolean(item))
+  }, [hosts, selectedHostIds])
+
+  if (!open) return null
+
+  const isCreateMode = project === null
+
+  const toggleHostAccount = (host: HostRecord, accountId: string) => {
+    const allIds = getHostAccounts(host).map((a) => a.id)
+    const current = accountScope[host.id] && accountScope[host.id]!.length > 0
+      ? accountScope[host.id]!
+      : allIds
+    const exists = current.includes(accountId)
+    if (exists && current.length <= 1) return
+    const next = exists ? current.filter((id) => id !== accountId) : [...current, accountId]
+    setAccountScope((prev) => {
+      const copy = { ...prev }
+      if (next.length >= allIds.length) {
+        delete copy[host.id]
+      } else {
+        copy[host.id] = next
+      }
+      return copy
+    })
+  }
+
+  const handleBrowseDir = async () => {
+    const picked = await onPickLocalDir()
+    if (picked && !localDirs.includes(picked)) {
+      setLocalDirs((prev) => [...prev, picked])
+    }
+  }
+
+  const handleSubmit = async () => {
+    const trimmedName = name.trim()
+    if (!trimmedName) {
+      triggerNameInvalid()
+      return
+    }
+    const selectedSet = new Set(selectedHostIds)
+    const cleanScope: Record<string, string[]> = {}
+    for (const [hostId, ids] of Object.entries(accountScope)) {
+      if (selectedSet.has(hostId) && ids.length > 0) {
+        cleanScope[hostId] = ids
+      }
+    }
+    const payload = {
+      name: trimmedName,
+      localDirs,
+      hostIds: selectedHostIds,
+      hostAccountScope: Object.keys(cleanScope).length > 0 ? cleanScope : undefined
+    }
+
+    setSaving(true)
+    try {
+      if (isCreateMode) {
+        await onCreate(payload)
+      } else {
+        await onSave(project.id, payload)
+      }
+      onClose()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  const handleDelete = async () => {
+    if (!project) return
+    setSaving(true)
+    try {
+      await onDelete(project.id)
+      onClose()
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4"
+      onMouseDown={(e) => {
+        if (e.target === e.currentTarget) onClose()
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="project-settings-title"
+        className="flex max-h-[84dvh] w-full max-w-[440px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+        style={{ boxShadow: 'var(--shadow-popover)' }}
+      >
+        <div className="flex shrink-0 items-center justify-between px-5 pb-3 pt-4">
+          <h2
+            id="project-settings-title"
+            className="text-[17px] font-semibold text-[var(--ink-primary)]"
+          >
+            {isCreateMode ? '创建项目' : '编辑项目'}
+          </h2>
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="关闭"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <CloseIcon size={14} />
+          </button>
+        </div>
+
+        <div className="flex-1 space-y-4 overflow-y-auto px-5 pb-4">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="project-edit-name"
+              className="block text-[13.5px] font-medium text-[var(--ink-primary)]"
+            >
+              项目名称
+              <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
+                *
+              </span>
+            </label>
+            <div
+              className={`flex h-10 items-center overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20 ${
+                nameInvalid ? 'field-invalid' : ''
+              } ${nameShaking ? 'field-shake' : ''}`}
+            >
+              <span className="inline-flex h-full w-10 shrink-0 items-center justify-center border-r border-[var(--border-hairline)] text-[var(--ink-secondary)]">
+                <FolderIcon size={15} />
+              </span>
+              <input
+                ref={nameInputRef}
+                id="project-edit-name"
+                type="text"
+                required
+                aria-invalid={nameInvalid || undefined}
+                autoFocus={isCreateMode}
+                value={name}
+                onChange={(e) => {
+                  setName(e.target.value)
+                  if (nameInvalid) setNameInvalid(false)
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault()
+                    void handleSubmit()
+                  }
+                }}
+                placeholder="输入项目名称"
+                className="h-full min-w-0 flex-1 bg-transparent px-3 text-[14.5px] text-[var(--ink-primary)] focus:outline-none"
+              />
+            </div>
+          </div>
+
+          <section className="space-y-1.5">
+            <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">源文件夹</div>
+            {localDirs.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-5">
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseDir()}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3.5 text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <FolderPlusIcon size={14} className="text-[var(--ink-secondary)]" />
+                  <span>添加</span>
+                </button>
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+                {localDirs.map((dir) => (
+                  <div
+                    key={dir}
+                    className="flex h-10 items-center justify-between gap-2 px-3 text-[14px]"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-2.5 text-[var(--ink-primary)]">
+                      <FolderIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
+                      <span className="truncate font-mono text-[13.5px]" title={dir}>
+                        {dir}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setLocalDirs((prev) => prev.filter((d) => d !== dir))}
+                      aria-label={`移除 ${dir}`}
+                      className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <CloseIcon size={11} />
+                    </button>
+                  </div>
+                ))}
+
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseDir()}
+                  className="flex h-10 w-full items-center gap-2.5 px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                >
+                  <FolderPlusIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
+                  <span>添加文件夹</span>
+                </button>
+              </div>
+            )}
+          </section>
+
+          <section className="space-y-1.5">
+            <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">远程主机</div>
+            {selectedHosts.length === 0 ? (
+              <div className="flex flex-col items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] py-5">
+                <button
+                  type="button"
+                  onClick={() => onOpenHostPickerForProject(selectedHostIds)}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3.5 text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                >
+                  <PlusIcon size={13} className="text-[var(--ink-secondary)]" />
+                  <span>选择主机</span>
+                </button>
+              </div>
+            ) : (
+              <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+                {selectedHosts.map((host) => {
+                  const hostAccounts = getHostAccounts(host)
+                  const scopedIds = accountScope[host.id]
+                  const activeAccountSet = new Set(
+                    scopedIds && scopedIds.length > 0 ? scopedIds : hostAccounts.map((a) => a.id)
+                  )
+                  return (
+                    <div key={host.id} className="px-3 py-2 text-[14px]">
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                          <HostNodeIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
+                          <span className="truncate font-mono text-[13.5px] text-[var(--ink-primary)]">
+                            {host.alias}
+                          </span>
+                          <span className="truncate font-mono text-[12.5px] text-[var(--ink-secondary)]">
+                            {host.hostname}
+                          </span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            setSelectedHostIds((prev) => prev.filter((id) => id !== host.id))
+                          }
+                          aria-label={`移除 ${host.alias}`}
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          <CloseIcon size={11} />
+                        </button>
+                      </div>
+
+                      {hostAccounts.length > 1 && (
+                        <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-6">
+                          {hostAccounts.map((acc) => {
+                            const checked = activeAccountSet.has(acc.id)
+                            return (
+                              <button
+                                key={acc.id}
+                                type="button"
+                                aria-pressed={checked}
+                                onClick={() => toggleHostAccount(host, acc.id)}
+                                className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 font-mono text-[12px] transition-colors ${
+                                  checked
+                                    ? 'border-[var(--ink-primary)]/30 bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                                    : 'border-[var(--border-hairline)] bg-transparent text-[var(--ink-secondary)] opacity-60 hover:opacity-100'
+                                }`}
+                              >
+                                {checked && <CheckIcon size={10} />}
+                                <span>{acc.username}</span>
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+
+                <button
+                  type="button"
+                  onClick={() => onOpenHostPickerForProject(selectedHostIds)}
+                  className="flex h-10 w-full items-center gap-2.5 px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                >
+                  <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
+                  <span>选择主机</span>
+                </button>
+              </div>
+            )}
+          </section>
+        </div>
+
+        <div className="flex shrink-0 items-center justify-between px-5 pb-4 pt-2">
+          <div>
+            {!isCreateMode && (
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => void handleDelete()}
+                className="h-9 rounded-xl bg-[var(--status-err-bg,rgba(220,38,38,0.1))] px-3.5 text-[14px] font-medium text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg-hover,rgba(220,38,38,0.16))] disabled:opacity-50"
+              >
+                移除项目
+              </button>
+            )}
+          </div>
+
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={onClose}
+              className="h-9 rounded-xl px-3.5 text-[14px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            >
+              取消
+            </button>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void handleSubmit()}
+              className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-40"
+            >
+              {isCreateMode ? '创建项目' : '保存'}
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}

@@ -1,0 +1,280 @@
+@import 'tailwindcss';
+
+:root,
+[data-theme='light'] {
+  color-scheme: light;
+  --bg-sidebar: #f6f6f6;
+  --bg-canvas: #ffffff;
+  --bg-elevated: #ffffff;
+  --bg-subtle: #f4f4f5;
+  --bg-bubble: #eaf3ff;
+  --bg-hover: #ebebed;
+  --bg-active: #e8e8ea;
+
+  --border-hairline: #e5e7eb;
+  --border-panel: #ebebeb;
+  --border-control: #8e949f;
+
+  --ink-primary: #1a1a1a;
+  --ink-secondary: #666666;
+  --ink-strong-muted: #595959;
+
+  --accent: #2563eb;
+  --accent-hover: #1d4ed8;
+  --accent-ink: #ffffff;
+  --accent-link: #1d4ed8;
+  --accent-soft-bg: #eff6ff;
+  --accent-soft-ink: #1d4ed8;
+
+  --btn-solid-bg: #1a1a1a;
+  --btn-solid-hover: #333333;
+  --btn-solid-ink: #ffffff;
+
+  --status-warn-dot: #d97706;
+  --status-warn-bg: #fef3c7;
+  --status-warn-ink: #92400e;
+  --status-warn-text: #b45309;
+
+  --status-ok-dot: #16a34a;
+  --status-ok-bg: #dcfce7;
+  --status-ok-ink: #166534;
+
+  --status-err-dot: #dc2626;
+  --status-err-bg: #fee2e2;
+  --status-err-ink: #991b1b;
+  --field-err-bg: #fef2f2;
+  --field-err-border: #f87171;
+
+  --chart-secondary: #64748b;
+  --term-bg: #fafafa;
+  --term-header-bg: #f4f4f5;
+  --term-input-bg: #ffffff;
+  --term-ink: #1a1a1a;
+  --term-muted: #666666;
+  --term-prompt: #1d4ed8;
+  --term-cmd: #0f172a;
+  --term-border: #e5e7eb;
+  --shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
+}
+
+[data-theme='dark'] {
+  color-scheme: dark;
+  --bg-sidebar: #161618;
+  --bg-canvas: #1c1c1f;
+  --bg-elevated: #232327;
+  --bg-subtle: #252529;
+  --bg-bubble: #233044;
+  --bg-hover: #2c2c32;
+  --bg-active: #323239;
+
+  --border-hairline: #2e2e34;
+  --border-panel: #2b2b31;
+  --border-control: #71717a;
+
+  --ink-primary: #f4f4f5;
+  --ink-secondary: #a1a1aa;
+  --ink-strong-muted: #b4b4bc;
+
+  --accent: #2563eb;
+  --accent-hover: #3b82f6;
+  --accent-ink: #ffffff;
+  --accent-link: #60a5fa;
+  --accent-soft-bg: #1e3a5f;
+  --accent-soft-ink: #93c5fd;
+
+  --btn-solid-bg: #f4f4f5;
+  --btn-solid-hover: #e4e4e7;
+  --btn-solid-ink: #18181b;
+
+  --status-warn-dot: #f59e0b;
+  --status-warn-bg: #3b2809;
+  --status-warn-ink: #fcd34d;
+  --status-warn-text: #fbbf24;
+
+  --status-ok-dot: #22c55e;
+  --status-ok-bg: #0f2e1b;
+  --status-ok-ink: #86efac;
+
+  --status-err-dot: #ef4444;
+  --status-err-bg: #3b1214;
+  --status-err-ink: #fca5a5;
+  --field-err-bg: rgba(239, 68, 68, 0.16);
+  --field-err-border: #ef4444;
+
+  --chart-secondary: #94a3b8;
+  --term-bg: #141417;
+  --term-header-bg: #1b1b1f;
+  --term-input-bg: #101013;
+  --term-ink: #e5e7eb;
+  --term-muted: #9ca3af;
+  --term-prompt: #60a5fa;
+  --term-cmd: #93c5fd;
+  --term-border: #2a2a30;
+  --shadow-composer: 0 4px 16px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
+  --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--ink-primary);
+    font-family: -apple-system, BlinkMacSystemFont, 'SF Pro Text', 'PingFang SC', 'Helvetica Neue', sans-serif;
+    -webkit-font-smoothing: antialiased;
+    overflow: hidden;
+  }
+
+  code,
+  pre,
+  .font-mono {
+    font-family: ui-monospace, 'SF Mono', Menlo, Monaco, Consolas, monospace;
+  }
+
+  /* Restore pointer affordance across interactive controls after Tailwind preflight */
+  a[href],
+  button:not(:disabled),
+  summary,
+  select:not(:disabled),
+  label[for],
+  input[type='checkbox']:not(:disabled),
+  input[type='radio']:not(:disabled),
+  [role='button']:not([aria-disabled='true']),
+  [role='combobox']:not(:disabled),
+  [role='option']:not(:disabled),
+  [role='tab']:not([aria-disabled='true']),
+  [role='switch']:not([aria-disabled='true']) {
+    cursor: pointer;
+  }
+
+  button:disabled,
+  select:disabled,
+  input:disabled,
+  [aria-disabled='true'] {
+    cursor: not-allowed;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 2px;
+  }
+}
+
+.app-drag-region {
+  -webkit-app-region: drag;
+}
+
+.app-no-drag {
+  -webkit-app-region: no-drag;
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Defer paint work on off-screen historical conversation messages */
+.history-item {
+  content-visibility: auto;
+  contain-intrinsic-size: 0 96px;
+}
+
+/* Subtle active progress ring used only when a real background sub-agent is running */
+@keyframes ggterm-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.activity-ring {
+  animation: ggterm-spin 1.4s linear infinite;
+}
+
+@keyframes ggterm-shake {
+  0%,
+  100% {
+    transform: translateX(0);
+  }
+  20% {
+    transform: translateX(-5px);
+  }
+  40% {
+    transform: translateX(4px);
+  }
+  60% {
+    transform: translateX(-3px);
+  }
+  80% {
+    transform: translateX(2px);
+  }
+}
+
+.field-invalid {
+  border-color: var(--field-err-border) !important;
+  background-color: var(--field-err-bg) !important;
+}
+
+.field-shake {
+  animation: ggterm-shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
+}
+
+@keyframes ggterm-item-enter {
+  0% {
+    opacity: 0;
+    max-height: 0;
+    transform: translateY(-4px);
+  }
+  100% {
+    opacity: 1;
+    max-height: 56px;
+    transform: translateY(0);
+  }
+}
+
+.item-enter {
+  overflow: hidden;
+  animation: ggterm-item-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .activity-ring,
+  .field-shake,
+  .item-enter {
+    animation: none;
+  }
+  *,
+  *::before,
+  *::after {
+    transition-duration: 0.01ms !important;
+  }
+}
+
+/* Minimal macOS-like scrollbars */
+.no-scrollbar {
+  scrollbar-width: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: color-mix(in srgb, var(--ink-secondary) 28%, transparent);
+  border-radius: 999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: color-mix(in srgb, var(--ink-secondary) 46%, transparent);
+}
