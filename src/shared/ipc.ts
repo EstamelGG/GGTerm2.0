@@ -58,6 +58,12 @@ export const IPC_CHANNELS = {
   BROWSER_UNREGISTER_VIEW: 'ggterm:browser:unregister-view',
   BROWSER_OPEN_REQUEST: 'ggterm:browser:open-request',
   LOCAL_OPEN_REQUEST: 'ggterm:local:open-request',
+  SHELL_REMOTE_START: 'ggterm:shell:remote-start',
+  SHELL_LOCAL_START: 'ggterm:shell:local-start',
+  SHELL_WRITE: 'ggterm:shell:write',
+  SHELL_READ: 'ggterm:shell:read',
+  SHELL_INTERRUPT: 'ggterm:shell:interrupt',
+  SHELL_CLOSE: 'ggterm:shell:close',
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'ggterm:window:toggle-maximize',
   WINDOW_CLOSE: 'ggterm:window:close',
@@ -95,6 +101,52 @@ export interface BrowserOpenRequestEvent {
 export interface LocalOpenRequestEvent {
   path: string
   mode?: 'auto' | 'editor' | 'external'
+}
+
+export type ShellLaunchKind = 'auto' | 'powershell' | 'cmd' | 'bash' | 'sh'
+
+export interface ShellRemoteStartInput {
+  hostId: string
+  addressId?: string
+  accountId?: string
+  jumpChainId?: string
+  hostAccountScope?: Record<string, string[]>
+  cwd?: string
+  cols?: number
+  rows?: number
+  term?: string
+}
+
+export interface ShellLocalStartInput {
+  cwd?: string
+  shell?: ShellLaunchKind
+  cols?: number
+  rows?: number
+}
+
+export interface ShellStartResult {
+  ok: boolean
+  sessionId?: string
+  label?: string
+  error?: string
+}
+
+export interface ShellSessionInput {
+  sessionId: string
+  waitMs?: number
+  maxChars?: number
+}
+
+export interface ShellWriteInput extends ShellSessionInput {
+  data: string
+}
+
+export interface ShellSessionResult {
+  ok: boolean
+  sessionId?: string
+  output?: string
+  closed?: boolean
+  error?: string
 }
 
 export interface LocalFileEntry {
@@ -207,6 +259,9 @@ export interface TestHostConnectionResult {
 export interface UpdateThreadPatch {
   title?: string
   projectId?: string | null
+  localDirs?: string[]
+  hostIds?: string[]
+  hostAccountScope?: Record<string, string[]> | null
   modelId?: string
   reasoningEffort?: ReasoningEffort
   isPinned?: boolean
@@ -219,6 +274,7 @@ export interface SendMessageInput {
   content: string
   localDirs: string[]
   hostIds: string[]
+  hostAccountScope?: Record<string, string[]>
   approvalPolicy: ApprovalPolicy
   modelId: string
   reasoningEffort: ReasoningEffort
@@ -273,6 +329,7 @@ export interface GGTermBridgeAPI {
     projectId?: string | null
     localDirs: string[]
     hostIds: string[]
+    hostAccountScope?: Record<string, string[]>
     title?: string
     modelId?: string
     reasoningEffort?: ReasoningEffort
@@ -294,6 +351,12 @@ export interface GGTermBridgeAPI {
   onBrowserOpenRequest: (listener: (event: BrowserOpenRequestEvent) => void) => () => void
   onDataChanged: (listener: (scope: DataChangedScope) => void) => () => void
   onOpenLocalPathRequest: (listener: (event: LocalOpenRequestEvent) => void) => () => void
+  startRemoteShell: (input: ShellRemoteStartInput) => Promise<ShellStartResult>
+  startLocalShell: (input: ShellLocalStartInput) => Promise<ShellStartResult>
+  writeShellSession: (input: ShellWriteInput) => Promise<ShellSessionResult>
+  readShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>
+  interruptShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>
+  closeShellSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
   windowMinimize: () => void
   windowToggleMaximize: () => void
   windowClose: () => void

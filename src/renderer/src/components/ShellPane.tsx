@@ -140,9 +140,20 @@ export function ShellPane({
   const [historyCursor, setHistoryCursor] = useState<number>(-1)
   const [linesByTarget, setLinesByTarget] = useState<Record<string, TerminalLine[]>>({})
   const [testingConn, setTestingConn] = useState(false)
+  const [sessionId, setSessionId] = useState<string | null>(null)
+  const [sessionStatus, setSessionStatus] = useState<
+    'idle' | 'connecting' | 'connected' | 'closed' | 'error'
+  >('idle')
+  const [sessionError, setSessionError] = useState<string | null>(null)
+  const [reconnectNonce, setReconnectNonce] = useState(0)
 
+  const bridge = useMemo(() => getBridge(), [])
+  const isElectronRuntime = bridge.getPlatform() !== 'web'
   const scrollEndRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLInputElement>(null)
+  const outputLineByTargetRef = useRef<Record<string, string>>({})
+  const lineSeqRef = useRef(0)
+  const sessionIdRef = useRef<string | null>(null)
 
   useEffect(() => {
     if (availableAccounts.length === 0) {
@@ -186,20 +197,181 @@ export function ShellPane({
       ? `remote:${activeHost?.id ?? 'none'}:${activeAccount?.id ?? 'def'}:${activeRoute?.id ?? 'def'}`
       : `local:${selectedDir}`
 
-  const lines: TerminalLine[] = linesByTarget[targetKey] ?? [
-    {
-      id: `init-${targetKey}`,
-      kind: 'system',
-      text:
-        mode === 'remote' && activeHost && activeAccount && activeRoute
-          ? `${activeAccount.username}@${activeRoute.detail}（终端执行后端尚未接入）`
-          : `${selectedDir}（终端执行后端尚未接入）`
+  const lines = linesByTarget[targetKey] ?? []
+  const lastLine = lines[lines.length - 1]
+
+  const appendLine = (key: string, kind: TerminalLine['kind'], text: string) => {
+    const id = `${kind}-${Date.now()}-${lineSeqRef.current}`
+    lineSeqRef.current += 1
+    setLinesByTarget((prev) => ({
+      ...prev,
+      [key]: [...(prev[key] ?? []), { id, kind, text }]
+    }))
+    return id
+  }
+
+  const appendOutput = (key: string, chunk: string) => {
+    if (!chunk) return
+    setLinesByTarget((prev) => {
+      const list = prev[key] ?? []
+      const existingId = outputLineByTargetRef.current[key]
+      if (existingId) {
+        const index = list.findIndex((line) => line.id === existingId)
+        if (index >= 0) {
+          const next = list.slice()
+          next[index] = { ...next[index]!, text: next[index]!.text + chunk }
+          return { ...prev, [key]: next }
+        }
+      }
+      const id = `output-${Date.now()}-${lineSeqRef.current}`
+      lineSeqRef.current += 1
+      outputLineByTargetRef.current[key] = id
+      return { ...prev, [key]: [...list, { id, kind: 'output', text: chunk }] }
+    })
+  }
+
+  const clearTerminal = () => {
+    outputLineByTargetRef.current[targetKey] = ''
+    setLinesByTarget((prev) => ({ ...prev, [targetKey]: [] }))
+  }
+
+  useEffect(() => {
+    const previousId = sessionIdRef.current
+    if (previousId) {
+      sessionIdRef.current = null
+      setSessionId(null)
+      void bridge.closeShellSession(previousId).catch(() => {})
     }
-  ]
+    setSessionError(null)
+
+    if (mode === 'remote' && (!activeHost || !activeAccount || !activeRoute)) {
+      setSessionStatus('idle')
+      return
+    }
+    if (!isElectronRuntime) {
+      setSessionStatus('idle')
+      return
+    }
+
+    let cancelled = false
+    let openedSessionId: string | null = null
+    setSessionStatus('connecting')
+    setSessionId(null)
+
+    const connect = async () => {
+      try {
+        const result =
+          mode === 'remote' && activeHost && activeAccount && activeRoute
+            ? await bridge.startRemoteShell({
+                hostId: activeHost.id,
+                addressId: activeRoute.address.id,
+                accountId: activeAccount.id,
+                jumpChainId: activeRoute.id.startsWith('jump:')
+                  ? activeRoute.id.slice(5)
+                  : undefined,
+                hostAccountScope,
+                cols: 120,
+                rows: 30
+              })
+            : await bridge.startLocalShell({
+                cwd: selectedDir && selectedDir !== '~' ? selectedDir : undefined,
+                cols: 120,
+                rows: 30
+              })
+
+        if (cancelled) {
+          if (result.ok && result.sessionId) {
+            void bridge.closeShellSession(result.sessionId).catch(() => {})
+          }
+          return
+        }
+        if (!result.ok || !result.sessionId) {
+          const message = result.error ?? '无法启动终端会话'
+          setSessionStatus('error')
+          setSessionError(message)
+          appendLine(targetKey, 'system', `无法连接终端：${message}`)
+          return
+        }
+
+        openedSessionId = result.sessionId
+        sessionIdRef.current = result.sessionId
+        setSessionId(result.sessionId)
+        setSessionStatus('connected')
+      } catch (error) {
+        if (cancelled) return
+        const message = error instanceof Error ? error.message : '无法启动终端会话'
+        setSessionStatus('error')
+        setSessionError(message)
+        appendLine(targetKey, 'system', `无法连接终端：${message}`)
+      }
+    }
+
+    void connect()
+
+    return () => {
+      cancelled = true
+      const activeId = openedSessionId ?? sessionIdRef.current
+      if (activeId) {
+        if (sessionIdRef.current === activeId) sessionIdRef.current = null
+        void bridge.closeShellSession(activeId).catch(() => {})
+      }
+    }
+  }, [bridge, isElectronRuntime, mode, reconnectNonce, targetKey])
+
+  useEffect(() => {
+    if (!sessionId) return
+    let cancelled = false
+    let timer: number | undefined
+
+    const poll = async () => {
+      if (cancelled) return
+      try {
+        const result = await bridge.readShellSession({
+          sessionId,
+          waitMs: 0,
+          maxChars: 60_000
+        })
+        if (cancelled || sessionIdRef.current !== sessionId) return
+        if (!result.ok) {
+          const message = result.error ?? '读取终端输出失败'
+          sessionIdRef.current = null
+          setSessionId(null)
+          setSessionStatus('error')
+          setSessionError(message)
+          appendLine(targetKey, 'system', `终端连接已断开：${message}`)
+          return
+        }
+        if (result.output) appendOutput(targetKey, result.output)
+        if (result.closed) {
+          sessionIdRef.current = null
+          setSessionId(null)
+          setSessionStatus('closed')
+          return
+        }
+      } catch (error) {
+        if (cancelled || sessionIdRef.current !== sessionId) return
+        const message = error instanceof Error ? error.message : '读取终端输出失败'
+        sessionIdRef.current = null
+        setSessionId(null)
+        setSessionStatus('error')
+        setSessionError(message)
+        return
+      }
+      if (!cancelled) {
+        timer = window.setTimeout(() => void poll(), 140)
+      }
+    }
+
+    timer = window.setTimeout(() => void poll(), 80)
+    return () => {
+      cancelled = true
+      if (timer !== undefined) window.clearTimeout(timer)
+    }
+  }, [bridge, sessionId, targetKey])
 
   useEffect(() => {
     scrollEndRef.current?.scrollIntoView({ block: 'end' })
-  }, [lines.length, targetKey])
+  }, [lastLine?.id, lastLine?.text.length, targetKey])
 
   if (mode === 'remote' && !activeHost) {
     return (
@@ -225,11 +397,31 @@ export function ShellPane({
       ? `${effectiveUsername}@${activeHost.alias}:~$`
       : `${selectedDir} $`
 
-  const appendLines = (next: TerminalLine[]) => {
-    setLinesByTarget((prev) => ({
-      ...prev,
-      [targetKey]: [...(prev[targetKey] ?? lines), ...next]
-    }))
+  const handleInterrupt = async () => {
+    if (!sessionId || sessionStatus !== 'connected') return
+    try {
+      const result = await bridge.interruptShellSession({
+        sessionId,
+        waitMs: 300,
+        maxChars: 60_000
+      })
+      if (!result.ok) {
+        appendLine(targetKey, 'system', `无法中断当前命令：${result.error ?? '未知错误'}`)
+        return
+      }
+      if (result.output) appendOutput(targetKey, result.output)
+      if (result.closed) {
+        sessionIdRef.current = null
+        setSessionId(null)
+        setSessionStatus('closed')
+      }
+    } catch (error) {
+      appendLine(
+        targetKey,
+        'system',
+        `无法中断当前命令：${error instanceof Error ? error.message : '系统调用失败'}`
+      )
+    }
   }
 
   const handleTestActiveRoute = async () => {
@@ -254,14 +446,11 @@ export function ShellPane({
           s.ok ? `${s.alias} ${s.latencyMs}ms` : `${s.alias} 失败(${s.error ?? '错误'})`
         )
         .join(' → ')
-      const ts = Date.now()
-      appendLines([
-        {
-          id: `test-${ts}`,
-          kind: 'system',
-          text: res.ok ? `✓ 连接测试通过 (${res.totalMs}ms): ${trace}` : `✕ 连接测试失败: ${trace}`
-        }
-      ])
+      appendLine(
+        targetKey,
+        'system',
+        res.ok ? `✓ 连接测试通过 (${res.totalMs}ms): ${trace}` : `✕ 连接测试失败: ${trace}`
+      )
     } finally {
       setTestingConn(false)
     }
@@ -276,22 +465,69 @@ export function ShellPane({
     setHistoryCursor(-1)
 
     if (cmd === 'clear') {
-      setLinesByTarget((prev) => ({ ...prev, [targetKey]: [] }))
+      clearTerminal()
       return
     }
 
-    const ts = Date.now()
-    appendLines([
-      { id: `in-${ts}`, kind: 'input', text: `${promptPrefix} ${cmd}` },
-      {
-        id: `out-${ts}`,
-        kind: 'output',
-        text: `终端执行后端尚未接入，无法执行命令：${cmd}`
-      }
-    ])
+    if (!isElectronRuntime) {
+      appendLine(targetKey, 'system', '浏览器预览模式不支持启动真实终端，请在 Electron 桌面端使用。')
+      return
+    }
+    if (!sessionId || sessionStatus !== 'connected') {
+      appendLine(
+        targetKey,
+        'system',
+        sessionStatus === 'connecting'
+          ? '终端正在连接，请稍候。'
+          : '终端尚未连接，请点击右上角「重连」。'
+      )
+      return
+    }
+
+    outputLineByTargetRef.current[targetKey] = ''
+    appendLine(targetKey, 'input', `${promptPrefix} ${cmd}`)
+    const currentSessionId = sessionId
+    void bridge
+      .writeShellSession({
+        sessionId: currentSessionId,
+        data: `${cmd}\n`,
+        waitMs: 0,
+        maxChars: 60_000
+      })
+      .then((result) => {
+        if (!result.ok) {
+          appendLine(targetKey, 'system', `命令发送失败：${result.error ?? '未知错误'}`)
+          return
+        }
+        if (result.output) appendOutput(targetKey, result.output)
+        if (result.closed && sessionIdRef.current === currentSessionId) {
+          sessionIdRef.current = null
+          setSessionId(null)
+          setSessionStatus('closed')
+        }
+      })
+      .catch((error) => {
+        appendLine(
+          targetKey,
+          'system',
+          `命令发送失败：${error instanceof Error ? error.message : '系统调用失败'}`
+        )
+      })
   }
 
   const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
+    if (
+      e.ctrlKey &&
+      !e.altKey &&
+      !e.metaKey &&
+      e.key.toLowerCase() === 'c' &&
+      e.currentTarget.selectionStart === e.currentTarget.selectionEnd
+    ) {
+      e.preventDefault()
+      setInput('')
+      void handleInterrupt()
+      return
+    }
     if (e.key === 'ArrowUp') {
       e.preventDefault()
       if (history.length === 0) return
@@ -310,7 +546,7 @@ export function ShellPane({
       }
     } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
       e.preventDefault()
-      setLinesByTarget((prev) => ({ ...prev, [targetKey]: [] }))
+      clearTerminal()
     }
   }
 
@@ -418,9 +654,46 @@ export function ShellPane({
               <span>{testingConn ? '测试中' : '测试'}</span>
             </button>
           )}
+          <span
+            title={sessionError ?? undefined}
+            className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 text-[11.5px] text-[var(--term-muted)]"
+          >
+            {sessionStatus === 'connecting' && <ActivityRingIcon size={10} />}
+            {sessionStatus === 'connected' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok-dot)]" />
+            )}
+            {sessionStatus === 'closed' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--term-muted)]" />
+            )}
+            {sessionStatus === 'error' && (
+              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-err-dot)]" />
+            )}
+            <span>
+              {!isElectronRuntime
+                ? '仅桌面端'
+                : sessionStatus === 'connecting'
+                  ? '连接中'
+                  : sessionStatus === 'connected'
+                    ? '已连接'
+                    : sessionStatus === 'closed'
+                      ? '已断开'
+                      : sessionStatus === 'error'
+                        ? '连接失败'
+                        : '未连接'}
+            </span>
+          </span>
+          {isElectronRuntime && sessionStatus !== 'connecting' && (
+            <button
+              type="button"
+              onClick={() => setReconnectNonce((value) => value + 1)}
+              className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
+            >
+              重连
+            </button>
+          )}
           <button
             type="button"
-            onClick={() => setLinesByTarget((prev) => ({ ...prev, [targetKey]: [] }))}
+            onClick={clearTerminal}
             className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
           >
             清屏
@@ -428,11 +701,29 @@ export function ShellPane({
         </div>
       </div>
 
+      {sessionError && (
+        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--term-border)] bg-[var(--status-err-bg)] px-3 py-1.5 text-[12px] text-[var(--status-err-ink)]">
+          <span className="min-w-0 flex-1 break-words">{sessionError}</span>
+        </div>
+      )}
+
       <div
         className="flex-1 cursor-text overflow-y-auto px-3 py-2.5 font-mono text-[13px] leading-relaxed"
         onClick={() => inputRef.current?.focus()}
       >
         <div className="space-y-1.5">
+          {lines.length === 0 && !isElectronRuntime && (
+            <pre className="whitespace-pre-wrap break-all font-mono text-[var(--term-muted)]">
+              浏览器预览模式不支持启动真实终端，请在 Electron 桌面端使用。
+            </pre>
+          )}
+          {lines.length === 0 &&
+            isElectronRuntime &&
+            (sessionStatus === 'connecting' || sessionStatus === 'idle') && (
+              <pre className="whitespace-pre-wrap break-all font-mono text-[var(--term-muted)]">
+                {sessionStatus === 'connecting' ? '正在启动交互式终端会话…' : '正在准备终端…'}
+              </pre>
+            )}
           {lines.map((line) => (
             <pre
               key={line.id}
@@ -470,7 +761,15 @@ export function ShellPane({
           onKeyDown={handleKeyDown}
           autoComplete="off"
           spellCheck={false}
-          placeholder="输入命令..."
+          placeholder={
+            !isElectronRuntime
+              ? '请在 Electron 桌面端使用终端'
+              : sessionStatus === 'connecting'
+                ? '正在连接...'
+                : sessionStatus === 'connected'
+                  ? '输入命令...'
+                  : '终端未连接，可点击重连'
+          }
           className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-[var(--term-ink)] placeholder:text-[var(--term-muted)] focus:outline-none"
         />
       </form>

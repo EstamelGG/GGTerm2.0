@@ -1,0 +1,3154 @@
+import { randomUUID } from 'node:crypto'
+import { tool, type ToolSet } from 'ai'
+import { z } from 'zod'
+import {
+  buildTestHopFromHost,
+  describeHostForAgent,
+  getDefaultHostAccount,
+  getDefaultHostAddress,
+  getHostAccounts,
+  getHostAddresses,
+  getHostJumpChains,
+  resolveHostConnectionTarget
+} from '@shared/host-utils'
+import {
+  normalizeReasoningEffort,
+  resolveReasoningEffortForModel
+} from '@shared/reasoning-effort'
+import type {
+  AppSettings,
+  HostAccount,
+  HostAddress,
+  HostRecord,
+  JumpChain,
+  ProjectRecord,
+  ReasoningEffort,
+  ThreadRecord
+} from '@shared/types'
+import type { LocalOpenRequestEvent } from '@shared/ipc'
+import {
+  createLocalDirectory,
+  listLocalDirectory,
+  openLocalPathExternal,
+  readLocalFileForAgent,
+  removeLocalPath,
+  renameLocalPath,
+  resolveLocalPath,
+  revealLocalPath,
+  writeLocalFileContent
+} from '../local/local-files'
+import type { LocalExecResult, LocalShellKind } from '../local/local-shell-manager'
+import type { ManagedShellSession } from '../shell/types'
+import type { SshExecResult } from '../ssh/ssh-manager'
+import {
+  truncateText,
+  type AgentToolExecutor,
+  type ToolFailure
+} from './tool-runtime'
+
+const MAX_AGENT_TEXT_CHARS = 12_000
+const MAX_SHELL_OUTPUT_CHARS = 12_000
+
+const hostAccountSchema = z.object({
+  id: z.string().optional().describe('Optional stable account ID'),
+  label: z.string().optional(),
+  username: z.string().min(1),
+  authMethod: z.enum(['key', 'password']),
+  password: z.string().optional().describe('SSH password; stored only in local app database'),
+  privateKeyPath: z.string().optional().describe('Local private key path, supports ~/'),
+  isDefault: z.boolean().optional()
+})
+
+const hostAddressSchema = z.object({
+  id: z.string().optional(),
+  label: z.string().optional(),
+  hostname: z.string().min(1),
+  port: z.number().int().min(1).max(65535).optional(),
+  isDefault: z.boolean().optional()
+})
+
+const jumpChainSchema = z.object({
+  id: z.string().optional(),
+  name: z.string().min(1),
+  addressId: z.string().min(1),
+  hopHostIds: z.array(z.string().min(1)).default([])
+})
+
+const remoteTargetSchema = {
+  addressId: z.string().optional().describe('Optional address ID override'),
+  accountId: z.string().optional().describe('Optional account ID override'),
+  jumpChainId: z.string().optional().describe('Optional jump chain ID override')
+}
+
+const accountScopeSchema = z.record(z.string(), z.array(z.string()))
+
+function normalizeAccounts(
+  hostId: string,
+  raw: z.infer<typeof hostAccountSchema>[] | undefined,
+  fallbackUsername: string,
+  fallbackAuthMethod: HostAccount['authMethod'],
+  existing: HostAccount[] = []
+): HostAccount[] {
+  const source = raw && raw.length > 0
+    ? raw
+    : [
+        {
+          username: fallbackUsername || 'root',
+          authMethod: fallbackAuthMethod
+        }
+      ]
+  const existingById = new Map(existing.map((account) => [account.id, account]))
+  const used = new Set<string>()
+  const normalized: Array<Omit<HostAccount, 'isDefault'> & { _index: number }> = source.map(
+    (account, index) => {
+    let id = account.id?.trim() || `acc-${randomUUID().slice(0, 8)}`
+    while (used.has(id)) id = `acc-${randomUUID().slice(0, 8)}`
+    used.add(id)
+    const inherited = existingById.get(id)
+    const label =
+      account.label !== undefined ? account.label.trim() : inherited?.label
+    const password =
+      account.password !== undefined ? account.password : inherited?.password
+    const privateKeyPath =
+      account.privateKeyPath !== undefined
+        ? account.privateKeyPath.trim()
+        : inherited?.privateKeyPath
+    return {
+      id,
+      ...(label ? { label } : {}),
+      username: account.username.trim() || 'root',
+      authMethod: account.authMethod === 'password' ? 'password' : 'key',
+      ...(password !== undefined ? { password } : {}),
+      ...(privateKeyPath ? { privateKeyPath } : {}),
+      _index: index
+    }
+  }
+  )
+  const defaultIndex = Math.max(
+    0,
+    normalized.findIndex((account) => source[account._index]?.isDefault)
+  )
+  return normalized.map((account, index) => {
+    const { _index: _ignored, ...rest } = account
+    return { ...rest, isDefault: index === defaultIndex }
+  })
+}
+
+function normalizeAddresses(
+  hostId: string,
+  raw: z.infer<typeof hostAddressSchema>[] | undefined,
+  fallbackHostname: string,
+  fallbackPort: number
+): HostAddress[] {
+  const source = raw && raw.length > 0
+    ? raw
+    : [
+        {
+          hostname: fallbackHostname,
+          port: fallbackPort,
+          isDefault: true
+        }
+      ]
+  const used = new Set<string>()
+  const normalized = source.map((address, index) => {
+    let id = address.id?.trim() || `${hostId}-addr-${randomUUID().slice(0, 6)}`
+    while (used.has(id)) id = `${hostId}-addr-${randomUUID().slice(0, 6)}`
+    used.add(id)
+    return {
+      id,
+      ...(address.label ? { label: address.label.trim() } : {}),
+      hostname: address.hostname.trim(),
+      port: address.port ?? 22,
+      isDefault: false,
+      _index: index
+    }
+  })
+  const defaultIndex = Math.max(
+    0,
+    normalized.findIndex((address) => source[address._index]?.isDefault)
+  )
+  return normalized.map((address, index) => {
+    const { _index: _ignored, ...rest } = address
+    return { ...rest, isDefault: index === defaultIndex }
+  })
+}
+
+function normalizeJumpChains(
+  raw: z.infer<typeof jumpChainSchema>[] | undefined
+): JumpChain[] {
+  if (!raw) return []
+  const used = new Set<string>()
+  return raw.map((chain) => {
+    let id = chain.id?.trim() || `jump-${randomUUID().slice(0, 8)}`
+    while (used.has(id)) id = `jump-${randomUUID().slice(0, 8)}`
+    used.add(id)
+    return {
+      id,
+      name: chain.name.trim(),
+      addressId: chain.addressId.trim(),
+      hopHostIds: Array.from(new Set(chain.hopHostIds.map((item) => item.trim()).filter(Boolean)))
+    }
+  })
+}
+
+function summarizeHost(host: HostRecord, allHosts: HostRecord[], authorized: boolean) {
+  return {
+    ...describeHostForAgent(host, allHosts),
+    folderId: host.folderId,
+    groupName: host.groupName,
+    isPinned: host.isPinned,
+    authorized
+  }
+}
+
+function summarizeProject(project: ProjectRecord, threads: readonly ThreadRecord[]) {
+  return {
+    ...project,
+    threadCount: threads.filter((thread) => thread.projectId === project.id).length
+  }
+}
+
+function summarizeThread(thread: ThreadRecord) {
+  return {
+    id: thread.id,
+    title: thread.title,
+    projectId: thread.projectId,
+    localDirs: thread.localDirs,
+    hostIds: thread.hostIds,
+    ...(thread.hostAccountScope ? { hostAccountScope: thread.hostAccountScope } : {}),
+    modelId: thread.modelId,
+    reasoningEffort: thread.reasoningEffort,
+    isPinned: thread.isPinned,
+    isUnread: Boolean(thread.isUnread),
+    isArchived: Boolean(thread.isArchived),
+    isSample: thread.isSample,
+    createdAt: thread.createdAt,
+    updatedAt: thread.updatedAt
+  }
+}
+
+function normalizeStringArray(raw: string[] | undefined): string[] | undefined {
+  if (raw === undefined) return undefined
+  const seen = new Set<string>()
+  const result: string[] = []
+  for (const item of raw) {
+    const normalized = item.trim()
+    if (!normalized || seen.has(normalized)) continue
+    seen.add(normalized)
+    result.push(normalized)
+  }
+  return result
+}
+
+function validateHostIds(
+  executor: AgentToolExecutor,
+  hostIds: readonly string[]
+): ToolFailure | null {
+  const known = new Set(executor.listAllHosts().map((host) => host.id))
+  const missing = hostIds.filter((hostId) => !known.has(hostId))
+  return missing.length > 0
+    ? { ok: false, error: `主机不存在：${missing.join('、')}` }
+    : null
+}
+
+function validateJumpChainHops(
+  executor: AgentToolExecutor,
+  chains: readonly JumpChain[],
+  selfHostId?: string
+): ToolFailure | null {
+  const hostIds = Array.from(new Set(chains.flatMap((chain) => chain.hopHostIds)))
+  const invalid = validateHostIds(executor, hostIds)
+  if (invalid) return invalid
+  if (selfHostId && hostIds.includes(selfHostId)) {
+    return { ok: false, error: '跳板链不能把主机自身作为跳板节点' }
+  }
+  return null
+}
+
+function normalizeAccountScope(
+  executor: AgentToolExecutor,
+  hostIds: readonly string[],
+  scope: Record<string, string[]> | undefined
+): Record<string, string[]> | ToolFailure {
+  if (!scope) return {}
+  const hosts = new Map(executor.listAllHosts().map((host) => [host.id, host]))
+  const selected = new Set(hostIds)
+  const result: Record<string, string[]> = {}
+
+  for (const [hostId, rawAccountIds] of Object.entries(scope)) {
+    if (!selected.has(hostId)) continue
+    const host = hosts.get(hostId)
+    if (!host) continue
+    const accountIds = normalizeStringArray(rawAccountIds) ?? []
+    const knownAccounts = new Set(getHostAccounts(host).map((account) => account.id))
+    const invalid = accountIds.filter((accountId) => !knownAccounts.has(accountId))
+    if (invalid.length > 0) {
+      return {
+        ok: false,
+        error: `主机「${host.alias}」不存在账号：${invalid.join('、')}`
+      }
+    }
+    if (accountIds.length > 0) {
+      result[hostId] = accountIds
+    }
+  }
+  return result
+}
+
+function resolveThreadModelSelection(
+  settings: AppSettings,
+  requestedModelId: string | undefined,
+  requestedEffort: ReasoningEffort | undefined,
+  fallbackModelId?: string,
+  fallbackEffort?: ReasoningEffort
+): { modelId: string; reasoningEffort: ReasoningEffort } {
+  const candidateId =
+    requestedModelId?.trim() || fallbackModelId?.trim() || settings.selectedModelId
+  const selectedModel = settings.discoveredModels.find(
+    (model) => model.id === candidateId || model.modelId === candidateId
+  )
+  return {
+    modelId: selectedModel?.id ?? candidateId,
+    reasoningEffort: resolveReasoningEffortForModel(
+      selectedModel,
+      normalizeReasoningEffort(requestedEffort ?? fallbackEffort ?? settings.reasoningEffort)
+    )
+  }
+}
+
+function summarizeExecResult(result: SshExecResult): string {
+  if (result.ok) {
+    const output = result.stdout.trim() || result.stderr.trim()
+    return output
+      ? truncateText(output, 800)
+      : `执行完成（exit ${result.exitCode ?? 0}，${result.durationMs}ms）`
+  }
+  return truncateText(
+    result.error || result.stderr.trim() || `命令执行失败（exit ${result.exitCode ?? 'unknown'}）`,
+    800
+  )
+}
+
+function truncateExecResult<T extends { stdout: string; stderr: string }>(result: T): T {
+  return {
+    ...result,
+    stdout: truncateText(result.stdout, MAX_AGENT_TEXT_CHARS),
+    stderr: truncateText(result.stderr, MAX_AGENT_TEXT_CHARS)
+  }
+}
+
+function resolveLocalCwd(executor: AgentToolExecutor, raw?: string): string | undefined {
+  const cleaned = raw?.trim()
+  if (!cleaned) return executor.defaultLocalDir
+  return resolveLocalPath(cleaned, executor.defaultLocalDir)
+}
+
+function quotePosixShell(value: string): string {
+  return `'${value.replace(/'/g, "'\\''")}'`
+}
+
+function buildShellCdCommand(rawCwd: string): string {
+  const cwd = rawCwd.trim()
+  if (cwd === '~') return 'cd ~'
+  if (cwd.startsWith('~/')) return `cd ~/${quotePosixShell(cwd.slice(2))}`
+  return `cd ${quotePosixShell(cwd)}`
+}
+
+function previewInput(data: string): string {
+  const trimmed = data.replace(/\r?\n/g, '\\n').trim()
+  return trimmed.length > 120 ? `${trimmed.slice(0, 120)}…` : trimmed
+}
+
+function clampNumber(value: number | undefined, min: number, max: number, fallback: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+  return Math.max(min, Math.min(max, value))
+}
+
+function requireAuthorizedHost(
+  executor: AgentToolExecutor,
+  hostId: string,
+  accountId?: string
+): HostRecord | ToolFailure {
+  const host = executor.getAuthorizedHost(hostId)
+  if (!host) {
+    const exists = Boolean(executor.getHostAny(hostId))
+    return {
+      ok: false,
+      error: exists
+        ? `主机 ${hostId} 尚未在当前会话中授权。请先在会话中选择该主机，或让用户允许使用该主机。`
+        : `未找到主机 ${hostId}。请先调用 list_hosts 查看可用主机。`
+    }
+  }
+  return executor.resolveHostForExecution(host, accountId)
+}
+
+function isFailure(value: unknown): value is ToolFailure {
+  return Boolean(
+    value &&
+      typeof value === 'object' &&
+      'ok' in value &&
+      (value as { ok: unknown }).ok === false &&
+      'error' in value
+  )
+}
+
+function requireOwnedRemoteShellSession(
+  executor: AgentToolExecutor,
+  sessionId: string
+): ManagedShellSession | ToolFailure {
+  const session = executor.deps.sshManager.getShellSession(sessionId)
+  if (!session || session.kind !== 'remote') {
+    return { ok: false, error: `未找到远程 Shell 会话：${sessionId}` }
+  }
+  if (session.ownerThreadId !== executor.deps.threadId) {
+    return { ok: false, error: '该远程 Shell 会话不属于当前会话，无法访问' }
+  }
+  if (!executor.isHostAuthorized(session.hostId)) {
+    return {
+      ok: false,
+      error: `主机「${session.hostAlias}」尚未在当前会话中授权，无法访问该 Shell 会话`
+    }
+  }
+  return session
+}
+
+function requireOwnedLocalShellSession(
+  executor: AgentToolExecutor,
+  sessionId: string
+): ManagedShellSession | ToolFailure {
+  const session = executor.deps.localShellManager.getShellSession(sessionId)
+  if (!session || session.kind !== 'local') {
+    return { ok: false, error: `未找到本地 Shell 会话：${sessionId}` }
+  }
+  if (session.ownerThreadId !== executor.deps.threadId) {
+    return { ok: false, error: '该本地 Shell 会话不属于当前会话，无法访问' }
+  }
+  return session
+}
+
+function remoteOptions(executor: AgentToolExecutor, input: {
+  addressId?: string
+  accountId?: string
+  jumpChainId?: string
+}) {
+  return {
+    ...input,
+    allHosts: executor.listHostsForExecution()
+  }
+}
+
+export function createAgentTools(executor: AgentToolExecutor): ToolSet {
+  const { sshManager, localShellManager, browserController } = executor.deps
+
+  const hostTools: ToolSet = {
+    list_hosts: tool({
+      description:
+        'List all configured hosts with addresses, accounts (without passwords), jump chains, and whether each host is authorized for remote execution in this conversation.',
+      inputSchema: z.object({}),
+      execute: async (_input, { toolCallId, abortSignal }) => {
+        const result = await executor.runGated({
+          toolName: 'list_hosts',
+          toolCallId,
+          abortSignal,
+          action: '读取主机与连接配置列表',
+          reason: '检查当前可管理主机与授权范围',
+          category: 'readonly',
+          hostAlias: '主机资产',
+          audit: false,
+          execute: async () => {
+            const allHosts = executor.listAllHosts()
+            const scope = executor.hostAccountScope
+            return {
+              ok: true,
+              hosts: allHosts.map((host) => {
+                const summary = summarizeHost(
+                  host,
+                  allHosts,
+                  executor.isHostAuthorized(host.id)
+                )
+                const allowedAccountIds = scope?.[host.id]
+                return allowedAccountIds
+                  ? { ...summary, allowedAccountIds }
+                  : summary
+              }),
+              folders: executor.deps.db.listFolders(),
+              authorizedHostIds: allHosts
+                .filter((host) => executor.isHostAuthorized(host.id))
+                .map((host) => host.id)
+            }
+          },
+          summarize: (value) => `共 ${value.hosts.length} 台主机`
+        })
+        return result
+      }
+    }),
+    create_host: tool({
+      description:
+        'Create a new SSH host, including addresses, login accounts, and optional jump chains. The new host is authorized for the remainder of this agent run.',
+      inputSchema: z.object({
+        alias: z.string().min(1),
+        hostname: z.string().min(1),
+        port: z.number().int().min(1).max(65535).optional(),
+        username: z.string().optional(),
+        groupName: z.string().optional(),
+        folderId: z.string().nullable().optional(),
+        authMethod: z.enum(['key', 'password']).optional(),
+        accounts: z.array(hostAccountSchema).optional(),
+        addresses: z.array(hostAddressSchema).optional(),
+        jumpChains: z.array(jumpChainSchema).optional(),
+        reason: z.string().min(1).describe('Why this host is being created')
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const port = input.port ?? 22
+        const username = input.username?.trim() || 'root'
+        const authMethod = input.authMethod ?? 'password'
+        const folderId = input.folderId ?? null
+        const action = `创建主机「${input.alias.trim()}」(${input.hostname.trim()}:${port})`
+        return executor.runGated({
+          toolName: 'create_host',
+          toolCallId,
+          abortSignal,
+          action,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: input.alias.trim() || '主机资产',
+          execute: async () => {
+            if (folderId && !executor.deps.db.listFolders().some((folder) => folder.id === folderId)) {
+              return { ok: false, error: `目录不存在：${folderId}` }
+            }
+            const hostId = `host-${randomUUID().slice(0, 8)}`
+            const now = Date.now()
+            const accounts = normalizeAccounts(hostId, input.accounts, username, authMethod)
+            const addresses = normalizeAddresses(
+              hostId,
+              input.addresses,
+              input.hostname.trim(),
+              port
+            )
+            const jumpChains = normalizeJumpChains(input.jumpChains)
+            const invalidChain = jumpChains.find(
+              (chain) => !addresses.some((address) => address.id === chain.addressId)
+            )
+            if (invalidChain) {
+              return {
+                ok: false,
+                error: `跳板链「${invalidChain.name}」引用了不存在的 addressId：${invalidChain.addressId}`
+              }
+            }
+            const invalidHops = validateJumpChainHops(executor, jumpChains)
+            if (invalidHops) return invalidHops
+            const host: HostRecord = {
+              id: hostId,
+              alias: input.alias.trim(),
+              hostname: input.hostname.trim(),
+              port,
+              username,
+              groupName: input.groupName?.trim() || '未分组',
+              folderId,
+              authMethod,
+              accounts,
+              addresses,
+              jumpChains,
+              isPinned: false,
+              isSample: false,
+              activeSubAgentCount: 0,
+              lastUsedAt: now,
+              createdAt: now,
+              updatedAt: now
+            }
+            const created = executor.deps.db.insertHost(host)
+            executor.addAuthorizedHost(created.id)
+            executor.notifyDataChanged('hosts')
+            const allHosts = executor.listAllHosts()
+            return {
+              ok: true,
+              host: summarizeHost(created, allHosts, true),
+              message: `主机已创建并已加入当前会话授权范围。注意：若该主机的跳板链依赖具体主机账号，请确认 hopHostIds 对应主机配置完整。`
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'host' in value ? `已创建主机 ${value.host.alias}` : '创建主机失败'
+        })
+      }
+    }),
+    update_host: tool({
+      description:
+        'Update an existing host, including its alias, address, login accounts, addresses, and jump chains. Only fields provided are changed.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        alias: z.string().min(1).optional(),
+        hostname: z.string().min(1).optional(),
+        port: z.number().int().min(1).max(65535).optional(),
+        username: z.string().min(1).optional(),
+        groupName: z.string().optional(),
+        folderId: z.string().nullable().optional(),
+        authMethod: z.enum(['key', 'password']).optional(),
+        accounts: z.array(hostAccountSchema).optional(),
+        addresses: z.array(hostAddressSchema).optional(),
+        jumpChains: z.array(jumpChainSchema).optional(),
+        reason: z.string().min(1).describe('Why this host is being updated')
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.getHostAny(input.hostId)
+        if (!existing) {
+          return { ok: false, error: `未找到主机 ${input.hostId}` } satisfies ToolFailure
+        }
+        const nextAlias = input.alias?.trim() || existing.alias
+        const action = `编辑主机「${nextAlias}」配置`
+        return executor.runGated({
+          toolName: 'update_host',
+          toolCallId,
+          abortSignal,
+          action,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: existing.id,
+          hostAlias: existing.alias,
+          execute: async () => {
+            if (
+              input.folderId &&
+              !executor.deps.db.listFolders().some((folder) => folder.id === input.folderId)
+            ) {
+              return { ok: false, error: `目录不存在：${input.folderId}` }
+            }
+            const patch: Partial<{
+              alias: string
+              hostname: string
+              port: number
+              username: string
+              groupName: string
+              folderId: string | null
+              authMethod: HostRecord['authMethod']
+              accounts: HostAccount[]
+              addresses: HostAddress[]
+              jumpChains: JumpChain[]
+            }> = {}
+            if (input.alias !== undefined) patch.alias = input.alias.trim()
+            if (input.hostname !== undefined) patch.hostname = input.hostname.trim()
+            if (input.port !== undefined) patch.port = input.port
+            if (input.username !== undefined) patch.username = input.username.trim()
+            if (input.groupName !== undefined) patch.groupName = input.groupName.trim()
+            if (input.folderId !== undefined) patch.folderId = input.folderId
+            if (input.authMethod !== undefined) patch.authMethod = input.authMethod
+
+            if (input.accounts !== undefined) {
+              patch.accounts = normalizeAccounts(
+                existing.id,
+                input.accounts,
+                input.username ?? existing.username,
+                input.authMethod ?? existing.authMethod,
+                getHostAccounts(existing)
+              )
+            }
+            if (input.addresses !== undefined) {
+              patch.addresses = normalizeAddresses(
+                existing.id,
+                input.addresses,
+                input.hostname ?? existing.hostname,
+                input.port ?? existing.port
+              )
+            }
+            if (input.jumpChains !== undefined) {
+              patch.jumpChains = normalizeJumpChains(input.jumpChains)
+            }
+            if (input.addresses !== undefined || input.jumpChains !== undefined) {
+              const nextAddresses = patch.addresses ?? getHostAddresses(existing)
+              const nextChains = patch.jumpChains ?? existing.jumpChains ?? []
+              const invalidChain = nextChains.find(
+                (chain) => !nextAddresses.some((address) => address.id === chain.addressId)
+              )
+              if (invalidChain) {
+                return {
+                  ok: false,
+                  error: `跳板链「${invalidChain.name}」引用了不存在的 addressId：${invalidChain.addressId}`
+                }
+              }
+              const invalidHops = validateJumpChainHops(executor, nextChains, existing.id)
+              if (invalidHops) return invalidHops
+            }
+            const updated = executor.deps.db.updateHost(existing.id, patch)
+            if (!updated) return { ok: false, error: `更新主机失败：${existing.id}` }
+            executor.notifyDataChanged('hosts')
+            return {
+              ok: true,
+              host: summarizeHost(
+                updated,
+                executor.listAllHosts(),
+                executor.isHostAuthorized(updated.id)
+              )
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'host' in value ? `已更新主机 ${value.host.alias}` : '更新主机失败'
+        })
+      }
+    }),
+    delete_host: tool({
+      description: 'Delete a host from the local workspace. This cannot be undone.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.getHostAny(input.hostId)
+        if (!existing) {
+          return { ok: false, error: `未找到主机 ${input.hostId}` } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'delete_host',
+          toolCallId,
+          abortSignal,
+          action: `删除主机「${existing.alias}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: existing.id,
+          hostAlias: existing.alias,
+          execute: async () => {
+            const deleted = executor.deps.db.deleteHost(existing.id)
+            if (deleted) {
+              executor.removeAuthorizedHost(existing.id)
+              sshManager.closeShellSessionsForHost(existing.id)
+              executor.notifyDataChanged('hosts')
+            }
+            return deleted
+              ? { ok: true, hostId: existing.id, alias: existing.alias }
+              : { ok: false, error: `删除主机失败：${existing.id}` }
+          },
+          summarize: (value) =>
+            value.ok && 'alias' in value ? `已删除主机 ${value.alias}` : '删除主机失败'
+        })
+      }
+    }),
+    move_host_folder: tool({
+      description: 'Move a host into a folder, or pass folderId=null to move it to the root.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        folderId: z.string().nullable(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.getHostAny(input.hostId)
+        if (!existing) {
+          return { ok: false, error: `未找到主机 ${input.hostId}` } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'move_host_folder',
+          toolCallId,
+          abortSignal,
+          action: `移动主机「${existing.alias}」到目录 ${input.folderId ?? '根目录'}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: existing.id,
+          hostAlias: existing.alias,
+          execute: async () => {
+            if (
+              input.folderId &&
+              !executor.deps.db.listFolders().some((folder) => folder.id === input.folderId)
+            ) {
+              return { ok: false, error: `目录不存在：${input.folderId}` }
+            }
+            const updated = executor.deps.db.moveHostFolder(existing.id, input.folderId)
+            if (!updated) return { ok: false, error: `移动主机失败：${existing.id}` }
+            executor.notifyDataChanged('hosts')
+            return {
+              ok: true,
+              host: summarizeHost(updated, executor.listAllHosts(), executor.isHostAuthorized(updated.id))
+            }
+          },
+          summarize: (value) => (value.ok ? '主机已移动' : '移动主机失败')
+        })
+      }
+    }),
+    toggle_host_pin: tool({
+      description: 'Pin or unpin a host in the local workspace.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.getHostAny(input.hostId)
+        if (!existing) {
+          return { ok: false, error: `未找到主机 ${input.hostId}` } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'toggle_host_pin',
+          toolCallId,
+          abortSignal,
+          action: `${existing.isPinned ? '取消置顶' : '置顶'}主机「${existing.alias}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: existing.id,
+          hostAlias: existing.alias,
+          execute: async () => {
+            const updated = executor.deps.db.toggleHostPin(existing.id)
+            if (!updated) return { ok: false, error: `更新主机置顶状态失败：${existing.id}` }
+            executor.notifyDataChanged('hosts')
+            return {
+              ok: true,
+              host: summarizeHost(
+                updated,
+                executor.listAllHosts(),
+                executor.isHostAuthorized(updated.id)
+              )
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'host' in value
+              ? `${value.host.isPinned ? '已置顶' : '已取消置顶'} ${value.host.alias}`
+              : '更新主机置顶状态失败'
+        })
+      }
+    }),
+    test_host_connection: tool({
+      description:
+        'Test SSH connectivity and authentication for a configured host, optionally using a specific address, account, or jump chain.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        timeoutMs: z.number().int().min(1000).max(30_000).optional(),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        return executor.runGated({
+          toolName: 'test_host_connection',
+          toolCallId,
+          abortSignal,
+          action: `测试主机「${host.alias}」连接`,
+          reason: input.reason,
+          category: 'readonly',
+          hostId: host.id,
+          hostAlias: host.alias,
+          audit: false,
+          execute: async () => {
+            if (
+              input.addressId &&
+              !getHostAddresses(host).some((address) => address.id === input.addressId)
+            ) {
+              return { ok: false, error: `地址不存在：${input.addressId}` }
+            }
+            if (
+              input.accountId &&
+              !getHostAccounts(host).some((account) => account.id === input.accountId)
+            ) {
+              return { ok: false, error: `账号不存在：${input.accountId}` }
+            }
+            if (
+              input.jumpChainId &&
+              !getHostJumpChains(host).some((chain) => chain.id === input.jumpChainId)
+            ) {
+              return { ok: false, error: `跳板链不存在：${input.jumpChainId}` }
+            }
+            const target = resolveHostConnectionTarget(host, {
+              addressId: input.addressId,
+              accountId: input.accountId,
+              jumpChainId: input.jumpChainId
+            })
+            const allHosts = executor.listHostsForExecution()
+            const hostById = new Map(allHosts.map((item) => [item.id, item]))
+            const hopHostIds = target.jumpChain?.hopHostIds ?? []
+            const missingHopIds = hopHostIds.filter((hostId) => !hostById.has(hostId))
+            if (missingHopIds.length > 0) {
+              return {
+                ok: false,
+                error: `跳板链所需的跳板主机不存在：${missingHopIds.join('、')}`
+              }
+            }
+            const hops = hopHostIds.map((hostId) => buildTestHopFromHost(hostById.get(hostId)!))
+            return sshManager.testConnection({
+              target: buildTestHopFromHost(host, {
+                address: target.address,
+                account: target.account
+              }),
+              hops,
+              timeoutMs: input.timeoutMs
+            })
+          },
+          summarize: (value) =>
+            'summary' in value
+              ? value.summary
+              : 'error' in value
+                ? value.error
+                : '主机连接测试失败'
+        })
+      }
+    }),
+    list_folders: tool({
+      description: 'List all host folders.',
+      inputSchema: z.object({}),
+      execute: async (_input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'list_folders',
+          toolCallId,
+          abortSignal,
+          action: '读取主机目录列表',
+          reason: '检查目录结构',
+          category: 'readonly',
+          hostAlias: '主机资产',
+          audit: false,
+          execute: async () => ({
+            ok: true,
+            folders: executor.deps.db.listFolders()
+          }),
+          summarize: (value) => `共 ${value.folders.length} 个目录`
+        })
+      }
+    }),
+    create_folder: tool({
+      description: 'Create a host folder, optionally nested under another folder.',
+      inputSchema: z.object({
+        name: z.string().min(1),
+        parentId: z.string().nullable().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'create_folder',
+          toolCallId,
+          abortSignal,
+          action: `创建目录「${input.name.trim()}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '主机资产',
+          execute: async () => {
+            const parentId = input.parentId ?? null
+            if (
+              parentId &&
+              !executor.deps.db.listFolders().some((folder) => folder.id === parentId)
+            ) {
+              return { ok: false, error: `父目录不存在：${parentId}` }
+            }
+            const now = Date.now()
+            const folder = executor.deps.db.insertFolder({
+              id: `folder-${randomUUID().slice(0, 8)}`,
+              name: input.name.trim(),
+              parentId,
+              createdAt: now,
+              updatedAt: now
+            })
+            executor.notifyDataChanged('folders')
+            return { ok: true, folder }
+          },
+          summarize: (value) =>
+            value.ok && 'folder' in value ? `已创建目录 ${value.folder.name}` : '创建目录失败'
+        })
+      }
+    }),
+    update_folder: tool({
+      description: 'Rename a host folder or change its parent folder.',
+      inputSchema: z.object({
+        folderId: z.string().min(1),
+        name: z.string().min(1).optional(),
+        parentId: z.string().nullable().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.deps.db
+          .listFolders()
+          .find((folder) => folder.id === input.folderId)
+        if (!existing) {
+          return { ok: false, error: `目录不存在：${input.folderId}` } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'update_folder',
+          toolCallId,
+          abortSignal,
+          action: `编辑目录「${existing.name}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '主机资产',
+          execute: async () => {
+            if (input.parentId === input.folderId) {
+              return { ok: false, error: '目录不能作为自己的父目录' }
+            }
+            if (
+              input.parentId &&
+              !executor.deps.db.listFolders().some((folder) => folder.id === input.parentId)
+            ) {
+              return { ok: false, error: `父目录不存在：${input.parentId}` }
+            }
+            const updated = executor.deps.db.updateFolder(existing.id, {
+              ...(input.name !== undefined ? { name: input.name } : {}),
+              ...(input.parentId !== undefined ? { parentId: input.parentId } : {})
+            })
+            if (!updated) return { ok: false, error: `更新目录失败：${existing.id}` }
+            executor.notifyDataChanged('folders')
+            return { ok: true, folder: updated }
+          },
+          summarize: (value) => (value.ok ? '目录已更新' : '更新目录失败')
+        })
+      }
+    }),
+    delete_folder: tool({
+      description: 'Delete a host folder. Hosts inside are moved to the root; child folders are deleted.',
+      inputSchema: z.object({
+        folderId: z.string().min(1),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.deps.db
+          .listFolders()
+          .find((folder) => folder.id === input.folderId)
+        if (!existing) {
+          return { ok: false, error: `目录不存在：${input.folderId}` } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'delete_folder',
+          toolCallId,
+          abortSignal,
+          action: `删除目录「${existing.name}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '主机资产',
+          execute: async () => {
+            const deleted = executor.deps.db.deleteFolder(existing.id)
+            if (deleted) executor.notifyDataChanged('folders')
+            return deleted
+              ? { ok: true, folderId: existing.id }
+              : { ok: false, error: `删除目录失败：${existing.id}` }
+          },
+          summarize: (value) => (value.ok ? '目录已删除' : '删除目录失败')
+        })
+      }
+    })
+  }
+
+  const projectTools: ToolSet = {
+    list_projects: tool({
+      description:
+        'List workspace projects with their local directories, selected hosts, host account scope, pin/archive state, and thread counts.',
+      inputSchema: z.object({
+        includeArchived: z.boolean().optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'list_projects',
+          toolCallId,
+          abortSignal,
+          action: '读取项目列表',
+          reason: '检查工作区项目及其上下文配置',
+          category: 'readonly',
+          hostAlias: '工作区',
+          audit: false,
+          execute: async () => {
+            const threads = executor.deps.db.listThreads()
+            const projects = executor.deps.db
+              .listProjects()
+              .filter((project) => input.includeArchived || !project.isArchived)
+              .map((project) => summarizeProject(project, threads))
+            return { ok: true, projects }
+          },
+          summarize: (value) => `共 ${value.projects.length} 个项目`
+        })
+      }
+    }),
+    create_project: tool({
+      description:
+        'Create a workspace project with optional local directories, authorized hosts, and a per-host account scope.',
+      inputSchema: z.object({
+        name: z.string().min(1),
+        localDirs: z.array(z.string()).optional(),
+        hostIds: z.array(z.string()).optional(),
+        hostAccountScope: accountScopeSchema.optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const name = input.name.trim()
+        if (!name) {
+          return { ok: false, error: '项目名称不能为空' } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'create_project',
+          toolCallId,
+          abortSignal,
+          action: `创建项目「${name}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '工作区',
+          execute: async () => {
+            const localDirs = normalizeStringArray(input.localDirs) ?? []
+            const hostIds = normalizeStringArray(input.hostIds) ?? []
+            const invalidHosts = validateHostIds(executor, hostIds)
+            if (invalidHosts) return invalidHosts
+            const normalizedScope = normalizeAccountScope(
+              executor,
+              hostIds,
+              input.hostAccountScope
+            )
+            if (isFailure(normalizedScope)) return normalizedScope
+            const scope = Object.keys(normalizedScope).length > 0 ? normalizedScope : undefined
+            const now = Date.now()
+            const project: ProjectRecord = {
+              id: `proj-${randomUUID().slice(0, 8)}`,
+              name,
+              localDirs,
+              hostIds,
+              ...(scope ? { hostAccountScope: scope } : {}),
+              isPinned: false,
+              isArchived: false,
+              isSample: false,
+              activeSubAgentCount: 0,
+              createdAt: now,
+              updatedAt: now
+            }
+            const created = executor.deps.db.insertProject(project)
+            executor.notifyDataChanged('projects')
+            return {
+              ok: true,
+              project: summarizeProject(created, executor.deps.db.listThreads())
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'project' in value
+              ? `已创建项目 ${value.project.name}`
+              : '创建项目失败'
+        })
+      }
+    }),
+    update_project: tool({
+      description:
+        'Update a workspace project. Only provided fields change; set hostAccountScope to null or {} to clear the account restriction.',
+      inputSchema: z.object({
+        projectId: z.string().min(1),
+        name: z.string().min(1).optional(),
+        localDirs: z.array(z.string()).optional(),
+        hostIds: z.array(z.string()).optional(),
+        hostAccountScope: accountScopeSchema.nullable().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.deps.db
+          .listProjects()
+          .find((project) => project.id === input.projectId)
+        if (!existing) {
+          return { ok: false, error: `项目不存在：${input.projectId}` } satisfies ToolFailure
+        }
+        const nextName = input.name?.trim() || existing.name
+        return executor.runGated({
+          toolName: 'update_project',
+          toolCallId,
+          abortSignal,
+          action: `编辑项目「${nextName}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '工作区',
+          execute: async () => {
+            const name = input.name !== undefined ? input.name.trim() : existing.name
+            if (!name) return { ok: false, error: '项目名称不能为空' }
+            const localDirs =
+              input.localDirs !== undefined
+                ? normalizeStringArray(input.localDirs) ?? []
+                : existing.localDirs
+            const hostIds =
+              input.hostIds !== undefined
+                ? normalizeStringArray(input.hostIds) ?? []
+                : existing.hostIds
+            const invalidHosts = validateHostIds(executor, hostIds)
+            if (invalidHosts) return invalidHosts
+
+            let nextScope: Record<string, string[]> | undefined
+            if (input.hostAccountScope === null) {
+              nextScope = undefined
+            } else if (input.hostAccountScope !== undefined) {
+              const normalized = normalizeAccountScope(executor, hostIds, input.hostAccountScope)
+              if (isFailure(normalized)) return normalized
+              nextScope = Object.keys(normalized).length > 0 ? normalized : undefined
+            } else if (existing.hostAccountScope) {
+              const normalized = normalizeAccountScope(
+                executor,
+                hostIds,
+                existing.hostAccountScope
+              )
+              if (isFailure(normalized)) return normalized
+              nextScope = Object.keys(normalized).length > 0 ? normalized : undefined
+            }
+
+            const updated = executor.deps.db.updateProject(existing.id, {
+              name,
+              localDirs,
+              hostIds,
+              hostAccountScope: nextScope ?? {}
+            })
+            if (!updated) return { ok: false, error: `更新项目失败：${existing.id}` }
+            executor.notifyDataChanged('projects')
+            return {
+              ok: true,
+              project: summarizeProject(updated, executor.deps.db.listThreads())
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'project' in value
+              ? `已更新项目 ${value.project.name}`
+              : '更新项目失败'
+        })
+      }
+    }),
+    delete_project: tool({
+      description:
+        'Delete a workspace project. Threads inside the project are preserved and become unassigned.',
+      inputSchema: z.object({
+        projectId: z.string().min(1),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.deps.db
+          .listProjects()
+          .find((project) => project.id === input.projectId)
+        if (!existing) {
+          return { ok: false, error: `项目不存在：${input.projectId}` } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'delete_project',
+          toolCallId,
+          abortSignal,
+          action: `删除项目「${existing.name}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '工作区',
+          execute: async () => {
+            const deleted = executor.deps.db.deleteProject(existing.id)
+            if (deleted) {
+              executor.notifyDataChanged('all')
+              return { ok: true, projectId: existing.id, name: existing.name }
+            }
+            return { ok: false, error: `删除项目失败：${existing.id}` }
+          },
+          summarize: (value) =>
+            value.ok && 'name' in value ? `已删除项目 ${value.name}` : '删除项目失败'
+        })
+      }
+    }),
+    toggle_project_pin: tool({
+      description: 'Pin or unpin a workspace project.',
+      inputSchema: z.object({
+        projectId: z.string().min(1),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.deps.db
+          .listProjects()
+          .find((project) => project.id === input.projectId)
+        if (!existing) {
+          return { ok: false, error: `项目不存在：${input.projectId}` } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'toggle_project_pin',
+          toolCallId,
+          abortSignal,
+          action: `${existing.isPinned ? '取消置顶' : '置顶'}项目「${existing.name}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '工作区',
+          execute: async () => {
+            const updated = executor.deps.db.toggleProjectPin(existing.id)
+            if (!updated) return { ok: false, error: `更新项目置顶状态失败：${existing.id}` }
+            executor.notifyDataChanged('projects')
+            return {
+              ok: true,
+              project: summarizeProject(updated, executor.deps.db.listThreads())
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'project' in value
+              ? `${value.project.isPinned ? '已置顶' : '已取消置顶'} ${value.project.name}`
+              : '更新项目置顶状态失败'
+        })
+      }
+    }),
+    set_project_archived: tool({
+      description:
+        'Archive or unarchive a workspace project. Archiving also archives its threads; unarchiving restores only the project.',
+      inputSchema: z.object({
+        projectId: z.string().min(1),
+        archived: z.boolean(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.deps.db
+          .listProjects()
+          .find((project) => project.id === input.projectId)
+        if (!existing) {
+          return { ok: false, error: `项目不存在：${input.projectId}` } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'set_project_archived',
+          toolCallId,
+          abortSignal,
+          action: `${input.archived ? '归档' : '取消归档'}项目「${existing.name}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '工作区',
+          execute: async () => {
+            const result = executor.deps.db.setProjectArchived(existing.id, input.archived)
+            if (!result.project) return { ok: false, error: `更新项目归档状态失败：${existing.id}` }
+            executor.notifyDataChanged('all')
+            return {
+              ok: true,
+              project: summarizeProject(result.project, executor.deps.db.listThreads()),
+              archivedThreadIds: result.archivedThreadIds
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'project' in value
+              ? `${value.project.isArchived ? '已归档' : '已取消归档'} ${value.project.name}`
+              : '更新项目归档状态失败'
+        })
+      }
+    })
+  }
+
+  const threadTools: ToolSet = {
+    list_threads: tool({
+      description:
+        'List conversation threads with their context (local dirs, hosts, account scope), model selection, project binding, pin/archive state, and timestamps.',
+      inputSchema: z.object({
+        projectId: z.string().optional(),
+        includeArchived: z.boolean().optional(),
+        limit: z.number().int().min(1).max(200).optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'list_threads',
+          toolCallId,
+          abortSignal,
+          action: '读取会话列表',
+          reason: '检查会话及其上下文绑定',
+          category: 'readonly',
+          hostAlias: '工作区',
+          audit: false,
+          execute: async () => {
+            const projectId = input.projectId?.trim()
+            if (
+              projectId &&
+              !executor.deps.db.listProjects().some((project) => project.id === projectId)
+            ) {
+              return { ok: false, error: `项目不存在：${projectId}` }
+            }
+            const filtered = executor.deps.db
+              .listThreads()
+              .filter((thread) => !projectId || thread.projectId === projectId)
+              .filter((thread) => input.includeArchived || !thread.isArchived)
+            const limit = input.limit ?? 100
+            return {
+              ok: true,
+              currentThreadId: executor.deps.threadId,
+              total: filtered.length,
+              threads: filtered.slice(0, limit).map(summarizeThread)
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'threads' in value ? `共 ${value.total} 个会话` : '读取会话列表失败'
+        })
+      }
+    }),
+    create_thread: tool({
+      description:
+        'Create a conversation thread. If a project is specified, omitted localDirs, hostIds, and hostAccountScope are inherited from the project.',
+      inputSchema: z.object({
+        title: z.string().optional(),
+        projectId: z.string().nullable().optional(),
+        localDirs: z.array(z.string()).optional(),
+        hostIds: z.array(z.string()).optional(),
+        hostAccountScope: accountScopeSchema.nullable().optional(),
+        modelId: z.string().optional(),
+        reasoningEffort: z.string().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const projectId = input.projectId ?? null
+        const project = projectId
+          ? executor.deps.db.listProjects().find((item) => item.id === projectId)
+          : undefined
+        if (projectId && !project) {
+          return { ok: false, error: `项目不存在：${projectId}` } satisfies ToolFailure
+        }
+        const title = input.title?.trim() || '临时对话'
+        return executor.runGated({
+          toolName: 'create_thread',
+          toolCallId,
+          abortSignal,
+          action: `创建会话「${title}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '工作区',
+          execute: async () => {
+            const localDirs =
+              input.localDirs !== undefined
+                ? normalizeStringArray(input.localDirs) ?? []
+                : project?.localDirs ?? []
+            const hostIds =
+              input.hostIds !== undefined
+                ? normalizeStringArray(input.hostIds) ?? []
+                : project?.hostIds ?? []
+            const invalidHosts = validateHostIds(executor, hostIds)
+            if (invalidHosts) return invalidHosts
+
+            const rawScope =
+              input.hostAccountScope === null
+                ? undefined
+                : input.hostAccountScope ?? project?.hostAccountScope
+            const normalizedScope = normalizeAccountScope(executor, hostIds, rawScope)
+            if (isFailure(normalizedScope)) return normalizedScope
+            const scope =
+              Object.keys(normalizedScope).length > 0 ? normalizedScope : undefined
+            const selection = resolveThreadModelSelection(
+              executor.deps.db.getSettings(),
+              input.modelId,
+              input.reasoningEffort
+            )
+            const now = Date.now()
+            const thread: ThreadRecord = {
+              id: `thread-${randomUUID().slice(0, 8)}`,
+              title,
+              projectId,
+              localDirs,
+              hostIds,
+              ...(scope ? { hostAccountScope: scope } : {}),
+              modelId: selection.modelId,
+              reasoningEffort: selection.reasoningEffort,
+              isPinned: false,
+              isUnread: false,
+              isArchived: false,
+              isSample: false,
+              activeSubAgentCount: 0,
+              createdAt: now,
+              updatedAt: now
+            }
+            const created = executor.deps.db.insertThread(thread)
+            executor.notifyDataChanged('threads')
+            return { ok: true, thread: summarizeThread(created) }
+          },
+          summarize: (value) =>
+            value.ok && 'thread' in value
+              ? `已创建会话 ${value.thread.title}`
+              : '创建会话失败'
+        })
+      }
+    }),
+    update_thread: tool({
+      description:
+        'Update a thread: rename, move to/unassign from a project, change local dirs, hosts, account scope, model, reasoning effort, pin, unread, or archive state.',
+      inputSchema: z.object({
+        threadId: z.string().min(1),
+        title: z.string().min(1).optional(),
+        projectId: z.string().nullable().optional(),
+        localDirs: z.array(z.string()).optional(),
+        hostIds: z.array(z.string()).optional(),
+        hostAccountScope: accountScopeSchema.nullable().optional(),
+        modelId: z.string().optional(),
+        reasoningEffort: z.string().optional(),
+        isPinned: z.boolean().optional(),
+        isUnread: z.boolean().optional(),
+        isArchived: z.boolean().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.deps.db
+          .listThreads()
+          .find((thread) => thread.id === input.threadId)
+        if (!existing) {
+          return { ok: false, error: `会话不存在：${input.threadId}` } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'update_thread',
+          toolCallId,
+          abortSignal,
+          action: `编辑会话「${existing.title}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '工作区',
+          execute: async () => {
+            const projectId =
+              input.projectId !== undefined ? input.projectId : existing.projectId
+            if (
+              projectId &&
+              !executor.deps.db.listProjects().some((project) => project.id === projectId)
+            ) {
+              return { ok: false, error: `项目不存在：${projectId}` }
+            }
+
+            let nextTitle: string | undefined
+            if (input.title !== undefined) {
+              nextTitle = input.title.trim()
+              if (!nextTitle) return { ok: false, error: '会话标题不能为空' }
+            }
+
+            const localDirs =
+              input.localDirs !== undefined
+                ? normalizeStringArray(input.localDirs) ?? []
+                : existing.localDirs
+            const hostIds =
+              input.hostIds !== undefined
+                ? normalizeStringArray(input.hostIds) ?? []
+                : existing.hostIds
+            const invalidHosts = validateHostIds(executor, hostIds)
+            if (invalidHosts) return invalidHosts
+
+            let nextScope: Record<string, string[]> | undefined
+            if (input.hostAccountScope === null) {
+              nextScope = undefined
+            } else if (input.hostAccountScope !== undefined) {
+              const normalized = normalizeAccountScope(executor, hostIds, input.hostAccountScope)
+              if (isFailure(normalized)) return normalized
+              nextScope = Object.keys(normalized).length > 0 ? normalized : undefined
+            } else if (existing.hostAccountScope) {
+              const normalized = normalizeAccountScope(
+                executor,
+                hostIds,
+                existing.hostAccountScope
+              )
+              if (isFailure(normalized)) return normalized
+              nextScope = Object.keys(normalized).length > 0 ? normalized : undefined
+            }
+
+            const selection =
+              input.modelId !== undefined || input.reasoningEffort !== undefined
+                ? resolveThreadModelSelection(
+                    executor.deps.db.getSettings(),
+                    input.modelId,
+                    input.reasoningEffort,
+                    existing.modelId,
+                    existing.reasoningEffort
+                  )
+                : null
+
+            const updated = executor.deps.db.updateThread(existing.id, {
+              ...(nextTitle !== undefined ? { title: nextTitle } : {}),
+              projectId,
+              localDirs,
+              hostIds,
+              hostAccountScope: nextScope ?? {},
+              ...(selection
+                ? {
+                    modelId: selection.modelId,
+                    reasoningEffort: selection.reasoningEffort
+                  }
+                : {}),
+              ...(input.isPinned !== undefined ? { isPinned: input.isPinned } : {}),
+              ...(input.isUnread !== undefined ? { isUnread: input.isUnread } : {}),
+              ...(input.isArchived !== undefined ? { isArchived: input.isArchived } : {})
+            })
+            if (!updated) return { ok: false, error: `更新会话失败：${existing.id}` }
+            executor.notifyDataChanged('threads')
+            return { ok: true, thread: summarizeThread(updated) }
+          },
+          summarize: (value) =>
+            value.ok && 'thread' in value
+              ? `已更新会话 ${value.thread.title}`
+              : '更新会话失败'
+        })
+      }
+    }),
+    fork_thread: tool({
+      description:
+        'Fork a conversation thread into a new branch, copying its messages, context (local dirs, hosts, account scope), model selection, and context summary.',
+      inputSchema: z.object({
+        threadId: z.string().min(1),
+        title: z.string().min(1).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.deps.db
+          .listThreads()
+          .find((thread) => thread.id === input.threadId)
+        if (!existing) {
+          return { ok: false, error: `会话不存在：${input.threadId}` } satisfies ToolFailure
+        }
+        const customTitle = input.title?.trim()
+        return executor.runGated({
+          toolName: 'fork_thread',
+          toolCallId,
+          abortSignal,
+          action: `分支会话「${existing.title}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '工作区',
+          execute: async () => {
+            const forked = executor.deps.db.forkThread(existing.id)
+            if (!forked) return { ok: false, error: `分支会话失败：${existing.id}` }
+            let thread = forked.thread
+            if (customTitle) {
+              const renamed = executor.deps.db.updateThread(forked.thread.id, {
+                title: customTitle
+              })
+              if (renamed) thread = renamed
+            }
+            executor.notifyDataChanged('threads')
+            return {
+              ok: true,
+              thread: summarizeThread(thread),
+              messageCount: forked.messages.length
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'thread' in value
+              ? `已创建分支会话 ${value.thread.title}（${value.messageCount} 条消息）`
+              : '分支会话失败'
+        })
+      }
+    }),
+    delete_thread: tool({
+      description:
+        'Delete a conversation thread and its messages. The currently running thread cannot delete itself.',
+      inputSchema: z.object({
+        threadId: z.string().min(1),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const existing = executor.deps.db
+          .listThreads()
+          .find((thread) => thread.id === input.threadId)
+        if (!existing) {
+          return { ok: false, error: `会话不存在：${input.threadId}` } satisfies ToolFailure
+        }
+        if (existing.id === executor.deps.threadId) {
+          return {
+            ok: false,
+            error: '不能删除当前正在对话的会话；请切换到其他会话后再删除'
+          } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'delete_thread',
+          toolCallId,
+          abortSignal,
+          action: `删除会话「${existing.title}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '工作区',
+          execute: async () => {
+            const deleted = executor.deps.db.deleteThread(existing.id)
+            if (deleted) {
+              sshManager.closeShellSessionsForThread(existing.id)
+              localShellManager.closeShellSessionsForThread(existing.id)
+              executor.notifyDataChanged('threads')
+              return { ok: true, threadId: existing.id, title: existing.title }
+            }
+            return { ok: false, error: `删除会话失败：${existing.id}` }
+          },
+          summarize: (value) =>
+            value.ok && 'title' in value ? `已删除会话 ${value.title}` : '删除会话失败'
+        })
+      }
+    })
+  }
+
+  const remoteShellTools: ToolSet = {
+    ssh_exec: tool({
+      description:
+        'Execute a one-shot shell command on an authorized SSH host. For REPLs, sudo prompts, or long-running interactive commands, use ssh_shell_start instead.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        command: z.string().min(1),
+        timeoutMs: z.number().int().min(500).max(1_800_000).optional(),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        const category = executor.deps.approvalGate.classifyCommand(input.command)
+        return executor.runGated({
+          toolName: 'ssh_exec',
+          toolCallId,
+          abortSignal,
+          action: input.command,
+          reason: input.reason,
+          category,
+          hostId: host.id,
+          hostAlias: host.alias,
+          execute: async () =>
+            truncateExecResult(
+              await sshManager.execCommand(host, input.command, {
+                ...remoteOptions(executor, input),
+                timeoutMs: input.timeoutMs
+              })
+            ),
+          summarize: summarizeExecResult
+        })
+      }
+    }),
+    ssh_shell_start: tool({
+      description:
+        'Start an interactive remote SSH shell session with a PTY. Use ssh_shell_write to send commands or input, ssh_shell_read to poll output, ssh_shell_interrupt to send Ctrl+C, and ssh_shell_close when done.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        cwd: z.string().optional().describe('Optional starting directory; use cd inside the shell if unsupported'),
+        cols: z.number().int().min(20).max(240).optional(),
+        rows: z.number().int().min(5).max(80).optional(),
+        term: z.string().optional(),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        return executor.runGated({
+          toolName: 'ssh_shell_start',
+          toolCallId,
+          abortSignal,
+          action: `启动交互 Shell：${host.alias}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: host.id,
+          hostAlias: host.alias,
+          execute: async () => {
+            try {
+              const session = await sshManager.startShellSession(host, {
+                ...remoteOptions(executor, input),
+                cols: input.cols,
+                rows: input.rows,
+                term: input.term,
+                ownerThreadId: executor.deps.threadId
+              })
+              const initial = await session.read(220, MAX_SHELL_OUTPUT_CHARS)
+              let output = initial.output
+              let closed = initial.closed
+              if (input.cwd?.trim() && !closed) {
+                const changed = await session.write(
+                  `${buildShellCdCommand(input.cwd)}\n`,
+                  220,
+                  MAX_SHELL_OUTPUT_CHARS
+                )
+                output = [output, changed.output]
+                  .filter((chunk) => chunk.trim().length > 0)
+                  .join('\n')
+                closed = changed.closed
+              }
+              return {
+                ok: true,
+                sessionId: session.id,
+                hostId: host.id,
+                hostAlias: host.alias,
+                label: session.label,
+                output,
+                closed
+              }
+            } catch (error) {
+              return {
+                ok: false,
+                error: error instanceof Error ? error.message : String(error)
+              }
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'sessionId' in value
+              ? `已启动交互 Shell（${value.sessionId}）`
+              : '启动交互 Shell 失败'
+        })
+      }
+    }),
+    ssh_shell_write: tool({
+      description:
+        'Write raw input to an interactive remote SSH shell session. appendNewline defaults to true. Returns newly produced terminal output.',
+      inputSchema: z.object({
+        sessionId: z.string().min(1),
+        input: z.string(),
+        appendNewline: z.boolean().optional(),
+        waitMs: z.number().int().min(0).max(15_000).optional(),
+        maxChars: z.number().int().min(200).max(60_000).optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const session = requireOwnedRemoteShellSession(executor, input.sessionId)
+        if (isFailure(session)) return session
+        const payload = input.appendNewline === false ? input.input : `${input.input}\n`
+        const action = `向 ${session.label} 发送输入：${previewInput(payload)}`
+        return executor.runGated({
+          toolName: 'ssh_shell_write',
+          toolCallId,
+          abortSignal,
+          action,
+          reason: '向交互式远程 Shell 输入命令或响应提示',
+          category: 'mutation',
+          hostId: session.hostId,
+          hostAlias: session.hostAlias,
+          execute: async () => {
+            const result = await session.write(
+              payload,
+              clampNumber(input.waitMs, 0, 15_000, 350),
+              clampNumber(input.maxChars, 200, 60_000, MAX_SHELL_OUTPUT_CHARS)
+            )
+            return {
+              ok: true,
+              sessionId: session.id,
+              output: result.output,
+              closed: result.closed
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'output' in value && typeof value.output === 'string'
+              ? value.output.trim() || '已写入交互式 Shell'
+              : '写入交互式 Shell 失败'
+        })
+      }
+    }),
+    ssh_shell_read: tool({
+      description: 'Read pending output from an interactive remote SSH shell session.',
+      inputSchema: z.object({
+        sessionId: z.string().min(1),
+        waitMs: z.number().int().min(0).max(15_000).optional(),
+        maxChars: z.number().int().min(200).max(60_000).optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const session = requireOwnedRemoteShellSession(executor, input.sessionId)
+        if (isFailure(session)) return session
+        return executor.runGated({
+          toolName: 'ssh_shell_read',
+          toolCallId,
+          abortSignal,
+          action: `读取交互 Shell 输出（${session.id}）`,
+          reason: '检查交互式命令输出',
+          category: 'readonly',
+          hostId: session.hostId,
+          hostAlias: session.hostAlias,
+          audit: false,
+          execute: async () => {
+            const result = await session.read(
+              clampNumber(input.waitMs, 0, 15_000, 0),
+              clampNumber(input.maxChars, 200, 60_000, MAX_SHELL_OUTPUT_CHARS)
+            )
+            return {
+              ok: true,
+              sessionId: session.id,
+              output: result.output,
+              closed: result.closed
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'output' in value && typeof value.output === 'string'
+              ? value.output.trim() || '暂无新输出'
+              : '读取交互 Shell 失败'
+        })
+      }
+    }),
+    ssh_shell_interrupt: tool({
+      description: 'Send Ctrl+C to an interactive remote SSH shell session.',
+      inputSchema: z.object({
+        sessionId: z.string().min(1),
+        waitMs: z.number().int().min(0).max(10_000).optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const session = requireOwnedRemoteShellSession(executor, input.sessionId)
+        if (isFailure(session)) return session
+        return executor.runGated({
+          toolName: 'ssh_shell_interrupt',
+          toolCallId,
+          abortSignal,
+          action: `中断交互 Shell（${session.label}）`,
+          reason: '向当前交互式命令发送 Ctrl+C',
+          category: 'mutation',
+          hostId: session.hostId,
+          hostAlias: session.hostAlias,
+          execute: async () => {
+            const result = await session.interrupt(
+              clampNumber(input.waitMs, 0, 10_000, 300),
+              MAX_SHELL_OUTPUT_CHARS
+            )
+            return {
+              ok: true,
+              sessionId: session.id,
+              output: result.output,
+              closed: result.closed
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'output' in value && typeof value.output === 'string'
+              ? value.output.trim() || '已发送 Ctrl+C'
+              : '中断交互 Shell 失败'
+        })
+      }
+    }),
+    ssh_shell_close: tool({
+      description: 'Close an interactive remote SSH shell session.',
+      inputSchema: z.object({ sessionId: z.string().min(1) }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const session = requireOwnedRemoteShellSession(executor, input.sessionId)
+        if (isFailure(session)) return session
+        return executor.runGated({
+          toolName: 'ssh_shell_close',
+          toolCallId,
+          abortSignal,
+          action: `关闭交互 Shell（${session.label}）`,
+          reason: '结束远程交互会话',
+          category: 'mutation',
+          hostId: session.hostId,
+          hostAlias: session.hostAlias,
+          execute: async () => {
+            session.close()
+            return { ok: true, sessionId: session.id }
+          },
+          summarize: (value) => (value.ok ? '交互 Shell 已关闭' : '关闭交互 Shell 失败')
+        })
+      }
+    }),
+    ssh_shell_list: tool({
+      description: 'List active remote interactive shell sessions.',
+      inputSchema: z.object({}),
+      execute: async (_input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'ssh_shell_list',
+          toolCallId,
+          abortSignal,
+          action: '读取远程交互 Shell 会话列表',
+          reason: '检查正在运行的交互会话',
+          category: 'readonly',
+          hostAlias: '远程 Shell',
+          audit: false,
+          execute: async () => ({
+            ok: true,
+            sessions: sshManager
+              .listShellSessions()
+              .filter(
+                (session) =>
+                  session.ownerThreadId === executor.deps.threadId &&
+                  executor.isHostAuthorized(session.hostId)
+              )
+              .map((session) => ({
+                id: session.id,
+                hostId: session.hostId,
+                hostAlias: session.hostAlias,
+                label: session.label,
+                closed: session.isClosed(),
+                createdAt: session.createdAt
+              }))
+          }),
+          summarize: (value) => `共 ${value.sessions.length} 个远程交互会话`
+        })
+      }
+    })
+  }
+
+  const localShellTools: ToolSet = {
+    local_exec: tool({
+      description:
+        'Execute a one-shot command on the local machine. For interactive REPLs or commands needing prompts, use local_shell_start instead.',
+      inputSchema: z.object({
+        command: z.string().min(1),
+        cwd: z.string().optional().describe('Working directory; defaults to first local directory or home'),
+        timeoutMs: z.number().int().min(500).max(1_800_000).optional(),
+        shell: z.enum(['auto', 'powershell', 'cmd', 'bash', 'sh']).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const cwd = resolveLocalCwd(executor, input.cwd)
+        const category = executor.deps.approvalGate.classifyCommand(input.command)
+        return executor.runGated({
+          toolName: 'local_exec',
+          toolCallId,
+          abortSignal,
+          action: input.command,
+          reason: input.reason,
+          category,
+          hostAlias: '本机',
+          execute: async () =>
+            truncateExecResult(
+              await localShellManager.execCommand(input.command, {
+                cwd,
+                timeoutMs: input.timeoutMs,
+                shell: input.shell as LocalShellKind | undefined
+              })
+            ),
+          summarize: summarizeExecResult
+        })
+      }
+    }),
+    local_shell_start: tool({
+      description:
+        'Start an interactive local shell session. Use local_shell_write to send commands, local_shell_read to poll, local_shell_interrupt to interrupt, and local_shell_close to end it.',
+      inputSchema: z.object({
+        cwd: z.string().optional(),
+        shell: z.enum(['auto', 'powershell', 'cmd', 'bash', 'sh']).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const cwd = resolveLocalCwd(executor, input.cwd)
+        return executor.runGated({
+          toolName: 'local_shell_start',
+          toolCallId,
+          abortSignal,
+          action: `启动本地交互 Shell（${input.shell ?? 'auto'}）`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '本机',
+          execute: async () => {
+            try {
+              const session = localShellManager.startShellSession({
+                cwd,
+                shell: input.shell as LocalShellKind | undefined,
+                ownerThreadId: executor.deps.threadId
+              })
+              const initial = await session.read(350, MAX_SHELL_OUTPUT_CHARS)
+              return {
+                ok: true,
+                sessionId: session.id,
+                label: session.label,
+                output: initial.output,
+                closed: initial.closed
+              }
+            } catch (error) {
+              return {
+                ok: false,
+                error: error instanceof Error ? error.message : String(error)
+              }
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'sessionId' in value
+              ? `已启动本地交互 Shell（${value.sessionId}）`
+              : '启动本地交互 Shell 失败'
+        })
+      }
+    }),
+    local_shell_write: tool({
+      description:
+        'Write raw input to an interactive local shell session. appendNewline defaults to true. Returns newly produced output.',
+      inputSchema: z.object({
+        sessionId: z.string().min(1),
+        input: z.string(),
+        appendNewline: z.boolean().optional(),
+        waitMs: z.number().int().min(0).max(15_000).optional(),
+        maxChars: z.number().int().min(200).max(60_000).optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const session = requireOwnedLocalShellSession(executor, input.sessionId)
+        if (isFailure(session)) return session
+        const payload = input.appendNewline === false ? input.input : `${input.input}\n`
+        return executor.runGated({
+          toolName: 'local_shell_write',
+          toolCallId,
+          abortSignal,
+          action: `向本地 Shell 发送输入：${previewInput(payload)}`,
+          reason: '向交互式本地 Shell 输入命令或响应提示',
+          category: 'mutation',
+          hostAlias: '本机',
+          execute: async () => {
+            const result = await session.write(
+              payload,
+              clampNumber(input.waitMs, 0, 15_000, 350),
+              clampNumber(input.maxChars, 200, 60_000, MAX_SHELL_OUTPUT_CHARS)
+            )
+            return {
+              ok: true,
+              sessionId: session.id,
+              output: result.output,
+              closed: result.closed
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'output' in value && typeof value.output === 'string'
+              ? value.output.trim() || '已写入本地 Shell'
+              : '写入本地 Shell 失败'
+        })
+      }
+    }),
+    local_shell_read: tool({
+      description: 'Read pending output from an interactive local shell session.',
+      inputSchema: z.object({
+        sessionId: z.string().min(1),
+        waitMs: z.number().int().min(0).max(15_000).optional(),
+        maxChars: z.number().int().min(200).max(60_000).optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const session = requireOwnedLocalShellSession(executor, input.sessionId)
+        if (isFailure(session)) return session
+        return executor.runGated({
+          toolName: 'local_shell_read',
+          toolCallId,
+          abortSignal,
+          action: `读取本地交互 Shell 输出（${session.id}）`,
+          reason: '检查本地交互命令输出',
+          category: 'readonly',
+          hostAlias: '本机',
+          audit: false,
+          execute: async () => {
+            const result = await session.read(
+              clampNumber(input.waitMs, 0, 15_000, 0),
+              clampNumber(input.maxChars, 200, 60_000, MAX_SHELL_OUTPUT_CHARS)
+            )
+            return {
+              ok: true,
+              sessionId: session.id,
+              output: result.output,
+              closed: result.closed
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'output' in value && typeof value.output === 'string'
+              ? value.output.trim() || '暂无新输出'
+              : '读取本地 Shell 失败'
+        })
+      }
+    }),
+    local_shell_interrupt: tool({
+      description:
+        'Interrupt an interactive local shell session. On Windows the shell process is terminated because Ctrl+C cannot be delivered over piped stdin.',
+      inputSchema: z.object({
+        sessionId: z.string().min(1),
+        waitMs: z.number().int().min(0).max(10_000).optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const session = requireOwnedLocalShellSession(executor, input.sessionId)
+        if (isFailure(session)) return session
+        return executor.runGated({
+          toolName: 'local_shell_interrupt',
+          toolCallId,
+          abortSignal,
+          action: `中断本地交互 Shell（${session.label}）`,
+          reason: '中断当前本地交互命令',
+          category: 'mutation',
+          hostAlias: '本机',
+          execute: async () => {
+            const result = await session.interrupt(
+              clampNumber(input.waitMs, 0, 10_000, 300),
+              MAX_SHELL_OUTPUT_CHARS
+            )
+            return {
+              ok: true,
+              sessionId: session.id,
+              output: result.output,
+              closed: result.closed
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'output' in value && typeof value.output === 'string'
+              ? value.output.trim() || '已中断本地交互 Shell'
+              : '中断本地 Shell 失败'
+        })
+      }
+    }),
+    local_shell_close: tool({
+      description: 'Close an interactive local shell session.',
+      inputSchema: z.object({ sessionId: z.string().min(1) }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const session = requireOwnedLocalShellSession(executor, input.sessionId)
+        if (isFailure(session)) return session
+        return executor.runGated({
+          toolName: 'local_shell_close',
+          toolCallId,
+          abortSignal,
+          action: `关闭本地交互 Shell（${session.label}）`,
+          reason: '结束本地交互会话',
+          category: 'mutation',
+          hostAlias: '本机',
+          execute: async () => {
+            session.close()
+            return { ok: true, sessionId: session.id }
+          },
+          summarize: (value) => (value.ok ? '本地交互 Shell 已关闭' : '关闭本地 Shell 失败')
+        })
+      }
+    }),
+    local_shell_list: tool({
+      description: 'List active local interactive shell sessions.',
+      inputSchema: z.object({}),
+      execute: async (_input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'local_shell_list',
+          toolCallId,
+          abortSignal,
+          action: '读取本地交互 Shell 会话列表',
+          reason: '检查正在运行的本地交互会话',
+          category: 'readonly',
+          hostAlias: '本机',
+          audit: false,
+          execute: async () => ({
+            ok: true,
+            sessions: localShellManager
+              .listShellSessions()
+              .filter((session) => session.ownerThreadId === executor.deps.threadId)
+              .map((session) => ({
+                id: session.id,
+                label: session.label,
+                closed: session.isClosed(),
+                createdAt: session.createdAt
+              }))
+          }),
+          summarize: (value) => `共 ${value.sessions.length} 个本地交互会话`
+        })
+      }
+    })
+  }
+
+  const sftpTools: ToolSet = {
+    sftp_list: tool({
+      description:
+        'List a remote directory over SFTP on an authorized host. Supports relative paths (resolved by the SFTP server) and absolute POSIX paths.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        path: z.string().min(1).default('.'),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        return executor.runGated({
+          toolName: 'sftp_list',
+          toolCallId,
+          abortSignal,
+          action: `列出远程目录 ${host.alias}:${input.path}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostId: host.id,
+          hostAlias: host.alias,
+          audit: false,
+          execute: async () =>
+            sshManager.listDirectory(host, input.path, remoteOptions(executor, input)),
+          summarize: (value) =>
+            value.ok && 'entries' in value
+              ? `目录 ${value.path} 共 ${value.total} 项`
+              : '列出远端目录失败'
+        })
+      }
+    }),
+    sftp_read: tool({
+      description: 'Read a remote file over SFTP. Text files return UTF-8 content; binary files return base64 when encoding is auto.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        path: z.string().min(1),
+        encoding: z.enum(['auto', 'utf8', 'base64']).optional(),
+        maxBytes: z.number().int().min(1024).max(4 * 1024 * 1024).optional(),
+        maxChars: z.number().int().min(500).max(60_000).optional(),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        return executor.runGated({
+          toolName: 'sftp_read',
+          toolCallId,
+          abortSignal,
+          action: `读取远程文件 ${host.alias}:${input.path}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostId: host.id,
+          hostAlias: host.alias,
+          audit: false,
+          execute: async () => {
+            const result = await sshManager.readFile(
+              host,
+              input.path,
+              input.encoding ?? 'auto',
+              {
+                ...remoteOptions(executor, input),
+                maxBytes: input.maxBytes
+              }
+            )
+            if (!result.ok || result.content === undefined) return result
+            const maxChars = clampNumber(input.maxChars, 500, 60_000, MAX_AGENT_TEXT_CHARS)
+            const truncated = result.content.length > maxChars
+            return {
+              ...result,
+              content: truncated ? result.content.slice(0, maxChars) : result.content,
+              ...(truncated ? { truncated: true } : {})
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'path' in value ? `已读取 ${value.path}` : '读取远程文件失败'
+        })
+      }
+    }),
+    sftp_write: tool({
+      description: 'Write text or base64-decoded content to a remote file over SFTP.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        path: z.string().min(1),
+        content: z.string(),
+        encoding: z.enum(['utf8', 'base64']).optional(),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        const bytes = Buffer.byteLength(
+          input.content,
+          input.encoding === 'base64' ? 'base64' : 'utf8'
+        )
+        return executor.runGated({
+          toolName: 'sftp_write',
+          toolCallId,
+          abortSignal,
+          action: `写入远程文件 ${host.alias}:${input.path}（${bytes} 字节）`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: host.id,
+          hostAlias: host.alias,
+          execute: async () =>
+            sshManager.writeFile(
+              host,
+              input.path,
+              input.content,
+              input.encoding ?? 'utf8',
+              remoteOptions(executor, input)
+            ),
+          summarize: (value) =>
+            value.ok && 'path' in value ? `已写入 ${value.path}` : '写入远程文件失败'
+        })
+      }
+    }),
+    sftp_upload: tool({
+      description: 'Upload a local file to a remote host over SFTP.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        localPath: z.string().min(1),
+        remotePath: z.string().min(1),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        let localPath = input.localPath
+        try {
+          localPath = resolveLocalPath(input.localPath, executor.defaultLocalDir)
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error)
+          } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'sftp_upload',
+          toolCallId,
+          abortSignal,
+          action: `上传 ${localPath} → ${host.alias}:${input.remotePath}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: host.id,
+          hostAlias: host.alias,
+          execute: async () =>
+            sshManager.uploadFile(host, localPath, input.remotePath, remoteOptions(executor, input)),
+          summarize: (value) =>
+            value.ok ? `已上传到 ${input.remotePath}` : '上传文件失败'
+        })
+      }
+    }),
+    sftp_download: tool({
+      description: 'Download a remote file to a local path over SFTP. Missing local parent directories are created.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        remotePath: z.string().min(1),
+        localPath: z.string().min(1),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        let localPath = input.localPath
+        try {
+          localPath = resolveLocalPath(input.localPath, executor.defaultLocalDir)
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error)
+          } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'sftp_download',
+          toolCallId,
+          abortSignal,
+          action: `下载 ${host.alias}:${input.remotePath} → ${localPath}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: host.id,
+          hostAlias: host.alias,
+          execute: async () =>
+            sshManager.downloadFile(host, input.remotePath, localPath, remoteOptions(executor, input)),
+          summarize: (value) =>
+            value.ok ? `已下载到 ${localPath}` : '下载文件失败'
+        })
+      }
+    }),
+    sftp_mkdir: tool({
+      description: 'Create a directory on a remote host over SFTP.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        path: z.string().min(1),
+        recursive: z.boolean().optional(),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        return executor.runGated({
+          toolName: 'sftp_mkdir',
+          toolCallId,
+          abortSignal,
+          action: `创建远程目录 ${host.alias}:${input.path}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: host.id,
+          hostAlias: host.alias,
+          execute: async () =>
+            sshManager.mkdir(
+              host,
+              input.path,
+              input.recursive ?? true,
+              remoteOptions(executor, input)
+            ),
+          summarize: (value) =>
+            value.ok ? `已创建目录 ${input.path}` : '创建远程目录失败'
+        })
+      }
+    }),
+    sftp_remove: tool({
+      description: 'Remove a remote file or directory over SFTP. Set recursive=true to remove a non-empty directory.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        path: z.string().min(1),
+        recursive: z.boolean().optional(),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        return executor.runGated({
+          toolName: 'sftp_remove',
+          toolCallId,
+          abortSignal,
+          action: `删除远程路径 ${host.alias}:${input.path}${input.recursive ? '（递归）' : ''}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: host.id,
+          hostAlias: host.alias,
+          execute: async () =>
+            sshManager.removePath(
+              host,
+              input.path,
+              input.recursive ?? false,
+              remoteOptions(executor, input)
+            ),
+          summarize: (value) =>
+            value.ok ? `已删除 ${input.path}` : '删除远程路径失败'
+        })
+      }
+    }),
+    sftp_rename: tool({
+      description: 'Rename or move a remote file or directory over SFTP.',
+      inputSchema: z.object({
+        hostId: z.string().min(1),
+        fromPath: z.string().min(1),
+        toPath: z.string().min(1),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        return executor.runGated({
+          toolName: 'sftp_rename',
+          toolCallId,
+          abortSignal,
+          action: `重命名远程路径 ${host.alias}:${input.fromPath} → ${input.toPath}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: host.id,
+          hostAlias: host.alias,
+          execute: async () =>
+            sshManager.renamePath(host, input.fromPath, input.toPath, remoteOptions(executor, input)),
+          summarize: (value) =>
+            value.ok ? `已重命名为 ${value.toPath}` : '重命名远程路径失败'
+        })
+      }
+    })
+  }
+
+  const localFileTools: ToolSet = {
+    local_list_directory: tool({
+      description:
+        'List a local directory. Relative paths resolve against baseDir or the first local directory mounted in this conversation.',
+      inputSchema: z.object({
+        path: z.string().min(1).default('.'),
+        baseDir: z.string().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        return executor.runGated({
+          toolName: 'local_list_directory',
+          toolCallId,
+          abortSignal,
+          action: `列出本地目录 ${input.path}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '本机',
+          audit: false,
+          execute: async () => listLocalDirectory(input.path, baseDir),
+          summarize: (value) =>
+            value.ok && 'entries' in value
+              ? `目录 ${value.path ?? input.path} 共 ${value.total ?? value.entries?.length ?? 0} 项`
+              : '列出本地目录失败'
+        })
+      }
+    }),
+    local_read_file: tool({
+      description: 'Read a local file. Text files return content; binary files return base64 when encoding is auto.',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        baseDir: z.string().optional(),
+        encoding: z.enum(['auto', 'utf8', 'base64']).optional(),
+        maxBytes: z.number().int().min(1024).max(4 * 1024 * 1024).optional(),
+        maxChars: z.number().int().min(500).max(60_000).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        return executor.runGated({
+          toolName: 'local_read_file',
+          toolCallId,
+          abortSignal,
+          action: `读取本地文件 ${input.path}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '本机',
+          audit: false,
+          execute: async () =>
+            readLocalFileForAgent(input.path, {
+              baseDir,
+              encoding: input.encoding,
+              maxBytes: input.maxBytes,
+              maxChars: input.maxChars
+            }),
+          summarize: (value) =>
+            value.ok && 'path' in value ? `已读取 ${value.path}` : '读取本地文件失败'
+        })
+      }
+    }),
+    local_write_file: tool({
+      description: 'Write text or base64-decoded content to a local file.',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        content: z.string(),
+        baseDir: z.string().optional(),
+        encoding: z.enum(['utf8', 'base64']).optional(),
+        createParents: z.boolean().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        const bytes = Buffer.byteLength(
+          input.content,
+          input.encoding === 'base64' ? 'base64' : 'utf8'
+        )
+        return executor.runGated({
+          toolName: 'local_write_file',
+          toolCallId,
+          abortSignal,
+          action: `写入本地文件 ${input.path}（${bytes} 字节）`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '本机',
+          execute: async () =>
+            writeLocalFileContent(input.path, input.content, {
+              baseDir,
+              encoding: input.encoding,
+              createParents: input.createParents
+            }),
+          summarize: (value) =>
+            value.ok && 'path' in value ? `已写入 ${value.path}` : '写入本地文件失败'
+        })
+      }
+    }),
+    local_mkdir: tool({
+      description: 'Create a local directory, recursively by default.',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        baseDir: z.string().optional(),
+        recursive: z.boolean().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        return executor.runGated({
+          toolName: 'local_mkdir',
+          toolCallId,
+          abortSignal,
+          action: `创建本地目录 ${input.path}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '本机',
+          execute: async () =>
+            createLocalDirectory(input.path, {
+              baseDir,
+              recursive: input.recursive ?? true
+            }),
+          summarize: (value) =>
+            value.ok && 'path' in value ? `已创建目录 ${value.path}` : '创建本地目录失败'
+        })
+      }
+    }),
+    local_remove: tool({
+      description:
+        'Delete a local file or directory. Set recursive=true to remove a non-empty directory.',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        baseDir: z.string().optional(),
+        recursive: z.boolean().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        return executor.runGated({
+          toolName: 'local_remove',
+          toolCallId,
+          abortSignal,
+          action: `删除本地路径 ${input.path}${input.recursive ? '（递归）' : ''}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '本机',
+          execute: async () =>
+            removeLocalPath(input.path, {
+              baseDir,
+              recursive: input.recursive ?? false
+            }),
+          summarize: (value) =>
+            value.ok && 'path' in value ? `已删除 ${value.path}` : '删除本地路径失败'
+        })
+      }
+    }),
+    local_rename: tool({
+      description: 'Rename or move a local file or directory.',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        newPath: z.string().min(1),
+        baseDir: z.string().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        return executor.runGated({
+          toolName: 'local_rename',
+          toolCallId,
+          abortSignal,
+          action: `重命名本地路径 ${input.path} → ${input.newPath}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '本机',
+          execute: async () =>
+            renameLocalPath(input.path, input.newPath, {
+              baseDir
+            }),
+          summarize: (value) =>
+            value.ok && 'toPath' in value ? `已重命名为 ${value.toPath}` : '重命名本地路径失败'
+        })
+      }
+    }),
+    local_open_path: tool({
+      description:
+        'Open a local file or directory in the built-in editor (for text files) or with the system application. You can request mode external to always use the OS.',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        baseDir: z.string().optional(),
+        mode: z.enum(['auto', 'editor', 'external']).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        let resolved = ''
+        try {
+          resolved = resolveLocalPath(input.path, baseDir)
+        } catch (error) {
+          return {
+            ok: false,
+            error: error instanceof Error ? error.message : String(error)
+          } satisfies ToolFailure
+        }
+        const mode = input.mode ?? 'auto'
+        return executor.runGated({
+          toolName: 'local_open_path',
+          toolCallId,
+          abortSignal,
+          action: `打开本地路径 ${resolved}（${mode}）`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '本机',
+          execute: async () => {
+            if (mode === 'external' || !executor.deps.onOpenLocalPathRequest) {
+              const opened = await openLocalPathExternal(resolved)
+              return { ...opened, mode: 'external' }
+            }
+            const request: LocalOpenRequestEvent = { path: resolved, mode }
+            executor.deps.onOpenLocalPathRequest(request)
+            return { ok: true, path: resolved, mode }
+          },
+          summarize: (value) =>
+            value.ok && 'path' in value ? `已请求打开 ${value.path}` : '打开本地路径失败'
+        })
+      }
+    }),
+    local_reveal_path: tool({
+      description: 'Reveal a local file or directory in the system file manager.',
+      inputSchema: z.object({
+        path: z.string().min(1),
+        baseDir: z.string().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        return executor.runGated({
+          toolName: 'local_reveal_path',
+          toolCallId,
+          abortSignal,
+          action: `在文件管理器中显示 ${input.path}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '本机',
+          execute: async () => revealLocalPath(input.path, baseDir),
+          summarize: (value) =>
+            value.ok && 'path' in value ? `已定位 ${value.path}` : '定位本地路径失败'
+        })
+      }
+    })
+  }
+
+  const browserTools: ToolSet = {
+    browser_open: tool({
+      description: 'Open a URL in the embedded browser pane, creating or reusing a browser tab.',
+      inputSchema: z.object({
+        url: z.string().min(1),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_open',
+          toolCallId,
+          abortSignal,
+          action: `打开网页 ${input.url}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.open(input.url)
+          },
+          summarize: (value) =>
+            value.ok && 'title' in value && value.title
+              ? `已打开 ${value.title}`
+              : '打开网页完成'
+        })
+      }
+    }),
+    browser_navigate: tool({
+      description: 'Navigate the active embedded browser tab to a URL.',
+      inputSchema: z.object({
+        url: z.string().min(1),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_navigate',
+          toolCallId,
+          abortSignal,
+          action: `浏览器导航到 ${input.url}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.navigate(input.url)
+          },
+          summarize: (value) => (value.ok ? '页面导航完成' : '页面导航失败')
+        })
+      }
+    }),
+    browser_history: tool({
+      description: 'Perform browser history action: back, forward, or reload.',
+      inputSchema: z.object({
+        action: z.enum(['back', 'forward', 'reload']),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_history',
+          toolCallId,
+          abortSignal,
+          action: `浏览器历史操作：${input.action}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.history(input.action)
+          },
+          summarize: (value) => (value.ok ? '浏览器历史操作完成' : '浏览器历史操作失败')
+        })
+      }
+    }),
+    browser_inspect: tool({
+      description:
+        'Inspect the active embedded browser page: URL, title, viewport, visible text, and interactive elements with refs that can be used by browser_click/browser_type.',
+      inputSchema: z.object({
+        includeText: z.boolean().optional(),
+        maxElements: z.number().int().min(1).max(120).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_inspect',
+          toolCallId,
+          abortSignal,
+          action: '检查当前网页内容与可交互元素',
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.inspect({
+              includeText: input.includeText,
+              maxElements: input.maxElements
+            })
+          },
+          summarize: (value) =>
+            value.ok && 'title' in value && value.title
+              ? `已检查页面：${value.title}`
+              : '检查网页失败'
+        })
+      }
+    }),
+    browser_click: tool({
+      description:
+        'Click an element in the active embedded browser. Prefer ref from browser_inspect; selector or visible text are also accepted.',
+      inputSchema: z.object({
+        ref: z.string().optional(),
+        selector: z.string().optional(),
+        text: z.string().optional(),
+        button: z.enum(['left', 'right', 'middle']).optional(),
+        clickCount: z.number().int().min(1).max(3).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_click',
+          toolCallId,
+          abortSignal,
+          action: `点击网页元素 ${input.ref || input.selector || input.text || ''}`.trim(),
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '内嵌浏览器',
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.click({
+              ref: input.ref,
+              selector: input.selector,
+              text: input.text,
+              button: input.button,
+              clickCount: input.clickCount
+            })
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '点击网页元素完成'
+        })
+      }
+    }),
+    browser_type: tool({
+      description:
+        'Focus an input, textarea, or contenteditable element and type text. Set clear=true to replace existing content, pressEnter=true to submit.',
+      inputSchema: z.object({
+        ref: z.string().optional(),
+        selector: z.string().optional(),
+        text: z.string(),
+        clear: z.boolean().optional(),
+        pressEnter: z.boolean().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_type',
+          toolCallId,
+          abortSignal,
+          action: `向网页输入 ${input.text.length} 个字符`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '内嵌浏览器',
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.typeText({
+              ref: input.ref,
+              selector: input.selector,
+              text: input.text,
+              clear: input.clear,
+              pressEnter: input.pressEnter
+            })
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '网页输入完成'
+        })
+      }
+    }),
+    browser_press_key: tool({
+      description:
+        'Send a keyboard key (including arrow keys, Enter, Escape, Tab, Backspace, Delete, Home, End) with optional modifiers to the active embedded browser page.',
+      inputSchema: z.object({
+        key: z.string().min(1),
+        modifiers: z.array(z.string()).optional(),
+        repeat: z.number().int().min(1).max(50).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_press_key',
+          toolCallId,
+          abortSignal,
+          action: `浏览器按键 ${input.key}${
+            input.modifiers?.length ? ` + ${input.modifiers.join('+')}` : ''
+          }`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '内嵌浏览器',
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.pressKey({
+              key: input.key,
+              modifiers: input.modifiers,
+              repeat: input.repeat
+            })
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '浏览器按键完成'
+        })
+      }
+    }),
+    browser_copy: tool({
+      description: 'Copy the current selection (or focused page selection) from the embedded browser and return the copied text.',
+      inputSchema: z.object({ reason: z.string().min(1) }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_copy',
+          toolCallId,
+          abortSignal,
+          action: '复制网页选中文本',
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.copy()
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '复制网页内容完成'
+        })
+      }
+    }),
+    browser_paste: tool({
+      description:
+        'Paste clipboard content (or provided text) into the focused page element. Optionally press Enter afterwards.',
+      inputSchema: z.object({
+        text: z.string().optional(),
+        ref: z.string().optional(),
+        selector: z.string().optional(),
+        pressEnter: z.boolean().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_paste',
+          toolCallId,
+          abortSignal,
+          action: `粘贴到网页${input.text !== undefined ? `（${input.text.length} 字符）` : ''}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '内嵌浏览器',
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.paste({
+              text: input.text,
+              ref: input.ref,
+              selector: input.selector,
+              pressEnter: input.pressEnter
+            })
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '粘贴到网页完成'
+        })
+      }
+    }),
+    browser_scroll: tool({
+      description: 'Scroll the embedded browser page up, down, left, or right.',
+      inputSchema: z.object({
+        direction: z.enum(['up', 'down', 'left', 'right']),
+        amount: z.number().int().min(20).max(5000).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_scroll',
+          toolCallId,
+          abortSignal,
+          action: `网页向${input.direction}滚动${input.amount ? ` ${input.amount}px` : ''}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.scroll({
+              direction: input.direction,
+              amount: input.amount
+            })
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '网页滚动完成'
+        })
+      }
+    }),
+    browser_wait_for: tool({
+      description:
+        'Wait until page text or a CSS selector appears, or wait a short time if neither is provided.',
+      inputSchema: z.object({
+        text: z.string().optional(),
+        selector: z.string().optional(),
+        timeoutMs: z.number().int().min(100).max(30_000).optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_wait_for',
+          toolCallId,
+          abortSignal,
+          action: `等待网页条件${input.selector ? `（${input.selector}）` : input.text ? `（${input.text}）` : ''}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.waitFor({
+              text: input.text,
+              selector: input.selector,
+              timeoutMs: input.timeoutMs
+            })
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '等待网页完成'
+        })
+      }
+    }),
+    browser_screenshot: tool({
+      description:
+        'Capture a screenshot of the active embedded browser page. The image is saved locally and delivered as an image message on the next model step so you can visually inspect it.',
+      inputSchema: z.object({
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const result = await executor.runGated({
+          toolName: 'browser_screenshot',
+          toolCallId,
+          abortSignal,
+          action: '截取当前网页画面',
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            return browserController.screenshot()
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '网页截图完成'
+        })
+        if (result.ok && 'imageBase64' in result && typeof result.imageBase64 === 'string') {
+          executor.queueModelImage(result.imageBase64, 'image/png')
+        }
+        return result
+      },
+      toModelOutput: ({ output }) => {
+        if (!output.ok) {
+          return {
+            type: 'text',
+            value: JSON.stringify({
+              ok: false,
+              error: 'error' in output ? output.error : '截图失败'
+            })
+          }
+        }
+        const base: Record<string, unknown> = {
+          ok: true,
+          path: 'path' in output ? output.path : undefined,
+          url: 'url' in output ? output.url : undefined,
+          title: 'title' in output ? output.title : undefined,
+          width: 'width' in output ? output.width : undefined,
+          height: 'height' in output ? output.height : undefined,
+          bytes: 'bytes' in output ? output.bytes : undefined,
+          summary: 'summary' in output ? output.summary : undefined,
+          imageWillBeAttached:
+            'imageBase64' in output && typeof output.imageBase64 === 'string'
+        }
+        const imageBase64 =
+          'imageBase64' in output && typeof output.imageBase64 === 'string'
+            ? output.imageBase64
+            : undefined
+        if (!imageBase64) {
+          return { type: 'text', value: JSON.stringify(base) }
+        }
+        return {
+          type: 'text',
+          value: JSON.stringify({
+            ...base,
+            note: '截图已保存，并会在下一条用户消息中作为图像提供，请直接查看图像。'
+          })
+        }
+      }
+    })
+  }
+
+  return {
+    ...hostTools,
+    ...projectTools,
+    ...threadTools,
+    ...remoteShellTools,
+    ...localShellTools,
+    ...sftpTools,
+    ...localFileTools,
+    ...browserTools
+  }
+}

@@ -4,14 +4,16 @@ import {
   APICallError,
   ToolLoopAgent,
   experimental_createSteering,
+  generateText,
   stepCountIs,
-  tool,
+  type LanguageModel,
   type ModelMessage,
   type ToolSet
 } from 'ai'
-import { z } from 'zod'
 import { getApprovalPolicyLabel } from '@shared/approval-policy'
-import { describeHostForAgent } from '@shared/host-utils'
+import { DEFAULT_CONTEXT_WINDOW } from '@shared/context-window'
+import { computeCanonicalPrefixHash } from '@shared/token-budget'
+import type { DataChangedScope, LocalOpenRequestEvent } from '@shared/ipc'
 import type {
   ApprovalPolicy,
   AuditLogEntry,
@@ -20,21 +22,31 @@ import type {
   MessagePart,
   ReasoningEffort
 } from '@shared/types'
+import type { BrowserController } from '../browser/browser-controller'
+import type { ContextSummarySnapshot, GGTermDatabase } from '../db/database'
+import type { LocalShellManager } from '../local/local-shell-manager'
+import type { SshManager } from '../ssh/ssh-manager'
 import { ApprovalGate, type ApprovalRequestContext } from './approval-gate'
-import { ContextCompactor } from './context-compactor'
-import type { SshExecResult, SshManager } from '../ssh/ssh-manager'
+import { ContextCompactor, type CompactableMessage } from './context-compactor'
+import { AgentToolExecutor } from './tool-runtime'
+import { createAgentTools } from './tools'
 
 // Static prefix stays byte-identical across turns so upstream KV cache stays warm.
-export const STATIC_SYSTEM_PROMPT = `You are GGTerm2.0, an infrastructure operations agent working in a conversation-first desktop SSH workspace.
+export const STATIC_SYSTEM_PROMPT = `You are GGTerm2.0, an infrastructure operations agent working in a conversation-first desktop workspace.
 Keep responses concise, structured, and grounded in real tool outputs.
-Only operate on hosts granted in the current runtime context. Use list_hosts to inspect host IDs, addresses, accounts and jump chains before targeting a host.
-Every remote shell command must be executed through ssh_exec. Never fabricate command output or claim an operation succeeded without a successful tool result.
-Commands that require approval automatically pause until the user decides; do not ask the user to type "approve" in chat.
-If a command is rejected, fails, or is unavailable in the current environment, explain that plainly and suggest a safe next step.
+You can manage projects and conversation threads, hosts, folders, accounts, addresses, and jump chains; run one-shot or interactive commands on the local machine and authorized remote hosts; list, read, write, create, rename, remove, upload, and download files over SFTP or the local filesystem; and operate the embedded browser, including taking screenshots and inspecting them visually.
+Use list_projects, list_threads, list_hosts, and list_folders before referencing existing IDs. Use fork_thread to branch a conversation when it is useful to continue from an existing context without altering the source thread. Newly created hosts are authorized for the remainder of this run. Respect the active host account scope when selecting accounts.
+Host and project configuration tools may manage configured records when required by the user, but remote execution, interactive shells, SFTP, connection tests, and local/browser operations must stay within the active runtime context. Never fabricate command output or claim an operation succeeded without a successful tool result.
+For interactive programs, REPLs, sudo prompts, or long-running commands, start a persistent shell session and write/read/inspect/close it explicitly.
+When browser_screenshot succeeds, its image is provided in the next user message; inspect that image directly before deciding the next browser action.
+Commands and mutations that require approval pause automatically until the user decides; do not ask the user to type "approve" in chat.
+If an action is rejected, fails, or is unavailable in the current environment, explain that plainly and suggest a safe next step.
+Application settings are out of scope; never attempt to change them.
 Reply in the user's language.`
 
 const MAX_TOOL_OUTPUT_CHARS = 12_000
 const MAX_AUDIT_PREVIEW_CHARS = 240
+const MAX_COMPACTION_SUMMARY_CHARS = 4_000
 
 export interface AgentRuntimeConfig {
   baseURL: string
@@ -43,19 +55,32 @@ export interface AgentRuntimeConfig {
   providerName?: string
 }
 
+export interface ContextSummaryRecord {
+  prefixHash: string
+  summaryText: string
+  compactedMessageCount: number
+  estimatedTokens: number
+}
+
 export interface AgentRunParams {
   threadId: string
   messageId: string
   config: AgentRuntimeConfig
+  contextWindow: number
   reasoningEffort: ReasoningEffort
   approvalPolicy: ApprovalPolicy
   localDirs: string[]
   hosts: HostRecord[]
+  hostAccountScope?: Record<string, string[]>
   history: ChatMessage[]
+  contextSummary?: ContextSummarySnapshot | null
   abortSignal?: AbortSignal
   onDelta: (kind: 'text-delta' | 'reasoning-delta', partId: string, delta: string) => void
   onPartUpdate: (part: MessagePart, snapshot: readonly MessagePart[]) => void
   onAuditUpdate: (entry: AuditLogEntry) => void
+  onContextSummary?: (summary: ContextSummaryRecord) => void
+  onDataChanged?: (scope: DataChangedScope) => void
+  onOpenLocalPathRequest?: (request: LocalOpenRequestEvent) => void
 }
 
 function truncateText(value: string, maxChars: number): { text: string; truncated: boolean } {
@@ -131,6 +156,16 @@ function describeAgentError(error: unknown, apiKey: string): string {
   return truncateText(scrubbed || 'Agent 执行失败', 260).text
 }
 
+function createLanguageModel(config: AgentRuntimeConfig): LanguageModel {
+  const provider = createOpenAICompatible({
+    name: config.providerName ?? 'ggterm-openai-compatible',
+    baseURL: config.baseURL.trim().replace(/\/+$/, ''),
+    apiKey: config.apiKey,
+    includeUsage: true
+  })
+  return provider(config.modelId)
+}
+
 function buildScopePreamble(
   localDirs: string[],
   hosts: HostRecord[],
@@ -152,30 +187,106 @@ function buildScopePreamble(
   ].join('\n')
 }
 
+function formatMessagePartsForContext(parts: readonly MessagePart[]): string {
+  const sections: string[] = []
+
+  for (const part of parts) {
+    switch (part.type) {
+      case 'text': {
+        const text = part.text.trim()
+        if (text) sections.push(text)
+        break
+      }
+      case 'subagent-summary': {
+        const label = part.label.trim()
+        if (label) sections.push(`[子任务摘要] ${label}`)
+        break
+      }
+      case 'execution-badge': {
+        const statusLabel =
+          part.status === 'completed' ? '成功' : '失败'
+        const toolLabel = part.toolName ? `/${part.toolName}` : ''
+        sections.push(
+          [
+            `[工具执行${toolLabel}] ${part.hostAlias} · ${part.command} → ${statusLabel}`,
+            part.resultSummary?.trim() ? truncateText(part.resultSummary.trim(), 1_200).text : ''
+          ]
+            .filter(Boolean)
+            .join('\n')
+        )
+        break
+      }
+      case 'approval-request': {
+        if (part.status === 'pending' || part.status === 'approved') {
+          if (part.status === 'approved' && part.resultSummary?.trim()) {
+            sections.push(
+              `[已批准操作] ${part.hostAlias} · ${part.command} → ${part.resultSummary.trim()}`
+            )
+          }
+          break
+        }
+        sections.push(
+          [
+            `[操作审批：${part.status}] ${part.hostAlias} · ${part.command}`,
+            part.reason?.trim() ? `原因：${part.reason.trim()}` : '',
+            part.resultSummary?.trim() ? `结果：${part.resultSummary.trim()}` : ''
+          ]
+            .filter(Boolean)
+            .join('\n')
+        )
+        break
+      }
+      case 'context-compaction': {
+        // Stored context summaries are applied separately so historical messages
+        // are not duplicated in the model context.
+        break
+      }
+      case 'reasoning':
+        break
+    }
+  }
+
+  return sections.join('\n\n').trim()
+}
+
+function buildCompactableMessages(history: readonly ChatMessage[]): CompactableMessage[] {
+  const compact: CompactableMessage[] = []
+
+  for (const message of history) {
+    const content = formatMessagePartsForContext(message.parts)
+    if (!content) continue
+
+    const previous = compact[compact.length - 1]
+    if (previous && previous.role === message.role) {
+      previous.content = `${previous.content}\n\n${content}`
+    } else {
+      compact.push({
+        id: message.id,
+        role: message.role,
+        content
+      })
+    }
+  }
+
+  return compact
+}
+
+function computeCompactablePrefixHash(
+  messages: readonly CompactableMessage[],
+  count: number
+): string {
+  return computeCanonicalPrefixHash(
+    messages.slice(0, count).map((message) => `${message.role}:${message.content}`)
+  )
+}
+
 function buildModelMessages(
-  history: readonly ChatMessage[],
+  compactable: readonly CompactableMessage[],
   localDirs: string[],
   hosts: HostRecord[],
   approvalPolicy: ApprovalPolicy
 ): ModelMessage[] {
-  const compact: Array<{ role: 'user' | 'assistant'; content: string }> = []
-
-  for (const message of history) {
-    const text = message.parts
-      .filter((part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text')
-      .map((part) => part.text)
-      .join('\n')
-      .trim()
-    if (!text) continue
-
-    const previous = compact[compact.length - 1]
-    if (previous && previous.role === message.role) {
-      previous.content = `${previous.content}\n\n${text}`
-    } else {
-      compact.push({ role: message.role, content: text })
-    }
-  }
-
+  const compact = compactable.map((message) => ({ ...message }))
   const scope = buildScopePreamble(localDirs, hosts, approvalPolicy)
   let lastUserIndex = -1
   for (let index = compact.length - 1; index >= 0; index -= 1) {
@@ -189,65 +300,40 @@ function buildModelMessages(
     const current = compact[lastUserIndex]!
     current.content = `${scope}\n\n用户消息：\n${current.content}`
   } else {
-    compact.push({ role: 'user', content: scope })
+    compact.push({ id: 'scope', role: 'user', content: scope })
   }
 
-  return compact as ModelMessage[]
+  return compact.map((message) => ({
+    role: message.role,
+    content: message.content
+  })) as ModelMessage[]
 }
 
-function createAuditEntry(
-  threadId: string,
-  messageId: string,
-  toolCallId: string,
-  host: HostRecord,
-  command: string,
-  reason: string,
-  category: 'readonly' | 'mutation',
-  status: AuditLogEntry['status'],
-  outputPreview?: string
-): AuditLogEntry {
-  return {
-    id: `audit-${randomUUID().slice(0, 8)}`,
-    threadId,
-    messageId,
-    toolCallId,
-    hostId: host.id,
-    hostAlias: host.alias,
-    timestamp: new Date().toTimeString().slice(0, 5),
-    command,
-    summary: reason.trim() || command,
-    category,
-    status,
-    ...(outputPreview !== undefined
-      ? { outputPreview: truncateText(outputPreview, MAX_AUDIT_PREVIEW_CHARS).text }
-      : {})
-  }
-}
+function buildCompactionPrompt(
+  messages: readonly CompactableMessage[],
+  existingSummary?: string
+): string {
+  const transcript = messages
+    .map((message) => `${message.role === 'user' ? '用户' : '助手'}：\n${message.content}`)
+    .join('\n\n---\n\n')
 
-function summarizeExecResult(result: SshExecResult): string {
-  if (result.ok) {
-    const output = result.stdout.trim() || result.stderr.trim()
-    if (!output) return `执行完成（exit ${result.exitCode ?? 0}，${result.durationMs}ms）`
-    return truncateText(output, MAX_AUDIT_PREVIEW_CHARS).text
+  const instructions = [
+    '请压缩下面这段较早的会话历史，供后续继续执行任务。',
+    '要求：',
+    '- 保留所有仍然有效的用户目标、约束、偏好和已确认的决定。',
+    '- 保留关键主机 ID/别名、账号、连接路径、路径、命令、文件位置、审批结果、错误和未完成步骤。',
+    '- 不要编造不存在的事实；不要保留无关寒暄和重复输出。',
+    '- 输出中文，简洁分段，不要使用 Markdown 标题，不要添加“以下是摘要”。',
+  ]
+  if (existingSummary?.trim()) {
+    instructions.push(
+      '',
+      '已有较早上下文摘要（请合并保留其中仍然有效的信息）：',
+      existingSummary.trim()
+    )
   }
-  return truncateText(
-    result.error || result.stderr.trim() || `命令执行失败（exit ${result.exitCode ?? 'unknown'}）`,
-    MAX_AUDIT_PREVIEW_CHARS
-  ).text
-}
-
-function buildToolResultPayload(result: SshExecResult): Record<string, unknown> {
-  const stdout = truncateText(result.stdout, MAX_TOOL_OUTPUT_CHARS / 2)
-  const stderr = truncateText(result.stderr, MAX_TOOL_OUTPUT_CHARS / 2)
-  return {
-    ok: result.ok,
-    exitCode: result.exitCode,
-    stdout: stdout.text,
-    stderr: stderr.text,
-    durationMs: result.durationMs,
-    ...(result.error ? { error: result.error } : {}),
-    ...(stdout.truncated || stderr.truncated ? { truncated: true } : {})
-  }
+  instructions.push('', '需要合并压缩的较早历史：', transcript)
+  return instructions.join('\n')
 }
 
 export class AgentRuntime {
@@ -255,7 +341,12 @@ export class AgentRuntime {
   readonly compactor = new ContextCompactor()
   readonly steering = experimental_createSteering()
 
-  constructor(private readonly sshManager: SshManager) {}
+  constructor(
+    private readonly db: GGTermDatabase,
+    private readonly sshManager: SshManager,
+    private readonly localShellManager: LocalShellManager,
+    private readonly browserController: BrowserController | null = null
+  ) {}
 
   decideApproval(
     toolCallId: string,
@@ -269,206 +360,221 @@ export class AgentRuntime {
     this.approvalGate.rejectAllPending()
   }
 
-  createAgent(
-    config: AgentRuntimeConfig,
-    hosts: HostRecord[],
-    policy: ApprovalPolicy,
-    options?: {
-      threadId?: string
-      messageId?: string
-      onPartUpdate?: (part: MessagePart, snapshot: readonly MessagePart[]) => void
-      onAuditUpdate?: (entry: AuditLogEntry) => void
-    }
-  ): ToolLoopAgent<never, ToolSet> {
-    const provider = createOpenAICompatible({
-      name: config.providerName ?? 'ggterm-openai-compatible',
-      baseURL: config.baseURL.trim().replace(/\/+$/, ''),
-      apiKey: config.apiKey,
-      includeUsage: true
+  private createAgent(params: {
+    model: LanguageModel
+    config: AgentRuntimeConfig
+    approvalPolicy: ApprovalPolicy
+    threadId: string
+    messageId: string
+    localDirs: string[]
+    hosts: HostRecord[]
+    hostAccountScope?: Record<string, string[]>
+    userGoal: string
+    upsertPart: (part: MessagePart) => void
+    onAuditUpdate: (entry: AuditLogEntry) => void
+    onDataChanged?: (scope: DataChangedScope) => void
+    onOpenLocalPathRequest?: (request: LocalOpenRequestEvent) => void
+  }): ToolLoopAgent<never, ToolSet> {
+    const executor = new AgentToolExecutor({
+      db: this.db,
+      sshManager: this.sshManager,
+      localShellManager: this.localShellManager,
+      browserController: this.browserController,
+      approvalGate: this.approvalGate,
+      model: params.model,
+      approvalPolicy: params.approvalPolicy,
+      threadId: params.threadId,
+      messageId: params.messageId,
+      localDirs: params.localDirs,
+      initialHosts: params.hosts,
+      hostAccountScope: params.hostAccountScope,
+      userGoal: params.userGoal,
+      upsertPart: params.upsertPart,
+      onAuditUpdate: params.onAuditUpdate,
+      onDataChanged: params.onDataChanged,
+      onOpenLocalPathRequest: params.onOpenLocalPathRequest
     })
 
-    const hostIndex = new Map(hosts.map((host) => [host.id, host]))
-    const hostInventory = hosts.map((host) => describeHostForAgent(host, hosts))
-    const threadId = options?.threadId ?? ''
-    const messageId = options?.messageId ?? ''
-    const parts: MessagePart[] = []
-
-    const upsertPart = (part: MessagePart) => {
-      const index = parts.findIndex((item) => item.id === part.id)
-      if (index === -1) parts.push(part)
-      else parts[index] = part
-      options?.onPartUpdate?.(part, parts.slice())
-    }
-
-    const tools: ToolSet = {
-      list_hosts: tool({
-        description:
-          'List all authorized hosts in the current scope together with every configured address, login account (username/authMethod), default selection, and jump chain.',
-        inputSchema: z.object({}),
-        execute: async () => ({
-          hosts: hostInventory
-        })
-      }),
-      ssh_exec: tool({
-        description:
-          'Execute a single shell command on an authorized SSH host. Defaults to the host default address and default account; optional addressId, accountId, or jumpChainId can override when needed.',
-        inputSchema: z.object({
-          hostId: z.string().describe('Target host ID from list_hosts in the active scope'),
-          command: z.string().min(1).describe('Shell command to run'),
-          reason: z.string().min(1).describe('Short operational reason for running this command'),
-          addressId: z
-            .string()
-            .optional()
-            .describe('Optional address ID override; defaults to host default address'),
-          accountId: z
-            .string()
-            .optional()
-            .describe('Optional account ID override; defaults to host default account'),
-          jumpChainId: z.string().optional().describe('Optional jump chain ID override')
-        }),
-        execute: async (
-          { hostId, command, reason, addressId, accountId, jumpChainId },
-          { toolCallId, abortSignal }
-        ) => {
-          const host = hostIndex.get(hostId)
-          if (!host) {
-            return {
-              ok: false,
-              error: `Unknown or unauthorized host: ${hostId}. Call list_hosts to inspect the allowed hosts.`
-            }
-          }
-
-          const category = this.approvalGate.classifyCommand(command)
-          const gateDecision = this.approvalGate.evaluate(toolCallId, command, policy)
-          if (gateDecision === 'deny') {
-            return { ok: false, status: 'rejected', error: '用户已拒绝执行该命令' }
-          }
-
-          let approvalPart: (MessagePart & { type: 'approval-request' }) | null = null
-          const auditId = randomUUID().slice(0, 8)
-          const buildAudit = (
-            status: AuditLogEntry['status'],
-            outputPreview?: string,
-            summary?: string
-          ): AuditLogEntry => ({
-            ...createAuditEntry(
-              threadId,
-              messageId,
-              toolCallId,
-              host,
-              command,
-              summary ?? reason,
-              category,
-              status,
-              outputPreview
-            ),
-            id: `audit-${auditId}`
-          })
-
-          if (gateDecision === 'require-confirmation') {
-            const partId = `part-${randomUUID().slice(0, 8)}`
-            approvalPart = {
-              id: partId,
-              type: 'approval-request',
-              toolCallId,
-              hostId: host.id,
-              hostAlias: host.alias,
-              command,
-              reason,
-              status: 'pending'
-            }
-            upsertPart(approvalPart)
-            options?.onAuditUpdate?.(buildAudit('pending', '等待人工确认后执行'))
-
-            const approvalContext: ApprovalRequestContext = {
-              threadId,
-              messageId,
-              toolCallId,
-              hostId: host.id,
-              hostAlias: host.alias,
-              command,
-              reason,
-              category
-            }
-            const decision = await this.approvalGate.waitForDecision(approvalContext, abortSignal)
-            if (decision === 'rejected') {
-              upsertPart({
-                ...approvalPart,
-                status: 'rejected',
-                resultSummary: '用户已拒绝执行此命令'
-              })
-              options?.onAuditUpdate?.(
-                buildAudit('rejected', '用户已拒绝执行此命令', `${reason}（已拒绝）`)
-              )
-              return { ok: false, status: 'rejected', error: '用户已拒绝执行该命令' }
-            }
-
-            upsertPart({
-              ...approvalPart,
-              status: 'approved',
-              resultSummary: '已批准，正在执行'
-            })
-            options?.onAuditUpdate?.(buildAudit('pending', '已批准，正在执行'))
-          } else {
-            options?.onAuditUpdate?.(buildAudit('pending', '正在执行'))
-          }
-
-          const startedAt = Date.now()
-          let result: SshExecResult
-          try {
-            result = await this.sshManager.execCommand(host, command, {
-              addressId,
-              accountId,
-              jumpChainId,
-              allHosts: hosts
-            })
-          } catch (error) {
-            const errorMessage = error instanceof Error ? error.message : String(error)
-            result = {
-              ok: false,
-              stdout: '',
-              stderr: errorMessage,
-              exitCode: null,
-              durationMs: Date.now() - startedAt,
-              error: errorMessage
-            }
-          }
-          const resultSummary = summarizeExecResult(result)
-          const finalStatus: AuditLogEntry['status'] = result.ok ? 'completed' : 'failed'
-          options?.onAuditUpdate?.({
-            ...buildAudit(finalStatus, resultSummary, result.ok ? reason : `${reason}（执行失败）`),
-            durationMs: result.durationMs
-          })
-
-          if (approvalPart) {
-            upsertPart({
-              ...approvalPart,
-              status: result.ok ? 'executed' : 'failed',
-              resultSummary
-            })
-          } else {
-            upsertPart({
-              id: `part-exec-${randomUUID().slice(0, 8)}`,
-              type: 'execution-badge',
-              hostAlias: host.alias,
-              command,
-              status: result.ok ? 'completed' : 'failed'
-            })
-          }
-
-          return buildToolResultPayload(result)
-        }
-      })
-    }
-
+    const tools = createAgentTools(executor)
     return new ToolLoopAgent({
-      model: provider(config.modelId),
+      model: params.model,
       instructions: STATIC_SYSTEM_PROMPT,
-      stopWhen: stepCountIs(12),
+      stopWhen: stepCountIs(48),
       toolCallConcurrency: 1,
       onError: () => {},
-      tools
+      tools,
+      prepareStep: ({ messages }) => {
+        const images = executor.drainModelImages()
+        if (images.length === 0) return undefined
+        return {
+          messages: [
+            ...messages,
+            {
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text:
+                    images.length === 1
+                      ? '以下是 browser_screenshot 返回的网页截图，请直接查看图像并继续任务。'
+                      : `以下是 browser_screenshot 返回的 ${images.length} 张网页截图，请直接查看图像并继续任务。`
+                },
+                ...images.map((image) => ({
+                  type: 'file' as const,
+                  data: { type: 'data' as const, data: image.data },
+                  mediaType: image.mediaType
+                }))
+              ]
+            }
+          ]
+        }
+      }
     })
+  }
+
+  private async prepareModelMessages(
+    params: AgentRunParams,
+    model: LanguageModel,
+    upsertPart: (part: MessagePart) => void
+  ): Promise<{ messages: ModelMessage[]; estimatedTokens: number }> {
+    const compactable = buildCompactableMessages(params.history)
+    const contextWindow =
+      Number.isFinite(params.contextWindow) && params.contextWindow > 0
+        ? params.contextWindow
+        : DEFAULT_CONTEXT_WINDOW
+    const threshold = Math.floor(contextWindow * 0.78)
+    const retryOutputBudget = Math.min(
+      8192,
+      Math.max(2048, Math.floor(contextWindow * 0.12))
+    )
+
+    let activeSummary: ContextSummaryRecord | null = null
+    const storedSummary = params.contextSummary
+    if (
+      storedSummary &&
+      storedSummary.compactedMessageCount >= 2 &&
+      storedSummary.compactedMessageCount <= compactable.length &&
+      computeCompactablePrefixHash(compactable, storedSummary.compactedMessageCount) ===
+        storedSummary.prefixHash
+    ) {
+      activeSummary = {
+        prefixHash: storedSummary.prefixHash,
+        summaryText: storedSummary.summaryText,
+        compactedMessageCount: storedSummary.compactedMessageCount,
+        estimatedTokens: storedSummary.estimatedTokens
+      }
+    }
+
+    const buildPrepared = (
+      cutIndex: number,
+      summary: ContextSummaryRecord | null
+    ): CompactableMessage[] => {
+      const tail = compactable.slice(cutIndex)
+      if (!summary) return tail
+      const summaryMessage = this.compactor.buildUserSummaryMessage(
+        summary.summaryText,
+        summary.prefixHash
+      )
+      if (tail[0]?.role === 'user') {
+        return [
+          {
+            ...summaryMessage,
+            content: `${summaryMessage.content}\n\n${tail[0].content}`
+          },
+          ...tail.slice(1)
+        ]
+      }
+      return [summaryMessage, ...tail]
+    }
+
+    let compactedCount = activeSummary?.compactedMessageCount ?? 0
+    let prepared = buildPrepared(compactedCount, activeSummary)
+    let estimatedTokens = this.compactor.estimate(prepared)
+    const remainingCount = compactable.length - compactedCount
+
+    if (
+      estimatedTokens >= threshold &&
+      compactable.length >= 6 &&
+      remainingCount >= 3
+    ) {
+      const partId = `part-compaction-${randomUUID().slice(0, 8)}`
+      const cutAdditional = Math.max(1, Math.floor(remainingCount * 0.6))
+      const cutIndex = Math.min(compactable.length - 1, compactedCount + cutAdditional)
+      const newChunk = compactable.slice(compactedCount, cutIndex)
+
+      if (newChunk.length > 0) {
+        const prefixHash = computeCompactablePrefixHash(compactable, cutIndex)
+        const beforeTokens = estimatedTokens
+        upsertPart({
+          id: partId,
+          type: 'context-compaction',
+          status: 'running',
+          beforeTokens,
+          compactedMessageCount: cutIndex
+        })
+
+        try {
+          const generated = await generateText({
+            model,
+            instructions:
+              'You compact earlier conversation history for an infrastructure operations agent. Preserve concrete facts and constraints; never invent details.',
+            prompt: buildCompactionPrompt(newChunk, activeSummary?.summaryText),
+            maxOutputTokens: retryOutputBudget,
+            abortSignal: params.abortSignal
+          })
+          const summaryText = generated.text.trim()
+          if (!summaryText) {
+            throw new Error('模型未返回上下文摘要')
+          }
+
+          const nextSummary: ContextSummaryRecord = {
+            prefixHash,
+            summaryText,
+            compactedMessageCount: cutIndex,
+            estimatedTokens: 0
+          }
+          const nextPrepared = buildPrepared(cutIndex, nextSummary)
+          const nextEstimatedTokens = this.compactor.estimate(nextPrepared)
+          nextSummary.estimatedTokens = nextEstimatedTokens
+
+          prepared = nextPrepared
+          estimatedTokens = nextEstimatedTokens
+
+          upsertPart({
+            id: partId,
+            type: 'context-compaction',
+            status: 'completed',
+            summary: truncateText(summaryText, MAX_COMPACTION_SUMMARY_CHARS).text,
+            beforeTokens,
+            afterTokens: nextEstimatedTokens,
+            compactedMessageCount: cutIndex
+          })
+          params.onContextSummary?.(nextSummary)
+        } catch (error) {
+          if (params.abortSignal?.aborted) {
+            throw error
+          }
+          upsertPart({
+            id: partId,
+            type: 'context-compaction',
+            status: 'failed',
+            beforeTokens,
+            compactedMessageCount: cutIndex,
+            error: describeAgentError(error, params.config.apiKey)
+          })
+        }
+      }
+    }
+
+    return {
+      messages: buildModelMessages(
+        prepared,
+        params.localDirs,
+        params.hosts,
+        params.approvalPolicy
+      ),
+      estimatedTokens
+    }
   }
 
   async run(params: AgentRunParams): Promise<MessagePart[]> {
@@ -528,31 +634,32 @@ export class AgentRuntime {
       upsertPart(errorPart)
     }
 
-    const agent = this.createAgent(
-      params.config,
-      params.hosts,
-      params.approvalPolicy,
-      {
-        threadId: params.threadId,
-        messageId: params.messageId,
-        onPartUpdate: (part) => {
-          const index = parts.findIndex((item) => item.id === part.id)
-          if (index === -1) parts.push(part)
-          else parts[index] = part
-          params.onPartUpdate(part, parts.slice())
-        },
-        onAuditUpdate: params.onAuditUpdate
-      }
-    )
+    const lastUserMessage = [...params.history].reverse().find((message) => message.role === 'user')
+    const userGoal = lastUserMessage ? formatMessagePartsForContext(lastUserMessage.parts) : ''
 
     try {
+      const model = createLanguageModel(params.config)
+      const prepared = await this.prepareModelMessages(params, model, upsertPart)
+      let calibrationRecorded = false
+
+      const agent = this.createAgent({
+        model,
+        config: params.config,
+        approvalPolicy: params.approvalPolicy,
+        threadId: params.threadId,
+        messageId: params.messageId,
+        localDirs: params.localDirs,
+        hosts: params.hosts,
+        hostAccountScope: params.hostAccountScope,
+        userGoal,
+        upsertPart,
+        onAuditUpdate: params.onAuditUpdate,
+        onDataChanged: params.onDataChanged,
+        onOpenLocalPathRequest: params.onOpenLocalPathRequest
+      })
+
       const stream = await agent.stream({
-        messages: buildModelMessages(
-          params.history,
-          params.localDirs,
-          params.hosts,
-          params.approvalPolicy
-        ),
+        messages: prepared.messages,
         ...(params.reasoningEffort === 'default'
           ? {}
           : {
@@ -578,6 +685,21 @@ export class AgentRuntime {
               if (part?.type === 'reasoning') {
                 upsertPart({ ...part, isComplete: true })
               }
+            }
+            break
+          }
+          case 'finish-step': {
+            if (
+              !calibrationRecorded &&
+              typeof chunk.usage.inputTokens === 'number' &&
+              chunk.usage.inputTokens > 0 &&
+              prepared.estimatedTokens > 0
+            ) {
+              this.compactor.recordProviderUsage(
+                prepared.estimatedTokens,
+                chunk.usage.inputTokens
+              )
+              calibrationRecorded = true
             }
             break
           }

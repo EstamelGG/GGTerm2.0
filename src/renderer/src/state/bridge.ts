@@ -11,6 +11,10 @@ import type {
   LocalOpenRequestEvent,
   RunAgentInput,
   SendMessageInput,
+  ShellLocalStartInput,
+  ShellRemoteStartInput,
+  ShellSessionInput,
+  ShellWriteInput,
   TestHostConnectionInput,
   TestHostConnectionResult,
   UpdateThreadPatch
@@ -377,6 +381,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         projectId: options.projectId ?? null,
         localDirs: options.localDirs ?? [],
         hostIds: options.hostIds ?? [],
+        ...(options.hostAccountScope ? { hostAccountScope: options.hostAccountScope } : {}),
         modelId: storedModelId,
         reasoningEffort,
         isPinned: false,
@@ -403,6 +408,16 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             ...t,
             ...(patch.title !== undefined ? { title: patch.title.trim() || t.title } : {}),
             ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
+            ...(patch.localDirs !== undefined ? { localDirs: patch.localDirs } : {}),
+            ...(patch.hostIds !== undefined ? { hostIds: patch.hostIds } : {}),
+            ...(patch.hostAccountScope !== undefined
+              ? {
+                  hostAccountScope:
+                    patch.hostAccountScope && Object.keys(patch.hostAccountScope).length > 0
+                      ? patch.hostAccountScope
+                      : undefined
+                }
+              : {}),
             ...(patch.modelId !== undefined ? { modelId: patch.modelId } : {}),
             ...(patch.reasoningEffort !== undefined
               ? { reasoningEffort: normalizeReasoningEffort(patch.reasoningEffort) }
@@ -662,6 +677,33 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     onBrowserOpenRequest: (_listener: (event: BrowserOpenRequestEvent) => void) => () => {},
     onDataChanged: (_listener: (scope: DataChangedScope) => void) => () => {},
     onOpenLocalPathRequest: (_listener: (event: LocalOpenRequestEvent) => void) => () => {},
+    startRemoteShell: async (_input: ShellRemoteStartInput) => ({
+      ok: false,
+      error: '浏览器预览模式无法启动远程 Shell，请使用桌面端'
+    }),
+    startLocalShell: async (_input: ShellLocalStartInput) => ({
+      ok: false,
+      error: '浏览器预览模式无法启动本地 Shell，请使用桌面端'
+    }),
+    writeShellSession: async (input: ShellWriteInput) => ({
+      ok: false,
+      sessionId: input.sessionId,
+      error: '浏览器预览模式无法写入 Shell 会话'
+    }),
+    readShellSession: async (input: ShellSessionInput) => ({
+      ok: false,
+      sessionId: input.sessionId,
+      error: '浏览器预览模式无法读取 Shell 会话'
+    }),
+    interruptShellSession: async (input: ShellSessionInput) => ({
+      ok: false,
+      sessionId: input.sessionId,
+      error: '浏览器预览模式无法中断 Shell 会话'
+    }),
+    closeShellSession: async (_sessionId: string) => ({
+      ok: false,
+      error: '浏览器预览模式无法关闭 Shell 会话'
+    }),
     windowMinimize: () => {},
     windowToggleMaximize: () => {},
     windowClose: () => {},

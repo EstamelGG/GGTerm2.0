@@ -8,21 +8,32 @@ import {
   IPC_CHANNELS,
   type ApprovalDecisionInput,
   type ApprovalDecisionResult,
+  type BrowserRegisterViewInput,
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
+  type DataChangedScope,
   type EditAction,
   type ListLocalDirectoryResult,
   type LocalFileEntry,
+  type LocalOpenRequestEvent,
   type OpenLocalPathResult,
   type ReadLocalFileResult,
   type RunAgentInput,
   type SendMessageInput,
   type SendMessageResult,
+  type ShellLocalStartInput,
+  type ShellRemoteStartInput,
+  type ShellSessionInput,
+  type ShellSessionResult,
+  type ShellStartResult,
+  type ShellWriteInput,
   type TestHostConnectionInput,
   type UpdateThreadPatch,
   type WriteLocalFileResult
 } from '@shared/ipc'
+import { resolveModelContextWindow } from '@shared/context-window'
+import { getAllowedHostAccounts } from '@shared/host-utils'
 import { getLocalFileMediaFormat } from '@shared/local-file-format'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import {
@@ -49,7 +60,9 @@ import type {
 } from '@shared/types'
 import type { AgentRuntime } from '../agent/runtime'
 import type { SubAgentManager } from '../agent/subagent-manager'
+import type { BrowserController } from '../browser/browser-controller'
 import type { GGTermDatabase } from '../db/database'
+import type { LocalShellManager } from '../local/local-shell-manager'
 import type { SshManager } from '../ssh/ssh-manager'
 import { IpcDeltaCoalescer } from './delta-coalescer'
 
@@ -346,6 +359,8 @@ export function registerIpcHandlers(
   runtime: AgentRuntime,
   subAgentManager: SubAgentManager,
   sshManager: SshManager,
+  localShellManager: LocalShellManager,
+  browserController: BrowserController,
   getWindow: () => BrowserWindow | null
 ): void {
   const API_KEY_SECRET = 'model_api_key'
@@ -405,6 +420,31 @@ export function registerIpcHandlers(
     win.webContents.send(IPC_CHANNELS.AUDIT_LOG_UPDATE, entry)
   }
 
+  const sendDataChanged = (scope: DataChangedScope): void => {
+    const win = getWindow()
+    if (!win || win.isDestroyed()) return
+    win.webContents.send(IPC_CHANNELS.DATA_CHANGED, scope)
+  }
+
+  const sendLocalOpenRequest = (request: LocalOpenRequestEvent): void => {
+    const win = getWindow()
+    if (!win || win.isDestroyed()) return
+    win.webContents.send(IPC_CHANNELS.LOCAL_OPEN_REQUEST, request)
+  }
+
+  const getManagedShellSession = (sessionId: string) =>
+    localShellManager.getShellSession(sessionId) ?? sshManager.getShellSession(sessionId)
+
+  const clampShellWait = (value: number | undefined, fallback: number, max = 15_000): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+    return Math.max(0, Math.min(max, Math.round(value)))
+  }
+
+  const clampShellMaxChars = (value: number | undefined, fallback = 12_000): number => {
+    if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
+    return Math.max(200, Math.min(60_000, Math.round(value)))
+  }
+
   const resolveRuntimeModel = (
     settings: AppSettings,
     requestedModelId: string
@@ -412,6 +452,7 @@ export function registerIpcHandlers(
     baseURL: string
     modelId: string
     providerName?: string
+    contextWindow: number
     reasoningEfforts?: ReasoningEffort[]
   } => {
     const discovered = settings.discoveredModels ?? []
@@ -424,23 +465,30 @@ export function registerIpcHandlers(
       discovered[0]
 
     if (target) {
+      const context = resolveModelContextWindow(target)
       return {
         baseURL: target.baseURL || settings.apiBaseURL,
         modelId: target.modelId,
         providerName: target.providerName,
+        contextWindow: context.contextWindow,
         ...(target.reasoningEfforts?.length
           ? { reasoningEfforts: target.reasoningEfforts }
           : {})
       }
     }
 
+    const context = resolveModelContextWindow({
+      contextWindow: settings.contextWindow,
+      contextWindowSource: settings.contextWindowSource
+    })
     const fallbackModelId = (requestedModelId || settings.selectedModelId || '').replace(
       /^remote:/,
       ''
     )
     return {
       baseURL: settings.apiBaseURL,
-      modelId: fallbackModelId
+      modelId: fallbackModelId,
+      contextWindow: context.contextWindow
     }
   }
 
@@ -534,28 +582,38 @@ export function registerIpcHandlers(
       createdAt: now,
       updatedAt: now
     }
-    return db.insertProject(record)
+    const created = db.insertProject(record)
+    sendDataChanged('projects')
+    return created
   })
 
   ipcMain.handle(
     IPC_CHANNELS.PROJECT_UPDATE,
     (_event, projectId: string, patch: Partial<CreateProjectInput>) => {
-      return db.updateProject(projectId, patch)
+      const updated = db.updateProject(projectId, patch)
+      if (updated) sendDataChanged('projects')
+      return updated
     }
   )
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_DELETE, (_event, projectId: string) => {
-    return { deleted: db.deleteProject(projectId) }
+    const deleted = db.deleteProject(projectId)
+    if (deleted) sendDataChanged('all')
+    return { deleted }
   })
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_TOGGLE_PIN, (_event, projectId: string) => {
-    return db.toggleProjectPin(projectId)
+    const updated = db.toggleProjectPin(projectId)
+    if (updated) sendDataChanged('projects')
+    return updated
   })
 
   ipcMain.handle(
     IPC_CHANNELS.PROJECT_SET_ARCHIVED,
     (_event, projectId: string, archived: boolean) => {
-      return db.setProjectArchived(projectId, archived)
+      const result = db.setProjectArchived(projectId, archived)
+      sendDataChanged('all')
+      return result
     }
   )
 
@@ -598,6 +656,186 @@ export function registerIpcHandlers(
     (_event, targetPath: string, baseDir?: string) => revealLocalPath(targetPath, baseDir)
   )
 
+  ipcMain.handle(
+    IPC_CHANNELS.BROWSER_REGISTER_VIEW,
+    (_event, input: BrowserRegisterViewInput) => browserController.registerView(input)
+  )
+
+  ipcMain.on(IPC_CHANNELS.BROWSER_UNREGISTER_VIEW, (_event, tabId: string) => {
+    browserController.unregisterView(tabId)
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.SHELL_REMOTE_START,
+    async (_event, input: ShellRemoteStartInput): Promise<ShellStartResult> => {
+      const host = db.listHosts().find((item) => item.id === input.hostId)
+      if (!host) {
+        return { ok: false, error: `主机不存在：${input.hostId}` }
+      }
+
+      const allowedAccounts = input.hostAccountScope
+        ? getAllowedHostAccounts(host, input.hostAccountScope)
+        : host.accounts
+      if (
+        input.accountId &&
+        allowedAccounts &&
+        allowedAccounts.length > 0 &&
+        !allowedAccounts.some((account) => account.id === input.accountId)
+      ) {
+        return { ok: false, error: '该登录账号不在当前项目授权范围内' }
+      }
+
+      const scopedHost =
+        allowedAccounts && allowedAccounts.length > 0
+          ? { ...host, accounts: allowedAccounts }
+          : host
+      try {
+        const session = await sshManager.startShellSession(scopedHost, {
+          addressId: input.addressId,
+          accountId: input.accountId,
+          jumpChainId: input.jumpChainId,
+          allHosts: db.listHosts(),
+          cols: input.cols,
+          rows: input.rows,
+          term: input.term
+        })
+        return { ok: true, sessionId: session.id, label: session.label }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.SHELL_LOCAL_START,
+    (_event, input: ShellLocalStartInput): ShellStartResult => {
+      try {
+        const session = localShellManager.startShellSession({
+          cwd: input.cwd,
+          shell: input.shell,
+          cols: input.cols,
+          rows: input.rows
+        })
+        return { ok: true, sessionId: session.id, label: session.label }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.SHELL_WRITE,
+    async (_event, input: ShellWriteInput): Promise<ShellSessionResult> => {
+      const session = getManagedShellSession(input.sessionId)
+      if (!session) {
+        return {
+          ok: false,
+          sessionId: input.sessionId,
+          error: 'Shell 会话不存在或已关闭'
+        }
+      }
+      try {
+        const result = await session.write(
+          input.data,
+          clampShellWait(input.waitMs, 350),
+          clampShellMaxChars(input.maxChars)
+        )
+        return {
+          ok: true,
+          sessionId: session.id,
+          output: result.output,
+          closed: result.closed
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.SHELL_READ,
+    async (_event, input: ShellSessionInput): Promise<ShellSessionResult> => {
+      const session = getManagedShellSession(input.sessionId)
+      if (!session) {
+        return {
+          ok: false,
+          sessionId: input.sessionId,
+          error: 'Shell 会话不存在或已关闭'
+        }
+      }
+      try {
+        const result = await session.read(
+          clampShellWait(input.waitMs, 0),
+          clampShellMaxChars(input.maxChars)
+        )
+        return {
+          ok: true,
+          sessionId: session.id,
+          output: result.output,
+          closed: result.closed
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.SHELL_INTERRUPT,
+    async (_event, input: ShellSessionInput): Promise<ShellSessionResult> => {
+      const session = getManagedShellSession(input.sessionId)
+      if (!session) {
+        return {
+          ok: false,
+          sessionId: input.sessionId,
+          error: 'Shell 会话不存在或已关闭'
+        }
+      }
+      try {
+        const result = await session.interrupt(
+          clampShellWait(input.waitMs, 300, 10_000),
+          clampShellMaxChars(input.maxChars)
+        )
+        return {
+          ok: true,
+          sessionId: session.id,
+          output: result.output,
+          closed: result.closed
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.SHELL_CLOSE,
+    (_event, sessionId: string): { ok: boolean; error?: string } => {
+      const closed =
+        localShellManager.closeShellSession(sessionId) ||
+        sshManager.closeShellSession(sessionId)
+      return closed ? { ok: true } : { ok: false, error: 'Shell 会话不存在或已关闭' }
+    }
+  )
+
   ipcMain.handle(IPC_CHANNELS.HOST_CREATE, (_event, input: CreateHostInput): HostRecord => {
     const now = Date.now()
     const record: HostRecord = {
@@ -619,32 +857,47 @@ export function registerIpcHandlers(
       createdAt: now,
       updatedAt: now
     }
-    return db.insertHost(record)
+    const created = db.insertHost(record)
+    sendDataChanged('hosts')
+    return created
   })
 
   ipcMain.handle(
     IPC_CHANNELS.HOST_UPDATE,
     (_event, hostId: string, patch: Partial<CreateHostInput>) => {
-      return db.updateHost(hostId, patch)
+      const updated = db.updateHost(hostId, patch)
+      if (updated) sendDataChanged('hosts')
+      return updated
     }
   )
 
   ipcMain.handle(IPC_CHANNELS.HOST_DELETE, (_event, hostId: string) => {
-    return { deleted: db.deleteHost(hostId) }
+    const deleted = db.deleteHost(hostId)
+    if (deleted) {
+      sshManager.closeShellSessionsForHost(hostId)
+      sendDataChanged('all')
+    }
+    return { deleted }
   })
 
   ipcMain.handle(IPC_CHANNELS.HOST_TOGGLE_PIN, (_event, hostId: string) => {
-    return db.toggleHostPin(hostId)
+    const updated = db.toggleHostPin(hostId)
+    if (updated) sendDataChanged('hosts')
+    return updated
   })
 
   ipcMain.handle(IPC_CHANNELS.HOST_TOUCH, (_event, hostId: string) => {
-    return db.touchHost(hostId)
+    const updated = db.touchHost(hostId)
+    if (updated) sendDataChanged('hosts')
+    return updated
   })
 
   ipcMain.handle(
     IPC_CHANNELS.HOST_MOVE_FOLDER,
     (_event, hostId: string, folderId: string | null) => {
-      return db.moveHostFolder(hostId, folderId)
+      const updated = db.moveHostFolder(hostId, folderId)
+      if (updated) sendDataChanged('hosts')
+      return updated
     }
   )
 
@@ -664,11 +917,15 @@ export function registerIpcHandlers(
       createdAt: now,
       updatedAt: now
     }
-    return db.insertFolder(folder)
+    const created = db.insertFolder(folder)
+    sendDataChanged('folders')
+    return created
   })
 
   ipcMain.handle(IPC_CHANNELS.FOLDER_DELETE, (_event, folderId: string) => {
-    return { deleted: db.deleteFolder(folderId) }
+    const deleted = db.deleteFolder(folderId)
+    if (deleted) sendDataChanged('folders')
+    return { deleted }
   })
 
   ipcMain.handle(
@@ -679,6 +936,7 @@ export function registerIpcHandlers(
         projectId?: string | null
         localDirs: string[]
         hostIds: string[]
+        hostAccountScope?: Record<string, string[]>
         title?: string
         modelId?: string
         reasoningEffort?: ReasoningEffort
@@ -701,6 +959,7 @@ export function registerIpcHandlers(
         projectId: options.projectId ?? null,
         localDirs: options.localDirs ?? [],
         hostIds: options.hostIds ?? [],
+        ...(options.hostAccountScope ? { hostAccountScope: options.hostAccountScope } : {}),
         modelId: storedModelId,
         reasoningEffort,
         isPinned: false,
@@ -709,50 +968,36 @@ export function registerIpcHandlers(
         createdAt: now,
         updatedAt: now
       }
-      return db.insertThread(thread)
+      const created = db.insertThread(thread)
+      sendDataChanged('threads')
+      return created
     }
   )
 
   ipcMain.handle(
     IPC_CHANNELS.THREAD_UPDATE,
     (_event, threadId: string, patch: UpdateThreadPatch) => {
-      return db.updateThread(threadId, patch)
+      const updated = db.updateThread(threadId, patch)
+      if (updated) sendDataChanged('threads')
+      return updated
     }
   )
 
   ipcMain.handle(IPC_CHANNELS.THREAD_FORK, (_event, threadId: string) => {
-    const source = db.listThreads().find((t) => t.id === threadId)
-    if (!source) return null
-    const now = Date.now()
-    const forkedThread: ThreadRecord = {
-      ...source,
-      id: `thread-${randomUUID().slice(0, 8)}`,
-      title: `${source.title} (分支)`,
-      isPinned: false,
-      isUnread: false,
-      isArchived: false,
-      isSample: false,
-      activeSubAgentCount: 0,
-      createdAt: now,
-      updatedAt: now
-    }
-    db.insertThread(forkedThread)
-    const sourceMessages = db.listMessagesByThread(threadId)
-    const forkedMessages: ChatMessage[] = sourceMessages.map((msg, idx) => {
-      const cloned: ChatMessage = {
-        ...msg,
-        id: `msg-${randomUUID().slice(0, 8)}`,
-        threadId: forkedThread.id,
-        createdAt: now + idx + 1
-      }
-      db.upsertMessage(cloned)
-      return cloned
-    })
-    return { thread: forkedThread, messages: forkedMessages }
+    const forked = db.forkThread(threadId)
+    if (!forked) return null
+    sendDataChanged('threads')
+    return forked
   })
 
   ipcMain.handle(IPC_CHANNELS.THREAD_DELETE, (_event, threadId: string) => {
-    return { deleted: db.deleteThread(threadId) }
+    const deleted = db.deleteThread(threadId)
+    if (deleted) {
+      sshManager.closeShellSessionsForThread(threadId)
+      localShellManager.closeShellSessionsForThread(threadId)
+      sendDataChanged('threads')
+    }
+    return { deleted }
   })
 
   ipcMain.handle(
@@ -861,6 +1106,7 @@ export function registerIpcHandlers(
         .map((hostId) => hostsById.get(hostId))
         .filter((host): host is HostRecord => Boolean(host))
       const history = db.listMessagesByThread(input.threadId)
+      const contextSummary = db.getContextSummary(input.threadId)
       const requestedReasoningEffort = normalizeReasoningEffort(
         input.reasoningEffort ?? thread.reasoningEffort ?? settings.reasoningEffort
       )
@@ -881,11 +1127,14 @@ export function registerIpcHandlers(
                 modelId: runtimeModel.modelId,
                 providerName: runtimeModel.providerName
               },
+              contextWindow: runtimeModel.contextWindow,
               reasoningEffort,
               approvalPolicy: input.approvalPolicy,
               localDirs: input.localDirs,
               hosts: scopedHosts,
+              hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
               history,
+              contextSummary,
               onDelta: (kind, partId, delta) => {
                 coalescer.push({
                   threadId: input.threadId,
@@ -914,7 +1163,18 @@ export function registerIpcHandlers(
               onAuditUpdate: (entry) => {
                 db.insertAuditLog(entry)
                 sendAuditUpdate(entry)
-              }
+              },
+              onContextSummary: (summary) => {
+                db.saveContextSummary(
+                  input.threadId,
+                  summary.prefixHash,
+                  summary.summaryText,
+                  summary.compactedMessageCount,
+                  summary.estimatedTokens
+                )
+              },
+              onDataChanged: sendDataChanged,
+              onOpenLocalPathRequest: sendLocalOpenRequest
             })
 
             coalescer.flush()

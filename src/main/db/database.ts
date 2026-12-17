@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -48,6 +49,14 @@ const LEGACY_FONT_SIZE_MAP: Record<string, AppSettings['fontSize']> = {
   compact: 'standard',
   default: 'standard',
   xlarge: 'large'
+}
+
+export interface ContextSummarySnapshot {
+  prefixHash: string
+  summaryText: string
+  compactedMessageCount: number
+  estimatedTokens: number
+  updatedAt: number
 }
 
 function normalizeFontSize(value: string): AppSettings['fontSize'] {
@@ -365,6 +374,21 @@ export class GGTermDatabase {
     return folder
   }
 
+  updateFolder(
+    folderId: string,
+    patch: { name?: string; parentId?: string | null }
+  ): HostFolder | null {
+    const existing = this.listFolders().find((folder) => folder.id === folderId)
+    if (!existing) return null
+    const nextName = patch.name !== undefined ? patch.name.trim() || existing.name : existing.name
+    const nextParentId = patch.parentId !== undefined ? patch.parentId : existing.parentId
+    const updatedAt = Date.now()
+    this.db
+      .prepare('UPDATE host_folders SET name = ?, parent_id = ?, updated_at = ? WHERE id = ?')
+      .run(nextName, nextParentId, updatedAt, folderId)
+    return this.listFolders().find((folder) => folder.id === folderId) ?? null
+  }
+
   deleteFolder(folderId: string): boolean {
     const res = this.db.prepare('DELETE FROM host_folders WHERE id = ?').run(folderId)
     return Number(res.changes) > 0
@@ -508,37 +532,44 @@ export class GGTermDatabase {
   listThreads(): ThreadRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, title, project_id, local_dirs_json, host_ids_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at
+        `SELECT id, title, project_id, local_dirs_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at
          FROM threads
          ORDER BY is_pinned DESC, updated_at DESC`
       )
       .all() as Array<Record<string, unknown>>
 
-    return rows.map((row) => ({
-      id: String(row.id),
-      title: String(row.title),
-      projectId: row.project_id ? String(row.project_id) : null,
-      localDirs: JSON.parse(String(row.local_dirs_json || '[]')) as string[],
-      hostIds: JSON.parse(String(row.host_ids_json)) as string[],
-      ...(row.model_id ? { modelId: String(row.model_id) } : {}),
-      ...(row.reasoning_effort
-        ? { reasoningEffort: normalizeReasoningEffort(String(row.reasoning_effort)) }
-        : {}),
-      isPinned: Boolean(row.is_pinned),
-      isUnread: Boolean(row.is_unread),
-      isArchived: Boolean(row.is_archived),
-      isSample: Boolean(row.is_sample),
-      activeSubAgentCount: 0,
-      createdAt: Number(row.created_at),
-      updatedAt: Number(row.updated_at)
-    }))
+    return rows.map((row) => {
+      const scope = JSON.parse(String(row.host_account_scope_json || '{}')) as Record<
+        string,
+        string[]
+      >
+      return {
+        id: String(row.id),
+        title: String(row.title),
+        projectId: row.project_id ? String(row.project_id) : null,
+        localDirs: JSON.parse(String(row.local_dirs_json || '[]')) as string[],
+        hostIds: JSON.parse(String(row.host_ids_json)) as string[],
+        hostAccountScope: Object.keys(scope).length > 0 ? scope : undefined,
+        ...(row.model_id ? { modelId: String(row.model_id) } : {}),
+        ...(row.reasoning_effort
+          ? { reasoningEffort: normalizeReasoningEffort(String(row.reasoning_effort)) }
+          : {}),
+        isPinned: Boolean(row.is_pinned),
+        isUnread: Boolean(row.is_unread),
+        isArchived: Boolean(row.is_archived),
+        isSample: Boolean(row.is_sample),
+        activeSubAgentCount: 0,
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at)
+      }
+    })
   }
 
   insertThread(thread: ThreadRecord): ThreadRecord {
     this.db
       .prepare(
-        `INSERT INTO threads (id, title, project_id, local_dirs_json, host_ids_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO threads (id, title, project_id, local_dirs_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         thread.id,
@@ -546,6 +577,7 @@ export class GGTermDatabase {
         thread.projectId,
         JSON.stringify(thread.localDirs),
         JSON.stringify(thread.hostIds),
+        JSON.stringify(thread.hostAccountScope ?? {}),
         thread.modelId ?? null,
         thread.reasoningEffort ? normalizeReasoningEffort(thread.reasoningEffort) : null,
         thread.isPinned ? 1 : 0,
@@ -563,6 +595,9 @@ export class GGTermDatabase {
     patch: Partial<{
       title: string
       projectId: string | null
+      localDirs: string[]
+      hostIds: string[]
+      hostAccountScope: Record<string, string[]> | null
       modelId: string
       reasoningEffort: string
       isPinned: boolean
@@ -574,6 +609,12 @@ export class GGTermDatabase {
     if (!existing) return null
     const nextTitle = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title
     const nextProjectId = patch.projectId !== undefined ? patch.projectId : existing.projectId
+    const nextLocalDirs = patch.localDirs !== undefined ? patch.localDirs : existing.localDirs
+    const nextHostIds = patch.hostIds !== undefined ? patch.hostIds : existing.hostIds
+    const nextHostAccountScope =
+      patch.hostAccountScope !== undefined
+        ? patch.hostAccountScope
+        : existing.hostAccountScope
     const nextModelId =
       patch.modelId !== undefined ? patch.modelId.trim() || existing.modelId : existing.modelId
     const nextReasoningEffort =
@@ -589,12 +630,15 @@ export class GGTermDatabase {
     this.db
       .prepare(
         `UPDATE threads
-         SET title = ?, project_id = ?, model_id = ?, reasoning_effort = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
+         SET title = ?, project_id = ?, local_dirs_json = ?, host_ids_json = ?, host_account_scope_json = ?, model_id = ?, reasoning_effort = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
         nextTitle,
         nextProjectId,
+        JSON.stringify(nextLocalDirs),
+        JSON.stringify(nextHostIds),
+        JSON.stringify(nextHostAccountScope ?? {}),
         nextModelId ?? null,
         nextReasoningEffort ?? null,
         nextPinned ? 1 : 0,
@@ -609,6 +653,58 @@ export class GGTermDatabase {
   deleteThread(threadId: string): boolean {
     const result = this.db.prepare('DELETE FROM threads WHERE id = ?').run(threadId)
     return Number(result.changes) > 0
+  }
+
+  forkThread(threadId: string): { thread: ThreadRecord; messages: ChatMessage[] } | null {
+    const source = this.listThreads().find((thread) => thread.id === threadId)
+    if (!source) return null
+
+    const now = Date.now()
+    const forkedThread: ThreadRecord = {
+      ...source,
+      id: `thread-${randomUUID().slice(0, 8)}`,
+      title: `${source.title} (分支)`,
+      isPinned: false,
+      isUnread: false,
+      isArchived: false,
+      isSample: false,
+      activeSubAgentCount: 0,
+      createdAt: now,
+      updatedAt: now
+    }
+    const forkedMessages: ChatMessage[] = this.listMessagesByThread(threadId).map(
+      (message, index) => ({
+        ...message,
+        id: `msg-${randomUUID().slice(0, 8)}`,
+        threadId: forkedThread.id,
+        createdAt: now + index + 1
+      })
+    )
+    const sourceSummary = this.getContextSummary(threadId)
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      this.insertThread(forkedThread)
+      for (const message of forkedMessages) {
+        this.upsertMessage(message)
+      }
+      if (sourceSummary) {
+        this.saveContextSummary(
+          forkedThread.id,
+          sourceSummary.prefixHash,
+          sourceSummary.summaryText,
+          sourceSummary.compactedMessageCount,
+          sourceSummary.estimatedTokens
+        )
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+
+    const persisted = this.listThreads().find((thread) => thread.id === forkedThread.id) ?? forkedThread
+    return { thread: persisted, messages: forkedMessages }
   }
 
   listMessagesByThread(threadId: string): ChatMessage[] {
@@ -821,6 +917,32 @@ export class GGTermDatabase {
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
       )
       .run(key, value, Date.now())
+  }
+
+  getContextSummary(threadId: string): ContextSummarySnapshot | null {
+    const row = this.db
+      .prepare(
+        `SELECT prefix_hash, summary_text, compacted_message_count, estimated_tokens, updated_at
+         FROM context_summaries
+         WHERE thread_id = ?`
+      )
+      .get(threadId) as
+      | {
+          prefix_hash?: string
+          summary_text?: string
+          compacted_message_count?: number
+          estimated_tokens?: number
+          updated_at?: number
+        }
+      | undefined
+    if (!row?.prefix_hash || !row.summary_text) return null
+    return {
+      prefixHash: String(row.prefix_hash),
+      summaryText: String(row.summary_text),
+      compactedMessageCount: Number(row.compacted_message_count ?? 0),
+      estimatedTokens: Number(row.estimated_tokens ?? 0),
+      updatedAt: Number(row.updated_at ?? 0)
+    }
   }
 
   saveContextSummary(

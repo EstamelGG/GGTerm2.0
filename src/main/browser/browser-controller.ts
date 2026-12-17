@@ -41,6 +41,7 @@ export interface BrowserScreenshotResult extends BrowserPageInfo {
   height?: number
   bytes?: number
   imageBase64?: string
+  summary?: string
 }
 
 interface ViewEntry {
@@ -166,9 +167,9 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string)
   })
 }
 
-function readClipboardText(): string {
+async function readClipboardText(): Promise<string> {
   try {
-    return clipboard.readText()
+    return await clipboard.readText()
   } catch {
     return ''
   }
@@ -313,16 +314,17 @@ export class BrowserController {
     return this.openViewPromise
   }
 
-  private async ensureWebContents(): Promise<WebContents> {
+  private async ensureWebContents(initialUrl = 'about:blank'): Promise<WebContents> {
     const existing = this.getActiveWebContents()
     if (existing) return existing
-    return this.requestRendererOpenTab('')
+    return this.requestRendererOpenTab(initialUrl)
   }
 
-  private async getPageInfo(contents: WebContents): Promise<BrowserPageInfo> {
+  private async getPageInfo(
+    contents: WebContents
+  ): Promise<Omit<BrowserPageInfo, 'ok'>> {
     const entry = this.views.get(this.activeTabId ?? '')
     return {
-      ok: true,
       tabId: entry?.tabId ?? this.activeTabId ?? undefined,
       url: contents.getURL(),
       title: contents.getTitle()
@@ -373,22 +375,24 @@ export class BrowserController {
     let contents = this.getActiveWebContents()
     if (!contents) {
       contents = await this.requestRendererOpenTab(url)
-      if (contents.isLoading() || contents.getURL() !== url) {
+      if (contents.getURL() !== url) {
         await this.loadUrlOn(contents, url)
+      } else if (contents.isLoading()) {
+        await this.waitForNavigation(contents, () => {}).catch(() => {})
       }
     } else {
       await this.loadUrlOn(contents, url)
     }
-    return this.getPageInfo(contents)
+    return { ok: true, ...(await this.getPageInfo(contents)) }
   }
 
   async navigate(rawUrl: string): Promise<BrowserPageInfo> {
     const url = normalizeBrowserUrl(rawUrl)
     if (!url) return { ok: false, error: `无效的网址：${rawUrl}` }
     try {
-      const contents = await this.ensureWebContents()
+      const contents = await this.ensureWebContents(url)
       await this.loadUrlOn(contents, url)
-      return this.getPageInfo(contents)
+      return { ok: true, ...(await this.getPageInfo(contents)) }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
@@ -419,7 +423,7 @@ export class BrowserController {
       } else {
         await this.waitForNavigation(contents, () => contents.reload())
       }
-      return this.getPageInfo(contents)
+      return { ok: true, ...(await this.getPageInfo(contents)) }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
@@ -632,15 +636,16 @@ export class BrowserController {
       }
 
       if (input.clear) {
+        const selectAllModifier = process.platform === 'darwin' ? 'meta' : 'control'
         contents.sendInputEvent({
           type: 'keyDown',
           keyCode: 'A',
-          modifiers: ['control']
+          modifiers: [selectAllModifier]
         })
         contents.sendInputEvent({
           type: 'keyUp',
           keyCode: 'A',
-          modifiers: ['control']
+          modifiers: [selectAllModifier]
         })
         await delay(40)
         contents.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
@@ -718,10 +723,12 @@ export class BrowserController {
       } catch {
         selected = ''
       }
-      if (!selected) {
-        contents.copy()
+      contents.copy()
+      if (selected) {
+        await delay(30)
+      } else {
         await delay(50)
-        selected = readClipboardText()
+        selected = await readClipboardText()
       }
       return {
         ok: true,
@@ -758,7 +765,7 @@ export class BrowserController {
         )
       }
       if (input.text !== undefined) {
-        clipboard.writeText(input.text)
+        await clipboard.writeText(input.text)
       }
       contents.paste()
       await delay(120)

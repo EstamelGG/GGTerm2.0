@@ -139,6 +139,7 @@ export type MessagePart =
       id: string
       type: 'approval-request'
       toolCallId: string
+      toolName?: string
       hostId: string
       hostAlias: string
       command: string
@@ -149,9 +150,12 @@ export type MessagePart =
   | {
       id: string
       type: 'execution-badge'
+      toolName?: string
+      hostId?: string
       hostAlias: string
       command: string
       status: 'completed' | 'failed'
+      resultSummary?: string
     }
   | {
       id: string

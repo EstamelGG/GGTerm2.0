@@ -190,6 +190,12 @@ export function LocalFileActionsProvider({
     [baseDirFor, bridge, notify, openExternal]
   )
 
+  useEffect(() => {
+    return bridge.onOpenLocalPathRequest((request) => {
+      void openLocalPath(request.path, request.mode ?? 'auto')
+    })
+  }, [bridge, openLocalPath])
+
   const listDirectory = useCallback(
     async (targetPath: string): Promise<ListLocalDirectoryResult> => {
       try {

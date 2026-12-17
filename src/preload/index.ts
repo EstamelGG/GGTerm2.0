@@ -16,6 +16,10 @@ import {
   type ReadLocalFileResult,
   type RunAgentInput,
   type SendMessageInput,
+  type ShellLocalStartInput,
+  type ShellRemoteStartInput,
+  type ShellSessionInput,
+  type ShellWriteInput,
   type TestHostConnectionInput,
   type UpdateThreadPatch,
   type WriteLocalFileResult
@@ -132,6 +136,18 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.on(IPC_CHANNELS.LOCAL_OPEN_REQUEST, handler)
     return () => ipcRenderer.removeListener(IPC_CHANNELS.LOCAL_OPEN_REQUEST, handler)
   },
+  startRemoteShell: (input: ShellRemoteStartInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SHELL_REMOTE_START, input),
+  startLocalShell: (input: ShellLocalStartInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SHELL_LOCAL_START, input),
+  writeShellSession: (input: ShellWriteInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SHELL_WRITE, input),
+  readShellSession: (input: ShellSessionInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SHELL_READ, input),
+  interruptShellSession: (input: ShellSessionInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SHELL_INTERRUPT, input),
+  closeShellSession: (sessionId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SHELL_CLOSE, sessionId),
   windowMinimize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_MINIMIZE),
   windowToggleMaximize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
   windowClose: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_CLOSE),

@@ -6,6 +6,7 @@ export interface ApprovalRequestContext {
   threadId: string
   messageId: string
   toolCallId: string
+  toolName?: string
   hostId: string
   hostAlias: string
   command: string

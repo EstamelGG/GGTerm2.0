@@ -4,13 +4,18 @@ import { IPC_CHANNELS } from '@shared/ipc'
 import type { ThemeMode } from '@shared/types'
 import { AgentRuntime } from './agent/runtime'
 import { SubAgentManager } from './agent/subagent-manager'
+import { BrowserController } from './browser/browser-controller'
 import { GGTermDatabase } from './db/database'
 import { registerIpcHandlers } from './ipc/handlers'
+import { LocalShellManager } from './local/local-shell-manager'
 import { SshManager } from './ssh/ssh-manager'
 
 let mainWindow: BrowserWindow | null = null
 let db: GGTermDatabase | null = null
+let runtime: AgentRuntime | null = null
+let browserController: BrowserController | null = null
 const sshManager = new SshManager()
+const localShellManager = new LocalShellManager()
 
 function createMainWindow(theme: ThemeMode): BrowserWindow {
   nativeTheme.themeSource = theme
@@ -32,6 +37,7 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
+      webviewTag: true,
       plugins: true
     }
   })
@@ -69,10 +75,19 @@ app.whenReady().then(() => {
 
   const dbPath = join(app.getPath('userData'), 'ggterm2.db')
   db = new GGTermDatabase(dbPath)
-  const runtime = new AgentRuntime(sshManager)
+  browserController = new BrowserController(() => mainWindow)
+  runtime = new AgentRuntime(db, sshManager, localShellManager, browserController)
   const subAgentManager = new SubAgentManager(db)
 
-  registerIpcHandlers(db, runtime, subAgentManager, sshManager, () => mainWindow)
+  registerIpcHandlers(
+    db,
+    runtime,
+    subAgentManager,
+    sshManager,
+    localShellManager,
+    browserController,
+    () => mainWindow
+  )
   mainWindow = createMainWindow(db.getSettings().theme)
 
   app.on('activate', () => {
@@ -89,6 +104,8 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  runtime?.dispose()
+  localShellManager.disposeAll()
   sshManager.disposeAll()
   db?.close()
 })

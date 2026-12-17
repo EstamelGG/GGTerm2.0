@@ -147,6 +147,30 @@ export function App() {
     () => (activeThreadId ? threads.find((thread) => thread.id === activeThreadId) ?? null : null),
     [activeThreadId, threads]
   )
+  const activeProject = projects.find((project) => project.id === activeProjectId) ?? null
+  const effectiveHostAccountScope =
+    activeThread?.hostAccountScope ?? activeProject?.hostAccountScope
+  const pendingContextMutationRef = useRef(0)
+  const appliedContextKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    const persisted = activeThread ?? activeProject
+    if (!persisted) {
+      appliedContextKeyRef.current = null
+      return
+    }
+    const contextKey = [
+      activeThread ? `thread:${activeThread.id}` : `project:${activeProject?.id ?? ''}`,
+      persisted.localDirs.join('\u0000'),
+      persisted.hostIds.join('\u0000')
+    ].join('\u0001')
+    if (contextKey === appliedContextKeyRef.current) return
+    if (pendingContextMutationRef.current > 0) return
+    appliedContextKeyRef.current = contextKey
+    setSelectedLocalDirs(persisted.localDirs)
+    setSelectedHostIds(persisted.hostIds)
+  }, [activeProject, activeThread, activeProjectId, activeThreadId])
+
   const draftModelSelection = activeThreadId ? undefined : draftModelSelections[sessionKey]
   const preferredModelId =
     activeThread?.modelId ?? draftModelSelection?.modelId ?? settings.selectedModelId
@@ -250,6 +274,46 @@ export function App() {
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : '初始化工作区失败')
       setLoadState('error')
+    }
+  }, [bridge])
+
+  const refreshWorkspaceData = useCallback(async () => {
+    try {
+      const data = await bridge.bootstrap()
+      setProjects(data.projects)
+      setHosts(data.hosts)
+      setSelectedAssetHostId((prev) =>
+        prev && data.hosts.some((host) => host.id === prev)
+          ? prev
+          : data.hosts[0]?.id ?? null
+      )
+      setSelectedHostIds((prev) => {
+        if (prev.length === 0) return prev
+        const available = new Set(data.hosts.map((host) => host.id))
+        const next = prev.filter((hostId) => available.has(hostId))
+        return next.length === prev.length ? prev : next
+      })
+      setFolders(data.folders)
+      setThreads(data.threads)
+      setMessagesByThread((prev) => {
+        const next: Record<string, ChatMessage[]> = {}
+        for (const [threadId, messages] of Object.entries(data.messagesByThread)) {
+          const current = prev[threadId]
+          next[threadId] = current?.some((message) => message.isStreaming)
+            ? current
+            : messages
+        }
+        for (const [threadId, messages] of Object.entries(prev)) {
+          if (!(threadId in next) && messages.some((message) => message.isStreaming)) {
+            next[threadId] = messages
+          }
+        }
+        return next
+      })
+      setSubAgents(data.subAgents)
+      setAuditLogs(data.auditLogs)
+    } catch {
+      // Keep the current workspace visible when a background refresh fails.
     }
   }, [bridge])
 
@@ -362,6 +426,28 @@ export function App() {
       offSub()
     }
   }, [bridge])
+
+  useEffect(() => {
+    let refreshTimer: number | undefined
+    const scheduleRefresh = () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+      refreshTimer = window.setTimeout(() => {
+        refreshTimer = undefined
+        void refreshWorkspaceData()
+      }, 120)
+    }
+
+    const offData = bridge.onDataChanged(() => scheduleRefresh())
+    const offBrowser = bridge.onBrowserOpenRequest((request) => {
+      openDrawerTab('browser', { url: request.url })
+    })
+
+    return () => {
+      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
+      offData()
+      offBrowser()
+    }
+  }, [bridge, openDrawerTab, refreshWorkspaceData])
 
   useEffect(() => {
     const onResize = () => {
@@ -665,21 +751,36 @@ export function App() {
 
   const syncContextToActiveSession = useCallback(
     async (nextDirs: string[], nextHosts: string[]) => {
-      if (activeThreadId) {
-        setThreads((prev) =>
-          prev.map((t) =>
-            t.id === activeThreadId ? { ...t, localDirs: nextDirs, hostIds: nextHosts } : t
+      if (!activeThreadId && !activeProjectId) return
+      pendingContextMutationRef.current += 1
+      try {
+        if (activeThreadId) {
+          setThreads((prev) =>
+            prev.map((t) =>
+              t.id === activeThreadId ? { ...t, localDirs: nextDirs, hostIds: nextHosts } : t
+            )
           )
-        )
-        return
-      }
-      if (!activeProjectId) return
-      const updated = await bridge.updateProject(activeProjectId, {
-        localDirs: nextDirs,
-        hostIds: nextHosts
-      })
-      if (updated) {
-        setProjects((prev) => prev.map((p) => (p.id === activeProjectId ? updated : p)))
+          const updated = await bridge.updateThread(activeThreadId, {
+            localDirs: nextDirs,
+            hostIds: nextHosts
+          })
+          if (updated) {
+            setThreads((prev) =>
+              prev.map((t) => (t.id === activeThreadId ? { ...t, ...updated } : t))
+            )
+          }
+          return
+        }
+        if (!activeProjectId) return
+        const updated = await bridge.updateProject(activeProjectId, {
+          localDirs: nextDirs,
+          hostIds: nextHosts
+        })
+        if (updated) {
+          setProjects((prev) => prev.map((p) => (p.id === activeProjectId ? updated : p)))
+        }
+      } finally {
+        pendingContextMutationRef.current = Math.max(0, pendingContextMutationRef.current - 1)
       }
     },
     [activeThreadId, activeProjectId, bridge]
@@ -1091,6 +1192,7 @@ export function App() {
           projectId: activeProjectId,
           localDirs: selectedLocalDirs,
           hostIds: selectedHostIds,
+          hostAccountScope: effectiveHostAccountScope,
           title,
           modelId: selectedModelId,
           reasoningEffort: selectedReasoningEffort
@@ -1124,6 +1226,7 @@ export function App() {
         content: trimmed,
         localDirs: selectedLocalDirs,
         hostIds: selectedHostIds,
+        hostAccountScope: effectiveHostAccountScope,
         approvalPolicy,
         modelId: selectedModelId,
         reasoningEffort: selectedReasoningEffort
@@ -1163,6 +1266,7 @@ export function App() {
             content: trimmed,
             localDirs: selectedLocalDirs,
             hostIds: selectedHostIds,
+            hostAccountScope: effectiveHostAccountScope,
             approvalPolicy,
             modelId: selectedModelId,
             reasoningEffort: selectedReasoningEffort
@@ -1231,7 +1335,6 @@ export function App() {
     }
   }
 
-  const activeProject = projects.find((p) => p.id === activeProjectId) ?? null
   const activeMessages = activeThreadId ? messagesByThread[activeThreadId] ?? [] : []
   const isChatView = activeNav === 'chat'
   const isHostsView = activeNav === 'hosts'
@@ -1587,7 +1690,7 @@ export function App() {
             sessionLocalDirs={selectedLocalDirs}
             scopedHosts={isHostsView ? hosts : scopedSessionHosts}
             allHosts={hosts}
-            hostAccountScope={activeProject?.hostAccountScope}
+            hostAccountScope={effectiveHostAccountScope}
             selectedAssetHost={selectedAssetHost}
             metricsByHost={metricsByHost}
             subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}

@@ -41,10 +41,7 @@ export class ContextCompactor {
   }
 
   plan(messages: readonly CompactableMessage[], contextWindow: number): CompactionPlan {
-    const totalTokens = messages.reduce(
-      (sum, msg) => sum + estimateTextTokens(msg.content, this.calibration),
-      0
-    )
+    const totalTokens = this.estimate(messages)
     const threshold = Math.floor(contextWindow * 0.78)
     const retryOutputBudget = Math.min(8192, Math.max(2048, Math.floor(contextWindow * 0.12)))
 
@@ -87,5 +84,12 @@ export class ContextCompactor {
       role: 'user',
       content: `[上下文压缩摘要 · prefix:${prefixHash}]\n${summaryBody.trim()}`
     }
+  }
+
+  estimate(messages: readonly CompactableMessage[]): number {
+    return messages.reduce(
+      (sum, msg) => sum + estimateTextTokens(msg.content, this.calibration),
+      0
+    )
   }
 }

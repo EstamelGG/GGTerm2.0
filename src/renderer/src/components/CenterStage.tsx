@@ -622,13 +622,19 @@ export function CenterStage({
                               />
                               <span>等待确认</span>
                             </span>
-                            <button
-                              type="button"
-                              onClick={() => onInspectHostMetrics(part.hostId)}
-                              className="font-mono text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                            >
-                              {part.hostAlias}
-                            </button>
+                            {part.hostId ? (
+                              <button
+                                type="button"
+                                onClick={() => onInspectHostMetrics(part.hostId)}
+                                className="font-mono text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                              >
+                                {part.hostAlias}
+                              </button>
+                            ) : (
+                              <span className="font-mono text-[13px] text-[var(--ink-secondary)]">
+                                {part.hostAlias}
+                              </span>
+                            )}
                           </div>
 
                           <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-subtle)] px-3 py-2">

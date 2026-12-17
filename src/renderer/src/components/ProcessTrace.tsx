@@ -84,13 +84,12 @@ export function ProcessTrace({ entries, onOpenAuditDrawer }: ProcessTraceProps) 
           {entries.map((entry) => {
             const status = entryStatus(entry)
             const { part } = entry
-            const hostId = entry.kind === 'approval' ? entry.part.hostId : undefined
+            const hostId = part.hostId || undefined
             const reason =
               entry.kind === 'approval'
                 ? entry.part.reason
                 : undefined
-            const resultSummary =
-              entry.kind === 'approval' ? entry.part.resultSummary : undefined
+            const resultSummary = part.resultSummary
 
             return (
               <button
