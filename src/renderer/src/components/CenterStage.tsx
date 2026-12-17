@@ -9,6 +9,7 @@ import type {
   SubAgentRun,
   ThreadRecord
 } from '@shared/types'
+import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
 import {
   ArrowUpIcon,
   BrandMarkIcon,
@@ -64,23 +65,7 @@ interface CenterStageProps {
   onDecideApproval: (messageId: string, toolCallId: string, decision: 'approve' | 'reject') => void
 }
 
-const POLICY_OPTIONS: Array<{ value: ApprovalPolicy; label: string; hint: string }> = [
-  {
-    value: 'readonly-auto',
-    label: '变更确认',
-    hint: '只读自动，变更需确认'
-  },
-  {
-    value: 'confirm-all',
-    label: '全部确认',
-    hint: '所有命令均需确认'
-  },
-  {
-    value: 'full-auto',
-    label: '自动执行',
-    hint: '仅建议测试环境'
-  }
-]
+const POLICY_OPTIONS = APPROVAL_POLICY_OPTIONS
 
 function getSubAgentShortStatus(status: SubAgentRun['status']): string {
   switch (status) {
@@ -259,7 +244,7 @@ export function CenterStage({
             <div className="text-[var(--ink-secondary)]">
               <BrandMarkIcon size={40} />
             </div>
-            <h1 className="mt-3 text-[22px] font-semibold tracking-tight text-[var(--ink-primary)] @[440px]:text-[26px]">
+            <h1 className="mt-3 text-[24px] font-semibold tracking-tight text-[var(--ink-primary)] @[440px]:text-[28px]">
               {activeProject ? activeProject.name : '发生什么事了'}
             </h1>
           </div>
@@ -452,7 +437,7 @@ export function CenterStage({
             <div
               role="menu"
               aria-label="添加上下文与模式"
-              className="absolute bottom-[calc(100%+8px)] left-0 z-40 w-56 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5"
+              className="absolute bottom-[calc(100%+8px)] left-0 z-40 flex w-56 flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5"
               style={{ boxShadow: 'var(--shadow-popover)' }}
             >
               <button
@@ -584,7 +569,7 @@ export function CenterStage({
                   {policyPopoverOpen && (
                     <div
                       role="menu"
-                      className="absolute bottom-9 left-0 z-30 w-60 max-w-[calc(100vw-32px)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 @[440px]:w-64"
+                      className="absolute bottom-9 left-0 z-30 flex w-72 max-w-[calc(100vw-32px)] flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 @[440px]:w-80"
                       style={{ boxShadow: 'var(--shadow-popover)' }}
                     >
                       {POLICY_OPTIONS.map((opt) => (
@@ -606,7 +591,9 @@ export function CenterStage({
                           <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
                             {opt.label}
                           </div>
-                          <div className="text-[12px] text-[var(--ink-secondary)]">{opt.hint}</div>
+                          <div className="mt-0.5 text-[12px] leading-snug text-[var(--ink-secondary)]">
+                            {opt.hint}
+                          </div>
                         </button>
                       ))}
                     </div>
@@ -646,7 +633,7 @@ export function CenterStage({
                   {modelPopoverOpen && (
                     <div
                       role="menu"
-                      className="absolute bottom-9 right-0 z-30 w-56 max-w-[calc(100vw-32px)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1"
+                      className="absolute bottom-9 right-0 z-30 flex w-56 max-w-[calc(100vw-32px)] flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1"
                       style={{ boxShadow: 'var(--shadow-popover)' }}
                     >
                       {models.map((model) => (

@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, nativeTheme, shell } from 'electron'
+import { app, BrowserWindow, Menu, nativeTheme, shell } from 'electron'
 import type { ThemeMode } from '@shared/types'
 import { AgentRuntime } from './agent/runtime'
 import { SubAgentManager } from './agent/subagent-manager'
@@ -21,7 +21,9 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
     minHeight: 560,
     show: false,
     title: 'GGTerm2.0',
+    autoHideMenuBar: true,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1C1C1F' : '#FFFFFF',
+    frame: process.platform === 'darwin',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 14 } : undefined,
     webPreferences: {
@@ -51,6 +53,10 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
 }
 
 app.whenReady().then(() => {
+  if (app.isPackaged && process.platform !== 'darwin') {
+    Menu.setApplicationMenu(null)
+  }
+
   const dbPath = join(app.getPath('userData'), 'ggterm2.db')
   db = new GGTermDatabase(dbPath)
   const runtime = new AgentRuntime(sshManager)

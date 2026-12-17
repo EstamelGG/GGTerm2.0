@@ -2,11 +2,18 @@ import type { SVGProps } from 'react'
 
 type IconProps = SVGProps<SVGSVGElement> & { size?: number }
 
+const ICON_SCALE = 1.12
+
+function scaledIconSize(size: number): number {
+  return Math.round(size * ICON_SCALE)
+}
+
 function BaseIcon({ size = 16, children, ...props }: IconProps) {
+  const renderedSize = scaledIconSize(size)
   return (
     <svg
-      width={size}
-      height={size}
+      width={renderedSize}
+      height={renderedSize}
       viewBox="0 0 18 18"
       fill="none"
       stroke="currentColor"
@@ -276,10 +283,11 @@ export function PinOffIcon(props: IconProps) {
 }
 
 export function ActivityRingIcon({ className = '', size = 14 }: { className?: string; size?: number }) {
+  const renderedSize = scaledIconSize(size)
   return (
     <svg
-      width={size}
-      height={size}
+      width={renderedSize}
+      height={renderedSize}
       viewBox="0 0 16 16"
       fill="none"
       aria-hidden="true"
@@ -292,8 +300,9 @@ export function ActivityRingIcon({ className = '', size = 14 }: { className?: st
 }
 
 export function BrandMarkIcon({ size = 44 }: { size?: number }) {
+  const renderedSize = scaledIconSize(size)
   return (
-    <svg width={size} height={size} viewBox="0 0 48 48" fill="none" aria-hidden="true">
+    <svg width={renderedSize} height={renderedSize} viewBox="0 0 48 48" fill="none" aria-hidden="true">
       <rect
         x="7"
         y="9"
@@ -327,8 +336,9 @@ export function BrandMarkIcon({ size = 44 }: { size?: number }) {
 }
 
 export function AssistantMarkIcon({ size = 20 }: { size?: number }) {
+  const renderedSize = scaledIconSize(size)
   return (
-    <svg width={size} height={size} viewBox="0 0 22 22" fill="none" aria-hidden="true">
+    <svg width={renderedSize} height={renderedSize} viewBox="0 0 22 22" fill="none" aria-hidden="true">
       <circle cx="11" cy="11" r="8.25" stroke="currentColor" strokeWidth="1.4" />
       <path
         d="M8.25 8.75L10.75 11L8.25 13.25M12 13.25H14.25"
@@ -555,9 +565,10 @@ export function SubAgentGlyph({ variant = 0, size = 14 }: { variant?: number; si
   const palette = ['#7C6AE6', '#2B9FD9', '#38A169', '#D69E2E', '#805AD5']
   const color = palette[Math.abs(variant) % palette.length]
   const shape = Math.abs(variant) % 3
+  const renderedSize = scaledIconSize(size)
 
   return (
-    <svg width={size} height={size} viewBox="0 0 16 16" fill="none" aria-hidden="true" className="shrink-0">
+    <svg width={renderedSize} height={renderedSize} viewBox="0 0 16 16" fill="none" aria-hidden="true" className="shrink-0">
       {shape === 0 && (
         <path
           d="M5.5 2.5V13.5M10.5 2.5V13.5M2.5 5.5H13.5M2.5 10.5H13.5"

@@ -11,6 +11,7 @@ import {
   type UpdateThreadPatch
 } from '@shared/ipc'
 import { createSampleBootstrapPayload, DEFAULT_MODEL_PRESETS } from '@shared/sample-data'
+import { getApprovalPolicyLabel } from '@shared/approval-policy'
 import type {
   AppSettings,
   AuditLogEntry,
@@ -313,7 +314,7 @@ export function registerIpcHandlers(
     const hostLabel = targetHosts.length > 0 ? `远程主机：${targetHosts.join(', ')}` : '未绑定远程主机'
 
     const replyText = settings.apiKeyConfigured
-      ? `已收到请求（${dirLabel}；${hostLabel}；策略：${input.approvalPolicy}）。AgentRuntime 已就绪，将在阶段 2 接入实时 SSH / SFTP 部署与工具流。`
+      ? `已收到请求（${dirLabel}；${hostLabel}；策略：${getApprovalPolicyLabel(input.approvalPolicy)}）。AgentRuntime 已就绪，将在阶段 2 接入实时 SSH / SFTP 部署与工具流。`
       : `已记录你的请求（${dirLabel}；${hostLabel}）。当前尚未在「设置」中配置模型 API Key，请先配置 OpenAI 兼容接口地址与密钥，或在阶段 2 接入真实 SSH 通道后执行本地文件同步与远程操作。`
 
     const partId = `part-${randomUUID().slice(0, 8)}`

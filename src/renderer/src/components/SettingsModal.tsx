@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import type { AppSettings, ApprovalPolicy, ModelPreset, ThemeMode } from '@shared/types'
+import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
 import { CloseIcon } from './Icons'
 import { Select, type SelectOption } from './Select'
 import { useDismissable } from '../hooks/useDismissable'
@@ -55,11 +56,11 @@ export function SettingsModal({ open, settings, models, onClose, onSave }: Setti
   })
 
   const approvalOptions = useMemo<SelectOption[]>(
-    () => [
-      { value: 'readonly-auto', label: '变更确认' },
-      { value: 'confirm-all', label: '全部确认' },
-      { value: 'full-auto', label: '自动执行' }
-    ],
+    () =>
+      APPROVAL_POLICY_OPTIONS.map((option) => ({
+        value: option.value,
+        label: option.label
+      })),
     []
   )
 
@@ -191,6 +192,9 @@ export function SettingsModal({ open, settings, models, onClose, onSave }: Setti
               variant="canvas"
               className="w-full"
             />
+            <p className="mt-1.5 text-[12.5px] leading-snug text-[var(--ink-secondary)]">
+              {APPROVAL_POLICY_OPTIONS.find((option) => option.value === approvalPolicy)?.hint}
+            </p>
           </div>
 
           <div>

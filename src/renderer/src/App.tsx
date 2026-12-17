@@ -19,6 +19,7 @@ import { CenterStage } from './components/CenterStage'
 import { LeftSidebar } from './components/LeftSidebar'
 import { RightDrawer } from './components/RightDrawer'
 import { SecondaryViews } from './components/SecondaryViews'
+import { TooltipLayer } from './components/TooltipLayer'
 
 const HostEditorModal = lazy(() =>
   import('./components/HostEditorModal').then((m) => ({ default: m.HostEditorModal }))
@@ -1335,6 +1336,8 @@ export function App() {
           />
         </Suspense>
       )}
+
+      <TooltipLayer />
     </div>
   )
 }

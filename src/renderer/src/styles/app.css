@@ -278,3 +278,51 @@
 ::-webkit-scrollbar-thumb:hover {
   background: color-mix(in srgb, var(--ink-secondary) 46%, transparent);
 }
+
+/* Global typography scale: enlarge every hard-coded pixel text utility a little. */
+:root {
+  --font-scale: 1.08;
+}
+
+[class~='text-[11px]'] {
+  font-size: calc(11px * var(--font-scale));
+}
+[class~='text-[11.5px]'] {
+  font-size: calc(11.5px * var(--font-scale));
+}
+[class~='text-[12px]'] {
+  font-size: calc(12px * var(--font-scale));
+}
+[class~='text-[12.5px]'] {
+  font-size: calc(12.5px * var(--font-scale));
+}
+[class~='text-[13px]'] {
+  font-size: calc(13px * var(--font-scale));
+}
+[class~='text-[13.5px]'] {
+  font-size: calc(13.5px * var(--font-scale));
+}
+[class~='text-[14px]'] {
+  font-size: calc(14px * var(--font-scale));
+}
+[class~='text-[14.5px]'] {
+  font-size: calc(14.5px * var(--font-scale));
+}
+[class~='text-[15px]'] {
+  font-size: calc(15px * var(--font-scale));
+}
+[class~='text-[15.5px]'] {
+  font-size: calc(15.5px * var(--font-scale));
+}
+[class~='text-[16.5px]'] {
+  font-size: calc(16.5px * var(--font-scale));
+}
+[class~='text-[17px]'] {
+  font-size: calc(17px * var(--font-scale));
+}
+[class~='text-[17.5px]'] {
+  font-size: calc(17.5px * var(--font-scale));
+}
+[class~='text-[18.5px]'] {
+  font-size: calc(18.5px * var(--font-scale));
+}

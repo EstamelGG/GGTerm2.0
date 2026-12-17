@@ -137,7 +137,7 @@ export function ThreadContextMenu({
         top: pos.top,
         boxShadow: 'var(--shadow-popover)'
       }}
-      className="fixed z-[90] w-[216px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[14px] text-[var(--ink-primary)] select-none"
+      className="fixed z-[90] flex w-[216px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[14px] text-[var(--ink-primary)] select-none"
     >
       <button
         type="button"
@@ -219,7 +219,7 @@ export function ThreadContextMenu({
         {submenu === 'move' && (
           <div
             role="menu"
-            className={`absolute top-0 z-[95] max-h-60 w-48 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13.5px] ${submenuSideClass}`}
+            className={`absolute top-0 z-[95] flex max-h-60 w-48 flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13.5px] ${submenuSideClass}`}
             style={{ boxShadow: 'var(--shadow-popover)' }}
           >
             <button
@@ -230,7 +230,7 @@ export function ThreadContextMenu({
                 onClose()
                 onMoveToProject(thread, null)
               }}
-              className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+              className="flex w-full shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
             >
               <span className="truncate text-[var(--ink-secondary)]">无项目（临时对话）</span>
               {thread.projectId === null && (
@@ -238,7 +238,7 @@ export function ThreadContextMenu({
               )}
             </button>
             {projects.length > 0 && (
-              <div className="my-1 border-t border-[var(--border-hairline)]" />
+              <div className="my-1 shrink-0 border-t border-[var(--border-hairline)]" />
             )}
             {projects.map((p) => (
               <button
@@ -250,7 +250,7 @@ export function ThreadContextMenu({
                   onClose()
                   onMoveToProject(thread, p.id)
                 }}
-                className="flex w-full items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                className="flex w-full shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <span className="inline-flex min-w-0 items-center gap-1.5">
                   <FolderIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
@@ -306,7 +306,7 @@ export function ThreadContextMenu({
         {submenu === 'copy' && (
           <div
             role="menu"
-            className={`absolute top-0 z-[95] w-40 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13.5px] ${submenuSideClass}`}
+            className={`absolute top-0 z-[95] flex w-40 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13.5px] ${submenuSideClass}`}
             style={{ boxShadow: 'var(--shadow-popover)' }}
           >
             <button

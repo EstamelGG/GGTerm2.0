@@ -412,7 +412,7 @@ export function createSampleBootstrapPayload(settings: AppSettings): BootstrapPa
             id: 'sample-p-2-text',
             type: 'text',
             text: [
-              '以下是示例排查对话，展示多主机并行诊断与变更确认流程：',
+              '以下是示例排查对话，展示多主机并行诊断与审批流程：',
               '',
               '- `prod-api-01` 上 `worker-3` 内存持续上涨触发上游超时，导致 502 增多',
               '- `prod-api-02` 负载、连接池与配置均处于正常区间，可排除集群级变更影响',
@@ -524,7 +524,7 @@ export function createSampleBootstrapPayload(settings: AppSettings): BootstrapPa
       summary: '等待人工确认后执行平滑重载',
       category: 'mutation',
       status: 'pending',
-      outputPreview: '等待批准：策略为「只读自动 · 变更确认」。',
+      outputPreview: '等待批准：策略为「严格模式」。',
       isSample: true
     },
     {

@@ -677,7 +677,7 @@ export function LeftSidebar({
                 ? `${project.name} (${project.localDirs.join(', ')})`
                 : project.name
             }
-            className={`flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 text-left transition-[padding] duration-150 group-hover:pr-16 focus-within:pr-16 ${
+            className={`flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 text-left transition-[padding] duration-150 group-hover:pr-20 focus-within:pr-20 ${
               statusIndicator ? 'pr-7' : 'pr-2'
             }`}
           >
@@ -714,9 +714,9 @@ export function LeftSidebar({
               onClick={() => setProjectMenuKey((cur) => (cur === project.id ? null : project.id))}
               aria-label={`项目 ${project.name} 更多操作`}
               title="更多"
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--ink-primary)]"
             >
-              <MoreHorizontalIcon size={14} />
+              <MoreHorizontalIcon size={17} />
             </button>
             <button
               type="button"
@@ -727,9 +727,9 @@ export function LeftSidebar({
               }}
               aria-label={`在项目 ${project.name} 中新建对话`}
               title="新建项目对话"
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--ink-primary)]"
             >
-              <ComposeIcon size={13} />
+              <ComposeIcon size={16} />
             </button>
           </div>
 
@@ -737,7 +737,7 @@ export function LeftSidebar({
             <div
               role="menu"
               aria-label={`${project.name} 项目操作`}
-              className="absolute right-1 top-8 z-30 w-32 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
+              className="absolute right-1 top-8 z-30 flex w-32 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
               style={{ boxShadow: 'var(--shadow-popover)' }}
             >
               <button
@@ -977,12 +977,12 @@ export function LeftSidebar({
               type="button"
               onClick={() => setPinnedOpen((prev) => !prev)}
               aria-expanded={pinnedExpanded}
-              className="flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+              className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
             >
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex items-center gap-1.5">
                 <span>置顶</span>
                 <ChevronRightIcon
-                  size={11}
+                  size={12}
                   className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                     pinnedExpanded ? 'rotate-90' : ''
                   }`}
@@ -1007,16 +1007,16 @@ export function LeftSidebar({
         )}
 
         <section data-flip-id="sec:projects" aria-label="项目列表">
-          <div className="flex h-7 items-center justify-between">
+          <div className="flex h-8 items-center justify-between">
             <button
               type="button"
               onClick={() => setProjectsOpen((prev) => !prev)}
               aria-expanded={projectsExpanded}
-              className="flex h-full min-w-0 flex-1 items-center gap-1 rounded-md px-2 text-left text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+              className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
             >
               <span>项目</span>
               <ChevronRightIcon
-                size={11}
+                size={12}
                 className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                   projectsExpanded ? 'rotate-90' : ''
                 }`}
@@ -1035,9 +1035,9 @@ export function LeftSidebar({
               onClick={onOpenCreateProject}
               aria-label="新建项目"
               title="新建项目"
-              className="mr-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+              className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
-              <PlusIcon size={12} />
+              <PlusIcon size={13} />
             </button>
           </div>
 
@@ -1059,12 +1059,12 @@ export function LeftSidebar({
             type="button"
             onClick={() => setRecentOpen((prev) => !prev)}
             aria-expanded={recentExpanded}
-            className="flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+            className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
           >
-            <span className="inline-flex items-center gap-1">
+            <span className="inline-flex items-center gap-1.5">
               <span>最近</span>
               <ChevronRightIcon
-                size={11}
+                size={12}
                 className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                   recentExpanded ? 'rotate-90' : ''
                 }`}
@@ -1097,15 +1097,15 @@ export function LeftSidebar({
               type="button"
               onClick={() => setArchivedOpen((prev) => !prev)}
               aria-expanded={archivedExpanded}
-              className="flex h-7 w-full items-center justify-between rounded-md px-2 text-left text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+              className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
             >
-              <span className="inline-flex items-center gap-1">
+              <span className="inline-flex items-center gap-1.5">
                 <span>已归档</span>
-                <span className="font-mono text-[11.5px] tabular-nums opacity-75">
+                <span className="font-mono text-[12.5px] tabular-nums opacity-75">
                   {filteredArchivedProjects.length + filteredArchivedThreads.length}
                 </span>
                 <ChevronRightIcon
-                  size={11}
+                  size={12}
                   className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                     archivedExpanded ? 'rotate-90' : ''
                   }`}

@@ -11,6 +11,7 @@ import type {
 } from '@shared/ipc'
 import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
 import { createSampleBootstrapPayload } from '@shared/sample-data'
+import { getApprovalPolicyLabel } from '@shared/approval-policy'
 import type {
   AppSettings,
   BootstrapPayload,
@@ -362,7 +363,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         input.localDirs.length > 0 ? `本地目录：${input.localDirs.join(', ')}` : '未挂载本地目录'
       const hostScope = hostNames.length > 0 ? `远程主机：${hostNames.join(', ')}` : '未绑定远程主机'
       const reply = state.settings.apiKeyConfigured
-        ? `已收到请求（${dirScope}；${hostScope}；策略：${input.approvalPolicy}）。当前处于阶段 1 交互外壳，阶段 2 将接入真实 SSH / SFTP 与流式诊断。`
+        ? `已收到请求（${dirScope}；${hostScope}；策略：${getApprovalPolicyLabel(input.approvalPolicy)}）。当前处于阶段 1 交互外壳，阶段 2 将接入真实 SSH / SFTP 与流式诊断。`
         : `已记录你的请求（${dirScope}；${hostScope}）。当前尚未配置模型 API Key，请点击左下角「设置」配置 OpenAI 兼容接口，或在阶段 2 接入真实 SSH 主机后执行本地部署与远程排查。`
 
       const partId = `p-${now}-a`

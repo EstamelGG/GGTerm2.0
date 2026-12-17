@@ -488,7 +488,7 @@ export function SecondaryViews({
                   <div
                     role="menu"
                     aria-label={`${host.alias} 操作`}
-                    className="absolute right-0 top-8 z-30 w-28 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
+                    className="absolute right-0 top-8 z-30 flex w-28 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
                     style={{ boxShadow: 'var(--shadow-popover)' }}
                   >
                     <button
