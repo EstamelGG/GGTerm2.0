@@ -781,7 +781,7 @@ export function App() {
 
   const handleSelectAssetHost = (hostId: string) => {
     setSelectedAssetHostId(hostId)
-    openTabInStack('asset', 'metrics', { hostId })
+    openTabInStack('asset', 'metrics', { hostId }, { revealDrawer: false })
   }
 
   const handleConnectAssetHost = (host: HostRecord) => {
@@ -1003,8 +1003,7 @@ export function App() {
     messageId: string,
     toolCallId: string,
     decision: 'approve' | 'reject',
-    overrideThreadId?: string,
-    options?: { keepDrawerTab?: boolean }
+    overrideThreadId?: string
   ) => {
     const targetThreadId = overrideThreadId ?? activeThreadId
     if (!targetThreadId) return
@@ -1109,9 +1108,6 @@ export function App() {
       setThreads((prev) =>
         prev.map((t) => (t.id === targetThreadId ? { ...t, activeSubAgentCount: 0 } : t))
       )
-      if (!options?.keepDrawerTab) {
-        openDrawerTab('audit')
-      }
     }
   }
 
@@ -1120,9 +1116,7 @@ export function App() {
     decision: 'approve' | 'reject'
   ) => {
     if (entry.threadId && entry.messageId && entry.toolCallId) {
-      await handleDecideApproval(entry.messageId, entry.toolCallId, decision, entry.threadId, {
-        keepDrawerTab: true
-      })
+      await handleDecideApproval(entry.messageId, entry.toolCallId, decision, entry.threadId)
       return
     }
     const nowTime = new Date().toTimeString().slice(0, 5)
@@ -1174,6 +1168,23 @@ export function App() {
     if (!selectedAssetHost) return []
     return auditLogs.filter((entry) => entry.hostId === selectedAssetHost.id)
   }, [auditLogs, selectedAssetHost])
+
+  const assetHostSubAgents = useMemo(() => {
+    if (!selectedAssetHost) return []
+    const statusOrder: Record<SubAgentRun['status'], number> = {
+      running: 0,
+      'waiting-approval': 1,
+      paused: 2,
+      failed: 3,
+      completed: 4
+    }
+    return subAgents
+      .filter((run) => run.hostId === selectedAssetHost.id)
+      .sort(
+        (a, b) =>
+          statusOrder[a.status] - statusOrder[b.status] || b.updatedAt - a.updatedAt
+      )
+  }, [subAgents, selectedAssetHost])
 
   const applyHistoryIndex = (nextIdx: number) => {
     const entry = stepTo(nextIdx)
@@ -1490,7 +1501,7 @@ export function App() {
             hostAccountScope={activeProject?.hostAccountScope}
             selectedAssetHost={selectedAssetHost}
             metricsByHost={metricsByHost}
-            subAgents={scopedSubAgents}
+            subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
             auditLogs={isHostsView ? assetHostAuditLogs : scopedAuditLogs}
             onSelectTab={handleSelectDrawerTab}
             onCloseTab={handleCloseTab}

@@ -11,6 +11,7 @@ import type {
 } from '@shared/types'
 import {
   ActivityRingIcon,
+  ArrowUpIcon,
   CheckIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -339,12 +340,9 @@ export function RightDrawer({
       hosts: scopedHosts.filter(
         (h) => h.alias.toLowerCase().includes(q) || h.hostname.toLowerCase().includes(q)
       ),
-      subAgents:
-        contextMode === 'session'
-          ? subAgents.filter(
-              (s) => s.title.toLowerCase().includes(q) || s.hostAlias.toLowerCase().includes(q)
-            )
-          : [],
+      subAgents: subAgents.filter(
+        (s) => s.title.toLowerCase().includes(q) || s.hostAlias.toLowerCase().includes(q)
+      ),
       audits: auditLogs.filter(
         (a) =>
           a.command.toLowerCase().includes(q) ||
@@ -356,7 +354,12 @@ export function RightDrawer({
 
   const launcherTiles =
     contextMode === 'asset'
-      ? ASSET_TILES
+      ? subAgents.length > 0
+        ? [
+            ...ASSET_TILES,
+            { kind: 'subagents' as const, title: 'Agent 会话', Icon: SubAgentTreeIcon }
+          ]
+        : ASSET_TILES
       : subAgents.length > 0
         ? [
             ...SESSION_TILES,
@@ -648,7 +651,11 @@ export function RightDrawer({
               <div className="mt-5">
                 <div
                   className={`grid gap-2 ${
-                    contextMode === 'asset' ? 'grid-cols-3' : 'grid-cols-2'
+                    contextMode === 'asset'
+                      ? launcherTiles.length > 3
+                        ? 'grid-cols-2'
+                        : 'grid-cols-3'
+                      : 'grid-cols-2'
                   }`}
                 >
                   {launcherTiles.map(({ kind, title, Icon }) => {
@@ -739,7 +746,7 @@ export function RightDrawer({
           <div className="divide-y divide-[var(--border-hairline)]">
             {subAgents.length === 0 ? (
               <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                暂无子 Agent
+                {contextMode === 'asset' ? '该主机暂无 Agent 会话' : '暂无子 Agent'}
               </div>
             ) : (
               subAgents.map((run, idx) => {
@@ -760,9 +767,11 @@ export function RightDrawer({
                         <span className="truncate text-[14px] font-medium text-[var(--ink-primary)]">
                           {run.title}
                         </span>
-                        <span className="shrink-0 font-mono text-[12.5px] text-[var(--ink-secondary)]">
-                          {run.hostAlias}
-                        </span>
+                        {contextMode === 'session' && (
+                          <span className="shrink-0 font-mono text-[12.5px] text-[var(--ink-secondary)]">
+                            {run.hostAlias}
+                          </span>
+                        )}
                       </span>
                       <span className="inline-flex shrink-0 items-center gap-1.5 text-[13px] text-[var(--ink-secondary)]">
                         {run.status === 'running' && <ActivityRingIcon size={12} />}
@@ -1038,6 +1047,8 @@ export function RightDrawer({
                   ]
                     .filter(Boolean)
                     .join(' · ')
+                  const networkRx = snapshot?.networkRxMBps ?? snapshot?.networkMBps ?? 0
+                  const networkTx = snapshot?.networkTxMBps ?? 0
                   return (
                     <section
                       key={host.id}
@@ -1126,7 +1137,7 @@ export function RightDrawer({
                             />
                           </svg>
 
-                          <div className="mt-2 space-y-1.5">
+                          <div className="mt-2.5 space-y-1.5">
                             {(
                               [
                                 {
@@ -1148,15 +1159,18 @@ export function RightDrawer({
                                   color: 'var(--chart-secondary)'
                                 },
                                 {
-                                  label: '网络',
-                                  valueText: `${snapshot.networkMBps} MB/s`,
-                                  percent: Math.min(100, snapshot.networkMBps * 2),
+                                  label: 'GPU',
+                                  valueText:
+                                    snapshot.gpuPercent !== undefined
+                                      ? `${snapshot.gpuPercent}%`
+                                      : '未检测',
+                                  percent: snapshot.gpuPercent ?? 0,
                                   color: 'var(--accent)'
                                 }
                               ] as const
                             ).map((row) => (
                               <div key={row.label} className="flex items-center gap-2 text-[12.5px]">
-                                <span className="w-7 shrink-0 text-[var(--ink-secondary)]">
+                                <span className="w-8 shrink-0 text-[var(--ink-secondary)]">
                                   {row.label}
                                 </span>
                                 <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
@@ -1170,6 +1184,84 @@ export function RightDrawer({
                                 </span>
                               </div>
                             ))}
+                          </div>
+
+                          <div className="mt-2.5 grid grid-cols-2 gap-1.5">
+                            <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
+                              <div className="flex items-center gap-1 text-[11.5px] text-[var(--ink-secondary)]">
+                                <ArrowUpIcon size={10} className="rotate-180" />
+                                <span>网络下行</span>
+                              </div>
+                              <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
+                                {networkRx} MB/s
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
+                              <div className="flex items-center gap-1 text-[11.5px] text-[var(--ink-secondary)]">
+                                <ArrowUpIcon size={10} />
+                                <span>网络上行</span>
+                              </div>
+                              <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
+                                {networkTx} MB/s
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
+                              <div className="text-[11.5px] text-[var(--ink-secondary)]">
+                                磁盘读
+                              </div>
+                              <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
+                                {snapshot.diskReadMBps !== undefined
+                                  ? `${snapshot.diskReadMBps} MB/s`
+                                  : '--'}
+                              </div>
+                            </div>
+                            <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
+                              <div className="text-[11.5px] text-[var(--ink-secondary)]">
+                                磁盘写
+                              </div>
+                              <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
+                                {snapshot.diskWriteMBps !== undefined
+                                  ? `${snapshot.diskWriteMBps} MB/s`
+                                  : '--'}
+                              </div>
+                            </div>
+                            {snapshot.gpuMemoryPercent !== undefined && (
+                              <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
+                                <div className="text-[11.5px] text-[var(--ink-secondary)]">
+                                  GPU 显存
+                                </div>
+                                <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
+                                  {snapshot.gpuMemoryPercent}%
+                                </div>
+                              </div>
+                            )}
+                            {snapshot.gpuTempC !== undefined && (
+                              <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
+                                <div className="text-[11.5px] text-[var(--ink-secondary)]">
+                                  GPU 温度
+                                </div>
+                                <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
+                                  {snapshot.gpuTempC}°C
+                                </div>
+                              </div>
+                            )}
+                          </div>
+
+                          <div className="mt-2.5 flex items-start justify-between gap-3 border-t border-[var(--border-hairline)] pt-2.5 text-[12px]">
+                            <div className="min-w-0">
+                              <div className="text-[var(--ink-secondary)]">系统负载</div>
+                              <div className="mt-0.5 truncate font-mono tabular-nums text-[var(--ink-primary)]">
+                                {snapshot.loadAverage
+                                  ? snapshot.loadAverage.map((n) => n.toFixed(2)).join(' / ')
+                                  : '--'}
+                              </div>
+                            </div>
+                            <div className="min-w-0 text-right">
+                              <div className="text-[var(--ink-secondary)]">运行时长</div>
+                              <div className="mt-0.5 truncate font-mono tabular-nums text-[var(--ink-primary)]">
+                                {snapshot.uptime ?? '--'}
+                              </div>
+                            </div>
                           </div>
                         </>
                       )}

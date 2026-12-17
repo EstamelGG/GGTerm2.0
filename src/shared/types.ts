@@ -207,6 +207,15 @@ export interface HostMetricSnapshot {
   memoryPercent: number
   diskPercent: number
   networkMBps: number
+  diskReadMBps?: number
+  diskWriteMBps?: number
+  gpuPercent?: number
+  gpuMemoryPercent?: number
+  gpuTempC?: number
+  networkRxMBps?: number
+  networkTxMBps?: number
+  loadAverage?: [number, number, number]
+  uptime?: string
   cpuSeries: number[]
   memorySeries: number[]
 }

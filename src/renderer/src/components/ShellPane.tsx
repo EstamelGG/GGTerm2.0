@@ -436,6 +436,7 @@ export function ShellPane({
                   size="xs"
                   variant="terminal"
                   mono
+                  menuLayout="stacked"
                   className="min-w-0 max-w-[190px] flex-1"
                   minMenuWidth={260}
                 />

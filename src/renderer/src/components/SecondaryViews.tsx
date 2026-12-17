@@ -27,6 +27,7 @@ import {
   PlusIcon,
   SearchIcon,
   SidebarToggleIcon,
+  SubAgentTreeIcon,
   TrashIcon
 } from './Icons'
 import { Collapse } from './Collapse'
@@ -191,6 +192,15 @@ export function SecondaryViews({
     return map
   }, [folders, hosts])
 
+  const activeSubAgentCountByHost = useMemo(() => {
+    const counts = new Map<string, number>()
+    for (const run of subAgents) {
+      if (run.status === 'completed' || run.status === 'failed') continue
+      counts.set(run.hostId, (counts.get(run.hostId) ?? 0) + 1)
+    }
+    return counts
+  }, [subAgents])
+
   const normalizedHostQuery = hostQuery.trim().toLowerCase()
 
   const searchFilter = useMemo(() => {
@@ -305,6 +315,7 @@ export function SecondaryViews({
     const isSelected = selectedHostId === host.id
     const isMenuOpen = openHostMenuId === host.id
     const isLeaving = leavingHostIds.has(host.id)
+    const activeAgentCount = activeSubAgentCountByHost.get(host.id) ?? 0
     const addr = `${host.username}@${host.hostname}:${host.port}`
     const isRoot = depth === 0
 
@@ -338,6 +349,21 @@ export function SecondaryViews({
             </span>
             {host.isPinned && (
               <PinIcon size={10} className="shrink-0 text-[var(--ink-secondary)]" />
+            )}
+            {activeAgentCount > 0 && (
+              <span
+                title={`${activeAgentCount} 个活跃 Agent 会话`}
+                aria-label={`${activeAgentCount} 个活跃 Agent 会话`}
+                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums ${
+                  isSelected
+                    ? 'bg-[var(--bg-elevated)] text-[var(--accent-soft-ink)]'
+                    : 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                }`}
+              >
+                <SubAgentTreeIcon size={11} />
+                <span>{activeAgentCount}</span>
+                <span className="hidden @[420px]:inline">Agent</span>
+              </span>
             )}
             {host.isSample && (
               <span className="hidden shrink-0 whitespace-nowrap rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ink-secondary)] @[360px]:inline-block">
@@ -619,12 +645,14 @@ export function SecondaryViews({
                   </span>
                 </div>
               )}
-              <div className="py-1.5">
+              <div className="space-y-1 py-1.5">
                 {directHosts.map((host) => renderHostRow(host, depth))}
               </div>
             </div>
           ) : (
-            directHosts.map((host) => renderHostRow(host, depth))
+            <div className="space-y-1">
+              {directHosts.map((host) => renderHostRow(host, depth))}
+            </div>
           ))}
       </>
     )

@@ -65,10 +65,13 @@ export function useDrawerTabs({
     (
       stack: 'session' | 'asset',
       kind: Exclude<DrawerTabKind, 'new-tab'>,
-      options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
+      options?: { hostId?: string; subAgentId?: string; title?: string; url?: string },
+      behavior?: { revealDrawer?: boolean }
     ) => {
-      onBeforeOpenDrawer?.()
-      setDrawerOpen(true)
+      if (behavior?.revealDrawer !== false) {
+        onBeforeOpenDrawer?.()
+        setDrawerOpen(true)
+      }
 
       const applyTabOpen = (prev: DrawerTabState): DrawerTabState => {
         const existing =
@@ -146,7 +149,12 @@ export function useDrawerTabs({
       kind: Exclude<DrawerTabKind, 'new-tab'>,
       options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
     ) => {
-      openTabInStack(activeNav === 'hosts' ? 'asset' : 'session', kind, options)
+      const stack = activeNav === 'hosts' ? 'asset' : 'session'
+      const resolvedOptions =
+        stack === 'asset' && kind === 'subagents' && !options?.title
+          ? { ...options, title: 'Agent 会话' }
+          : options
+      openTabInStack(stack, kind, resolvedOptions)
     },
     [activeNav, openTabInStack]
   )

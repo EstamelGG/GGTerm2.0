@@ -329,7 +329,7 @@ export function Select({
             role="listbox"
             aria-label={ariaLabel}
             onMouseDown={(e) => e.stopPropagation()}
-            className="fixed z-[90] overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[var(--ink-primary)]"
+            className="fixed z-[90] overflow-x-hidden overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[var(--ink-primary)]"
             style={{
               left: menuPos.left,
               width: menuPos.width,
@@ -365,7 +365,7 @@ export function Select({
                       closeMenu(true)
                     }}
                     style={{ paddingLeft: `${indentPx}px` }}
-                    className={`flex w-full justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-[13.5px] leading-snug transition-colors disabled:opacity-40 ${
+                    className={`flex w-full min-w-0 justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-[13.5px] leading-snug transition-colors disabled:opacity-40 ${
                       menuLayout === 'stacked' ? 'items-start' : 'items-center'
                     } ${
                       mono ? 'font-mono text-[13px]' : ''
@@ -396,15 +396,15 @@ export function Select({
                         </span>
                       </span>
                     ) : (
-                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
                         {opt.icon && (
                           <span className="shrink-0 text-[var(--ink-secondary)]">{opt.icon}</span>
                         )}
-                        <span className={`truncate ${isSelected ? 'font-medium' : ''}`}>
+                        <span className={`min-w-0 flex-1 truncate ${isSelected ? 'font-medium' : ''}`}>
                           {opt.label}
                         </span>
                         {opt.sublabel && (
-                          <span className="shrink-0 truncate font-mono text-[12px] text-[var(--ink-secondary)]">
+                          <span className="min-w-0 max-w-[55%] shrink truncate font-mono text-[12px] text-[var(--ink-secondary)]">
                             {opt.sublabel}
                           </span>
                         )}
