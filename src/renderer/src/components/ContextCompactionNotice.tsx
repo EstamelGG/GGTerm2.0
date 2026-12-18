@@ -97,7 +97,7 @@ export function ContextCompactionNotice({ part }: ContextCompactionNoticeProps) 
 
       {hasDetails && (
         <Collapse open={expanded}>
-          <div id={contentId} className="pt-1.5">
+          <div id={contentId} className="ml-7 pt-1.5">
             <div className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
               {(hasTokenDelta || part.compactedMessageCount) && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">

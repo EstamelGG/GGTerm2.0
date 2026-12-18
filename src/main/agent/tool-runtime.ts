@@ -51,6 +51,7 @@ export interface AgentToolRuntimeDeps {
   sshManager: SshManager
   localShellManager: LocalShellManager
   browserController: BrowserController | null
+  browserOwnerKey: string
   approvalGate: ApprovalGate
   model: LanguageModel
   approvalPolicy: ApprovalPolicy
@@ -82,6 +83,8 @@ export interface GatedActionOptions<T extends { ok: boolean }> {
   hostId?: string
   hostAlias: string
   audit?: boolean
+  browserTargetTabId?: string
+  deferBrowserLock?: boolean
   execute: (onOutput: CommandOutputListener) => Promise<T>
   summarize?: (result: T) => string
 }
@@ -723,7 +726,8 @@ export class AgentToolExecutor {
 
     const isBrowserAction =
       Boolean(options.toolName?.startsWith('browser_')) &&
-      options.toolName !== 'browser_release_control'
+      options.toolName !== 'browser_release_control' &&
+      options.toolName !== 'browser_list_tabs'
     const browserBlocked =
       isBrowserAction &&
       Boolean(this.deps.browserController?.isThreadControlBlocked(this.deps.threadId))
@@ -735,10 +739,18 @@ export class AgentToolExecutor {
       }
     } else {
       if (isBrowserAction) {
-        this.deps.browserController?.beginAgentAction(options.action, {
-          threadId: this.deps.threadId,
-          messageId: this.deps.messageId
-        })
+        this.deps.browserController?.beginAgentAction(
+          options.action,
+          {
+            threadId: this.deps.threadId,
+            messageId: this.deps.messageId
+          },
+          {
+            ownerKey: this.deps.browserOwnerKey,
+            ...(options.browserTargetTabId ? { tabId: options.browserTargetTabId } : {}),
+            ...(options.deferBrowserLock ? { deferLock: true } : {})
+          }
+        )
       }
       try {
         result = await options.execute(onOutput)

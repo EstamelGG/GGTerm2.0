@@ -793,7 +793,8 @@ export function App() {
       openTabInStack('session', 'browser', {
         url: request.url,
         title: formatBrowserTabTitle(request.url),
-        forceNew: true
+        forceNew: true,
+        background: true
       })
     })
 

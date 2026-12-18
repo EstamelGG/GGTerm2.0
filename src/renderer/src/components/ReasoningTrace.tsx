@@ -50,7 +50,7 @@ export function ReasoningTrace({ text, isComplete }: ReasoningTraceProps) {
       </button>
 
       <Collapse open={expanded}>
-        <div id={contentId} className="pt-1.5">
+        <div id={contentId} className="ml-7 pt-1.5">
           <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[13px] leading-[1.65] text-[var(--ink-secondary)]">
             {hasText ? visibleText : '正在生成思考内容…'}
           </div>

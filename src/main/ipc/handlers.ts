@@ -72,7 +72,10 @@ import type { AgentRuntime } from '../agent/runtime'
 import { predictNextUserMessage } from '../agent/composer-prediction'
 import { summarizeThreadTitle } from '../agent/thread-title'
 import type { SubAgentManager, SubAgentParentContext } from '../agent/subagent-manager'
-import type { BrowserController } from '../browser/browser-controller'
+import {
+  browserOwnerKeyForThread,
+  type BrowserController
+} from '../browser/browser-controller'
 import type { BrowserDownloadTracker } from '../browser/browser-session'
 import type { GGTermDatabase } from '../db/database'
 import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
@@ -1521,7 +1524,7 @@ export function registerIpcHandlers(
               localFiles: effectiveLocalFiles,
               hosts: scopedHosts,
               scopeHosts: contextHosts,
-              browserPages: browserController.listOpenPages(),
+              browserPages: browserController.listOpenPages(browserOwnerKeyForThread(input.threadId)),
               hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
               parsedDirective,
               history,

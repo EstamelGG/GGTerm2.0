@@ -1,7 +1,15 @@
 import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
-import { app, clipboard, webContents, type BrowserWindow, type NativeImage, type WebContents } from 'electron'
+import {
+  app,
+  clipboard,
+  nativeImage,
+  webContents,
+  type BrowserWindow,
+  type NativeImage,
+  type WebContents
+} from 'electron'
 import { normalizeBrowserUrl } from '@shared/browser-url'
 import {
   IPC_CHANNELS,
@@ -28,6 +36,7 @@ export interface BrowserPageSnapshot {
   url: string
   title: string
   active: boolean
+  agentActive?: boolean
 }
 
 export interface BrowserElementSummary {
@@ -80,9 +89,22 @@ interface ViewEntry {
 interface PendingOpen {
   requestId: string
   url: string
-  resolve: (webContents: WebContents) => void
+  resolve: (opened: { tabId: string; contents: WebContents }) => void
   reject: (error: Error) => void
   timer: NodeJS.Timeout
+}
+
+interface PendingAgentControl {
+  ownerKey?: string
+  state: BrowserAgentControlState
+}
+
+export function browserOwnerKeyForThread(threadId: string): string {
+  return `thread:${threadId}`
+}
+
+export function browserOwnerKeyForSubAgent(threadId: string, runId: string): string {
+  return `thread:${threadId}:sub:${runId}`
 }
 
 const OPEN_TAB_TIMEOUT_MS = 12_000
@@ -250,8 +272,9 @@ export class BrowserController {
   private readonly trustedCertificateOrigins = new Map<number, Set<string>>()
   private readonly lastCursorPos = new Map<number, { x: number; y: number }>()
   private readonly agentControlByTab = new Map<string, BrowserAgentControlState>()
+  private readonly agentTabByOwner = new Map<string, string>()
   private readonly blockedControlThreads = new Set<string>()
-  private pendingAgentControl: BrowserAgentControlState | null = null
+  private pendingAgentControls: PendingAgentControl[] = []
   private activeTabId: string | null = null
   private pendingOpen: PendingOpen | null = null
   private openQueue: Promise<void> = Promise.resolve()
@@ -296,9 +319,93 @@ export class BrowserController {
     return this.activeTabId
   }
 
+  private getContentsForTab(tabId: string | null | undefined): WebContents | null {
+    if (!tabId) return null
+    const entry = this.views.get(tabId)
+    if (!entry) return null
+    const contents = webContents.fromId(entry.webContentsId)
+    if (contents && !contents.isDestroyed()) return contents
+    this.views.delete(tabId)
+    return null
+  }
+
+  private getActiveTabId(): string | null {
+    if (this.activeTabId && this.getContentsForTab(this.activeTabId)) return this.activeTabId
+    for (const entry of Array.from(this.views.values()).reverse()) {
+      if (this.getContentsForTab(entry.tabId)) {
+        this.activeTabId = entry.tabId
+        return entry.tabId
+      }
+    }
+    return null
+  }
+
+  private setAgentTarget(ownerKey: string, tabId: string): void {
+    this.agentTabByOwner.set(ownerKey, tabId)
+  }
+
+  private applyPendingAgentControl(ownerKey: string, tabId: string): void {
+    const index = this.pendingAgentControls.findIndex(
+      (pending) => !pending.ownerKey || pending.ownerKey === ownerKey
+    )
+    if (index < 0) return
+    const [pending] = this.pendingAgentControls.splice(index, 1)
+    if (pending) this.lockAgentControl(tabId, pending.state)
+  }
+
+  private resolveTarget(
+    ownerKey: string,
+    explicitTabId?: string
+  ): { contents: WebContents | null; tabId: string | null; error?: string } {
+    if (explicitTabId) {
+      const contents = this.getContentsForTab(explicitTabId)
+      if (!contents) {
+        return { contents: null, tabId: null, error: `目标标签页不存在或已关闭：${explicitTabId}` }
+      }
+      this.setAgentTarget(ownerKey, explicitTabId)
+      return { contents, tabId: explicitTabId }
+    }
+    const mapped = this.agentTabByOwner.get(ownerKey)
+    if (mapped) {
+      const contents = this.getContentsForTab(mapped)
+      if (!contents) {
+        return {
+          contents: null,
+          tabId: null,
+          error: `Agent 当前目标标签页（${mapped}）已关闭，请调用 browser_list_tabs 查看现存标签页并指定 tabId，或使用 browser_open 打开新页面。`
+        }
+      }
+      return { contents, tabId: mapped }
+    }
+    const activeTabId = this.getActiveTabId()
+    if (activeTabId) {
+      const contents = this.getContentsForTab(activeTabId)!
+      this.setAgentTarget(ownerKey, activeTabId)
+      return { contents, tabId: activeTabId }
+    }
+    return { contents: null, tabId: null }
+  }
+
+  private async ensureTargetContents(
+    ownerKey: string,
+    explicitTabId?: string,
+    initialUrl = 'about:blank'
+  ): Promise<{ contents: WebContents; tabId: string } | { error: string }> {
+    const resolved = this.resolveTarget(ownerKey, explicitTabId)
+    if (resolved.error) return { error: resolved.error }
+    if (resolved.contents && resolved.tabId) {
+      return { contents: resolved.contents, tabId: resolved.tabId }
+    }
+    const opened = await this.requestRendererOpenTab(initialUrl)
+    this.setAgentTarget(ownerKey, opened.tabId)
+    this.applyPendingAgentControl(ownerKey, opened.tabId)
+    return opened
+  }
+
   beginAgentAction(
     action: string,
-    context?: { threadId?: string; messageId?: string }
+    context?: { threadId?: string; messageId?: string },
+    target?: { ownerKey?: string; tabId?: string; deferLock?: boolean }
   ): void {
     const trimmed = action.trim()
     const label = trimmed.length > 42 ? `${trimmed.slice(0, 42)}…` : trimmed
@@ -308,28 +415,66 @@ export class BrowserController {
       ...(context?.threadId ? { threadId: context.threadId } : {}),
       ...(context?.messageId ? { messageId: context.messageId } : {})
     }
-    this.pendingAgentControl = next
+    if (target?.deferLock) {
+      this.pendingAgentControls.push({
+        ...(target.ownerKey ? { ownerKey: target.ownerKey } : {}),
+        state: next
+      })
+      return
+    }
+    if (target?.ownerKey) {
+      const resolved = this.resolveTarget(target.ownerKey, target.tabId)
+      if (resolved.contents && resolved.tabId) {
+        this.lockAgentControl(resolved.tabId, next)
+      } else if (!resolved.error) {
+        this.pendingAgentControls.push({ ownerKey: target.ownerKey, state: next })
+      }
+      return
+    }
     const contents = this.getActiveWebContents()
-    if (!contents) return
+    if (!contents) {
+      this.pendingAgentControls.push({ state: next })
+      return
+    }
     const tabId = this.findTabIdForContents(contents)
     if (tabId) this.lockAgentControl(tabId, next)
   }
 
-  listOpenPages(): BrowserPageSnapshot[] {
+  listOpenPages(
+    ownerKey?: string,
+    options?: { includeBlank?: boolean }
+  ): BrowserPageSnapshot[] {
+    if (ownerKey) {
+      const mapped = this.agentTabByOwner.get(ownerKey)
+      if (mapped && !this.getContentsForTab(mapped)) {
+        this.agentTabByOwner.delete(ownerKey)
+      }
+      if (!this.agentTabByOwner.has(ownerKey)) {
+        const activeTabId = this.getActiveTabId()
+        if (activeTabId) this.agentTabByOwner.set(ownerKey, activeTabId)
+      }
+    }
+    const agentTabId = ownerKey ? this.agentTabByOwner.get(ownerKey) ?? null : null
     const pages: BrowserPageSnapshot[] = []
     for (const [tabId, entry] of this.views) {
       const contents = webContents.fromId(entry.webContentsId)
       if (!contents || contents.isDestroyed()) continue
       const url = contents.getURL()
-      if (isBlankUrl(url)) continue
+      if (!options?.includeBlank && isBlankUrl(url)) continue
       pages.push({
         tabId,
         url,
-        title: contents.getTitle() || '未命名页面',
-        active: tabId === this.activeTabId
+        title: contents.getTitle() || (isBlankUrl(url) ? '空白页' : '未命名页面'),
+        active: tabId === this.activeTabId,
+        ...(ownerKey ? { agentActive: tabId === agentTabId } : {})
       })
     }
-    return pages.sort((left, right) => Number(right.active) - Number(left.active))
+    return pages.sort((left, right) => {
+      if (Boolean(right.agentActive) !== Boolean(left.agentActive)) {
+        return Number(right.agentActive) - Number(left.agentActive)
+      }
+      return Number(right.active) - Number(left.active)
+    })
   }
 
   isThreadControlBlocked(threadId: string): boolean {
@@ -338,15 +483,31 @@ export class BrowserController {
 
   releaseAgentControlForTab(tabId: string): boolean {
     const control = this.agentControlByTab.get(tabId)
-    const pending = this.pendingAgentControl
-    const threadId = control?.threadId ?? pending?.threadId
-    if (threadId) this.blockedControlThreads.add(threadId)
-    this.agentControlByTab.delete(tabId)
-    if (pending && (!control || pending.threadId === control.threadId)) {
-      this.pendingAgentControl = null
+    const pending = control?.threadId
+      ? this.pendingAgentControls.find((item) => item.state.threadId === control.threadId)
+      : this.pendingAgentControls[0]
+    const threadId = control?.threadId ?? pending?.state.threadId
+    if (threadId) {
+      this.blockedControlThreads.add(threadId)
+      this.pendingAgentControls = this.pendingAgentControls.filter(
+        (item) => item.state.threadId !== threadId
+      )
+      for (const [otherTabId, otherControl] of Array.from(this.agentControlByTab.entries())) {
+        if (otherTabId !== tabId && otherControl.threadId !== threadId) continue
+        this.agentControlByTab.delete(otherTabId)
+        this.broadcastAgentControl(otherTabId, { locked: false })
+      }
+      return true
     }
-    this.broadcastAgentControl(tabId, { locked: false })
-    return Boolean(control || pending)
+    if (control || pending) {
+      this.agentControlByTab.delete(tabId)
+      if (pending) {
+        this.pendingAgentControls = this.pendingAgentControls.filter((item) => item !== pending)
+      }
+      if (control) this.broadcastAgentControl(tabId, { locked: false })
+      return true
+    }
+    return false
   }
 
   private lockAgentControl(tabId: string, control: BrowserAgentControlState): void {
@@ -362,17 +523,14 @@ export class BrowserController {
       existing.threadId !== next.threadId ||
       existing.messageId !== next.messageId
     this.agentControlByTab.set(tabId, next)
-    if (this.pendingAgentControl === control) {
-      this.pendingAgentControl = null
-    }
     if (changed) this.broadcastAgentControl(tabId, next)
   }
 
   releaseAgentControlForThread(threadId: string): void {
     this.blockedControlThreads.delete(threadId)
-    if (this.pendingAgentControl?.threadId === threadId) {
-      this.pendingAgentControl = null
-    }
+    this.pendingAgentControls = this.pendingAgentControls.filter(
+      (pending) => pending.state.threadId !== threadId
+    )
     for (const [tabId, control] of Array.from(this.agentControlByTab.entries())) {
       if (control.threadId && control.threadId !== threadId) continue
       this.agentControlByTab.delete(tabId)
@@ -382,7 +540,7 @@ export class BrowserController {
 
   releaseAllAgentControl(): void {
     this.blockedControlThreads.clear()
-    this.pendingAgentControl = null
+    this.pendingAgentControls = []
     for (const tabId of Array.from(this.agentControlByTab.keys())) {
       this.agentControlByTab.delete(tabId)
       this.broadcastAgentControl(tabId, { locked: false })
@@ -410,10 +568,11 @@ export class BrowserController {
     }
 
     this.views.set(input.tabId, { tabId: input.tabId, webContentsId: input.webContentsId })
-    this.activeTabId = input.tabId
     this.attachWindowOpenHandler(contents)
-    if (this.pendingAgentControl) {
-      this.lockAgentControl(input.tabId, this.pendingAgentControl)
+    try {
+      contents.setBackgroundThrottling(false)
+    } catch {
+      // Background throttling preferences may be unavailable on older Electron builds.
     }
     const agentControl = this.agentControlByTab.get(input.tabId) ?? null
 
@@ -421,7 +580,7 @@ export class BrowserController {
     if (pending) {
       this.pendingOpen = null
       clearTimeout(pending.timer)
-      pending.resolve(contents)
+      pending.resolve({ tabId: input.tabId, contents })
     }
     return { ok: true, ...(agentControl ? { agentControl } : {}) }
   }
@@ -457,32 +616,17 @@ export class BrowserController {
   }
 
   private getActiveWebContents(): WebContents | null {
-    if (this.activeTabId) {
-      const entry = this.views.get(this.activeTabId)
-      if (entry) {
-        const contents = webContents.fromId(entry.webContentsId)
-        if (contents && !contents.isDestroyed()) return contents
-        this.views.delete(entry.tabId)
-      }
-    }
-    for (const entry of Array.from(this.views.values()).reverse()) {
-      const contents = webContents.fromId(entry.webContentsId)
-      if (contents && !contents.isDestroyed()) {
-        this.activeTabId = entry.tabId
-        return contents
-      }
-      this.views.delete(entry.tabId)
-    }
-    return null
+    const activeTabId = this.getActiveTabId()
+    return activeTabId ? this.getContentsForTab(activeTabId) : null
   }
 
-  private sendRendererOpenRequest(url: string): Promise<WebContents> {
+  private sendRendererOpenRequest(url: string): Promise<{ tabId: string; contents: WebContents }> {
     const win = this.getWindow()
     if (!win || win.isDestroyed()) {
       return Promise.reject(new Error('主窗口不可用，无法打开内嵌网页'))
     }
 
-    return new Promise<WebContents>((resolve, reject) => {
+    return new Promise<{ tabId: string; contents: WebContents }>((resolve, reject) => {
       const requestId = randomUUID().slice(0, 8)
       const timer = setTimeout(() => {
         if (this.pendingOpen?.requestId === requestId) {
@@ -496,7 +640,7 @@ export class BrowserController {
     })
   }
 
-  private requestRendererOpenTab(url: string): Promise<WebContents> {
+  private requestRendererOpenTab(url: string): Promise<{ tabId: string; contents: WebContents }> {
     const request = () => this.sendRendererOpenRequest(url)
     const next = this.openQueue.then(request, request)
     this.openQueue = next.then(
@@ -504,12 +648,6 @@ export class BrowserController {
       () => undefined
     )
     return next
-  }
-
-  private async ensureWebContents(initialUrl = 'about:blank'): Promise<WebContents> {
-    const existing = this.getActiveWebContents()
-    if (existing) return existing
-    return this.requestRendererOpenTab(initialUrl)
   }
 
   private async getPageInfo(
@@ -606,13 +744,16 @@ export class BrowserController {
     })
   }
 
-  async open(rawUrl: string): Promise<BrowserPageInfo> {
+  async open(ownerKey: string, rawUrl: string): Promise<BrowserPageInfo> {
     const url = normalizeBrowserUrl(rawUrl)
     if (!url) return { ok: false, error: `无效的网址：${rawUrl}` }
 
-    let contents: WebContents | null = null
+    let opened: { tabId: string; contents: WebContents } | null = null
     try {
-      contents = await this.requestRendererOpenTab(url)
+      opened = await this.requestRendererOpenTab(url)
+      this.setAgentTarget(ownerKey, opened.tabId)
+      this.applyPendingAgentControl(ownerKey, opened.tabId)
+      const contents = opened.contents
       const currentUrl = contents.getURL()
       if (urlsRoughlyMatch(currentUrl, url) && !contents.isLoadingMainFrame()) {
         return { ok: true, ...(await this.getPageInfo(contents)) }
@@ -630,16 +771,24 @@ export class BrowserController {
       return {
         ok: false,
         error: formatNavigationError(error),
-        ...(contents && !contents.isDestroyed() ? await this.getPageInfo(contents) : {})
+        ...(opened && !opened.contents.isDestroyed()
+          ? await this.getPageInfo(opened.contents)
+          : {})
       }
     }
   }
 
-  async navigate(rawUrl: string): Promise<BrowserPageInfo> {
+  async navigate(
+    ownerKey: string,
+    rawUrl: string,
+    explicitTabId?: string
+  ): Promise<BrowserPageInfo> {
     const url = normalizeBrowserUrl(rawUrl)
     if (!url) return { ok: false, error: `无效的网址：${rawUrl}` }
     try {
-      const contents = await this.ensureWebContents(url)
+      const target = await this.ensureTargetContents(ownerKey, explicitTabId, url)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       if (urlsRoughlyMatch(contents.getURL(), url)) {
         if (contents.isLoadingMainFrame()) {
           await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
@@ -668,9 +817,15 @@ export class BrowserController {
     )
   }
 
-  async history(action: 'back' | 'forward' | 'reload'): Promise<BrowserPageInfo> {
+  async history(
+    ownerKey: string,
+    action: 'back' | 'forward' | 'reload',
+    explicitTabId?: string
+  ): Promise<BrowserPageInfo> {
     try {
-      const contents = await this.ensureWebContents()
+      const target = await this.ensureTargetContents(ownerKey, explicitTabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       if (action === 'back') {
         if (!contents.navigationHistory.canGoBack()) {
           return { ok: false, error: '当前网页没有可后退的历史记录' }
@@ -690,12 +845,15 @@ export class BrowserController {
     }
   }
 
-  async inspect(options?: {
+  async inspect(ownerKey: string, options?: {
     includeText?: boolean
     maxElements?: number
+    tabId?: string
   }): Promise<BrowserInspectResult> {
     try {
-      const contents = await this.ensureWebContents()
+      const target = await this.ensureTargetContents(ownerKey, options?.tabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       const maxElements = Math.max(
         1,
         Math.min(MAX_INSPECT_ELEMENTS, options?.maxElements ?? 80)
@@ -764,13 +922,15 @@ export class BrowserController {
     }
   }
 
-  async describeTarget(input: {
+  async describeTarget(ownerKey: string, input: {
     ref?: string
     selector?: string
     text?: string
+    tabId?: string
   }): Promise<BrowserTargetMetadata | null> {
     try {
-      const contents = this.getActiveWebContents()
+      const resolved = this.resolveTarget(ownerKey, input.tabId)
+      const contents = resolved.contents
       if (!contents) return null
       const payload = JSON.stringify({
         ref: input.ref,
@@ -835,15 +995,18 @@ export class BrowserController {
     }
   }
 
-  async click(input: {
+  async click(ownerKey: string, input: {
     ref?: string
     selector?: string
     text?: string
     button?: 'left' | 'right' | 'middle'
     clickCount?: number
+    tabId?: string
   }): Promise<BrowserActionResult> {
     try {
-      const contents = await this.ensureWebContents()
+      const target = await this.ensureTargetContents(ownerKey, input.tabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       const payload = JSON.stringify({
         ref: input.ref,
         selector: input.selector,
@@ -934,15 +1097,18 @@ export class BrowserController {
     }
   }
 
-  async typeText(input: {
+  async typeText(ownerKey: string, input: {
     ref?: string
     selector?: string
     text: string
     clear?: boolean
     pressEnter?: boolean
+    tabId?: string
   }): Promise<BrowserActionResult> {
     try {
-      const contents = await this.ensureWebContents()
+      const target = await this.ensureTargetContents(ownerKey, input.tabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       const payload = JSON.stringify({ ref: input.ref, selector: input.selector })
       const script = String.raw`
         (() => {
@@ -1040,13 +1206,16 @@ export class BrowserController {
     }
   }
 
-  async pressKey(input: {
+  async pressKey(ownerKey: string, input: {
     key: string
     modifiers?: string[]
     repeat?: number
+    tabId?: string
   }): Promise<BrowserActionResult> {
     try {
-      const contents = await this.ensureWebContents()
+      const target = await this.ensureTargetContents(ownerKey, input.tabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       const modifiers = normalizeModifiers(input.modifiers)
       const keyCode = mapKeyCode(input.key)
       const repeat = Math.max(1, Math.min(50, input.repeat ?? 1))
@@ -1078,9 +1247,11 @@ export class BrowserController {
     }
   }
 
-  async copy(): Promise<BrowserActionResult & { text?: string }> {
+  async copy(ownerKey: string, explicitTabId?: string): Promise<BrowserActionResult & { text?: string }> {
     try {
-      const contents = await this.ensureWebContents()
+      const target = await this.ensureTargetContents(ownerKey, explicitTabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       let selected = ''
       try {
         selected = String(
@@ -1115,14 +1286,17 @@ export class BrowserController {
     }
   }
 
-  async paste(input: {
+  async paste(ownerKey: string, input: {
     text?: string
     ref?: string
     selector?: string
     pressEnter?: boolean
+    tabId?: string
   }): Promise<BrowserActionResult> {
     try {
-      const contents = await this.ensureWebContents()
+      const target = await this.ensureTargetContents(ownerKey, input.tabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       let targetRect: AgentCursorRect | undefined
       if (input.ref || input.selector) {
         const payload = JSON.stringify({ ref: input.ref, selector: input.selector })
@@ -1173,12 +1347,15 @@ export class BrowserController {
     }
   }
 
-  async scroll(input: {
+  async scroll(ownerKey: string, input: {
     direction: 'up' | 'down' | 'left' | 'right'
     amount?: number
+    tabId?: string
   }): Promise<BrowserActionResult> {
     try {
-      const contents = await this.ensureWebContents()
+      const target = await this.ensureTargetContents(ownerKey, input.tabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       const amount = Math.max(20, Math.min(5000, input.amount ?? 600))
       const dx = input.direction === 'left' ? -amount : input.direction === 'right' ? amount : 0
       const dy = input.direction === 'up' ? -amount : input.direction === 'down' ? amount : 0
@@ -1209,13 +1386,16 @@ export class BrowserController {
     }
   }
 
-  async waitFor(input: {
+  async waitFor(ownerKey: string, input: {
     text?: string
     selector?: string
     timeoutMs?: number
+    tabId?: string
   }): Promise<BrowserActionResult> {
     try {
-      const contents = await this.ensureWebContents()
+      const target = await this.ensureTargetContents(ownerKey, input.tabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
       const timeout = Math.max(100, Math.min(30_000, input.timeoutMs ?? 5000))
       const started = Date.now()
       if (!input.text && !input.selector) {
@@ -1266,10 +1446,12 @@ export class BrowserController {
     }
   }
 
-  async screenshot(): Promise<BrowserScreenshotResult> {
+  async screenshot(ownerKey: string, explicitTabId?: string): Promise<BrowserScreenshotResult> {
     try {
-      const contents = await this.ensureWebContents()
-      let image: NativeImage = await contents.capturePage()
+      const target = await this.ensureTargetContents(ownerKey, explicitTabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
+      let image: NativeImage = await this.capturePageImage(contents)
       const originalSize = image.getSize()
       if (originalSize.width > MAX_SCREENSHOT_WIDTH) {
         image = image.resize({ width: MAX_SCREENSHOT_WIDTH })
@@ -1293,6 +1475,40 @@ export class BrowserController {
       }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  private async capturePageImage(contents: WebContents): Promise<NativeImage> {
+    try {
+      const image = await contents.capturePage()
+      const size = image.getSize()
+      if (size.width > 0 && size.height > 0) return image
+    } catch {
+      // Fall through to CDP capture for hidden or background tabs.
+    }
+    let attachedHere = false
+    try {
+      if (!contents.debugger.isAttached()) {
+        contents.debugger.attach('1.3')
+        attachedHere = true
+      }
+      const result = (await contents.debugger.sendCommand('Page.captureScreenshot', {
+        format: 'png',
+        fromSurface: true,
+        captureBeyondViewport: false
+      })) as { data?: string }
+      if (!result?.data) throw new Error('无法捕获后台标签页画面')
+      const image = nativeImage.createFromBuffer(Buffer.from(result.data, 'base64'))
+      if (image.isEmpty()) throw new Error('无法捕获后台标签页画面')
+      return image
+    } finally {
+      if (attachedHere) {
+        try {
+          contents.debugger.detach()
+        } catch {
+          // Ignore detach errors if the view was destroyed during capture.
+        }
+      }
     }
   }
 }

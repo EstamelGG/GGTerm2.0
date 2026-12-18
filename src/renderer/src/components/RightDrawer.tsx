@@ -752,10 +752,11 @@ export function RightDrawer({
                 <div
                   key={entry.tab.id}
                   aria-hidden={!isVisibleBrowser}
+                  inert={!isVisibleBrowser}
                   className={
                     isVisibleBrowser
                       ? 'absolute inset-0 z-10 h-full w-full'
-                      : 'pointer-events-none invisible absolute inset-0 z-0 h-full w-full'
+                      : 'pointer-events-none absolute inset-0 z-0 h-full w-full opacity-0'
                   }
                 >
                   <BrowserPane

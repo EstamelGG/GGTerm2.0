@@ -83,6 +83,7 @@ export function useDrawerTabs({
         title?: string
         url?: string
         forceNew?: boolean
+        background?: boolean
       },
       behavior?: { revealDrawer?: boolean }
     ) => {
@@ -154,7 +155,10 @@ export function useDrawerTabs({
           subAgentId: options?.subAgentId,
           url: options?.url
         }
-        return { tabs: [...prev.tabs, newTab], activeTabId: newTab.id }
+        return {
+          tabs: [...prev.tabs, newTab],
+          activeTabId: options?.background ? prev.activeTabId : newTab.id
+        }
       }
 
       if (stack === 'asset') {
@@ -179,6 +183,7 @@ export function useDrawerTabs({
         title?: string
         url?: string
         forceNew?: boolean
+        background?: boolean
       }
     ) => {
       const stack = activeNav === 'hosts' ? 'asset' : 'session'

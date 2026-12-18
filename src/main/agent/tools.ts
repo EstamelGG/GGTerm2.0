@@ -2735,10 +2735,45 @@ export function createAgentTools(
     })
   }
 
+  const browserOwnerKey = executor.deps.browserOwnerKey
   const browserTools: ToolSet = {
+    browser_list_tabs: tool({
+      description:
+        'List all open embedded browser tabs with their tabId, URL, title, whether it is your current target tab, and whether it is the user foreground tab. Use tabIds from this list to operate specific pages.',
+      inputSchema: z.object({
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_list_tabs',
+          toolCallId,
+          abortSignal,
+          action: '列出已打开的网页标签页',
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            const tabs = browserController.listOpenPages(browserOwnerKey, { includeBlank: true })
+            return {
+              ok: true,
+              tabs,
+              summary: `共 ${tabs.length} 个已打开标签页`
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '已列出网页标签页'
+        })
+      }
+    }),
     browser_open: tool({
       description:
-        'Open a URL in a new embedded browser tab and bring it to the foreground. Use browser_navigate to reuse the active tab, or browser_inspect if the target page is already open in the current browser state.',
+        'Open a URL in a new embedded browser tab and make it your target tab. This target is independent from the user foreground tab. Use browser_navigate to reuse your target tab, pass tabId to work on another open tab, or browser_inspect if the target page is already open.',
       inputSchema: z.object({
         url: z.string().min(1),
         reason: z.string().min(1)
@@ -2753,11 +2788,12 @@ export function createAgentTools(
           category: 'readonly',
           hostAlias: '内嵌浏览器',
           audit: false,
+          deferBrowserLock: true,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.open(input.url)
+            return browserController.open(browserOwnerKey, input.url)
           },
           summarize: (value) =>
             value.ok && 'title' in value && value.title
@@ -2768,9 +2804,10 @@ export function createAgentTools(
     }),
     browser_navigate: tool({
       description:
-        'Navigate the active embedded browser tab to a different URL. If the current page already matches the target URL, preserve its state without reloading and use browser_inspect instead.',
+        'Navigate your target embedded browser tab (or the tab specified by tabId) to a different URL. If the page already matches the target URL, preserve its state without reloading and use browser_inspect instead.',
       inputSchema: z.object({
         url: z.string().min(1),
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -2783,11 +2820,12 @@ export function createAgentTools(
           category: 'readonly',
           hostAlias: '内嵌浏览器',
           audit: false,
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.navigate(input.url)
+            return browserController.navigate(browserOwnerKey, input.url, input.tabId)
           },
           summarize: (value) => (value.ok ? '页面导航完成' : '页面导航失败')
         })
@@ -2795,9 +2833,10 @@ export function createAgentTools(
     }),
     browser_history: tool({
       description:
-        'Perform browser history action: back, forward, or reload. Avoid reload unless the page is broken or the user explicitly asks; prefer continuing from the current page state.',
+        'Perform browser history action (back, forward, or reload) on your target tab or the tab specified by tabId. Avoid reload unless the page is broken or the user explicitly asks; prefer continuing from the current page state.',
       inputSchema: z.object({
         action: z.enum(['back', 'forward', 'reload']),
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -2810,11 +2849,12 @@ export function createAgentTools(
           category: 'readonly',
           hostAlias: '内嵌浏览器',
           audit: false,
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.history(input.action)
+            return browserController.history(browserOwnerKey, input.action, input.tabId)
           },
           summarize: (value) => (value.ok ? '浏览器历史操作完成' : '浏览器历史操作失败')
         })
@@ -2822,10 +2862,11 @@ export function createAgentTools(
     }),
     browser_inspect: tool({
       description:
-        'Inspect the active embedded browser page without navigating or reloading it. Returns URL, title, viewport, visible text, and interactive DOM elements with refs for browser_click/browser_type/browser_press_key. Use this as the primary way to understand and continue an already-open page.',
+        'Inspect your target embedded browser page (or the tab specified by tabId) without navigating or reloading it. Returns URL, title, viewport, visible text, and interactive DOM elements with refs for browser_click/browser_type/browser_press_key. Use this as the primary way to understand and continue an already-open page.',
       inputSchema: z.object({
         includeText: z.boolean().optional(),
         maxElements: z.number().int().min(1).max(120).optional(),
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -2838,13 +2879,15 @@ export function createAgentTools(
           category: 'readonly',
           hostAlias: '内嵌浏览器',
           audit: false,
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.inspect({
+            return browserController.inspect(browserOwnerKey, {
               includeText: input.includeText,
-              maxElements: input.maxElements
+              maxElements: input.maxElements,
+              tabId: input.tabId
             })
           },
           summarize: (value) =>
@@ -2860,21 +2903,23 @@ export function createAgentTools(
     }),
     browser_click: tool({
       description:
-        'Click an element in the active embedded browser. Prefer ref from browser_inspect; selector or visible text are also accepted.',
+        'Click an element in your target embedded browser page (or the tab specified by tabId). Prefer ref from browser_inspect; selector or visible text are also accepted.',
       inputSchema: z.object({
         ref: z.string().optional(),
         selector: z.string().optional(),
         text: z.string().optional(),
         button: z.enum(['left', 'right', 'middle']).optional(),
         clickCount: z.number().int().min(1).max(3).optional(),
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
         const targetMeta = browserController
-          ? await browserController.describeTarget({
+          ? await browserController.describeTarget(browserOwnerKey, {
               ref: input.ref,
               selector: input.selector,
-              text: input.text
+              text: input.text,
+              tabId: input.tabId
             })
           : null
         const targetDisplay = targetMeta?.label
@@ -2888,16 +2933,18 @@ export function createAgentTools(
           reason: input.reason,
           category: targetMeta?.isBenignNavigation ? 'readonly' : 'mutation',
           hostAlias: '内嵌浏览器',
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.click({
+            return browserController.click(browserOwnerKey, {
               ref: input.ref,
               selector: input.selector,
               text: input.text,
               button: input.button,
-              clickCount: input.clickCount
+              clickCount: input.clickCount,
+              tabId: input.tabId
             })
           },
           summarize: (value) =>
@@ -2909,13 +2956,14 @@ export function createAgentTools(
     }),
     browser_type: tool({
       description:
-        'Focus an input, textarea, or contenteditable element and type text. Set clear=true to replace existing content, pressEnter=true to submit.',
+        'Focus an input, textarea, or contenteditable element in your target tab (or the tab specified by tabId) and type text. Set clear=true to replace existing content, pressEnter=true to submit.',
       inputSchema: z.object({
         ref: z.string().optional(),
         selector: z.string().optional(),
         text: z.string(),
         clear: z.boolean().optional(),
         pressEnter: z.boolean().optional(),
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -2927,16 +2975,18 @@ export function createAgentTools(
           reason: input.reason,
           category: 'mutation',
           hostAlias: '内嵌浏览器',
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.typeText({
+            return browserController.typeText(browserOwnerKey, {
               ref: input.ref,
               selector: input.selector,
               text: input.text,
               clear: input.clear,
-              pressEnter: input.pressEnter
+              pressEnter: input.pressEnter,
+              tabId: input.tabId
             })
           },
           summarize: (value) =>
@@ -2948,11 +2998,12 @@ export function createAgentTools(
     }),
     browser_press_key: tool({
       description:
-        'Send a keyboard key (including arrow keys, Enter, Escape, Tab, Backspace, Delete, Home, End) with optional modifiers to the active embedded browser page.',
+        'Send a keyboard key (including arrow keys, Enter, Escape, Tab, Backspace, Delete, Home, End) with optional modifiers to your target tab or the tab specified by tabId.',
       inputSchema: z.object({
         key: z.string().min(1),
         modifiers: z.array(z.string()).optional(),
         repeat: z.number().int().min(1).max(50).optional(),
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -2966,14 +3017,16 @@ export function createAgentTools(
           reason: input.reason,
           category: 'mutation',
           hostAlias: '内嵌浏览器',
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.pressKey({
+            return browserController.pressKey(browserOwnerKey, {
               key: input.key,
               modifiers: input.modifiers,
-              repeat: input.repeat
+              repeat: input.repeat,
+              tabId: input.tabId
             })
           },
           summarize: (value) =>
@@ -2984,8 +3037,12 @@ export function createAgentTools(
       }
     }),
     browser_copy: tool({
-      description: 'Copy the current selection (or focused page selection) from the embedded browser and return the copied text.',
-      inputSchema: z.object({ reason: z.string().min(1) }),
+      description:
+        'Copy the current selection (or focused page selection) from your target embedded browser page (or the tab specified by tabId) and return the copied text.',
+      inputSchema: z.object({
+        tabId: z.string().optional(),
+        reason: z.string().min(1)
+      }),
       execute: async (input, { toolCallId, abortSignal }) => {
         return executor.runGated({
           toolName: 'browser_copy',
@@ -2996,11 +3053,12 @@ export function createAgentTools(
           category: 'readonly',
           hostAlias: '内嵌浏览器',
           audit: false,
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.copy()
+            return browserController.copy(browserOwnerKey, input.tabId)
           },
           summarize: (value) =>
             value.ok && 'summary' in value && value.summary
@@ -3011,12 +3069,13 @@ export function createAgentTools(
     }),
     browser_paste: tool({
       description:
-        'Paste clipboard content (or provided text) into the focused page element. Optionally press Enter afterwards.',
+        'Paste clipboard content (or provided text) into the focused element of your target tab (or the tab specified by tabId). Optionally press Enter afterwards.',
       inputSchema: z.object({
         text: z.string().optional(),
         ref: z.string().optional(),
         selector: z.string().optional(),
         pressEnter: z.boolean().optional(),
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -3028,15 +3087,17 @@ export function createAgentTools(
           reason: input.reason,
           category: 'mutation',
           hostAlias: '内嵌浏览器',
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.paste({
+            return browserController.paste(browserOwnerKey, {
               text: input.text,
               ref: input.ref,
               selector: input.selector,
-              pressEnter: input.pressEnter
+              pressEnter: input.pressEnter,
+              tabId: input.tabId
             })
           },
           summarize: (value) =>
@@ -3047,10 +3108,12 @@ export function createAgentTools(
       }
     }),
     browser_scroll: tool({
-      description: 'Scroll the embedded browser page up, down, left, or right.',
+      description:
+        'Scroll your target embedded browser page (or the tab specified by tabId) up, down, left, or right.',
       inputSchema: z.object({
         direction: z.enum(['up', 'down', 'left', 'right']),
         amount: z.number().int().min(20).max(5000).optional(),
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -3063,13 +3126,15 @@ export function createAgentTools(
           category: 'readonly',
           hostAlias: '内嵌浏览器',
           audit: false,
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.scroll({
+            return browserController.scroll(browserOwnerKey, {
               direction: input.direction,
-              amount: input.amount
+              amount: input.amount,
+              tabId: input.tabId
             })
           },
           summarize: (value) =>
@@ -3081,11 +3146,12 @@ export function createAgentTools(
     }),
     browser_wait_for: tool({
       description:
-        'Wait until page text or a CSS selector appears, or wait a short time if neither is provided.',
+        'Wait until page text or a CSS selector appears in your target tab (or the tab specified by tabId), or wait a short time if neither is provided.',
       inputSchema: z.object({
         text: z.string().optional(),
         selector: z.string().optional(),
         timeoutMs: z.number().int().min(100).max(30_000).optional(),
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -3098,14 +3164,16 @@ export function createAgentTools(
           category: 'readonly',
           hostAlias: '内嵌浏览器',
           audit: false,
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.waitFor({
+            return browserController.waitFor(browserOwnerKey, {
               text: input.text,
               selector: input.selector,
-              timeoutMs: input.timeoutMs
+              timeoutMs: input.timeoutMs,
+              tabId: input.tabId
             })
           },
           summarize: (value) =>
@@ -3117,8 +3185,9 @@ export function createAgentTools(
     }),
     browser_screenshot: tool({
       description:
-        'Capture a screenshot only when visual verification is necessary (layout, canvas, charts, images, CSS) or DOM inspection is insufficient. Do not use screenshots as the primary way to read text or find controls; prefer browser_inspect first.',
+        'Capture a screenshot of your target tab (or the tab specified by tabId) only when visual verification is necessary (layout, canvas, charts, images, CSS) or DOM inspection is insufficient. Do not use screenshots as the primary way to read text or find controls; prefer browser_inspect first.',
       inputSchema: z.object({
+        tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -3131,11 +3200,12 @@ export function createAgentTools(
           category: 'readonly',
           hostAlias: '内嵌浏览器',
           audit: false,
+          browserTargetTabId: input.tabId,
           execute: async () => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.screenshot()
+            return browserController.screenshot(browserOwnerKey, input.tabId)
           },
           summarize: (value) =>
             value.ok && 'summary' in value && value.summary
@@ -3159,6 +3229,7 @@ export function createAgentTools(
         }
         const base: Record<string, unknown> = {
           ok: true,
+          tabId: 'tabId' in output ? output.tabId : undefined,
           path: 'path' in output ? output.path : undefined,
           url: 'url' in output ? output.url : undefined,
           title: 'title' in output ? output.title : undefined,

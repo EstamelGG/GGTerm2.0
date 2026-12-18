@@ -254,7 +254,10 @@ export function BrowserPane({
     const webview = document.createElement('webview') as unknown as WebviewElement
     webview.className = 'h-full w-full border-0 bg-white'
     webview.setAttribute('partition', BROWSER_SESSION_PARTITION)
-    webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,plugins=yes')
+    webview.setAttribute(
+      'webpreferences',
+      'contextIsolation=yes,nodeIntegration=no,plugins=yes,backgroundThrottling=no'
+    )
     webview.setAttribute('allowpopups', '')
     webview.setAttribute('src', initialUrl)
 
