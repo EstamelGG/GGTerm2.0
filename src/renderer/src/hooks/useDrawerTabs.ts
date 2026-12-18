@@ -196,6 +196,62 @@ export function useDrawerTabs({
     [activeNav, openTabInStack]
   )
 
+  const openAgentBrowserTab = useCallback(
+    (
+      targetSessionKey: string,
+      options: { url: string; title?: string },
+      behavior?: { reveal?: boolean }
+    ) => {
+      if (behavior?.reveal && targetSessionKey === sessionKey) {
+        openTabInStack('session', 'browser', {
+          url: options.url,
+          title: options.title,
+          forceNew: true,
+          background: true
+        })
+        return
+      }
+      setSessionDrawerByKey((prevMap) => {
+        const current = prevMap[targetSessionKey] ?? DEFAULT_SESSION_DRAWER
+        const activeTab = current.tabs.find((tab) => tab.id === current.activeTabId)
+        if (activeTab?.kind === 'new-tab') {
+          const nextId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-browser`
+          return {
+            ...prevMap,
+            [targetSessionKey]: {
+              activeTabId: nextId,
+              tabs: current.tabs.map((tab) =>
+                tab.id === current.activeTabId
+                  ? {
+                      ...tab,
+                      id: nextId,
+                      kind: 'browser',
+                      title: options.title ?? TAB_TITLES.browser,
+                      url: options.url
+                    }
+                  : tab
+              )
+            }
+          }
+        }
+        const newTab: DrawerTab = {
+          id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-browser`,
+          kind: 'browser',
+          title: options.title ?? TAB_TITLES.browser,
+          url: options.url
+        }
+        return {
+          ...prevMap,
+          [targetSessionKey]: {
+            tabs: [...current.tabs, newTab],
+            activeTabId: current.activeTabId
+          }
+        }
+      })
+    },
+    [openTabInStack, sessionKey]
+  )
+
   const selectTab = useCallback(
     (tabId: string) => {
       if (activeNav === 'hosts') {
@@ -467,6 +523,7 @@ export function useDrawerTabs({
     allBrowserTabs,
     openTabInStack,
     openDrawerTab,
+    openAgentBrowserTab,
     selectTab,
     addNewTab,
     closeTab,

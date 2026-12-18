@@ -2739,7 +2739,7 @@ export function createAgentTools(
   const browserTools: ToolSet = {
     browser_list_tabs: tool({
       description:
-        'List all open embedded browser tabs with their tabId, URL, title, whether it is your current target tab, and whether it is the user foreground tab. Use tabIds from this list to operate specific pages.',
+        'List all open embedded browser tabs in the current session with their tabId, URL, title, whether it is your current target tab, and whether it is the user foreground tab. Use tabIds from this list to operate specific pages.',
       inputSchema: z.object({
         reason: z.string().min(1)
       }),

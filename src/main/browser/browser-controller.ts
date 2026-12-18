@@ -84,6 +84,7 @@ export interface BrowserScreenshotResult extends BrowserPageInfo {
 interface ViewEntry {
   tabId: string
   webContentsId: number
+  sessionKey?: string
 }
 
 interface PendingOpen {
@@ -105,6 +106,14 @@ export function browserOwnerKeyForThread(threadId: string): string {
 
 export function browserOwnerKeyForSubAgent(threadId: string, runId: string): string {
   return `thread:${threadId}:sub:${runId}`
+}
+
+export function sessionKeyFromBrowserOwnerKey(ownerKey: string): string | null {
+  if (!ownerKey.startsWith('thread:')) return null
+  const rest = ownerKey.slice('thread:'.length)
+  const subIndex = rest.indexOf(':sub:')
+  const sessionKey = subIndex >= 0 ? rest.slice(0, subIndex) : rest
+  return sessionKey || null
 }
 
 const OPEN_TAB_TIMEOUT_MS = 12_000
@@ -353,14 +362,38 @@ export class BrowserController {
     if (pending) this.lockAgentControl(tabId, pending.state)
   }
 
+  private findFallbackTabForOwner(ownerKey: string): string | null {
+    const ownerSessionKey = sessionKeyFromBrowserOwnerKey(ownerKey)
+    const matches = (entry: ViewEntry): boolean =>
+      !ownerSessionKey || !entry.sessionKey || entry.sessionKey === ownerSessionKey
+    const activeTabId = this.getActiveTabId()
+    if (activeTabId) {
+      const activeEntry = this.views.get(activeTabId)
+      if (activeEntry && matches(activeEntry)) return activeTabId
+    }
+    for (const entry of Array.from(this.views.values()).reverse()) {
+      if (matches(entry) && this.getContentsForTab(entry.tabId)) return entry.tabId
+    }
+    return null
+  }
+
   private resolveTarget(
     ownerKey: string,
     explicitTabId?: string
   ): { contents: WebContents | null; tabId: string | null; error?: string } {
     if (explicitTabId) {
+      const entry = this.views.get(explicitTabId)
       const contents = this.getContentsForTab(explicitTabId)
       if (!contents) {
         return { contents: null, tabId: null, error: `目标标签页不存在或已关闭：${explicitTabId}` }
+      }
+      const ownerSessionKey = sessionKeyFromBrowserOwnerKey(ownerKey)
+      if (ownerSessionKey && entry?.sessionKey && entry.sessionKey !== ownerSessionKey) {
+        return {
+          contents: null,
+          tabId: null,
+          error: `目标标签页不属于当前会话：${explicitTabId}`
+        }
       }
       this.setAgentTarget(ownerKey, explicitTabId)
       return { contents, tabId: explicitTabId }
@@ -377,11 +410,11 @@ export class BrowserController {
       }
       return { contents, tabId: mapped }
     }
-    const activeTabId = this.getActiveTabId()
-    if (activeTabId) {
-      const contents = this.getContentsForTab(activeTabId)!
-      this.setAgentTarget(ownerKey, activeTabId)
-      return { contents, tabId: activeTabId }
+    const fallbackTabId = this.findFallbackTabForOwner(ownerKey)
+    if (fallbackTabId) {
+      const contents = this.getContentsForTab(fallbackTabId)!
+      this.setAgentTarget(ownerKey, fallbackTabId)
+      return { contents, tabId: fallbackTabId }
     }
     return { contents: null, tabId: null }
   }
@@ -396,7 +429,7 @@ export class BrowserController {
     if (resolved.contents && resolved.tabId) {
       return { contents: resolved.contents, tabId: resolved.tabId }
     }
-    const opened = await this.requestRendererOpenTab(initialUrl)
+    const opened = await this.requestRendererOpenTab(initialUrl, ownerKey)
     this.setAgentTarget(ownerKey, opened.tabId)
     this.applyPendingAgentControl(ownerKey, opened.tabId)
     return opened
@@ -450,13 +483,15 @@ export class BrowserController {
         this.agentTabByOwner.delete(ownerKey)
       }
       if (!this.agentTabByOwner.has(ownerKey)) {
-        const activeTabId = this.getActiveTabId()
-        if (activeTabId) this.agentTabByOwner.set(ownerKey, activeTabId)
+        const fallbackTabId = this.findFallbackTabForOwner(ownerKey)
+        if (fallbackTabId) this.agentTabByOwner.set(ownerKey, fallbackTabId)
       }
     }
     const agentTabId = ownerKey ? this.agentTabByOwner.get(ownerKey) ?? null : null
+    const ownerSessionKey = ownerKey ? sessionKeyFromBrowserOwnerKey(ownerKey) : null
     const pages: BrowserPageSnapshot[] = []
     for (const [tabId, entry] of this.views) {
+      if (ownerSessionKey && entry.sessionKey && entry.sessionKey !== ownerSessionKey) continue
       const contents = webContents.fromId(entry.webContentsId)
       if (!contents || contents.isDestroyed()) continue
       const url = contents.getURL()
@@ -567,7 +602,18 @@ export class BrowserController {
       return { ok: false, error: '网页视图已失效' }
     }
 
-    this.views.set(input.tabId, { tabId: input.tabId, webContentsId: input.webContentsId })
+    const existing = this.views.get(input.tabId)
+    const isNewView = !existing || existing.webContentsId !== input.webContentsId
+    const sessionKey = input.sessionKey ?? existing?.sessionKey
+    this.views.set(input.tabId, {
+      tabId: input.tabId,
+      webContentsId: input.webContentsId,
+      ...(sessionKey ? { sessionKey } : {})
+    })
+    if (!isNewView) {
+      const agentControl = this.agentControlByTab.get(input.tabId) ?? null
+      return { ok: true, ...(agentControl ? { agentControl } : {}) }
+    }
     this.attachWindowOpenHandler(contents)
     try {
       contents.setBackgroundThrottling(false)
@@ -620,11 +666,15 @@ export class BrowserController {
     return activeTabId ? this.getContentsForTab(activeTabId) : null
   }
 
-  private sendRendererOpenRequest(url: string): Promise<{ tabId: string; contents: WebContents }> {
+  private sendRendererOpenRequest(
+    url: string,
+    ownerKey?: string
+  ): Promise<{ tabId: string; contents: WebContents }> {
     const win = this.getWindow()
     if (!win || win.isDestroyed()) {
       return Promise.reject(new Error('主窗口不可用，无法打开内嵌网页'))
     }
+    const sessionKey = ownerKey ? sessionKeyFromBrowserOwnerKey(ownerKey) : null
 
     return new Promise<{ tabId: string; contents: WebContents }>((resolve, reject) => {
       const requestId = randomUUID().slice(0, 8)
@@ -636,12 +686,19 @@ export class BrowserController {
       }, OPEN_TAB_TIMEOUT_MS)
 
       this.pendingOpen = { requestId, url, resolve, reject, timer }
-      win.webContents.send(IPC_CHANNELS.BROWSER_OPEN_REQUEST, { requestId, url })
+      win.webContents.send(IPC_CHANNELS.BROWSER_OPEN_REQUEST, {
+        requestId,
+        url,
+        ...(sessionKey ? { sessionKey } : {})
+      })
     })
   }
 
-  private requestRendererOpenTab(url: string): Promise<{ tabId: string; contents: WebContents }> {
-    const request = () => this.sendRendererOpenRequest(url)
+  private requestRendererOpenTab(
+    url: string,
+    ownerKey?: string
+  ): Promise<{ tabId: string; contents: WebContents }> {
+    const request = () => this.sendRendererOpenRequest(url, ownerKey)
     const next = this.openQueue.then(request, request)
     this.openQueue = next.then(
       () => undefined,
@@ -750,7 +807,7 @@ export class BrowserController {
 
     let opened: { tabId: string; contents: WebContents } | null = null
     try {
-      opened = await this.requestRendererOpenTab(url)
+      opened = await this.requestRendererOpenTab(url, ownerKey)
       this.setAgentTarget(ownerKey, opened.tabId)
       this.applyPendingAgentControl(ownerKey, opened.tabId)
       const contents = opened.contents

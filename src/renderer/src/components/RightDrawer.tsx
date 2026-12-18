@@ -761,6 +761,7 @@ export function RightDrawer({
                 >
                   <BrowserPane
                     tabId={entry.tab.id}
+                    sessionKey={entry.sessionKey}
                     url={entry.tab.url}
                     isActive={isVisibleBrowser}
                     sessionHosts={scopedHosts}

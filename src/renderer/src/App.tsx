@@ -396,6 +396,7 @@ export function App() {
     allBrowserTabs,
     openTabInStack,
     openDrawerTab,
+    openAgentBrowserTab,
     selectTab: handleSelectDrawerTab,
     addNewTab: handleAddNewTab,
     closeTab: handleCloseTab,
@@ -783,19 +784,14 @@ export function App() {
       )
     })
     const offBrowser = bridge.onBrowserOpenRequest((request) => {
-      if (activeNavRef.current !== 'chat') {
-        navigateRef.current({
-          nav: 'chat',
-          projectId: activeProjectIdRef.current,
-          threadId: activeThreadIdRef.current
-        })
-      }
-      openTabInStack('session', 'browser', {
-        url: request.url,
-        title: formatBrowserTabTitle(request.url),
-        forceNew: true,
-        background: true
-      })
+      const targetSessionKey = request.sessionKey ?? sessionKeyRef.current
+      const reveal =
+        targetSessionKey === sessionKeyRef.current && activeNavRef.current === 'chat'
+      openAgentBrowserTab(
+        targetSessionKey,
+        { url: request.url, title: formatBrowserTabTitle(request.url) },
+        { reveal }
+      )
     })
 
     return () => {
@@ -804,7 +800,7 @@ export function App() {
       offThreadTitle()
       offBrowser()
     }
-  }, [bridge, openTabInStack, refreshWorkspaceData])
+  }, [bridge, openAgentBrowserTab, refreshWorkspaceData])
 
   useEffect(() => {
     const onResize = () => {

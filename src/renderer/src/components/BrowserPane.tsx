@@ -27,6 +27,7 @@ import {
 
 interface BrowserPaneProps {
   tabId: string
+  sessionKey?: string
   url?: string
   isActive?: boolean
   sessionHosts: HostRecord[]
@@ -124,6 +125,7 @@ function getDownloadStatus(entry: BrowserDownloadEntry): { label: string; classN
 
 export function BrowserPane({
   tabId,
+  sessionKey,
   url,
   isActive = true,
   sessionHosts,
@@ -174,13 +176,16 @@ export function BrowserPane({
   const onBeforeSideEffectRef = useRef(onBeforeSideEffect)
   const registeredRef = useRef(false)
   const isActiveRef = useRef(isActive)
+  const sessionKeyRef = useRef(sessionKey)
   desiredUrlRef.current = normalizedUrl ?? ''
   onNavigateRef.current = onNavigate
   onBeforeSideEffectRef.current = onBeforeSideEffect
   isActiveRef.current = isActive
+  sessionKeyRef.current = sessionKey
   const agentLocked = agentControl !== null
 
   const triggerSideEffect = () => {
+    if (!isActiveRef.current) return
     void Promise.resolve(onBeforeSideEffectRef.current?.()).catch(() => {})
   }
 
@@ -206,6 +211,22 @@ export function BrowserPane({
       setAgentControl(event.locked ? { ...(event.label ? { label: event.label } : {}) } : null)
     })
   }, [bridge, tabId])
+
+  useEffect(() => {
+    if (!isElectronRuntime || !registeredRef.current || !sessionKey) return
+    let webContentsId: number
+    try {
+      webContentsId = webviewRef.current?.getWebContentsId() ?? 0
+    } catch {
+      return
+    }
+    if (!Number.isFinite(webContentsId) || webContentsId <= 0) return
+    void bridge.registerBrowserView({
+      tabId,
+      webContentsId,
+      sessionKey
+    })
+  }, [bridge, isElectronRuntime, sessionKey, tabId])
 
   useEffect(() => {
     if (!agentLocked) return
@@ -280,7 +301,11 @@ export function BrowserPane({
       if (!Number.isFinite(webContentsId) || webContentsId <= 0) return
       registering = true
       void bridge
-        .registerBrowserView({ tabId, webContentsId })
+        .registerBrowserView({
+          tabId,
+          webContentsId,
+          ...(sessionKeyRef.current ? { sessionKey: sessionKeyRef.current } : {})
+        })
         .then((result) => {
           registering = false
           if (disposed) return

@@ -102,6 +102,7 @@ export type DataChangedScope = 'all' | 'hosts' | 'folders' | 'projects' | 'threa
 export interface BrowserRegisterViewInput {
   tabId: string
   webContentsId: number
+  sessionKey?: string
 }
 
 export interface BrowserRegisterViewResult {
@@ -138,6 +139,7 @@ export interface BrowserDownloadEntry {
 export interface BrowserOpenRequestEvent {
   requestId: string
   url: string
+  sessionKey?: string
 }
 
 export interface LocalOpenRequestEvent {
