@@ -1209,8 +1209,8 @@ export function BrowserPane({
           </div>
         </div>
       ) : isElectronRuntime ? (
-        <div className="relative min-h-0 flex-1 bg-white">
-          <div ref={containerRef} className="h-full w-full" />
+        <div className="relative min-h-0 flex-1 bg-[var(--bg-canvas)]">
+          <div ref={containerRef} className="browser-page-frame h-full w-full" />
           {certificateError && (
             <div className="absolute inset-0 z-20 flex items-center justify-center overflow-y-auto bg-[var(--bg-canvas)] p-5">
               <div className="w-full max-w-[420px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">

@@ -993,7 +993,8 @@
 
 .browser-agent-lock-ring {
   position: absolute;
-  inset: 4px;
+  inset: 0;
+  z-index: 1;
   border-radius: 16px;
   pointer-events: none;
   padding: 3px;
@@ -1016,6 +1017,14 @@
     linear-gradient(#000 0 0);
   mask-composite: exclude;
   animation: ggterm-rainbow-spin 2.2s linear infinite;
+}
+
+.browser-agent-lock-overlay {
+  transform: translateZ(0);
+}
+
+.browser-page-frame webview {
+  clip-path: inset(0px round 16px);
 }
 
 @media (prefers-reduced-motion: reduce) {
