@@ -1,9 +1,11 @@
 import {
+  buildFolderPath,
   getDefaultHostAccount,
   getDefaultHostAddress,
   getHostAccounts,
   getHostAddresses
 } from './host-utils'
+import { getPathDisplayName, isLikelyLocalPath } from './local-path'
 import type { HostAddress, HostFolder, HostRecord } from './types'
 
 export type SlashCommandId =
@@ -33,8 +35,6 @@ export interface SlashCommandDef {
   promptDirective: string
   /** If true, forces context compaction before generating a reply. */
   forceCompaction?: boolean
-  /** If true, restricts the turn to read-only exploration before proposing changes. */
-  readonlyOnly?: boolean
 }
 
 export const SLASH_COMMANDS: SlashCommandDef[] = [
@@ -55,7 +55,6 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     description: '只读检查 CPU、内存、磁盘、关键服务与异常日志',
     argHint: '@主机 可选关注点',
     aliases: ['audit', 'check', 'health'],
-    readonlyOnly: true,
     promptDirective:
       '执行只读健康巡检：依次采样负载/CPU、内存、磁盘、关键服务状态与近期错误日志，不执行任何写入或重启变更，最后输出结构化结论与建议。'
   },
@@ -95,7 +94,6 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     title: '计划模式',
     description: '先只读勘察并输出分步方案与风险点，暂不执行变更',
     argHint: '任务目标',
-    readonlyOnly: true,
     promptDirective:
       '计划模式（只读勘察）：本轮仅执行只读探测，禁止执行任何修改、写入、重启或删除操作；请输出清晰的分步执行计划、风险点与回滚方案，等待用户确认后再执行。'
   },
@@ -307,13 +305,6 @@ export function parseCommandLinkUrl(url: string): SlashCommandDef | null {
   return findSlashCommandByName(match[1] ?? '') ?? null
 }
 
-export function buildCommandLinkMarkdown(target: string, label?: string): string | null {
-  const def = findSlashCommandByName(target)
-  if (!def) return null
-  const rawLabel = (label ?? `/${def.command}`).replace(/[\[\]\r\n]/g, ' ').trim()
-  return `[${rawLabel || `/${def.command}`}](${COMMAND_LINK_PREFIX}${def.command})`
-}
-
 export function filterSlashCommands(query: string): SlashCommandDef[] {
   const q = query.trim().toLowerCase()
   if (!q) return SLASH_COMMANDS
@@ -428,25 +419,6 @@ function isLikelyHostTarget(token: string): boolean {
   return false
 }
 
-function isLikelyLocalPath(token: string): boolean {
-  if (!token) return false
-  return (
-    token === '~' ||
-    token.startsWith('~/') ||
-    token.startsWith('/') ||
-    token.startsWith('./') ||
-    token.startsWith('../') ||
-    /^[A-Za-z]:[\\/]/.test(token)
-  )
-}
-
-function getPathBasename(dirPath: string): string {
-  const normalized = dirPath.replace(/[\\/]+$/, '')
-  if (!normalized || normalized === '~' || normalized === '/') return normalized || dirPath
-  const parts = normalized.split(/[\\/]/)
-  return parts[parts.length - 1] || dirPath
-}
-
 /**
  * Returns the normalized HTTP(S) URL if the entire trimmed clipboard text is a standalone URL.
  */
@@ -553,17 +525,8 @@ function resolveHostGroupLabel(
   host: HostRecord,
   foldersById: ReadonlyMap<string, HostFolder>
 ): string {
-  if (host.folderId) {
-    const parts: string[] = []
-    const seen = new Set<string>()
-    let current = foldersById.get(host.folderId)
-    while (current && !seen.has(current.id)) {
-      seen.add(current.id)
-      parts.unshift(current.name)
-      current = current.parentId ? foldersById.get(current.parentId) : undefined
-    }
-    if (parts.length > 0) return parts.join(' / ')
-  }
+  const folderLabel = buildFolderPath(foldersById, host.folderId, '')
+  if (folderLabel) return folderLabel
   const legacyGroup = host.groupName?.trim()
   return legacyGroup && legacyGroup !== '未分组' ? legacyGroup : '未分组'
 }
@@ -640,13 +603,15 @@ export function getMentionCandidates(
   const hostCandidates = scoredHosts.slice(0, 8).map((entry) => entry.item)
 
   const dirCandidates: MentionLocalDirCandidate[] = localDirs
-    .filter((dir) => !q || dir.toLowerCase().includes(q) || getPathBasename(dir).toLowerCase().includes(q))
+    .filter(
+      (dir) => !q || dir.toLowerCase().includes(q) || getPathDisplayName(dir).toLowerCase().includes(q)
+    )
     .slice(0, 5)
     .map((dir) => ({
       kind: 'local-dir',
       id: dir,
       insertToken: dir,
-      label: getPathBasename(dir),
+      label: getPathDisplayName(dir),
       detail: dir
     }))
 
@@ -655,14 +620,14 @@ export function getMentionCandidates(
       (file) =>
         !q ||
         file.toLowerCase().includes(q) ||
-        getPathBasename(file).toLowerCase().includes(q)
+        getPathDisplayName(file).toLowerCase().includes(q)
     )
     .slice(0, 5)
     .map((file) => ({
       kind: 'local-file',
       id: file,
       insertToken: file,
-      label: getPathBasename(file),
+      label: getPathDisplayName(file),
       detail: file
     }))
 
@@ -766,10 +731,7 @@ export function parseComposerInput(
 
   const leadingMatch = raw.match(/^(\s*)(\/([a-zA-Z][a-zA-Z0-9-]*))(?=\s|$)/)
   if (leadingMatch) {
-    const token = leadingMatch[3]!.toLowerCase()
-    const def = SLASH_COMMANDS.find(
-      (item) => item.command === token || item.aliases?.includes(token)
-    )
+    const def = findSlashCommandByName(leadingMatch[3]!)
     if (def) {
       slashCommand = def
       const start = leadingMatch[1]!.length

@@ -19,6 +19,7 @@ import {
   type PreparedLocalAccessScope,
   type ScopedLocalPathOptions
 } from '../local/local-access'
+import { AuditOutputCollector } from '../shell/audit-output'
 import type { SshManager } from '../ssh/ssh-manager'
 import type { ApprovalGate } from './approval-gate'
 import type {
@@ -74,8 +75,10 @@ export interface GatedActionOptions<T extends { ok: boolean }> {
   toolCallId: string
   abortSignal?: AbortSignal
   action: string
+  summary?: string
   reason: string
   category: ActionCategory
+  forceApproval?: boolean
   hostId?: string
   hostAlias: string
   audit?: boolean
@@ -85,12 +88,25 @@ export interface GatedActionOptions<T extends { ok: boolean }> {
 
 type GatedActionMeta = Pick<
   GatedActionOptions<{ ok: boolean }>,
-  'toolCallId' | 'action' | 'reason' | 'category' | 'hostId' | 'hostAlias'
+  'toolCallId' | 'action' | 'summary' | 'reason' | 'category' | 'hostId' | 'hostAlias'
 >
+
+interface AuditOutputDetails {
+  preview?: string
+  output?: string
+  compressed?: Uint8Array
+  size?: number
+}
 
 export function truncateText(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value
   return `${value.slice(0, maxChars)}\n...[已截断，共 ${value.length} 字符]`
+}
+
+function normalizeSummaryText(value?: string): string | undefined {
+  if (!value) return undefined
+  const normalized = value.replace(/\s+/g, ' ').trim()
+  return normalized || undefined
 }
 
 function appendLiveOutput(current: string, chunk: string): string {
@@ -105,14 +121,19 @@ function summarizeValue(value: unknown): string {
   const record = value as Record<string, unknown>
   if (typeof record.error === 'string' && record.error.trim()) return record.error
   if (typeof record.summary === 'string' && record.summary.trim()) return record.summary
-  const stdout = typeof record.stdout === 'string' ? record.stdout.trim() : ''
+  const output =
+    typeof record.output === 'string'
+      ? record.output.trim()
+      : typeof record.stdout === 'string'
+        ? record.stdout.trim()
+        : ''
   const stderr = typeof record.stderr === 'string' ? record.stderr.trim() : ''
-  if (stdout || stderr) {
+  if (output || stderr) {
     const exitCode = record.exitCode
     const prefix = record.ok === false
       ? `执行失败${exitCode !== undefined && exitCode !== null ? `（exit ${exitCode}）` : ''}`
       : `执行完成${exitCode !== undefined && exitCode !== null ? `（exit ${exitCode}）` : ''}`
-    const detail = stdout || stderr
+    const detail = output || stderr
     return detail ? `${prefix}：${detail}` : prefix
   }
   const safe: Record<string, unknown> = {}
@@ -178,24 +199,33 @@ function parseJudgeResponse(
 export class AgentToolExecutor {
   private readonly authorizedHosts = new Map<string, HostRecord>()
   private readonly pendingModelImages: ModelImageAttachment[] = []
-  private readonly localAccessScope: PreparedLocalAccessScope
+  private readonly extraLocalDirs = new Set<string>()
+  private readonly extraLocalFiles = new Set<string>()
 
   constructor(readonly deps: AgentToolRuntimeDeps) {
-    this.localAccessScope = prepareLocalAccessScope({
-      dirs: deps.localDirs,
-      files: deps.localFiles
-    })
     for (const host of deps.initialHosts) {
       this.authorizedHosts.set(host.id, host)
     }
   }
 
   get allLocalDirs(): string[] {
-    return this.deps.localDirs
+    return Array.from(
+      new Set([
+        ...this.deps.localDirs,
+        ...this.extraLocalDirs,
+        ...this.deps.approvalGate.getTemporarilyAuthorizedLocalDirs(this.deps.threadId)
+      ])
+    )
   }
 
   get allLocalFiles(): string[] {
-    return this.deps.localFiles
+    return Array.from(
+      new Set([
+        ...this.deps.localFiles,
+        ...this.extraLocalFiles,
+        ...this.deps.approvalGate.getTemporarilyAuthorizedLocalFiles(this.deps.threadId)
+      ])
+    )
   }
 
   get hostAccountScope(): Record<string, string[]> | undefined {
@@ -203,11 +233,37 @@ export class AgentToolExecutor {
   }
 
   get defaultLocalDir(): string | undefined {
-    return this.deps.localDirs[0]
+    return this.allLocalDirs[0]
   }
 
   resolveLocalPath(rawPath: string, options: ScopedLocalPathOptions = {}): string {
-    return resolveScopedLocalPath(this.localAccessScope, rawPath, options)
+    const scope: PreparedLocalAccessScope = prepareLocalAccessScope({
+      dirs: this.allLocalDirs,
+      files: this.allLocalFiles
+    })
+    return resolveScopedLocalPath(scope, rawPath, options)
+  }
+
+  isLocalPathAuthorized(rawPath: string, kind: 'directory' | 'file'): boolean {
+    try {
+      this.resolveLocalPath(rawPath, { kind, mustExist: true })
+      return true
+    } catch {
+      return false
+    }
+  }
+
+  isLocalPathLongTermAuthorized(rawPath: string, kind: 'directory' | 'file'): boolean {
+    const scope: PreparedLocalAccessScope = prepareLocalAccessScope({
+      dirs: Array.from(new Set([...this.deps.localDirs, ...this.extraLocalDirs])),
+      files: Array.from(new Set([...this.deps.localFiles, ...this.extraLocalFiles]))
+    })
+    try {
+      resolveScopedLocalPath(scope, rawPath, { kind, mustExist: true })
+      return true
+    } catch {
+      return false
+    }
   }
 
   resolveLocalWorkingDirectory(rawCwd?: string): string {
@@ -222,6 +278,13 @@ export class AgentToolExecutor {
   }
 
   isHostAuthorized(hostId: string): boolean {
+    return (
+      this.authorizedHosts.has(hostId) ||
+      this.deps.approvalGate.isHostTemporarilyAuthorized(this.deps.threadId, hostId)
+    )
+  }
+
+  isHostLongTermAuthorized(hostId: string): boolean {
     return this.authorizedHosts.has(hostId)
   }
 
@@ -262,18 +325,95 @@ export class AgentToolExecutor {
   }
 
   listHostsForExecution(): HostRecord[] {
-    return Array.from(this.authorizedHosts.values()).map((host) => {
+    const hosts = new Map(this.authorizedHosts)
+    for (const hostId of this.deps.approvalGate.getTemporarilyAuthorizedHostIds(
+      this.deps.threadId
+    )) {
+      if (hosts.has(hostId)) continue
+      const host = this.getHostAny(hostId)
+      if (host) hosts.set(hostId, host)
+    }
+    return Array.from(hosts.values()).map((host) => {
       const resolved = this.resolveHostForExecution(host)
       return 'error' in resolved ? host : resolved
     })
   }
 
   getAuthorizedHost(hostId: string): HostRecord | null {
-    return this.authorizedHosts.get(hostId) ?? null
+    const existing = this.authorizedHosts.get(hostId)
+    if (existing) return existing
+    if (this.deps.approvalGate.isHostTemporarilyAuthorized(this.deps.threadId, hostId)) {
+      return this.getHostAny(hostId)
+    }
+    return null
+  }
+
+  grantTemporaryResources(
+    resources: {
+      hostIds?: readonly string[]
+      localDirs?: readonly string[]
+      localFiles?: readonly string[]
+    },
+    ttlMs: number
+  ): number {
+    return this.deps.approvalGate.grantTemporaryResources(
+      this.deps.threadId,
+      resources,
+      ttlMs
+    )
+  }
+
+  grantLongTermResources(resources: {
+    hostIds?: readonly string[]
+    localDirs?: readonly string[]
+    localFiles?: readonly string[]
+  }): {
+    hostIds: string[]
+    localDirs: string[]
+    localFiles: string[]
+  } {
+    const hostIds = Array.from(
+      new Set((resources.hostIds ?? []).map((id) => id.trim()).filter(Boolean))
+    )
+    const localDirs = Array.from(
+      new Set((resources.localDirs ?? []).map((dir) => dir.trim()).filter(Boolean))
+    )
+    const localFiles = Array.from(
+      new Set((resources.localFiles ?? []).map((file) => file.trim()).filter(Boolean))
+    )
+
+    if (hostIds.length > 0) {
+      const hostsById = new Map(this.listAllHosts().map((host) => [host.id, host]))
+      for (const hostId of hostIds) {
+        const host = hostsById.get(hostId)
+        if (host) this.authorizedHosts.set(host.id, host)
+      }
+    }
+    for (const dir of localDirs) this.extraLocalDirs.add(dir)
+    for (const file of localFiles) this.extraLocalFiles.add(file)
+
+    const thread = this.deps.db.listThreads().find((item) => item.id === this.deps.threadId)
+    if (thread) {
+      this.deps.db.updateThread(this.deps.threadId, {
+        hostIds: Array.from(new Set([...thread.hostIds, ...hostIds])),
+        localDirs: Array.from(new Set([...thread.localDirs, ...localDirs])),
+        localFiles: Array.from(new Set([...thread.localFiles, ...localFiles]))
+      })
+    }
+
+    return { hostIds, localDirs, localFiles }
   }
 
   getSubAgentParentContext(): SubAgentParentContext | null {
     if (!this.deps.subAgentManager || !this.deps.modelDefaults) return null
+    const hosts = new Map(this.authorizedHosts)
+    for (const hostId of this.deps.approvalGate.getTemporarilyAuthorizedHostIds(
+      this.deps.threadId
+    )) {
+      if (hosts.has(hostId)) continue
+      const host = this.getHostAny(hostId)
+      if (host) hosts.set(hostId, host)
+    }
     return {
       threadId: this.deps.threadId,
       messageId: this.deps.messageId,
@@ -282,9 +422,9 @@ export class AgentToolExecutor {
       localShellManager: this.deps.localShellManager,
       browserController: this.deps.browserController,
       approvalPolicy: this.deps.approvalPolicy,
-      localDirs: [...this.deps.localDirs],
-      localFiles: [...this.deps.localFiles],
-      hosts: Array.from(this.authorizedHosts.values()),
+      localDirs: this.allLocalDirs,
+      localFiles: this.allLocalFiles,
+      hosts: Array.from(hosts.values()),
       hostAccountScope: this.deps.hostAccountScope,
       modelDefaults: this.deps.modelDefaults,
       upsertParentPart: this.deps.upsertPart,
@@ -370,9 +510,10 @@ export class AgentToolExecutor {
     options: GatedActionMeta,
     auditId: string,
     status: AuditLogEntry['status'],
-    outputPreview?: string,
+    outputDetails?: AuditOutputDetails,
     durationMs?: number
   ): AuditLogEntry {
+    const actionSummary = normalizeSummaryText(options.summary)
     return {
       id: `audit-${auditId}`,
       threadId: this.deps.threadId,
@@ -382,12 +523,17 @@ export class AgentToolExecutor {
       hostAlias: options.hostAlias,
       timestamp: new Date().toTimeString().slice(0, 5),
       command: options.action,
-      summary: options.reason.trim() || options.action,
+      summary: actionSummary || options.reason.trim() || options.action,
       category: options.category,
       status,
-      ...(outputPreview !== undefined
-        ? { outputPreview: truncateText(outputPreview, MAX_AUDIT_PREVIEW_CHARS) }
+      ...(outputDetails?.preview !== undefined
+        ? { outputPreview: truncateText(outputDetails.preview, MAX_AUDIT_PREVIEW_CHARS) }
         : {}),
+      ...(outputDetails?.output !== undefined ? { output: outputDetails.output } : {}),
+      ...(outputDetails?.compressed !== undefined
+        ? { outputCompressed: outputDetails.compressed }
+        : {}),
+      ...(outputDetails?.size !== undefined ? { outputSize: outputDetails.size } : {}),
       ...(durationMs !== undefined ? { durationMs } : {})
     }
   }
@@ -418,7 +564,9 @@ export class AgentToolExecutor {
     let autoReason = ''
 
     if (!cached) {
-      if (this.deps.approvalPolicy === 'full-auto') {
+      if (options.forceApproval) {
+        needsApproval = true
+      } else if (this.deps.approvalPolicy === 'full-auto') {
         needsApproval = false
       } else if (this.deps.approvalPolicy === 'confirm-all') {
         needsApproval = true
@@ -436,6 +584,7 @@ export class AgentToolExecutor {
       | null = null
 
     if (needsApproval) {
+      const actionSummary = normalizeSummaryText(options.summary)
       const reasonWithJudge = autoReason.trim()
         ? `${options.reason}（${policyLabel}：${autoReason.trim()}）`
         : options.reason
@@ -447,13 +596,16 @@ export class AgentToolExecutor {
         hostId: options.hostId ?? '',
         hostAlias: options.hostAlias,
         command: options.action,
+        ...(actionSummary ? { summary: actionSummary } : {}),
         reason: reasonWithJudge,
         status: 'pending'
       }
       this.deps.upsertPart(approvalPart)
       if (shouldAudit) {
         this.deps.onAuditUpdate?.(
-          this.buildAuditEntry(options, auditId, 'pending', '等待人工确认后执行')
+          this.buildAuditEntry(options, auditId, 'pending', {
+            preview: '等待人工确认后执行'
+          })
         )
       }
 
@@ -466,6 +618,7 @@ export class AgentToolExecutor {
           hostId: options.hostId ?? '',
           hostAlias: options.hostAlias,
           command: options.action,
+          ...(actionSummary ? { summary: actionSummary } : {}),
           reason: reasonWithJudge,
           category: options.category
         },
@@ -483,7 +636,7 @@ export class AgentToolExecutor {
               options,
               auditId,
               'rejected',
-              '用户已拒绝执行此操作',
+              { preview: '用户已拒绝执行此操作' },
               undefined
             )
           )
@@ -505,6 +658,7 @@ export class AgentToolExecutor {
     let liveDirty = false
     let liveStopped = false
     let liveTimer: ReturnType<typeof setInterval> | null = null
+    const fullOutputRef: { current: AuditOutputCollector | null } = { current: null }
     const flushLiveOutput = (): void => {
       if (!activePart || !liveDirty) return
       liveDirty = false
@@ -522,6 +676,8 @@ export class AgentToolExecutor {
     }
     const onOutput: CommandOutputListener = (_stream, text) => {
       if (liveStopped || !text) return
+      if (!fullOutputRef.current) fullOutputRef.current = new AuditOutputCollector()
+      fullOutputRef.current.append(text)
       liveOutput = appendLiveOutput(liveOutput, text)
       liveDirty = true
       if (liveTimer === null) {
@@ -539,10 +695,11 @@ export class AgentToolExecutor {
       this.deps.upsertPart(approvalPart)
       if (shouldAudit) {
         this.deps.onAuditUpdate?.(
-          this.buildAuditEntry(options, auditId, 'pending', '已批准，正在执行')
+          this.buildAuditEntry(options, auditId, 'pending', { preview: '已批准，正在执行' })
         )
       }
     } else {
+      const actionSummary = normalizeSummaryText(options.summary)
       executionPart = {
         id: `part-exec-${randomUUID().slice(0, 8)}`,
         type: 'execution-badge',
@@ -551,14 +708,27 @@ export class AgentToolExecutor {
         hostId: options.hostId ?? '',
         hostAlias: options.hostAlias,
         command: options.action,
+        ...(actionSummary ? { summary: actionSummary } : {}),
         status: 'running',
         startedAt
       }
       activePart = executionPart
       this.deps.upsertPart(executionPart)
       if (shouldAudit) {
-        this.deps.onAuditUpdate?.(this.buildAuditEntry(options, auditId, 'pending', '正在执行'))
+        this.deps.onAuditUpdate?.(
+          this.buildAuditEntry(options, auditId, 'pending', { preview: '正在执行' })
+        )
       }
+    }
+
+    const isBrowserAction =
+      Boolean(options.toolName?.startsWith('browser_')) &&
+      options.toolName !== 'browser_release_control'
+    if (isBrowserAction) {
+      this.deps.browserController?.beginAgentAction(options.action, {
+        threadId: this.deps.threadId,
+        messageId: this.deps.messageId
+      })
     }
 
     let result: T | ToolFailure
@@ -569,6 +739,7 @@ export class AgentToolExecutor {
       result = { ok: false, error: message }
     }
     stopLiveOutput()
+    const collectedOutput = fullOutputRef.current ? await fullOutputRef.current.finish() : null
     const durationMs = Date.now() - startedAt
     const success = Boolean(result.ok)
     const summary = options.summarize
@@ -576,7 +747,18 @@ export class AgentToolExecutor {
         ? options.summarize(result as T)
         : summarizeValue(result)
       : summarizeValue(result)
-    const summaryForUi = truncateText(summary || (success ? '操作完成' : '执行失败'), MAX_SUMMARY_CHARS)
+    const rawSummary = summary || (success ? '操作完成' : '执行失败')
+    const summaryForUi = truncateText(rawSummary, MAX_SUMMARY_CHARS)
+    const auditOutput: AuditOutputDetails = collectedOutput
+      ? {
+          preview: rawSummary,
+          compressed: collectedOutput.compressed,
+          size: collectedOutput.size
+        }
+      : {
+          preview: rawSummary,
+          output: rawSummary
+        }
 
     if (shouldAudit) {
       this.deps.onAuditUpdate?.(
@@ -584,7 +766,7 @@ export class AgentToolExecutor {
           options,
           auditId,
           success ? 'completed' : 'failed',
-          summaryForUi,
+          auditOutput,
           durationMs
         )
       )

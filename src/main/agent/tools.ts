@@ -4,11 +4,11 @@ import { z } from 'zod'
 import {
   buildTestHopFromHost,
   describeHostForAgent,
-  getDefaultHostAccount,
-  getDefaultHostAddress,
   getHostAccounts,
   getHostAddresses,
+  getHostIdsWithJumpDependencies,
   getHostJumpChains,
+  getDefaultHostAddress,
   resolveHostConnectionTarget
 } from '@shared/host-utils'
 import {
@@ -38,6 +38,7 @@ import {
 } from '../local/local-files'
 import type { LocalShellKind } from '../local/local-shell-manager'
 import { removeSessionTempDir } from '../local/default-workspace'
+import { canonicalLocalResourcePath } from '../local/local-access'
 import type { UnifiedExecResult, UnifiedExecSessionSummary } from '../shell/types'
 import {
   truncateText,
@@ -70,19 +71,26 @@ const jumpChainSchema = z.object({
   id: z.string().optional(),
   name: z.string().min(1),
   addressId: z.string().min(1),
-  hopHostIds: z.array(z.string().min(1)).default([])
+  hopHostIds: z.array(z.string().min(1)).default([]),
+  isDefault: z.boolean().optional()
 })
 
 const remoteTargetSchema = {
   addressId: z.string().optional().describe('Optional address ID override'),
   accountId: z.string().optional().describe('Optional account ID override'),
-  jumpChainId: z.string().optional().describe('Optional jump chain ID override')
+  jumpChainId: z
+    .string()
+    .optional()
+    .describe('Optional jump chain ID override. Omit to use the host default jump chain.'),
+  direct: z
+    .boolean()
+    .optional()
+    .describe('Force a direct connection and bypass the default jump chain.')
 }
 
 const accountScopeSchema = z.record(z.string(), z.array(z.string()))
 
 function normalizeAccounts(
-  hostId: string,
   raw: z.infer<typeof hostAccountSchema>[] | undefined,
   fallbackUsername: string,
   fallbackAuthMethod: HostAccount['authMethod'],
@@ -180,7 +188,7 @@ function normalizeJumpChains(
 ): JumpChain[] {
   if (!raw) return []
   const used = new Set<string>()
-  return raw.map((chain) => {
+  const normalized = raw.map((chain) => {
     let id = chain.id?.trim() || `jump-${randomUUID().slice(0, 8)}`
     while (used.has(id)) id = `jump-${randomUUID().slice(0, 8)}`
     used.add(id)
@@ -188,9 +196,21 @@ function normalizeJumpChains(
       id,
       name: chain.name.trim(),
       addressId: chain.addressId.trim(),
-      hopHostIds: Array.from(new Set(chain.hopHostIds.map((item) => item.trim()).filter(Boolean)))
+      hopHostIds: Array.from(new Set(chain.hopHostIds.map((item) => item.trim()).filter(Boolean))),
+      isDefault: chain.isDefault === true
     }
   })
+  const explicitDefaultIndex = normalized.findIndex(
+    (chain) => chain.isDefault && chain.hopHostIds.length > 0
+  )
+  const defaultIndex =
+    explicitDefaultIndex >= 0
+      ? explicitDefaultIndex
+      : normalized.findIndex((chain) => chain.hopHostIds.length > 0)
+  return normalized.map((chain, index) => ({
+    ...chain,
+    isDefault: index === defaultIndex
+  }))
 }
 
 function summarizeHost(host: HostRecord, allHosts: HostRecord[], authorized: boolean) {
@@ -230,7 +250,7 @@ function summarizeThread(thread: ThreadRecord) {
   }
 }
 
-function normalizeStringArray(raw: string[] | undefined): string[] | undefined {
+function normalizeStringArray(raw: readonly string[] | undefined): string[] | undefined {
   if (raw === undefined) return undefined
   const seen = new Set<string>()
   const result: string[] = []
@@ -385,7 +405,7 @@ function validateAuthorizedHostIds(
   return unauthorized.length > 0
     ? {
         ok: false,
-        error: `主机未在当前会话中授权：${unauthorized.join('、')}`
+        error: `主机尚未在当前会话中授权：${unauthorized.join('、')}`
       }
     : null
 }
@@ -399,7 +419,7 @@ function validateAuthorizedLocalDirs(
   return unauthorized.length > 0
     ? {
         ok: false,
-        error: `本地目录未在当前会话中授权：${unauthorized.join('、')}`
+        error: `本地目录未在当前会话中授权：${unauthorized.join('、')}。请先调用 request_resource_authorization 申请访问权限。`
       }
     : null
 }
@@ -413,9 +433,76 @@ function validateAuthorizedLocalFiles(
   return unauthorized.length > 0
     ? {
         ok: false,
-        error: `本地文件未在当前会话中授权：${unauthorized.join('、')}`
+        error: `本地文件未在当前会话中授权：${unauthorized.join('、')}。请先调用 request_resource_authorization 申请访问权限。`
       }
     : null
+}
+
+function resolveValidatedScopeResources(
+  executor: AgentToolExecutor,
+  input: {
+    localDirs?: readonly string[]
+    localFiles?: readonly string[]
+    hostIds?: readonly string[]
+    hostAccountScope?: Record<string, string[]> | null
+  },
+  fallback: {
+    localDirs: readonly string[]
+    localFiles: readonly string[]
+    hostIds: readonly string[]
+    hostAccountScope?: Record<string, string[]>
+  }
+):
+  | {
+      localDirs: string[]
+      localFiles: string[]
+      hostIds: string[]
+      hostAccountScope?: Record<string, string[]>
+    }
+  | ToolFailure {
+  const localDirs =
+    input.localDirs !== undefined
+      ? [...(normalizeStringArray(input.localDirs) ?? [])]
+      : [...fallback.localDirs]
+  const localFiles =
+    input.localFiles !== undefined
+      ? [...(normalizeStringArray(input.localFiles) ?? [])]
+      : [...fallback.localFiles]
+  const hostIds =
+    input.hostIds !== undefined
+      ? [...(normalizeStringArray(input.hostIds) ?? [])]
+      : [...fallback.hostIds]
+
+  if (input.localDirs !== undefined) {
+    const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
+    if (invalidDirs) return invalidDirs
+  }
+  if (input.localFiles !== undefined) {
+    const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
+    if (invalidFiles) return invalidFiles
+  }
+  if (input.hostIds !== undefined) {
+    const invalidAuthorizedHosts = validateAuthorizedHostIds(executor, hostIds)
+    if (invalidAuthorizedHosts) return invalidAuthorizedHosts
+  } else {
+    const invalidHosts = validateHostIds(executor, hostIds)
+    if (invalidHosts) return invalidHosts
+  }
+
+  const rawScope =
+    input.hostAccountScope === null
+      ? undefined
+      : input.hostAccountScope !== undefined
+        ? input.hostAccountScope
+        : fallback.hostAccountScope
+  let hostAccountScope: Record<string, string[]> | undefined
+  if (rawScope) {
+    const normalized = normalizeAccountScope(executor, hostIds, rawScope)
+    if (isFailure(normalized)) return normalized
+    hostAccountScope = Object.keys(normalized).length > 0 ? normalized : undefined
+  }
+
+  return { localDirs, localFiles, hostIds, hostAccountScope }
 }
 
 function previewInput(data: string): string {
@@ -435,11 +522,11 @@ function requireAuthorizedHostRecord(
 ): HostRecord | ToolFailure {
   const host = executor.getAuthorizedHost(hostId)
   if (!host) {
-    const exists = Boolean(executor.getHostAny(hostId))
+    const existing = executor.getHostAny(hostId)
     return {
       ok: false,
-      error: exists
-        ? `主机 ${hostId} 尚未在当前会话中授权。请先在会话中选择该主机，或让用户允许使用该主机。`
+      error: existing
+        ? `主机「${existing.alias}」尚未在当前会话中授权。请先调用 request_resource_authorization 申请临时授权（默认 15 分钟）或长期授权，获批后再继续。`
         : `未找到主机 ${hostId}。请先调用 list_hosts 查看可用主机。`
     }
   }
@@ -475,12 +562,6 @@ function requireOwnedExecSession(
     if (remote.ownerThreadId !== executor.deps.threadId) {
       return { ok: false, error: '该远程命令会话不属于当前会话，无法访问' }
     }
-    if (!executor.isHostAuthorized(remote.hostId)) {
-      return {
-        ok: false,
-        error: `主机「${remote.hostAlias}」尚未在当前会话中授权，无法访问该命令会话`
-      }
-    }
     return remote
   }
 
@@ -488,16 +569,6 @@ function requireOwnedExecSession(
   if (local) {
     if (local.ownerThreadId !== executor.deps.threadId) {
       return { ok: false, error: '该本地命令会话不属于当前会话，无法访问' }
-    }
-    if (local.cwd) {
-      try {
-        executor.resolveLocalPath(local.cwd, { kind: 'directory', mustExist: true })
-      } catch {
-        return {
-          ok: false,
-          error: `本地命令会话的工作目录未在当前会话中授权：${local.cwd}`
-        }
-      }
     }
     return local
   }
@@ -509,6 +580,7 @@ function remoteOptions(executor: AgentToolExecutor, input: {
   addressId?: string
   accountId?: string
   jumpChainId?: string
+  direct?: boolean
 }) {
   return {
     ...input,
@@ -529,7 +601,7 @@ export function createAgentTools(
   const hostTools: ToolSet = {
     list_hosts: tool({
       description:
-        'List all configured hosts with addresses, accounts (without passwords), jump chains, and whether each host is authorized for remote execution in this conversation.',
+        'List all configured hosts with addresses, accounts (without passwords), jump chains, and whether each host is currently authorized for remote execution in this conversation. If a required host is not authorized, call request_resource_authorization before using it.',
       inputSchema: z.object({}),
       execute: async (_input, { toolCallId, abortSignal }) => {
         const result = await executor.runGated({
@@ -568,9 +640,194 @@ export function createAgentTools(
         return result
       }
     }),
+    request_resource_authorization: tool({
+      description:
+        'Request user approval to access hosts, local directories, or local files that are not currently authorized. Opens an approval card. Temporary access lasts 15 minutes by default; set longTerm=true to request access for the lifetime of the conversation. Jump-chain prerequisite hosts are included automatically. Call this before using an unauthorized host or local path.',
+      inputSchema: z.object({
+        hostIds: z.array(z.string().min(1)).max(50).optional(),
+        localDirs: z.array(z.string().min(1)).max(50).optional(),
+        localFiles: z.array(z.string().min(1)).max(50).optional(),
+        durationMinutes: z
+          .number()
+          .int()
+          .min(1)
+          .max(120)
+          .optional()
+          .describe('Temporary authorization duration in minutes (default 15).'),
+        longTerm: z
+          .boolean()
+          .optional()
+          .describe('Request long-term authorization until the conversation is deleted.'),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const allHosts = executor.listAllHosts()
+        const hostsById = new Map(allHosts.map((host) => [host.id, host]))
+        const targetHostIds = Array.from(
+          new Set((input.hostIds ?? []).map((id) => id.trim()).filter(Boolean))
+        )
+        const missing = targetHostIds.filter((id) => !hostsById.has(id))
+        if (missing.length > 0) {
+          return { ok: false, error: `未找到主机：${missing.join('、')}` } satisfies ToolFailure
+        }
+        const targetHosts = targetHostIds.map((id) => hostsById.get(id)!)
+        const effectiveHostIds = getHostIdsWithJumpDependencies(allHosts, targetHostIds)
+        const jumpHostIds = effectiveHostIds.filter((id) => !targetHostIds.includes(id))
+
+        const baseDir = executor.defaultLocalDir
+        const localDirs: string[] = []
+        const localFiles: string[] = []
+        const invalidDirs: string[] = []
+        const invalidFiles: string[] = []
+        for (const raw of input.localDirs ?? []) {
+          const trimmed = raw.trim()
+          if (!trimmed) continue
+          const canonical = canonicalLocalResourcePath(trimmed, 'directory', baseDir)
+          if (!canonical) invalidDirs.push(trimmed)
+          else if (!localDirs.includes(canonical)) localDirs.push(canonical)
+        }
+        for (const raw of input.localFiles ?? []) {
+          const trimmed = raw.trim()
+          if (!trimmed) continue
+          const canonical = canonicalLocalResourcePath(trimmed, 'file', baseDir)
+          if (!canonical) invalidFiles.push(trimmed)
+          else if (!localFiles.includes(canonical)) localFiles.push(canonical)
+        }
+        if (invalidDirs.length > 0) {
+          return {
+            ok: false,
+            error: `目录不存在或不是目录：${invalidDirs.join('、')}`
+          } satisfies ToolFailure
+        }
+        if (invalidFiles.length > 0) {
+          return {
+            ok: false,
+            error: `文件不存在或不是文件：${invalidFiles.join('、')}`
+          } satisfies ToolFailure
+        }
+        if (targetHostIds.length === 0 && localDirs.length === 0 && localFiles.length === 0) {
+          return {
+            ok: false,
+            error: '请至少指定一项主机、目录或文件'
+          } satisfies ToolFailure
+        }
+
+        const longTerm = input.longTerm === true
+        const pendingHostIds = effectiveHostIds.filter((id) =>
+          longTerm ? !executor.isHostLongTermAuthorized(id) : !executor.isHostAuthorized(id)
+        )
+        const pendingLocalDirs = localDirs.filter((dir) =>
+          longTerm
+            ? !executor.isLocalPathLongTermAuthorized(dir, 'directory')
+            : !executor.isLocalPathAuthorized(dir, 'directory')
+        )
+        const pendingLocalFiles = localFiles.filter((file) =>
+          longTerm
+            ? !executor.isLocalPathLongTermAuthorized(file, 'file')
+            : !executor.isLocalPathAuthorized(file, 'file')
+        )
+        if (
+          pendingHostIds.length === 0 &&
+          pendingLocalDirs.length === 0 &&
+          pendingLocalFiles.length === 0
+        ) {
+          return {
+            ok: true,
+            alreadyAuthorized: true,
+            hostIds: effectiveHostIds,
+            targetHostIds,
+            jumpHostIds,
+            localDirs,
+            localFiles,
+            longTerm
+          }
+        }
+        const durationMinutes = input.durationMinutes ?? 15
+        const requestedParts: string[] = []
+        if (targetHosts.length > 0) {
+          requestedParts.push(
+            `主机 ${targetHosts
+              .map((host) => {
+                const addr = getDefaultHostAddress(host)
+                return `${host.alias} (${addr.hostname}:${addr.port})`
+              })
+              .join('、')}`
+          )
+        }
+        if (localDirs.length > 0) requestedParts.push(`目录 ${localDirs.join('、')}`)
+        if (localFiles.length > 0) requestedParts.push(`文件 ${localFiles.join('、')}`)
+        const jumpLabel = jumpHostIds.map((id) => hostsById.get(id)?.alias ?? id).join(' → ')
+        const modeLabel = longTerm ? '长期授权' : `临时授权（${durationMinutes} 分钟）`
+        const action = `申请${modeLabel}：${requestedParts.join('；')}${
+          jumpLabel ? `（自动包含跳板：${jumpLabel}）` : ''
+        }`
+        const hasLocalResources = localDirs.length > 0 || localFiles.length > 0
+        const hostAlias =
+          targetHosts.length > 0
+            ? targetHosts.length === 1 && !hasLocalResources
+              ? targetHosts[0]!.alias
+              : `${targetHosts[0]!.alias} 等资源`
+            : '本机资源'
+        return executor.runGated({
+          toolName: 'request_resource_authorization',
+          toolCallId,
+          abortSignal,
+          action,
+          reason: input.reason,
+          category: 'mutation',
+          forceApproval: true,
+          hostId: targetHosts[0]?.id ?? '',
+          hostAlias,
+          execute: async () => {
+            let expiresAt: number | undefined
+            if (longTerm) {
+              executor.grantLongTermResources({
+                hostIds: pendingHostIds,
+                localDirs: pendingLocalDirs,
+                localFiles: pendingLocalFiles
+              })
+            } else {
+              expiresAt = executor.grantTemporaryResources(
+                {
+                  hostIds: pendingHostIds,
+                  localDirs: pendingLocalDirs,
+                  localFiles: pendingLocalFiles
+                },
+                durationMinutes * 60_000
+              )
+            }
+            executor.notifyDataChanged('threads')
+            return {
+              ok: true,
+              hostIds: effectiveHostIds,
+              targetHostIds,
+              jumpHostIds,
+              localDirs,
+              localFiles,
+              longTerm,
+              ...(longTerm ? {} : { durationMinutes, expiresAt })
+            }
+          },
+          summarize: (value) => {
+            if (!value.ok) return '资源授权失败'
+            const parts: string[] = []
+            if ('hostIds' in value && value.hostIds.length > 0) {
+              parts.push(`${value.hostIds.length} 台主机`)
+            }
+            if ('localDirs' in value && value.localDirs.length > 0) {
+              parts.push(`${value.localDirs.length} 个目录`)
+            }
+            if ('localFiles' in value && value.localFiles.length > 0) {
+              parts.push(`${value.localFiles.length} 个文件`)
+            }
+            return `已授权 ${parts.join('、')}，${longTerm ? '长期有效' : `有效期 ${durationMinutes} 分钟`}`
+          }
+        })
+      }
+    }),
     create_host: tool({
       description:
-        'Create a new SSH host record, including addresses, login accounts, and optional jump chains. The new host is not authorized for execution until the user selects it in the session.',
+        'Create a new SSH host record, including addresses, login accounts, and optional jump chains. The new host must be authorized in the session or via request_resource_authorization before execution.',
       inputSchema: z.object({
         alias: z.string().min(1),
         hostname: z.string().min(1),
@@ -604,7 +861,7 @@ export function createAgentTools(
             }
             const hostId = `host-${randomUUID().slice(0, 8)}`
             const now = Date.now()
-            const accounts = normalizeAccounts(hostId, input.accounts, username, authMethod)
+            const accounts = normalizeAccounts(input.accounts, username, authMethod)
             const addresses = normalizeAddresses(
               hostId,
               input.addresses,
@@ -648,7 +905,7 @@ export function createAgentTools(
             return {
               ok: true,
               host: summarizeHost(created, allHosts, false),
-              message: `主机已创建，但尚未加入当前会话授权范围；需要用户选择后才能访问。注意：若该主机的跳板链依赖具体主机账号，请确认 hopHostIds 对应主机配置完整。`
+              message: `主机已创建，但尚未加入当前会话授权范围；需要用户选择或通过 request_resource_authorization 审批后才能访问。注意：若该主机的跳板链依赖具体主机账号，请确认 hopHostIds 对应主机配置完整。`
             }
           },
           summarize: (value) =>
@@ -718,7 +975,6 @@ export function createAgentTools(
 
             if (input.accounts !== undefined) {
               patch.accounts = normalizeAccounts(
-                existing.id,
                 input.accounts,
                 input.username ?? existing.username,
                 input.authMethod ?? existing.authMethod,
@@ -928,7 +1184,8 @@ export function createAgentTools(
             const target = resolveHostConnectionTarget(host, {
               addressId: input.addressId,
               accountId: input.accountId,
-              jumpChainId: input.jumpChainId
+              jumpChainId: input.jumpChainId,
+              direct: input.direct
             })
             const allHosts = executor.listHostsForExecution()
             const hostById = new Map(allHosts.map((item) => [item.id, item]))
@@ -1229,56 +1486,15 @@ export function createAgentTools(
           execute: async () => {
             const name = input.name !== undefined ? input.name.trim() : existing.name
             if (!name) return { ok: false, error: '项目名称不能为空' }
-            const localDirs =
-              input.localDirs !== undefined
-                ? normalizeStringArray(input.localDirs) ?? []
-                : existing.localDirs
-            const localFiles =
-              input.localFiles !== undefined
-                ? normalizeStringArray(input.localFiles) ?? []
-                : existing.localFiles
-            const hostIds =
-              input.hostIds !== undefined
-                ? normalizeStringArray(input.hostIds) ?? []
-                : existing.hostIds
-            if (input.localDirs !== undefined) {
-              const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
-              if (invalidDirs) return invalidDirs
-            }
-            if (input.localFiles !== undefined) {
-              const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
-              if (invalidFiles) return invalidFiles
-            }
-            const invalidHosts = validateHostIds(executor, hostIds)
-            if (invalidHosts) return invalidHosts
-            if (input.hostIds !== undefined) {
-              const invalidAuthorizedHosts = validateAuthorizedHostIds(executor, hostIds)
-              if (invalidAuthorizedHosts) return invalidAuthorizedHosts
-            }
-
-            let nextScope: Record<string, string[]> | undefined
-            if (input.hostAccountScope === null) {
-              nextScope = undefined
-            } else if (input.hostAccountScope !== undefined) {
-              const normalized = normalizeAccountScope(executor, hostIds, input.hostAccountScope)
-              if (isFailure(normalized)) return normalized
-              nextScope = Object.keys(normalized).length > 0 ? normalized : undefined
-            } else if (existing.hostAccountScope) {
-              const normalized = normalizeAccountScope(
-                executor,
-                hostIds,
-                existing.hostAccountScope
-              )
-              if (isFailure(normalized)) return normalized
-              nextScope = Object.keys(normalized).length > 0 ? normalized : undefined
-            }
+            const resources = resolveValidatedScopeResources(executor, input, existing)
+            if (isFailure(resources)) return resources
 
             const updated = executor.deps.db.updateProject(existing.id, {
               name,
-              localDirs,
-              localFiles,
-              hostIds,
-              hostAccountScope: nextScope ?? {}
+              localDirs: resources.localDirs,
+              localFiles: resources.localFiles,
+              hostIds: resources.hostIds,
+              hostAccountScope: resources.hostAccountScope ?? {}
             })
             if (!updated) return { ok: false, error: `更新项目失败：${existing.id}` }
             executor.notifyDataChanged('projects')
@@ -1484,41 +1700,13 @@ export function createAgentTools(
           category: 'mutation',
           hostAlias: '工作区',
           execute: async () => {
-            const localDirs =
-              input.localDirs !== undefined
-                ? normalizeStringArray(input.localDirs) ?? []
-                : project?.localDirs ?? []
-            const localFiles =
-              input.localFiles !== undefined
-                ? normalizeStringArray(input.localFiles) ?? []
-                : project?.localFiles ?? []
-            const hostIds =
-              input.hostIds !== undefined
-                ? normalizeStringArray(input.hostIds) ?? []
-                : project?.hostIds ?? []
-            if (input.localDirs !== undefined) {
-              const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
-              if (invalidDirs) return invalidDirs
-            }
-            if (input.localFiles !== undefined) {
-              const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
-              if (invalidFiles) return invalidFiles
-            }
-            const invalidHosts = validateHostIds(executor, hostIds)
-            if (invalidHosts) return invalidHosts
-            if (input.hostIds !== undefined) {
-              const invalidAuthorizedHosts = validateAuthorizedHostIds(executor, hostIds)
-              if (invalidAuthorizedHosts) return invalidAuthorizedHosts
-            }
-
-            const rawScope =
-              input.hostAccountScope === null
-                ? undefined
-                : input.hostAccountScope ?? project?.hostAccountScope
-            const normalizedScope = normalizeAccountScope(executor, hostIds, rawScope)
-            if (isFailure(normalizedScope)) return normalizedScope
-            const scope =
-              Object.keys(normalizedScope).length > 0 ? normalizedScope : undefined
+            const resources = resolveValidatedScopeResources(executor, input, {
+              localDirs: project?.localDirs ?? [],
+              localFiles: project?.localFiles ?? [],
+              hostIds: project?.hostIds ?? [],
+              hostAccountScope: project?.hostAccountScope
+            })
+            if (isFailure(resources)) return resources
             const selection = resolveThreadModelSelection(
               executor.deps.db.getSettings(),
               input.modelId,
@@ -1529,10 +1717,12 @@ export function createAgentTools(
               id: `thread-${randomUUID().slice(0, 8)}`,
               title,
               projectId,
-              localDirs,
-              localFiles,
-              hostIds,
-              ...(scope ? { hostAccountScope: scope } : {}),
+              localDirs: resources.localDirs,
+              localFiles: resources.localFiles,
+              hostIds: resources.hostIds,
+              ...(resources.hostAccountScope
+                ? { hostAccountScope: resources.hostAccountScope }
+                : {}),
               modelId: selection.modelId,
               reasoningEffort: selection.reasoningEffort,
               isPinned: false,
@@ -1603,49 +1793,9 @@ export function createAgentTools(
               if (!nextTitle) return { ok: false, error: '会话标题不能为空' }
             }
 
-            const localDirs =
-              input.localDirs !== undefined
-                ? normalizeStringArray(input.localDirs) ?? []
-                : existing.localDirs
-            const localFiles =
-              input.localFiles !== undefined
-                ? normalizeStringArray(input.localFiles) ?? []
-                : existing.localFiles
-            const hostIds =
-              input.hostIds !== undefined
-                ? normalizeStringArray(input.hostIds) ?? []
-                : existing.hostIds
-            if (input.localDirs !== undefined) {
-              const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
-              if (invalidDirs) return invalidDirs
-            }
-            if (input.localFiles !== undefined) {
-              const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
-              if (invalidFiles) return invalidFiles
-            }
-            const invalidHosts = validateHostIds(executor, hostIds)
-            if (invalidHosts) return invalidHosts
-            if (input.hostIds !== undefined) {
-              const invalidAuthorizedHosts = validateAuthorizedHostIds(executor, hostIds)
-              if (invalidAuthorizedHosts) return invalidAuthorizedHosts
-            }
-
-            let nextScope: Record<string, string[]> | undefined
-            if (input.hostAccountScope === null) {
-              nextScope = undefined
-            } else if (input.hostAccountScope !== undefined) {
-              const normalized = normalizeAccountScope(executor, hostIds, input.hostAccountScope)
-              if (isFailure(normalized)) return normalized
-              nextScope = Object.keys(normalized).length > 0 ? normalized : undefined
-            } else if (existing.hostAccountScope) {
-              const normalized = normalizeAccountScope(
-                executor,
-                hostIds,
-                existing.hostAccountScope
-              )
-              if (isFailure(normalized)) return normalized
-              nextScope = Object.keys(normalized).length > 0 ? normalized : undefined
-            }
+            const resources = resolveValidatedScopeResources(executor, input, existing)
+            if (isFailure(resources)) return resources
+            const { localDirs, localFiles, hostIds, hostAccountScope: nextScope } = resources
 
             const selection =
               input.modelId !== undefined || input.reasoningEffort !== undefined
@@ -1783,9 +1933,15 @@ export function createAgentTools(
   const execTools: ToolSet = {
     exec_command: tool({
       description:
-        'Execute a command on an authorized remote SSH host (when hostId is provided) or on the local machine inside an authorized local directory (when hostId is omitted). Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Set tty: true for interactive programs, REPLs, sudo prompts, or commands requiring a PTY. Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.',
+        'Execute a command on an authorized remote SSH host (when hostId is provided) or on the local machine inside an authorized local directory (when hostId is omitted). Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Set tty: true for interactive programs, REPLs, sudo prompts, or commands requiring a PTY. Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.',
       inputSchema: z.object({
         command: z.string().min(1),
+        summary: z
+          .string()
+          .trim()
+          .min(1)
+          .max(100)
+          .describe('One-line concise purpose of this command, at most 100 characters.'),
         hostId: z
           .string()
           .min(1)
@@ -1830,6 +1986,7 @@ export function createAgentTools(
             toolCallId,
             abortSignal,
             action: input.command,
+            summary: input.summary,
             reason: input.reason,
             category,
             hostId: host.id,
@@ -1842,7 +1999,8 @@ export function createAgentTools(
                 yieldMs: input.yieldMs,
                 maxChars: input.maxChars,
                 ownerThreadId: executor.deps.threadId,
-                onOutput
+                onOutput,
+                abortSignal
               }),
             summarize: summarizeUnifiedExecResult
           })
@@ -1855,6 +2013,7 @@ export function createAgentTools(
           toolCallId,
           abortSignal,
           action: input.command,
+          summary: input.summary,
           reason: input.reason,
           category,
           hostAlias: '本机',
@@ -1866,7 +2025,8 @@ export function createAgentTools(
               maxChars: input.maxChars,
               shell: input.shell as LocalShellKind | undefined,
               ownerThreadId: executor.deps.threadId,
-              onOutput
+              onOutput,
+              abortSignal
             }),
           summarize: summarizeUnifiedExecResult
         })
@@ -3020,6 +3180,34 @@ export function createAgentTools(
             note: '截图已保存，并会在下一条用户消息中作为图像提供，请直接查看图像。'
           })
         }
+      }
+    }),
+    browser_release_control: tool({
+      description:
+        'Release the manual browser control lock so the user can interact with the embedded webpage again. Call this when you finish operating the page or need the user to take over (for example login, CAPTCHA, or manual confirmation).',
+      inputSchema: z.object({
+        reason: z.string().optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_release_control',
+          toolCallId,
+          abortSignal,
+          action: '释放网页控制权',
+          reason: input.reason?.trim() || 'Agent 已完成或暂停网页操作，恢复用户交互',
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          execute: async () => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            browserController.releaseAgentControlForThread(executor.deps.threadId)
+            return { ok: true, summary: '已释放网页控制权' }
+          },
+          summarize: (value) =>
+            value.ok ? '已释放网页控制权' : '释放网页控制权失败'
+        })
       }
     })
   }

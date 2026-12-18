@@ -11,7 +11,7 @@ const TAB_TITLES: Record<DrawerTabKind, string> = {
   browser: '网页',
   'remote-shell': '远程 Shell',
   'local-shell': '本地 Shell',
-  files: '文件目录',
+  files: '资源目录',
   audit: '命令记录',
   subagents: '子 Agent',
   metrics: '性能卡片'
@@ -46,7 +46,7 @@ export function useDrawerTabs({
   sessionKey,
   onBeforeOpenDrawer
 }: UseDrawerTabsOptions) {
-  const [drawerOpen, setDrawerOpen] = useState(() => window.innerWidth >= 960)
+  const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerFullscreen, setDrawerFullscreen] = useState(false)
   const [sessionDrawerByKey, setSessionDrawerByKey] = useState<Record<string, DrawerTabState>>({})
   const [assetDrawerTabs, setAssetDrawerTabs] = useState<DrawerTab[]>([
@@ -80,8 +80,10 @@ export function useDrawerTabs({
 
       const applyTabOpen = (prev: DrawerTabState): DrawerTabState => {
         const existing =
-          kind === 'remote-shell' && options?.hostId
-            ? prev.tabs.find((t) => t.kind === 'remote-shell' && t.hostId === options.hostId)
+          kind === 'remote-shell'
+            ? options?.hostId
+              ? prev.tabs.find((t) => t.kind === 'remote-shell' && t.hostId === options.hostId)
+              : prev.tabs.find((t) => t.kind === 'remote-shell' && !t.hostId)
             : kind === 'browser'
               ? options?.url
                 ? prev.tabs.find((t) => t.kind === 'browser' && t.url === options.url)
@@ -340,6 +342,60 @@ export function useDrawerTabs({
     [sessionKey]
   )
 
+  const bindRemoteShellTab = useCallback(
+    (fromTabId: string, hostId: string, title: string) => {
+      if (activeNav === 'hosts') {
+        setAssetDrawerTabs((prevTabs) => {
+          const existing = prevTabs.find(
+            (tab) =>
+              tab.id !== fromTabId &&
+              tab.kind === 'remote-shell' &&
+              tab.hostId === hostId
+          )
+          if (existing) {
+            setActiveAssetTabId(existing.id)
+            return prevTabs.filter((tab) => tab.id !== fromTabId)
+          }
+          return prevTabs.map((tab) =>
+            tab.id === fromTabId ? { ...tab, hostId, title } : tab
+          )
+        })
+        return
+      }
+
+      setSessionDrawerByKey((prevMap) => {
+        const current = prevMap[sessionKey] ?? DEFAULT_SESSION_DRAWER
+        const existing = current.tabs.find(
+          (tab) =>
+            tab.id !== fromTabId &&
+            tab.kind === 'remote-shell' &&
+            tab.hostId === hostId
+        )
+        if (existing) {
+          const nextTabs = current.tabs.filter((tab) => tab.id !== fromTabId)
+          return {
+            ...prevMap,
+            [sessionKey]: {
+              tabs: nextTabs.length > 0 ? nextTabs : current.tabs,
+              activeTabId: existing.id
+            }
+          }
+        }
+        return {
+          ...prevMap,
+          [sessionKey]: {
+            ...current,
+            tabs: current.tabs.map((tab) =>
+              tab.id === fromTabId ? { ...tab, hostId, title } : tab
+            ),
+            activeTabId: fromTabId
+          }
+        }
+      })
+    },
+    [activeNav, sessionKey]
+  )
+
   const migrateSessionDrawer = useCallback((fromKey: string, toKey: string) => {
     if (!fromKey || !toKey || fromKey === toKey) return
     setSessionDrawerByKey((prevMap) => {
@@ -385,6 +441,7 @@ export function useDrawerTabs({
     closeTabsToRight,
     closeAllTabs,
     updateTabUrl,
+    bindRemoteShellTab,
     migrateSessionDrawer
   }
 }

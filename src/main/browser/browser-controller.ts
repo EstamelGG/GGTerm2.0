@@ -2,7 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { app, clipboard, webContents, type BrowserWindow, type NativeImage, type WebContents } from 'electron'
-import { IPC_CHANNELS, type BrowserRegisterViewInput, type BrowserRegisterViewResult } from '@shared/ipc'
+import { normalizeBrowserUrl } from '@shared/browser-url'
+import {
+  IPC_CHANNELS,
+  type BrowserAgentControlState,
+  type BrowserRegisterViewInput,
+  type BrowserRegisterViewResult
+} from '@shared/ipc'
 import {
   showAgentCursor,
   type AgentCursorRect,
@@ -139,7 +145,6 @@ const PAGE_HELPERS = String.raw`
       all.sort((a, b) => normalizeText(a.innerText || '').length - normalizeText(b.innerText || '').length);
       if (all[0]) return all[0];
     }
-    if (input.activate === 'focused') return document.activeElement;
     return null;
   };
   const describe = (el) => {
@@ -158,21 +163,6 @@ const PAGE_HELPERS = String.raw`
   return { normalizeText, isVisible, resolveTarget, describe };
 })()
 `
-
-function normalizeBrowserUrl(raw: string): string | null {
-  const trimmed = raw.trim()
-  if (!trimmed) return null
-  if (/^https?:\/\//i.test(trimmed)) return trimmed
-  if (
-    /^(localhost|127\.0\.0\.1|0\.0\.0\.0|\d{1,3}(?:\.\d{1,3}){3})(:\d+)?(\/.*)?$/i.test(trimmed)
-  ) {
-    return `http://${trimmed}`
-  }
-  if (/^[a-z0-9-]+(\.[a-z0-9-]+)+((:\d+)?)(\/.*)?$/i.test(trimmed)) {
-    return `https://${trimmed}`
-  }
-  return null
-}
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
@@ -230,12 +220,110 @@ function mapKeyCode(key: string): string {
 
 export class BrowserController {
   private readonly views = new Map<string, ViewEntry>()
+  private readonly trustedCertificateOrigins = new Map<number, Set<string>>()
   private readonly lastCursorPos = new Map<number, { x: number; y: number }>()
+  private readonly agentControlByTab = new Map<string, BrowserAgentControlState>()
+  private pendingAgentControl: BrowserAgentControlState | null = null
   private activeTabId: string | null = null
   private pendingOpen: PendingOpen | null = null
   private openViewPromise: Promise<WebContents> | null = null
 
   constructor(private readonly getWindow: () => BrowserWindow | null) {}
+
+  allowCertificate(tabId: string, rawUrl: string): boolean {
+    const entry = this.views.get(tabId)
+    if (!entry) return false
+    let origin: string
+    try {
+      origin = new URL(rawUrl).origin
+    } catch {
+      return false
+    }
+    const origins = this.trustedCertificateOrigins.get(entry.webContentsId) ?? new Set<string>()
+    origins.add(origin)
+    this.trustedCertificateOrigins.set(entry.webContentsId, origins)
+    return true
+  }
+
+  shouldTrustCertificate(webContentsId: number, rawUrl: string): boolean {
+    const origins = this.trustedCertificateOrigins.get(webContentsId)
+    if (!origins) return false
+    try {
+      return origins.has(new URL(rawUrl).origin)
+    } catch {
+      return false
+    }
+  }
+
+  private broadcastAgentControl(tabId: string, state: BrowserAgentControlState): void {
+    const win = this.getWindow()
+    if (!win || win.isDestroyed()) return
+    win.webContents.send(IPC_CHANNELS.BROWSER_AGENT_CONTROL, { tabId, ...state })
+  }
+
+  private findTabIdForContents(contents: WebContents): string | null {
+    for (const entry of this.views.values()) {
+      if (entry.webContentsId === contents.id) return entry.tabId
+    }
+    return this.activeTabId
+  }
+
+  beginAgentAction(
+    action: string,
+    context?: { threadId?: string; messageId?: string }
+  ): void {
+    const trimmed = action.trim()
+    const label = trimmed.length > 42 ? `${trimmed.slice(0, 42)}…` : trimmed
+    const next: BrowserAgentControlState = {
+      locked: true,
+      ...(label ? { label } : {}),
+      ...(context?.threadId ? { threadId: context.threadId } : {}),
+      ...(context?.messageId ? { messageId: context.messageId } : {})
+    }
+    this.pendingAgentControl = next
+    const contents = this.getActiveWebContents()
+    if (!contents) return
+    const tabId = this.findTabIdForContents(contents)
+    if (tabId) this.lockAgentControl(tabId, next)
+  }
+
+  private lockAgentControl(tabId: string, control: BrowserAgentControlState): void {
+    const existing = this.agentControlByTab.get(tabId)
+    const next: BrowserAgentControlState = {
+      ...existing,
+      ...control,
+      locked: true
+    }
+    const changed =
+      !existing ||
+      existing.label !== next.label ||
+      existing.threadId !== next.threadId ||
+      existing.messageId !== next.messageId
+    this.agentControlByTab.set(tabId, next)
+    if (this.pendingAgentControl === control) {
+      this.pendingAgentControl = null
+    }
+    if (changed) this.broadcastAgentControl(tabId, next)
+  }
+
+  releaseAgentControlForThread(threadId: string): void {
+    if (this.pendingAgentControl?.threadId === threadId) {
+      this.pendingAgentControl = null
+    }
+    for (const [tabId, control] of Array.from(this.agentControlByTab.entries())) {
+      if (control.threadId && control.threadId !== threadId) continue
+      this.agentControlByTab.delete(tabId)
+      this.broadcastAgentControl(tabId, { locked: false })
+    }
+  }
+
+  releaseAllAgentControl(): void {
+    this.pendingAgentControl = null
+    for (const tabId of Array.from(this.agentControlByTab.keys())) {
+      this.agentControlByTab.delete(tabId)
+      this.broadcastAgentControl(tabId, { locked: false })
+    }
+  }
 
   private async updateVirtualCursor(
     contents: WebContents,
@@ -260,6 +348,10 @@ export class BrowserController {
     this.views.set(input.tabId, { tabId: input.tabId, webContentsId: input.webContentsId })
     this.activeTabId = input.tabId
     this.attachWindowOpenHandler(contents)
+    if (this.pendingAgentControl) {
+      this.lockAgentControl(input.tabId, this.pendingAgentControl)
+    }
+    const agentControl = this.agentControlByTab.get(input.tabId) ?? null
 
     const pending = this.pendingOpen
     if (pending) {
@@ -267,15 +359,17 @@ export class BrowserController {
       clearTimeout(pending.timer)
       pending.resolve(contents)
     }
-    return { ok: true }
+    return { ok: true, ...(agentControl ? { agentControl } : {}) }
   }
 
   unregisterView(tabId: string): void {
     const existing = this.views.get(tabId)
     if (existing) {
       this.lastCursorPos.delete(existing.webContentsId)
+      this.trustedCertificateOrigins.delete(existing.webContentsId)
     }
     this.views.delete(tabId)
+    this.agentControlByTab.delete(tabId)
     if (this.activeTabId === tabId) {
       const remaining = Array.from(this.views.keys())
       this.activeTabId = remaining.length > 0 ? remaining[remaining.length - 1]! : null

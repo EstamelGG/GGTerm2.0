@@ -1,7 +1,6 @@
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { TextDecoder } from 'node:util'
 import { shell } from 'electron'
 import type {
   ListLocalDirectoryResult,
@@ -10,10 +9,14 @@ import type {
   ReadLocalFileResult,
   WriteLocalFileResult
 } from '@shared/ipc'
-import { getLocalFileMediaFormat } from '@shared/local-file-format'
+import {
+  compareLocalFileEntries,
+  decodeTextBytes,
+  getLocalFileMediaFormat,
+  MAX_DIRECTORY_ENTRIES,
+  MAX_EDITABLE_FILE_BYTES
+} from '@shared/local-file-format'
 
-const MAX_DIRECTORY_ENTRIES = 500
-const MAX_EDITABLE_FILE_BYTES = 4 * 1024 * 1024
 const MAX_MEDIA_FILE_BYTES = 80 * 1024 * 1024
 const MAX_MEDIA_FILE_MEGABYTES = Math.floor(MAX_MEDIA_FILE_BYTES / (1024 * 1024))
 
@@ -76,38 +79,6 @@ export function resolveLocalPath(rawPath: string, baseDir?: string): string {
   return path.normalize(target)
 }
 
-function decodeTextBuffer(buffer: Buffer): { content: string; binary: boolean } {
-  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-    return { content: buffer.subarray(2).toString('utf16le'), binary: false }
-  }
-  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
-    const payload = buffer.subarray(2)
-    const swapped = Buffer.alloc(payload.length - (payload.length % 2))
-    for (let i = 0; i + 1 < payload.length; i += 2) {
-      swapped[i] = payload[i + 1]!
-      swapped[i + 1] = payload[i]!
-    }
-    return { content: swapped.toString('utf16le'), binary: false }
-  }
-
-  const payload =
-    buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
-      ? buffer.subarray(3)
-      : buffer
-  const sniffLength = Math.min(payload.length, 8192)
-  for (let i = 0; i < sniffLength; i += 1) {
-    if (payload[i] === 0) {
-      return { content: '', binary: true }
-    }
-  }
-  try {
-    const decoder = new TextDecoder('utf-8', { fatal: true })
-    return { content: decoder.decode(payload), binary: false }
-  } catch {
-    return { content: '', binary: true }
-  }
-}
-
 function toArrayBuffer(buffer: Buffer): ArrayBuffer {
   return buffer.buffer.slice(
     buffer.byteOffset,
@@ -151,13 +122,7 @@ export async function listLocalDirectory(
         }
       })
     )
-    entries.sort((left, right) => {
-      if (left.isDirectory !== right.isDirectory) return left.isDirectory ? -1 : 1
-      return left.name.localeCompare(right.name, 'zh-CN', {
-        numeric: true,
-        sensitivity: 'base'
-      })
-    })
+    entries.sort(compareLocalFileEntries)
 
     return {
       ok: true,
@@ -225,7 +190,7 @@ export async function readLocalFile(
     }
 
     const buffer = await fs.readFile(resolved)
-    const { content, binary } = decodeTextBuffer(buffer)
+    const { content, binary } = decodeTextBytes(buffer)
     if (binary) {
       return {
         ok: true,
@@ -391,7 +356,7 @@ export async function readLocalFileForAgent(
       }
     }
 
-    const decoded = decodeTextBuffer(buffer)
+    const decoded = decodeTextBytes(buffer)
     if (decoded.binary) {
       const raw = buffer.toString('base64')
       return {

@@ -42,18 +42,22 @@ export class ShellSessionBuffer {
     if (this.closed && chunk.length === 0) return
     const text = typeof chunk === 'string' ? chunk : this.decoder.write(chunk)
     if (!text) return
-    this.terminalBuffer += text
-    if (this.terminalBuffer.length > this.maxTerminalChars) {
-      this.terminalBuffer = this.terminalBuffer.slice(
-        this.terminalBuffer.length - this.maxTerminalChars
-      )
+    if (this.maxTerminalChars > 0) {
+      this.terminalBuffer += text
+      if (this.terminalBuffer.length > this.maxTerminalChars) {
+        this.terminalBuffer = this.terminalBuffer.slice(
+          this.terminalBuffer.length - this.maxTerminalChars
+        )
+      }
+      this.notifyWaiters('terminal')
     }
-    this.agentBuffer += text
-    if (this.agentBuffer.length > this.maxAgentChars) {
-      this.agentBuffer = this.agentBuffer.slice(this.agentBuffer.length - this.maxAgentChars)
+    if (this.maxAgentChars > 0) {
+      this.agentBuffer += text
+      if (this.agentBuffer.length > this.maxAgentChars) {
+        this.agentBuffer = this.agentBuffer.slice(this.agentBuffer.length - this.maxAgentChars)
+      }
+      this.notifyWaiters('agent')
     }
-    this.notifyWaiters('terminal')
-    this.notifyWaiters('agent')
   }
 
   markClosed(): void {

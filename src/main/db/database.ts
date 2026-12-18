@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { mkdirSync } from 'node:fs'
 import { dirname } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
+import { gunzipSync, gzipSync } from 'node:zlib'
 import type {
   AppSettings,
   AuditLogEntry,
@@ -18,33 +19,11 @@ import type {
   SubAgentStep,
   ThreadRecord
 } from '@shared/types'
-import { DEFAULT_CONTEXT_WINDOW, resolveModelContextWindow } from '@shared/context-window'
+import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
+import { resolveModelContextWindow } from '@shared/context-window'
+import { buildFolderPath } from '@shared/host-utils'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
 import { SCHEMA_SQL } from './schema'
-
-const DEFAULT_SETTINGS: AppSettings = {
-  theme: 'light',
-  themePreset: 'default',
-  accentColor: 'blue',
-  customAccentColor: '#2563eb',
-  customBackground: null,
-  customForeground: null,
-  fontFamily: 'system',
-  fontSize: 'standard',
-  reduceMotion: false,
-  defaultApprovalPolicy: 'readonly-auto',
-  selectedModelId: 'deepseek-v4-pro',
-  contextWindow: DEFAULT_CONTEXT_WINDOW,
-  contextWindowSource: 'default',
-  reasoningEffort: 'default',
-  apiBaseURL: 'https://api.deepseek.com/v1',
-  apiKeyConfigured: false,
-  discoveredModels: [],
-  sendShortcut: 'enter',
-  spellCheck: true,
-  showContextUsage: true,
-  autoArchiveInactiveDays: 0
-}
 
 const LEGACY_FONT_SIZE_MAP: Record<string, AppSettings['fontSize']> = {
   compact: 'standard',
@@ -76,103 +55,57 @@ export class GGTermDatabase {
     this.purgeSampleData()
   }
 
+  private ensureColumns(table: string, columns: readonly [name: string, definition: string][]): void {
+    const existing = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name: string }>
+    const names = new Set(existing.map((c) => c.name))
+    for (const [name, definition] of columns) {
+      if (!names.has(name)) {
+        this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`)
+      }
+    }
+  }
+
   private migrateColumns(): void {
-    const hostCols = this.db.prepare('PRAGMA table_info(hosts)').all() as Array<{ name: string }>
-    const hostNames = new Set(hostCols.map((c) => c.name))
-    if (!hostNames.has('folder_id')) {
-      this.db.exec('ALTER TABLE hosts ADD COLUMN folder_id TEXT')
-    }
-    if (!hostNames.has('last_used_at')) {
-      this.db.exec('ALTER TABLE hosts ADD COLUMN last_used_at INTEGER NOT NULL DEFAULT 0')
-    }
-    if (!hostNames.has('accounts_json')) {
-      this.db.exec("ALTER TABLE hosts ADD COLUMN accounts_json TEXT NOT NULL DEFAULT '[]'")
-    }
-    if (!hostNames.has('addresses_json')) {
-      this.db.exec("ALTER TABLE hosts ADD COLUMN addresses_json TEXT NOT NULL DEFAULT '[]'")
-    }
-    if (!hostNames.has('jump_chains_json')) {
-      this.db.exec("ALTER TABLE hosts ADD COLUMN jump_chains_json TEXT NOT NULL DEFAULT '[]'")
-    }
-
-    const projectCols = this.db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>
-    const projectNames = new Set(projectCols.map((c) => c.name))
-    if (!projectNames.has('local_files_json')) {
-      this.db.exec("ALTER TABLE projects ADD COLUMN local_files_json TEXT NOT NULL DEFAULT '[]'")
-    }
-    if (!projectNames.has('host_account_scope_json')) {
-      this.db.exec("ALTER TABLE projects ADD COLUMN host_account_scope_json TEXT NOT NULL DEFAULT '{}'")
-    }
-    if (!projectNames.has('is_archived')) {
-      this.db.exec('ALTER TABLE projects ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0')
-    }
-
-    const subAgentCols = this.db
-      .prepare('PRAGMA table_info(subagent_runs)')
-      .all() as Array<{ name: string }>
-    const subAgentNames = new Set(subAgentCols.map((c) => c.name))
-    if (!subAgentNames.has('role')) {
-      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN role TEXT')
-    }
-    if (!subAgentNames.has('model_id')) {
-      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN model_id TEXT')
-    }
-    if (!subAgentNames.has('model_label')) {
-      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN model_label TEXT')
-    }
-    if (!subAgentNames.has('result_summary')) {
-      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN result_summary TEXT')
-    }
-    if (!subAgentNames.has('messages_json')) {
-      this.db.exec("ALTER TABLE subagent_runs ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'")
-    }
-
-    const threadCols = this.db.prepare('PRAGMA table_info(threads)').all() as Array<{ name: string }>
-    const threadNames = new Set(threadCols.map((c) => c.name))
-    if (!threadNames.has('project_id')) {
-      this.db.exec('ALTER TABLE threads ADD COLUMN project_id TEXT')
-    }
-    if (!threadNames.has('local_dirs_json')) {
-      this.db.exec("ALTER TABLE threads ADD COLUMN local_dirs_json TEXT NOT NULL DEFAULT '[]'")
-    }
-    if (!threadNames.has('local_files_json')) {
-      this.db.exec("ALTER TABLE threads ADD COLUMN local_files_json TEXT NOT NULL DEFAULT '[]'")
-    }
-    if (!threadNames.has('host_account_scope_json')) {
-      this.db.exec("ALTER TABLE threads ADD COLUMN host_account_scope_json TEXT NOT NULL DEFAULT '{}'")
-    }
-    if (!threadNames.has('is_unread')) {
-      this.db.exec('ALTER TABLE threads ADD COLUMN is_unread INTEGER NOT NULL DEFAULT 0')
-    }
-    if (!threadNames.has('is_archived')) {
-      this.db.exec('ALTER TABLE threads ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0')
-    }
-    if (!threadNames.has('model_id')) {
-      this.db.exec('ALTER TABLE threads ADD COLUMN model_id TEXT')
-    }
-    if (!threadNames.has('reasoning_effort')) {
-      this.db.exec('ALTER TABLE threads ADD COLUMN reasoning_effort TEXT')
-    }
-
-    const auditCols = this.db.prepare('PRAGMA table_info(audit_logs)').all() as Array<{ name: string }>
-    const auditNames = new Set(auditCols.map((c) => c.name))
-    if (!auditNames.has('message_id')) {
-      this.db.exec('ALTER TABLE audit_logs ADD COLUMN message_id TEXT')
-    }
-    if (!auditNames.has('tool_call_id')) {
-      this.db.exec('ALTER TABLE audit_logs ADD COLUMN tool_call_id TEXT')
-    }
-
-    const messageCols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{
-      name: string
-    }>
-    const messageNames = new Set(messageCols.map((c) => c.name))
-    if (!messageNames.has('completed_at')) {
-      this.db.exec('ALTER TABLE messages ADD COLUMN completed_at INTEGER')
-    }
-    if (!messageNames.has('is_streaming')) {
-      this.db.exec('ALTER TABLE messages ADD COLUMN is_streaming INTEGER NOT NULL DEFAULT 0')
-    }
+    this.ensureColumns('hosts', [
+      ['folder_id', 'TEXT'],
+      ['last_used_at', 'INTEGER NOT NULL DEFAULT 0'],
+      ['accounts_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['addresses_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['jump_chains_json', "TEXT NOT NULL DEFAULT '[]'"]
+    ])
+    this.ensureColumns('projects', [
+      ['local_files_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['host_account_scope_json', "TEXT NOT NULL DEFAULT '{}'"],
+      ['is_archived', 'INTEGER NOT NULL DEFAULT 0']
+    ])
+    this.ensureColumns('subagent_runs', [
+      ['role', 'TEXT'],
+      ['model_id', 'TEXT'],
+      ['model_label', 'TEXT'],
+      ['result_summary', 'TEXT'],
+      ['messages_json', "TEXT NOT NULL DEFAULT '[]'"]
+    ])
+    this.ensureColumns('threads', [
+      ['project_id', 'TEXT'],
+      ['local_dirs_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['local_files_json', "TEXT NOT NULL DEFAULT '[]'"],
+      ['host_account_scope_json', "TEXT NOT NULL DEFAULT '{}'"],
+      ['is_unread', 'INTEGER NOT NULL DEFAULT 0'],
+      ['is_archived', 'INTEGER NOT NULL DEFAULT 0'],
+      ['model_id', 'TEXT'],
+      ['reasoning_effort', 'TEXT'],
+      ['title_auto_round', 'INTEGER NOT NULL DEFAULT 0']
+    ])
+    this.ensureColumns('audit_logs', [
+      ['message_id', 'TEXT'],
+      ['tool_call_id', 'TEXT'],
+      ['output_gzip', 'BLOB'],
+      ['output_size', 'INTEGER']
+    ])
+    this.ensureColumns('messages', [
+      ['completed_at', 'INTEGER'],
+      ['is_streaming', 'INTEGER NOT NULL DEFAULT 0']
+    ])
   }
 
   private purgeSampleData(): void {
@@ -307,14 +240,16 @@ export class GGTermDatabase {
   ): ProjectRecord | null {
     const existing = this.listProjects().find((p) => p.id === projectId)
     if (!existing) return null
+    const rawScope =
+      patch.hostAccountScope !== undefined ? patch.hostAccountScope : existing.hostAccountScope
+    const normalizedScope = rawScope && Object.keys(rawScope).length > 0 ? rawScope : undefined
     const updated: ProjectRecord = {
       ...existing,
       name: patch.name !== undefined ? patch.name : existing.name,
       localDirs: patch.localDirs !== undefined ? patch.localDirs : existing.localDirs,
       localFiles: patch.localFiles !== undefined ? patch.localFiles : existing.localFiles,
       hostIds: patch.hostIds !== undefined ? patch.hostIds : existing.hostIds,
-      hostAccountScope:
-        patch.hostAccountScope !== undefined ? patch.hostAccountScope : existing.hostAccountScope,
+      hostAccountScope: normalizedScope,
       updatedAt: Date.now()
     }
     this.db
@@ -477,45 +412,38 @@ export class GGTermDatabase {
   }
 
   insertHost(host: HostRecord): HostRecord {
+    const resolvedGroupName = host.folderId
+      ? this.resolveFolderGroupName(host.folderId)
+      : host.groupName
+    const stored: HostRecord = { ...host, groupName: resolvedGroupName }
     this.db
       .prepare(
         `INSERT INTO hosts (id, alias, hostname, port, username, group_name, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, is_pinned, is_sample, last_used_at, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
-        host.id,
-        host.alias,
-        host.hostname,
-        host.port,
-        host.username,
-        host.folderId ? this.resolveFolderGroupName(host.folderId) : host.groupName,
-        host.folderId,
-        host.authMethod,
-        JSON.stringify(host.accounts ?? []),
-        JSON.stringify(host.addresses ?? []),
-        JSON.stringify(host.jumpChains ?? []),
-        host.isPinned ? 1 : 0,
-        host.isSample ? 1 : 0,
-        host.lastUsedAt,
-        host.createdAt,
-        host.updatedAt
+        stored.id,
+        stored.alias,
+        stored.hostname,
+        stored.port,
+        stored.username,
+        stored.groupName,
+        stored.folderId,
+        stored.authMethod,
+        JSON.stringify(stored.accounts ?? []),
+        JSON.stringify(stored.addresses ?? []),
+        JSON.stringify(stored.jumpChains ?? []),
+        stored.isPinned ? 1 : 0,
+        stored.isSample ? 1 : 0,
+        stored.lastUsedAt,
+        stored.createdAt,
+        stored.updatedAt
       )
-    return host
+    return stored
   }
 
   private resolveFolderGroupName(folderId: string | null): string {
-    if (!folderId) return '未分组'
-    const folders = this.listFolders()
-    const byId = new Map(folders.map((folder) => [folder.id, folder]))
-    const parts: string[] = []
-    const seen = new Set<string>()
-    let current = byId.get(folderId)
-    while (current && !seen.has(current.id)) {
-      seen.add(current.id)
-      parts.unshift(current.name)
-      current = current.parentId ? byId.get(current.parentId) : undefined
-    }
-    return parts.length > 0 ? parts.join(' / ') : '未分组'
+    return buildFolderPath(this.listFolders(), folderId, '未分组')
   }
 
   updateHost(
@@ -722,6 +650,27 @@ export class GGTermDatabase {
     return this.listThreads().find((t) => t.id === threadId) ?? null
   }
 
+  getThreadTitleAutoRound(threadId: string): number {
+    const row = this.db
+      .prepare('SELECT title_auto_round FROM threads WHERE id = ?')
+      .get(threadId) as { title_auto_round?: number | bigint } | undefined
+    return Number(row?.title_auto_round ?? 0)
+  }
+
+  markThreadTitleAutoRound(threadId: string, round: number): void {
+    this.db
+      .prepare('UPDATE threads SET title_auto_round = ? WHERE id = ?')
+      .run(round, threadId)
+  }
+
+  setThreadAutoTitle(threadId: string, title: string, round: number): ThreadRecord | null {
+    const res = this.db
+      .prepare('UPDATE threads SET title = ?, title_auto_round = ? WHERE id = ?')
+      .run(title, round, threadId)
+    if (Number(res.changes) === 0) return null
+    return this.listThreads().find((t) => t.id === threadId) ?? null
+  }
+
   deleteThread(threadId: string): boolean {
     const result = this.db.prepare('DELETE FROM threads WHERE id = ?').run(threadId)
     return Number(result.changes) > 0
@@ -892,7 +841,7 @@ export class GGTermDatabase {
   listAuditLogs(limit = 100): AuditLogEntry[] {
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, duration_ms, is_sample
+        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, output_size, duration_ms, is_sample
          FROM audit_logs
          ORDER BY created_at DESC
          LIMIT ?`
@@ -912,16 +861,45 @@ export class GGTermDatabase {
       category: row.category as AuditLogEntry['category'],
       status: row.status as AuditLogEntry['status'],
       outputPreview: row.output_preview ? String(row.output_preview) : undefined,
+      outputSize:
+        row.output_size !== null && row.output_size !== undefined
+          ? Number(row.output_size)
+          : undefined,
       durationMs: row.duration_ms !== null && row.duration_ms !== undefined ? Number(row.duration_ms) : undefined,
       isSample: Boolean(row.is_sample)
     }))
   }
 
+  getAuditLogOutput(entryId: string): string | null {
+    const row = this.db
+      .prepare('SELECT output_gzip, output_preview FROM audit_logs WHERE id = ?')
+      .get(entryId) as Record<string, unknown> | undefined
+    if (!row) return null
+    if (row.output_gzip instanceof Uint8Array) {
+      try {
+        return gunzipSync(Buffer.from(row.output_gzip)).toString('utf8')
+      } catch {
+        // Fall through to the legacy preview if a stored blob is unreadable.
+      }
+    }
+    return row.output_preview ? String(row.output_preview) : null
+  }
+
   insertAuditLog(entry: AuditLogEntry, createdAt = Date.now()): void {
+    const compressedOutput =
+      entry.outputCompressed !== undefined
+        ? Buffer.from(entry.outputCompressed)
+        : entry.output !== undefined
+          ? gzipSync(Buffer.from(entry.output, 'utf8'))
+          : null
+    const outputSize =
+      entry.outputSize ??
+      (entry.output !== undefined ? entry.output.length : undefined)
+
     this.db
       .prepare(
-        `INSERT INTO audit_logs (id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, duration_ms, created_at, is_sample)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO audit_logs (id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, output_gzip, output_size, duration_ms, created_at, is_sample)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            thread_id = excluded.thread_id,
            message_id = excluded.message_id,
@@ -934,6 +912,8 @@ export class GGTermDatabase {
            category = excluded.category,
            status = excluded.status,
            output_preview = excluded.output_preview,
+           output_gzip = COALESCE(excluded.output_gzip, audit_logs.output_gzip),
+           output_size = COALESCE(excluded.output_size, audit_logs.output_size),
            duration_ms = excluded.duration_ms,
            is_sample = excluded.is_sample`
       )
@@ -950,10 +930,32 @@ export class GGTermDatabase {
         entry.category,
         entry.status,
         entry.outputPreview ?? null,
+        compressedOutput,
+        outputSize ?? null,
         entry.durationMs ?? null,
         createdAt,
         entry.isSample ? 1 : 0
       )
+  }
+
+  private syncContextWindow(settings: AppSettings): AppSettings {
+    const selectedDiscovered = settings.discoveredModels?.find(
+      (model) => model.id === settings.selectedModelId
+    )
+    const resolvedContext = resolveModelContextWindow(selectedDiscovered)
+    settings.contextWindow = resolvedContext.contextWindow
+    settings.contextWindowSource = resolvedContext.contextWindowSource
+    return settings
+  }
+
+  private upsertAppSetting(key: string, valueJson: string): void {
+    this.db
+      .prepare(
+        `INSERT INTO app_settings (key, value_json, updated_at)
+         VALUES (?, ?, ?)
+         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
+      )
+      .run(key, valueJson, Date.now())
   }
 
   getSettings(): AppSettings {
@@ -962,44 +964,26 @@ export class GGTermDatabase {
       .get('app_settings') as { value_json?: string } | undefined
 
     if (!row?.value_json) {
-      return { ...DEFAULT_SETTINGS }
+      return { ...DEFAULT_APP_SETTINGS }
     }
     const stored = JSON.parse(row.value_json) as Partial<AppSettings>
     const merged: AppSettings = {
-      ...DEFAULT_SETTINGS,
+      ...DEFAULT_APP_SETTINGS,
       ...stored
     }
     const storedFontSize = (stored as { fontSize?: string }).fontSize
     if (storedFontSize) {
       merged.fontSize = normalizeFontSize(storedFontSize)
     }
-    const selectedDiscovered = merged.discoveredModels?.find(
-      (model) => model.id === merged.selectedModelId
-    )
-    const resolvedContext = resolveModelContextWindow(selectedDiscovered)
-    merged.contextWindow = resolvedContext.contextWindow
-    merged.contextWindowSource = resolvedContext.contextWindowSource
-    return merged
+    return this.syncContextWindow(merged)
   }
 
   saveSettings(patch: Partial<AppSettings>): AppSettings {
-    const merged: AppSettings = {
+    const merged = this.syncContextWindow({
       ...this.getSettings(),
       ...patch
-    }
-    const selectedDiscovered = merged.discoveredModels.find(
-      (model) => model.id === merged.selectedModelId
-    )
-    const resolvedContext = resolveModelContextWindow(selectedDiscovered)
-    merged.contextWindow = resolvedContext.contextWindow
-    merged.contextWindowSource = resolvedContext.contextWindowSource
-    this.db
-      .prepare(
-        `INSERT INTO app_settings (key, value_json, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
-      )
-      .run('app_settings', JSON.stringify(merged), Date.now())
+    })
+    this.upsertAppSetting('app_settings', JSON.stringify(merged))
     return merged
   }
 
@@ -1015,13 +999,7 @@ export class GGTermDatabase {
       this.db.prepare('DELETE FROM app_settings WHERE key = ?').run(key)
       return
     }
-    this.db
-      .prepare(
-        `INSERT INTO app_settings (key, value_json, updated_at)
-         VALUES (?, ?, ?)
-         ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
-      )
-      .run(key, value, Date.now())
+    this.upsertAppSetting(key, value)
   }
 
   getContextSummary(threadId: string): ContextSummarySnapshot | null {

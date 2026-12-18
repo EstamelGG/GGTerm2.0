@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  buildTestHopFromHost,
   getAllowedHostAccounts,
+  getDefaultHostJumpChain,
   getDefaultHostAddress,
   getHostAddresses,
   getHostJumpChains
 } from '@shared/host-utils'
-import type { HostAddress, HostRecord } from '@shared/types'
+import type { HostAddress, HostFolder, HostRecord } from '@shared/types'
 import { getBridge } from '../state/bridge'
 import {
   getShellPaneSnapshot,
@@ -21,7 +21,8 @@ import {
   readTerminalTheme,
   type CachedShellTerminal
 } from '../state/shell-terminals'
-import { ActivityRingIcon, HostNodeIcon, PlusIcon, TerminalPromptIcon } from './Icons'
+import { ActivityRingIcon, HostNodeIcon, TerminalPromptIcon } from './Icons'
+import { RemoteShellQuickConnect } from './RemoteShellQuickConnect'
 import { Select, type SelectOption } from './Select'
 
 interface ShellRouteOption {
@@ -43,12 +44,31 @@ interface ShellPaneProps {
   activeHostId?: string | null
   hostAccountScope?: Record<string, string[]>
   localDirs?: string[]
+  folders?: HostFolder[]
+  preferredHostIds?: string[]
   onSelectHost?: (hostId: string) => void
-  onOpenHostPicker?: () => void
 }
 
 const DEFAULT_COLS = 120
 const DEFAULT_ROWS = 30
+const REMOTE_ROUTE_STORAGE_PREFIX = 'ggterm:remote-shell-route:'
+
+function readRememberedRoute(hostId: string | undefined): string {
+  if (!hostId) return ''
+  try {
+    return window.localStorage.getItem(`${REMOTE_ROUTE_STORAGE_PREFIX}${hostId}`) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+function rememberRoute(hostId: string, routeId: string): void {
+  try {
+    window.localStorage.setItem(`${REMOTE_ROUTE_STORAGE_PREFIX}${hostId}`, routeId)
+  } catch {
+    // Ignore storage errors in restricted environments.
+  }
+}
 
 function clampCols(value: number): number {
   return Math.max(20, Math.min(240, Math.round(value)))
@@ -66,8 +86,9 @@ export function ShellPane({
   activeHostId = null,
   hostAccountScope,
   localDirs = [],
-  onSelectHost,
-  onOpenHostPicker
+  folders = [],
+  preferredHostIds = [],
+  onSelectHost
 }: ShellPaneProps) {
   const cachedSnapshot = useMemo(() => getShellPaneSnapshot(paneKey), [paneKey])
   const [selectedHostId, setSelectedHostId] = useState<string>(
@@ -75,12 +96,29 @@ export function ShellPane({
   )
   const activeHost =
     mode === 'remote'
-      ? (hosts.find((h) => h.id === (selectedHostId || activeHostId)) ?? hosts[0] ?? null)
+      ? (hosts.find((h) => h.id === (activeHostId || selectedHostId)) ?? null)
       : null
 
   const availableAccounts = useMemo(
     () => (activeHost ? getAllowedHostAccounts(activeHost, hostAccountScope) : []),
     [activeHost, hostAccountScope]
+  )
+
+  const defaultJumpChain = useMemo(
+    () => (activeHost ? getDefaultHostJumpChain(activeHost) : undefined),
+    [activeHost]
+  )
+
+  const defaultRouteId = useMemo(() => {
+    if (!activeHost) return ''
+    return defaultJumpChain
+      ? `jump:${defaultJumpChain.id}`
+      : `direct:${getDefaultHostAddress(activeHost).id}`
+  }, [activeHost, defaultJumpChain])
+
+  const rememberedRouteId = useMemo(
+    () => readRememberedRoute(activeHost?.id),
+    [activeHost?.id]
   )
 
   const routeOptions = useMemo<ShellRouteOption[]>(() => {
@@ -90,25 +128,29 @@ export function ShellPane({
     const defaultAddr = getDefaultHostAddress(activeHost)
     const orderedAddrs = [defaultAddr, ...addrs.filter((a) => a.id !== defaultAddr.id)]
     const addrMap = new Map(addrs.map((a) => [a.id, a]))
-    const list: ShellRouteOption[] = orderedAddrs.map((addr) => ({
-      id: `direct:${addr.id}`,
-      label: `直连 · ${addr.label || addr.hostname}`,
-      detail: `${addr.hostname}:${addr.port}`,
-      sublabel: `${addr.id === defaultAddr.id ? '默认 · ' : ''}${addr.hostname}:${addr.port}`,
-      address: addr,
-      hopHostIds: [],
-      hostname: addr.hostname,
-      port: addr.port
-    }))
+    const list: ShellRouteOption[] = orderedAddrs.map((addr) => {
+      const routeId = `direct:${addr.id}`
+      return {
+        id: routeId,
+        label: `直连 · ${addr.label || addr.hostname}`,
+        detail: `${addr.hostname}:${addr.port}`,
+        sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${addr.hostname}:${addr.port}`,
+        address: addr,
+        hopHostIds: [],
+        hostname: addr.hostname,
+        port: addr.port
+      }
+    })
     for (const chain of getHostJumpChains(activeHost)) {
       const targetAddr = addrMap.get(chain.addressId) ?? defaultAddr
       const hops = chain.hopHostIds.map((id) => hostMap.get(id) ?? id).join(' → ')
       const routeDetail = `${hops ? `${hops} → ` : ''}${targetAddr.hostname}:${targetAddr.port}`
+      const routeId = `jump:${chain.id}`
       list.push({
-        id: `jump:${chain.id}`,
+        id: routeId,
         label: `${chain.name} (${hops || '直连'} → ${targetAddr.label || targetAddr.hostname})`,
         detail: routeDetail,
-        sublabel: routeDetail,
+        sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${routeDetail}`,
         address: targetAddr,
         hopHostIds: chain.hopHostIds,
         hostname: targetAddr.hostname,
@@ -116,17 +158,7 @@ export function ShellPane({
       })
     }
     return list
-  }, [activeHost, allHosts, hosts])
-
-  const defaultRouteId = useMemo(
-    () => (activeHost ? `direct:${getDefaultHostAddress(activeHost).id}` : ''),
-    [activeHost]
-  )
-
-  const hostSelectOptions = useMemo<SelectOption[]>(
-    () => hosts.map((h) => ({ value: h.id, label: h.alias, sublabel: h.hostname })),
-    [hosts]
-  )
+  }, [activeHost, allHosts, hosts, defaultRouteId])
 
   const accountSelectOptions = useMemo<SelectOption[]>(
     () =>
@@ -162,7 +194,6 @@ export function ShellPane({
   const [selectedDir, setSelectedDir] = useState<string>(
     cachedSnapshot?.selectedDir ?? localDirs[0] ?? '~'
   )
-  const [testingConn, setTestingConn] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(
     cachedSnapshot?.sessionId ?? null
   )
@@ -172,9 +203,6 @@ export function ShellPane({
   const [sessionError, setSessionError] = useState<string | null>(
     cachedSnapshot?.error ?? null
   )
-  const [reconnectNonce, setReconnectNonce] = useState(0)
-  const [hasSelection, setHasSelection] = useState(false)
-  const [copiedSelection, setCopiedSelection] = useState(false)
 
   const bridge = useMemo(() => getBridge(), [])
   const isElectronRuntime = bridge.getPlatform() !== 'web'
@@ -184,9 +212,7 @@ export function ShellPane({
   const mountedRef = useRef(true)
   const connectGenerationRef = useRef(0)
   const lastTargetKeyRef = useRef<string | null>(cachedSnapshot?.targetKey ?? null)
-  const lastReconnectNonceRef = useRef(0)
   const lastPushedSizeRef = useRef('')
-  const copiedTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     if (availableAccounts.length === 0) {
@@ -205,12 +231,14 @@ export function ShellPane({
       return
     }
     if (!routeOptions.some((r) => r.id === selectedRouteId)) {
-      const fallback = routeOptions.some((r) => r.id === defaultRouteId)
-        ? defaultRouteId
-        : routeOptions[0]!.id
+      const fallback = routeOptions.some((r) => r.id === rememberedRouteId)
+        ? rememberedRouteId
+        : routeOptions.some((r) => r.id === defaultRouteId)
+          ? defaultRouteId
+          : routeOptions[0]!.id
       setSelectedRouteId(fallback)
     }
-  }, [routeOptions, selectedRouteId, defaultRouteId])
+  }, [routeOptions, selectedRouteId, rememberedRouteId, defaultRouteId])
 
   useEffect(() => {
     if (localDirs.length > 0 && !localDirs.includes(selectedDir)) {
@@ -221,9 +249,31 @@ export function ShellPane({
   }, [localDirs, selectedDir])
 
   const activeAccount =
-    availableAccounts.find((a) => a.id === selectedAccountId) ?? availableAccounts[0] ?? null
+    availableAccounts.find((a) => a.id === selectedAccountId) ??
+    availableAccounts.find((a) => a.isDefault) ??
+    availableAccounts[0] ??
+    null
   const activeRoute =
-    routeOptions.find((r) => r.id === selectedRouteId) ?? routeOptions[0] ?? null
+    routeOptions.find((r) => r.id === selectedRouteId) ??
+    routeOptions.find((r) => r.id === rememberedRouteId) ??
+    routeOptions.find((r) => r.id === defaultRouteId) ??
+    routeOptions[0] ??
+    null
+
+  const fallbackRoute = useMemo(() => {
+    if (!activeHost || !activeRoute) return null
+    const defaultJumpRouteId = defaultJumpChain ? `jump:${defaultJumpChain.id}` : ''
+    if (activeRoute.id.startsWith('direct:') && defaultJumpRouteId) {
+      const jumpRoute = routeOptions.find((route) => route.id === defaultJumpRouteId)
+      if (jumpRoute && jumpRoute.id !== activeRoute.id) return jumpRoute
+    }
+    if (activeRoute.id.startsWith('jump:') && activeHost) {
+      const directRouteId = `direct:${getDefaultHostAddress(activeHost).id}`
+      const directRoute = routeOptions.find((route) => route.id === directRouteId)
+      if (directRoute && directRoute.id !== activeRoute.id) return directRoute
+    }
+    return routeOptions.find((route) => route.id !== activeRoute.id) ?? null
+  }, [activeHost, activeRoute, defaultJumpChain, routeOptions])
 
   const targetKey =
     mode === 'remote'
@@ -235,10 +285,6 @@ export function ShellPane({
     markShellPaneActive(paneKey)
     return () => {
       mountedRef.current = false
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current)
-        copiedTimerRef.current = null
-      }
     }
   }, [paneKey])
 
@@ -270,23 +316,9 @@ export function ShellPane({
     if (!text) return
     try {
       await navigator.clipboard.writeText(text)
-      setCopiedSelection(true)
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current)
-      }
-      copiedTimerRef.current = window.setTimeout(() => {
-        copiedTimerRef.current = null
-        setCopiedSelection(false)
-      }, 1200)
     } catch {
       // Clipboard permissions may be unavailable in some environments.
     }
-  }
-
-  const copyTerminalSelection = async () => {
-    const term = cachedTerminalRef.current?.term
-    if (!term) return
-    await copyTerminalText(term.getSelection())
   }
 
   const pasteIntoTerminal = async () => {
@@ -384,9 +416,6 @@ export function ShellPane({
         .catch(() => {})
     })
     const resizeDisposable = entry.term.onResize(() => pushSize())
-    const selectionDisposable = entry.term.onSelectionChange(() => {
-      setHasSelection(entry.term.hasSelection())
-    })
 
     entry.term.attachCustomKeyEventHandler((event) => {
       if (event.type !== 'keydown') return true
@@ -428,7 +457,6 @@ export function ShellPane({
       ]
     })
 
-    setHasSelection(entry.term.hasSelection())
     scheduleFit()
     frame = requestAnimationFrame(() => {
       if (!disposed) {
@@ -449,7 +477,6 @@ export function ShellPane({
       window.removeEventListener('resize', scheduleFit)
       dataDisposable.dispose()
       resizeDisposable.dispose()
-      selectionDisposable.dispose()
       if (entry.host.parentElement === wrapper) {
         wrapper.removeChild(entry.host)
       }
@@ -462,19 +489,17 @@ export function ShellPane({
   useEffect(() => {
     const targetChanged =
       lastTargetKeyRef.current !== null && lastTargetKeyRef.current !== targetKey
-    const reconnectRequested = lastReconnectNonceRef.current !== reconnectNonce
     lastTargetKeyRef.current = targetKey
-    lastReconnectNonceRef.current = reconnectNonce
 
     const previousId = sessionIdRef.current
-    if ((targetChanged || reconnectRequested) && previousId) {
+    if (targetChanged && previousId) {
       sessionIdRef.current = null
       setSessionId(null)
       updateShellPaneSnapshot(paneKey, { sessionId: null })
       void bridge.closeShellSession(previousId).catch(() => {})
     }
 
-    if (targetChanged || reconnectRequested) {
+    if (targetChanged) {
       const term = cachedTerminalRef.current?.term
       if (term) term.reset()
       lastPushedSizeRef.current = ''
@@ -489,7 +514,7 @@ export function ShellPane({
       return
     }
 
-    if (!targetChanged && !reconnectRequested && sessionIdRef.current) {
+    if (!targetChanged && sessionIdRef.current) {
       setSessionStatus('connected')
       return
     }
@@ -499,6 +524,9 @@ export function ShellPane({
     setSessionError(null)
     setSessionStatus('connecting')
     setSessionId(null)
+    if (mode === 'remote' && activeHost && activeRoute) {
+      writeTerminalNotice(`正在连接 ${activeHost.alias} · ${activeRoute.label}`, '36')
+    }
     const size = currentTerminalSize()
 
     const connect = async () => {
@@ -512,6 +540,7 @@ export function ShellPane({
                 jumpChainId: activeRoute.id.startsWith('jump:')
                   ? activeRoute.id.slice(5)
                   : undefined,
+                direct: activeRoute.id.startsWith('direct:'),
                 hostAccountScope,
                 cols: size.cols,
                 rows: size.rows
@@ -556,6 +585,9 @@ export function ShellPane({
         lastPushedSizeRef.current = ''
         setSessionId(result.sessionId)
         setSessionStatus('connected')
+        if (mode === 'remote' && activeHost && activeRoute) {
+          rememberRoute(activeHost.id, activeRoute.id)
+        }
         const term = cachedTerminalRef.current?.term
         if (term) {
           const cols = clampCols(term.cols)
@@ -579,7 +611,7 @@ export function ShellPane({
     return () => {
       cancelled = true
     }
-  }, [bridge, isElectronRuntime, mode, reconnectNonce, targetKey])
+  }, [bridge, isElectronRuntime, mode, targetKey])
 
   useEffect(() => {
     if (!sessionId) return
@@ -641,60 +673,38 @@ export function ShellPane({
 
   if (mode === 'remote' && !activeHost) {
     return (
-      <div className="flex h-full flex-col items-center justify-center bg-[var(--term-bg)] p-6 text-center">
-        <p className="text-[13.5px] text-[var(--term-muted)]">暂无主机</p>
-        {onOpenHostPicker && (
-          <button
-            type="button"
-            onClick={onOpenHostPicker}
-            className="mt-2.5 inline-flex h-7 items-center gap-1 rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-          >
-            <PlusIcon size={12} />
-            <span>选择主机</span>
-          </button>
-        )}
-      </div>
+      <RemoteShellQuickConnect
+        hosts={hosts}
+        folders={folders}
+        preferredHostIds={preferredHostIds}
+        onConnect={(hostId) => {
+          setSelectedHostId(hostId)
+          onSelectHost?.(hostId)
+        }}
+      />
     )
   }
 
   const effectiveUsername = activeAccount?.username ?? activeHost?.username ?? 'ops'
+  const sessionStatusLabel = !isElectronRuntime
+    ? '仅桌面端'
+    : sessionStatus === 'connecting'
+      ? '连接中'
+      : sessionStatus === 'connected'
+        ? '已连接'
+        : sessionStatus === 'closed'
+          ? '已断开'
+          : sessionStatus === 'error'
+            ? '连接失败'
+            : '未连接'
 
-  const handleTestActiveRoute = async () => {
-    if (mode !== 'remote' || !activeHost || !activeAccount || !activeRoute || testingConn) return
-    setTestingConn(true)
-    const hostById = new Map((allHosts.length > 0 ? allHosts : hosts).map((h) => [h.id, h]))
-    const hops = activeRoute.hopHostIds
-      .map((id) => hostById.get(id))
-      .filter((h): h is HostRecord => Boolean(h))
-      .map((h) => buildTestHopFromHost(h))
-
-    try {
-      const res = await getBridge().testHostConnection({
-        target: buildTestHopFromHost(activeHost, {
-          address: activeRoute.address,
-          account: activeAccount
-        }),
-        hops
-      })
-      const trace = res.steps
-        .map((s) =>
-          s.ok ? `${s.alias} ${s.latencyMs}ms` : `${s.alias} 失败(${s.error ?? '错误'})`
-        )
-        .join(' → ')
-      writeTerminalNotice(
-        res.ok ? `✓ 连接测试通过 (${res.totalMs}ms): ${trace}` : `✕ 连接测试失败: ${trace}`,
-        res.ok ? '32' : '31'
-      )
-    } finally {
-      setTestingConn(false)
-    }
-  }
-
-  const handleClear = () => {
-    const term = cachedTerminalRef.current?.term
-    if (!term) return
-    term.clear()
-    term.focus()
+  const handleInterrupt = () => {
+    const currentSessionId = sessionIdRef.current
+    if (!currentSessionId) return
+    void bridge
+      .writeShellSession({ sessionId: currentSessionId, data: '\x03' })
+      .catch(() => {})
+    cachedTerminalRef.current?.term.focus()
   }
 
   return (
@@ -702,34 +712,17 @@ export function ShellPane({
       data-shell-surface="true"
       className="relative flex h-full min-h-0 flex-col bg-[var(--term-bg)] text-[var(--term-ink)]"
     >
-      <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--term-border)] bg-[var(--term-header-bg)] px-2.5 py-1.5 text-[12.5px]">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+      <div className="flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--term-border)] bg-[var(--term-header-bg)] px-2.5 py-1.5 text-[12.5px]">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
           {mode === 'remote' && activeHost ? (
             <>
-              {hosts.length > 1 && onSelectHost ? (
-                <span className="inline-flex items-center gap-1">
-                  <HostNodeIcon size={12} className="shrink-0 text-[var(--term-muted)]" />
-                  <Select
-                    ariaLabel="主机"
-                    value={activeHost.id}
-                    options={hostSelectOptions}
-                    onChange={(hostId) => {
-                      setSelectedHostId(hostId)
-                      onSelectHost(hostId)
-                    }}
-                    size="xs"
-                    variant="terminal"
-                    mono
-                    className="max-w-[132px]"
-                    minMenuWidth={200}
-                  />
-                </span>
-              ) : (
-                <span className="inline-flex items-center gap-1 font-mono font-medium text-[var(--term-ink)]">
-                  <HostNodeIcon size={12} className="shrink-0 text-[var(--term-muted)]" />
-                  <span>{activeHost.alias}</span>
-                </span>
-              )}
+              <span
+                title={activeHost.alias}
+                className="inline-flex min-w-[56px] flex-1 items-center gap-1 font-mono font-medium text-[var(--term-ink)]"
+              >
+                <HostNodeIcon size={12} className="shrink-0 text-[var(--term-muted)]" />
+                <span className="truncate">{activeHost.alias}</span>
+              </span>
 
               {availableAccounts.length > 1 ? (
                 <Select
@@ -740,11 +733,11 @@ export function ShellPane({
                   size="xs"
                   variant="terminal"
                   mono
-                  className="max-w-[104px]"
+                  className="max-w-[96px] shrink-0"
                   minMenuWidth={150}
                 />
               ) : (
-                <span className="font-mono text-[12px] text-[var(--term-muted)]">
+                <span className="shrink-0 font-mono text-[12px] text-[var(--term-muted)]">
                   {effectiveUsername}
                 </span>
               )}
@@ -759,12 +752,12 @@ export function ShellPane({
                   variant="terminal"
                   mono
                   menuLayout="stacked"
-                  className="min-w-0 max-w-[190px] flex-1"
+                  className="min-w-0 max-w-[180px] shrink"
                   minMenuWidth={260}
                 />
               ) : (
                 activeRoute && (
-                  <span className="truncate font-mono text-[12px] text-[var(--term-muted)]">
+                  <span className="min-w-0 truncate font-mono text-[12px] text-[var(--term-muted)]">
                     {activeRoute.detail}
                   </span>
                 )
@@ -792,79 +785,37 @@ export function ShellPane({
           )}
         </div>
 
-        <div className="flex shrink-0 items-center gap-1">
-          {mode === 'remote' && activeHost && (
-            <button
-              type="button"
-              disabled={testingConn}
-              onClick={() => void handleTestActiveRoute()}
-              className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded px-1.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)] disabled:opacity-60"
+        <div className="flex shrink-0 items-center gap-1.5">
+          {isElectronRuntime && sessionStatus !== 'idle' && (
+            <span
+              title={sessionError ?? sessionStatusLabel}
+              aria-label={sessionStatusLabel}
+              className="inline-flex h-6 w-4 shrink-0 items-center justify-center"
             >
-              {testingConn && <ActivityRingIcon size={10} />}
-              <span>{testingConn ? '测试中' : '测试'}</span>
-            </button>
-          )}
-          <span
-            title={sessionError ?? undefined}
-            className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-full px-1.5 text-[11.5px] text-[var(--term-muted)]"
-          >
-            {sessionStatus === 'connecting' && <ActivityRingIcon size={10} />}
-            {sessionStatus === 'connected' && (
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok-dot)]" />
-            )}
-            {sessionStatus === 'closed' && (
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--term-muted)]" />
-            )}
-            {sessionStatus === 'error' && (
-              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-err-dot)]" />
-            )}
-            <span>
-              {!isElectronRuntime
-                ? '仅桌面端'
-                : sessionStatus === 'connecting'
-                  ? '连接中'
-                  : sessionStatus === 'connected'
-                    ? '已连接'
-                    : sessionStatus === 'closed'
-                      ? '已断开'
+              {sessionStatus === 'connecting' ? (
+                <ActivityRingIcon size={11} />
+              ) : (
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${
+                    sessionStatus === 'connected'
+                      ? 'bg-[var(--status-ok-dot)]'
                       : sessionStatus === 'error'
-                        ? '连接失败'
-                        : '未连接'}
+                        ? 'bg-[var(--status-err-dot)]'
+                        : 'bg-[var(--term-muted)]'
+                  }`}
+                />
+              )}
             </span>
-          </span>
-          <button
-            type="button"
-            disabled={!hasSelection}
-            onMouseDown={(event) => event.preventDefault()}
-            onClick={() => void copyTerminalSelection()}
-            title="复制选中文本"
-            className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)] disabled:opacity-40"
-          >
-            {copiedSelection ? '已复制' : '复制'}
-          </button>
-          <button
-            type="button"
-            onClick={() => void pasteIntoTerminal()}
-            title="粘贴到终端"
-            className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
-          >
-            粘贴
-          </button>
-          {isElectronRuntime && sessionStatus !== 'connecting' && (
-            <button
-              type="button"
-              onClick={() => setReconnectNonce((value) => value + 1)}
-              className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
-            >
-              重连
-            </button>
           )}
           <button
             type="button"
-            onClick={handleClear}
-            className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
+            disabled={!sessionId || sessionStatus === 'connecting'}
+            onClick={handleInterrupt}
+            title="中断当前命令 (Ctrl+C)"
+            className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)] disabled:pointer-events-none disabled:opacity-35"
           >
-            清屏
+            <span className="h-2 w-2 rounded-[2px] bg-current" aria-hidden="true" />
+            <span>中断</span>
           </button>
         </div>
       </div>
@@ -872,6 +823,16 @@ export function ShellPane({
       {sessionError && (
         <div className="flex shrink-0 items-start gap-2 border-b border-[var(--term-border)] bg-[var(--status-err-bg)] px-3 py-1.5 text-[12px] text-[var(--status-err-ink)]">
           <span className="min-w-0 flex-1 break-words">{sessionError}</span>
+          {fallbackRoute && (
+            <button
+              type="button"
+              onClick={() => setSelectedRouteId(fallbackRoute.id)}
+              title={`切换到 ${fallbackRoute.label}`}
+              className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--term-ink)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              {fallbackRoute.id.startsWith('jump:') ? '尝试跳板' : '尝试直连'}
+            </button>
+          )}
         </div>
       )}
 

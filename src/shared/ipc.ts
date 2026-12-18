@@ -39,16 +39,17 @@ export const IPC_CHANNELS = {
   HOST_DELETE: 'ggterm:host:delete',
   HOST_TOGGLE_PIN: 'ggterm:host:toggle-pin',
   HOST_TOUCH: 'ggterm:host:touch',
-  HOST_MOVE_FOLDER: 'ggterm:host:move-folder',
   HOST_TEST_CONNECTION: 'ggterm:host:test-connection',
   FOLDER_CREATE: 'ggterm:folder:create',
   FOLDER_DELETE: 'ggterm:folder:delete',
   THREAD_CREATE: 'ggterm:thread:create',
   THREAD_UPDATE: 'ggterm:thread:update',
+  THREAD_TITLE_UPDATED: 'ggterm:thread:title-updated',
   THREAD_FORK: 'ggterm:thread:fork',
   THREAD_DELETE: 'ggterm:thread:delete',
   THREAD_SEND_MESSAGE: 'ggterm:thread:send-message',
   THREAD_RUN_AGENT: 'ggterm:thread:run-agent',
+  THREAD_STOP_AGENT: 'ggterm:thread:stop-agent',
   APPROVAL_DECIDE: 'ggterm:approval:decide',
   SUBAGENT_TOGGLE_PAUSE: 'ggterm:subagent:toggle-pause',
   SUBAGENT_SEND_MESSAGE: 'ggterm:subagent:send-message',
@@ -57,18 +58,20 @@ export const IPC_CHANNELS = {
   STREAM_PART_UPDATE: 'ggterm:stream:part-update',
   STREAM_DONE: 'ggterm:stream:done',
   AUDIT_LOG_UPDATE: 'ggterm:audit:log-update',
+  AUDIT_LOG_OUTPUT_GET: 'ggterm:audit:output-get',
   SUBAGENT_UPDATE: 'ggterm:subagent:update',
   DATA_CHANGED: 'ggterm:data:changed',
   BROWSER_REGISTER_VIEW: 'ggterm:browser:register-view',
   BROWSER_UNREGISTER_VIEW: 'ggterm:browser:unregister-view',
   BROWSER_ACTIVATE_VIEW: 'ggterm:browser:activate-view',
   BROWSER_OPEN_REQUEST: 'ggterm:browser:open-request',
+  BROWSER_AGENT_CONTROL: 'ggterm:browser:agent-control',
+  BROWSER_ALLOW_CERTIFICATE: 'ggterm:browser:allow-certificate',
   LOCAL_OPEN_REQUEST: 'ggterm:local:open-request',
   SHELL_REMOTE_START: 'ggterm:shell:remote-start',
   SHELL_LOCAL_START: 'ggterm:shell:local-start',
   SHELL_WRITE: 'ggterm:shell:write',
   SHELL_READ: 'ggterm:shell:read',
-  SHELL_INTERRUPT: 'ggterm:shell:interrupt',
   SHELL_CLOSE: 'ggterm:shell:close',
   SHELL_RESIZE: 'ggterm:shell:resize',
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
@@ -84,7 +87,9 @@ export const IPC_CHANNELS = {
   FILE_WRITE: 'ggterm:file:write',
   FILE_OPEN_EXTERNAL: 'ggterm:file:open-external',
   FILE_REVEAL: 'ggterm:file:reveal',
-  URL_FETCH_TITLE: 'ggterm:url:fetch-title'
+  FILE_SESSION_TEMP_DIR: 'ggterm:file:session-temp-dir',
+  URL_FETCH_TITLE: 'ggterm:url:fetch-title',
+  THEME_NATIVE: 'ggterm:theme:native'
 } as const
 
 export type EditAction = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'select-all'
@@ -99,6 +104,18 @@ export interface BrowserRegisterViewInput {
 export interface BrowserRegisterViewResult {
   ok: boolean
   error?: string
+  agentControl?: BrowserAgentControlState | null
+}
+
+export interface BrowserAgentControlState {
+  locked: boolean
+  label?: string
+  threadId?: string
+  messageId?: string
+}
+
+export interface BrowserAgentControlEvent extends BrowserAgentControlState {
+  tabId: string
 }
 
 export interface BrowserOpenRequestEvent {
@@ -118,6 +135,7 @@ export interface ShellRemoteStartInput {
   addressId?: string
   accountId?: string
   jumpChainId?: string
+  direct?: boolean
   hostAccountScope?: Record<string, string[]>
   cwd?: string
   cols?: number
@@ -326,16 +344,27 @@ export interface SendMessageInput {
   modelId: string
   reasoningEffort: ReasoningEffort
   activeModes?: ComposerMode[]
+  resume?: boolean
 }
 
 export interface RunAgentInput extends SendMessageInput {
   assistantMessageId: string
 }
 
+export interface AbortAgentInput {
+  threadId: string
+}
+
+export interface AgentAbortResult {
+  ok: boolean
+  error?: string
+}
+
 export interface SendMessageResult {
   userMessage: ChatMessage
   assistantMessage: ChatMessage
   shouldRun: boolean
+  resumed?: boolean
 }
 
 export interface ApprovalDecisionInput {
@@ -349,6 +378,12 @@ export interface ApprovalDecisionResult {
   accepted: boolean
   status: 'approved' | 'rejected'
   summary: string
+}
+
+export interface AuditLogOutputResult {
+  ok: boolean
+  output?: string
+  error?: string
 }
 
 export interface GGTermBridgeAPI {
@@ -370,7 +405,6 @@ export interface GGTermBridgeAPI {
   deleteHost: (hostId: string) => Promise<{ deleted: boolean }>
   toggleHostPin: (hostId: string) => Promise<HostRecord | null>
   touchHost: (hostId: string) => Promise<HostRecord | null>
-  moveHostFolder: (hostId: string, folderId: string | null) => Promise<HostRecord | null>
   testHostConnection: (input: TestHostConnectionInput) => Promise<TestHostConnectionResult>
   createFolder: (input: CreateFolderInput) => Promise<HostFolder>
   deleteFolder: (folderId: string) => Promise<{ deleted: boolean }>
@@ -389,6 +423,7 @@ export interface GGTermBridgeAPI {
   deleteThread: (threadId: string) => Promise<{ deleted: boolean }>
   sendMessage: (input: SendMessageInput) => Promise<SendMessageResult>
   runAgent: (input: RunAgentInput) => Promise<{ started: boolean; error?: string }>
+  stopAgent: (input: AbortAgentInput) => Promise<AgentAbortResult>
   decideApproval: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>
   toggleSubAgentPause: (runId: string) => Promise<SubAgentRun | null>
   sendSubAgentMessage: (input: SubAgentUserMessageInput) => Promise<SubAgentUserMessageResult>
@@ -397,18 +432,21 @@ export interface GGTermBridgeAPI {
   onStreamPartUpdate: (listener: (event: StreamPartUpdate) => void) => () => void
   onStreamDone: (listener: (event: StreamDoneEvent) => void) => () => void
   onAuditLogUpdate: (listener: (entry: AuditLogEntry) => void) => () => void
+  getAuditLogOutput: (entryId: string) => Promise<AuditLogOutputResult>
   onSubAgentUpdate: (listener: (run: SubAgentRun) => void) => () => void
   registerBrowserView: (input: BrowserRegisterViewInput) => Promise<BrowserRegisterViewResult>
   unregisterBrowserView: (tabId: string) => void
   activateBrowserView: (tabId: string) => void
   onBrowserOpenRequest: (listener: (event: BrowserOpenRequestEvent) => void) => () => void
+  onBrowserAgentControl: (listener: (event: BrowserAgentControlEvent) => void) => () => void
+  allowBrowserCertificate: (tabId: string, url: string) => Promise<boolean>
   onDataChanged: (listener: (scope: DataChangedScope) => void) => () => void
+  onThreadTitleUpdated: (listener: (thread: ThreadRecord) => void) => () => void
   onOpenLocalPathRequest: (listener: (event: LocalOpenRequestEvent) => void) => () => void
   startRemoteShell: (input: ShellRemoteStartInput) => Promise<ShellStartResult>
   startLocalShell: (input: ShellLocalStartInput) => Promise<ShellStartResult>
   writeShellSession: (input: ShellWriteInput) => Promise<ShellSessionResult>
   readShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>
-  interruptShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>
   closeShellSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
   resizeShellSession: (input: ShellResizeInput) => Promise<{ ok: boolean; error?: string }>
   windowMinimize: () => void
@@ -428,6 +466,7 @@ export interface GGTermBridgeAPI {
   ) => Promise<WriteLocalFileResult>
   openLocalPathExternal: (path: string, baseDir?: string) => Promise<OpenLocalPathResult>
   revealLocalPath: (path: string, baseDir?: string) => Promise<OpenLocalPathResult>
+  getSessionTempDir: (threadId: string) => Promise<string>
   fetchUrlTitle: (url: string) => Promise<FetchUrlTitleResult>
   getPlatform: () => string
   setNativeTheme?: (mode: ThemeMode) => void

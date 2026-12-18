@@ -1,6 +1,4 @@
-import type { ApprovalPolicy } from '@shared/types'
-
-export type GateDecision = 'allow' | 'require-confirmation' | 'deny'
+import type { SessionResourceAuthorization } from '@shared/types'
 
 export interface ApprovalRequestContext {
   threadId: string
@@ -10,6 +8,7 @@ export interface ApprovalRequestContext {
   hostId: string
   hostAlias: string
   command: string
+  summary?: string
   reason: string
   category: 'readonly' | 'mutation'
 }
@@ -55,6 +54,137 @@ export class ApprovalGate {
   private readonly decisionCache = new Map<string, 'approved' | 'rejected'>()
   private readonly pending = new Map<string, PendingApproval>()
   private readonly activeCalls = new Set<string>()
+  private readonly temporaryHostGrants = new Map<string, Map<string, number>>()
+  private readonly temporaryLocalDirGrants = new Map<string, Map<string, number>>()
+  private readonly temporaryLocalFileGrants = new Map<string, Map<string, number>>()
+
+  private grantToStore(
+    store: Map<string, Map<string, number>>,
+    threadId: string,
+    resources: readonly string[],
+    expiresAt: number
+  ): void {
+    let grants = store.get(threadId)
+    if (!grants) {
+      grants = new Map()
+      store.set(threadId, grants)
+    }
+    for (const resourceId of resources) {
+      const normalized = resourceId.trim()
+      if (normalized) grants.set(normalized, expiresAt)
+    }
+  }
+
+  grantTemporaryResources(
+    threadId: string,
+    resources: {
+      hostIds?: readonly string[]
+      localDirs?: readonly string[]
+      localFiles?: readonly string[]
+    },
+    ttlMs: number
+  ): number {
+    const expiresAt = Date.now() + Math.max(1_000, ttlMs)
+    this.grantToStore(this.temporaryHostGrants, threadId, resources.hostIds ?? [], expiresAt)
+    this.grantToStore(
+      this.temporaryLocalDirGrants,
+      threadId,
+      resources.localDirs ?? [],
+      expiresAt
+    )
+    this.grantToStore(
+      this.temporaryLocalFileGrants,
+      threadId,
+      resources.localFiles ?? [],
+      expiresAt
+    )
+    return expiresAt
+  }
+
+  grantTemporaryHosts(
+    threadId: string,
+    hostIds: readonly string[],
+    ttlMs: number
+  ): number {
+    return this.grantTemporaryResources(threadId, { hostIds }, ttlMs)
+  }
+
+  private activeGrants(
+    store: Map<string, Map<string, number>>,
+    threadId: string
+  ): Map<string, number> {
+    const grants = store.get(threadId)
+    if (!grants) return new Map()
+    const now = Date.now()
+    for (const [resourceId, expiresAt] of grants) {
+      if (expiresAt <= now) grants.delete(resourceId)
+    }
+    if (grants.size === 0) store.delete(threadId)
+    return grants
+  }
+
+  getTemporarilyAuthorizedHostIds(threadId: string): string[] {
+    return Array.from(this.activeGrants(this.temporaryHostGrants, threadId).keys())
+  }
+
+  isHostTemporarilyAuthorized(threadId: string, hostId: string): boolean {
+    return this.activeGrants(this.temporaryHostGrants, threadId).has(hostId)
+  }
+
+  getTemporarilyAuthorizedLocalDirs(threadId: string): string[] {
+    return Array.from(this.activeGrants(this.temporaryLocalDirGrants, threadId).keys())
+  }
+
+  getTemporarilyAuthorizedLocalFiles(threadId: string): string[] {
+    return Array.from(this.activeGrants(this.temporaryLocalFileGrants, threadId).keys())
+  }
+
+  listTemporaryGrants(threadId: string): SessionResourceAuthorization[] {
+    const result: SessionResourceAuthorization[] = []
+    for (const [resourceId, expiresAt] of this.activeGrants(
+      this.temporaryHostGrants,
+      threadId
+    )) {
+      result.push({
+        threadId,
+        kind: 'host',
+        resourceId,
+        source: 'temporary',
+        expiresAt
+      })
+    }
+    for (const [resourceId, expiresAt] of this.activeGrants(
+      this.temporaryLocalDirGrants,
+      threadId
+    )) {
+      result.push({
+        threadId,
+        kind: 'directory',
+        resourceId,
+        source: 'temporary',
+        expiresAt
+      })
+    }
+    for (const [resourceId, expiresAt] of this.activeGrants(
+      this.temporaryLocalFileGrants,
+      threadId
+    )) {
+      result.push({
+        threadId,
+        kind: 'file',
+        resourceId,
+        source: 'temporary',
+        expiresAt
+      })
+    }
+    return result
+  }
+
+  clearThread(threadId: string): void {
+    this.temporaryHostGrants.delete(threadId)
+    this.temporaryLocalDirGrants.delete(threadId)
+    this.temporaryLocalFileGrants.delete(threadId)
+  }
 
   markActive(toolCallId: string): void {
     this.activeCalls.add(toolCallId)
@@ -77,16 +207,6 @@ export class ApprovalGate {
       (prefix) => trimmed === prefix || trimmed.startsWith(`${prefix} `)
     )
     return isReadOnly ? 'readonly' : 'mutation'
-  }
-
-  evaluate(toolCallId: string, command: string, policy: ApprovalPolicy): GateDecision {
-    const cached = this.decisionCache.get(toolCallId)
-    if (cached === 'approved') return 'allow'
-    if (cached === 'rejected') return 'deny'
-
-    if (policy === 'full-auto') return 'allow'
-    if (policy === 'confirm-all') return 'require-confirmation'
-    return this.classifyCommand(command) === 'readonly' ? 'allow' : 'require-confirmation'
   }
 
   recordDecision(toolCallId: string, decision: 'approved' | 'rejected'): void {
@@ -153,10 +273,6 @@ export class ApprovalGate {
     this.recordDecision(toolCallId, decision)
     pending.resolve(decision)
     return pending.context
-  }
-
-  getPendingContext(toolCallId: string): ApprovalRequestContext | undefined {
-    return this.pending.get(toolCallId)?.context
   }
 
   rejectAllPending(): void {

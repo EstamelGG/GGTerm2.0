@@ -79,6 +79,7 @@ export function SubAgentChat({
     text: string
   } | null>(null)
   const [predictionDismissedKey, setPredictionDismissedKey] = useState<string | null>(null)
+  const [predictionLoading, setPredictionLoading] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const stickBottomRef = useRef(true)
@@ -155,13 +156,19 @@ export function SubAgentChat({
       : null
 
   useEffect(() => {
-    if (!predictionKey || !selectedRun || predictionDismissedKey === predictionKey) return
+    if (!predictionKey || !selectedRun || predictionDismissedKey === predictionKey) {
+      setPredictionLoading(false)
+      return
+    }
     let cancelled = false
     const timer = window.setTimeout(() => {
+      if (cancelled) return
+      setPredictionLoading(true)
       void onPredictComposerRef
         .current({ subagentRunId: selectedRun.id })
         .then((result) => {
           if (cancelled) return
+          setPredictionLoading(false)
           const suggestion = result.ok ? result.suggestion?.trim() : ''
           if (suggestion) {
             setReplyPrediction({ key: predictionKey, text: suggestion })
@@ -169,11 +176,14 @@ export function SubAgentChat({
             setReplyPrediction((prev) => (prev?.key === predictionKey ? null : prev))
           }
         })
-        .catch(() => {})
+        .catch(() => {
+          if (!cancelled) setPredictionLoading(false)
+        })
     }, 700)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
+      setPredictionLoading(false)
     }
   }, [predictionKey, predictionDismissedKey, selectedRun?.id])
 
@@ -185,6 +195,8 @@ export function SubAgentChat({
     !sending
       ? replyPrediction.text
       : null
+  const showPredictionLoading =
+    predictionLoading && draft.length === 0 && !sending && !visiblePrediction
 
   if (!selectedRun) {
     return (
@@ -195,6 +207,8 @@ export function SubAgentChat({
   }
 
   const canPauseToggle = selectedRun.status === 'running' || selectedRun.status === 'paused'
+  const isRunActive =
+    selectedRun.status === 'running' || selectedRun.status === 'waiting-approval'
 
   const submitMessage = async () => {
     const text = draft.trim()
@@ -453,9 +467,15 @@ export function SubAgentChat({
             {sendError}
           </div>
         )}
-        <div className="flex items-end gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 focus-within:border-[var(--accent)]">
+        <div
+          className={`flex items-end gap-1.5 rounded-xl border bg-[var(--bg-elevated)] p-1.5 ${
+            isRunActive
+              ? 'composer-frame-running border-transparent'
+              : 'border-[var(--border-hairline)] focus-within:border-[var(--accent)]'
+          }`}
+        >
           <div className="relative min-w-0 flex-1">
-            {visiblePrediction && (
+            {visiblePrediction ? (
               <div
                 aria-hidden="true"
                 title={visiblePrediction}
@@ -468,14 +488,23 @@ export function SubAgentChat({
                   Tab 填入
                 </span>
               </div>
-            )}
+            ) : showPredictionLoading ? (
+              <div
+                role="status"
+                aria-label="正在预测下一句"
+                className="pointer-events-none absolute inset-0 flex items-center gap-1.5 px-1.5 py-1 text-[12px] text-[var(--ink-secondary)]"
+              >
+                <ActivityRingIcon size={11} />
+                <span>正在预测下一句…</span>
+              </div>
+            ) : null}
             <textarea
               ref={textareaRef}
               value={draft}
               onChange={(event) => setDraft(event.target.value)}
               onKeyDown={handleKeyDown}
               rows={1}
-              placeholder={visiblePrediction ? '' : '向子代理补充信息…'}
+              placeholder={visiblePrediction || showPredictionLoading ? '' : '向子代理补充信息…'}
               className="relative z-10 block min-h-[32px] w-full min-w-0 resize-none bg-transparent px-1.5 py-1 text-[13px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
             />
           </div>

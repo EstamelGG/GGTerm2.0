@@ -6,6 +6,17 @@ import type {
   StreamPartUpdate
 } from './types'
 
+export const USER_STOPPED_TEXT = '已停止执行。'
+
+export function isUserStoppedAssistantMessage(
+  message: ChatMessage | null | undefined
+): boolean {
+  if (!message || message.role !== 'assistant' || message.isStreaming) return false
+  return message.parts.some(
+    (part) => part.type === 'text' && part.text.trim() === USER_STOPPED_TEXT
+  )
+}
+
 /**
  * Applies a coalesced streaming delta using structural sharing so unchanged
  * messages and unchanged historical parts preserve exact object identity.
@@ -102,7 +113,7 @@ function applyPartDelta(
   parts: readonly MessagePart[],
   chunk: StreamCoalescedChunk
 ): MessagePart[] {
-  if (chunk.kind === 'tool-input-delta' || chunk.delta.length === 0) {
+  if (chunk.delta.length === 0) {
     return parts as MessagePart[]
   }
 

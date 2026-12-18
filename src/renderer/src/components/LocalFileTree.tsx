@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { LocalFileEntry } from '@shared/ipc'
+import type { HostRecord, SessionResourceAuthorization } from '@shared/types'
 import { Collapse } from './Collapse'
 import {
   ChevronRightIcon,
@@ -8,6 +9,7 @@ import {
   FileTextIcon,
   FolderIcon,
   FolderOpenIcon,
+  HostNodeIcon,
   PlusIcon,
   RefreshIcon
 } from './Icons'
@@ -16,6 +18,11 @@ import { useLocalFileActions } from './LocalFileActions'
 interface LocalFileTreeProps {
   dirs: string[]
   files: string[]
+  resourceAuthorizations?: SessionResourceAuthorization[]
+  hosts?: HostRecord[]
+  now?: number
+  onOpenHostShell?: (hostId: string, title: string) => void
+  onAddHosts?: () => void
   onAddDir: () => void
   onAddFiles: () => void
   onRemoveDir: (dirPath: string) => void
@@ -40,9 +47,40 @@ function isWithinRoot(targetPath: string, rootPath: string): boolean {
   )
 }
 
+function formatAuthorizationBadge(
+  authorization: SessionResourceAuthorization | undefined,
+  now: number
+): { label: string; title?: string; tone: string } | null {
+  if (!authorization) return null
+  if (authorization.source === 'session-temp') {
+    return { label: '会话临时', tone: 'text-[var(--ink-secondary)]' }
+  }
+  if (authorization.expiresAt !== undefined) {
+    const remainingMs = Math.max(0, authorization.expiresAt - now)
+    const minutes = Math.ceil(remainingMs / 60_000)
+    return {
+      label: minutes <= 1 ? '临时 · <1 分钟' : `临时 · ${minutes} 分钟`,
+      title: `授权至 ${new Date(authorization.expiresAt).toLocaleTimeString('zh-CN', {
+        hour: '2-digit',
+        minute: '2-digit'
+      })}`,
+      tone: 'text-[var(--status-warn-text)]'
+    }
+  }
+  if (authorization.source === 'jump-dependency') {
+    return { label: '跳板 · 长期', tone: 'text-[var(--ink-secondary)]' }
+  }
+  return { label: '长期有效', tone: 'text-[var(--status-ok-ink)]' }
+}
+
 export function LocalFileTree({
   dirs,
   files,
+  resourceAuthorizations,
+  hosts = [],
+  now = Date.now(),
+  onOpenHostShell,
+  onAddHosts,
   onAddDir,
   onAddFiles,
   onRemoveDir,
@@ -54,6 +92,22 @@ export function LocalFileTree({
   const directoriesRef = useRef<Record<string, DirectoryState>>({})
   const requestIdsRef = useRef<Record<string, number>>({})
   directoriesRef.current = directories
+
+  const activeAuthorizations = (resourceAuthorizations ?? []).filter(
+    (entry) => entry.expiresAt === undefined || entry.expiresAt > now
+  )
+  const hostAuthorizations = activeAuthorizations.filter((entry) => entry.kind === 'host')
+  const hostsById = new Map(hosts.map((host) => [host.id, host]))
+  const dirAuthorizationByPath = new Map(
+    activeAuthorizations
+      .filter((entry) => entry.kind === 'directory')
+      .map((entry) => [entry.resourceId, entry])
+  )
+  const fileAuthorizationByPath = new Map(
+    activeAuthorizations
+      .filter((entry) => entry.kind === 'file')
+      .map((entry) => [entry.resourceId, entry])
+  )
 
   const loadDirectory = useCallback(
     async (targetPath: string, force = false) => {
@@ -269,14 +323,86 @@ export function LocalFileTree({
   }
 
   return (
-    <div className="p-3">
-      <div className="mb-2 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
+    <div className="flex flex-col p-3">
+      {resourceAuthorizations !== undefined && (
+        <div className="order-1 mb-3">
+          <div className="mb-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
+            <span>主机 ({hostAuthorizations.length})</span>
+            {onAddHosts && (
+              <button
+                type="button"
+                onClick={onAddHosts}
+                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                <PlusIcon size={10} />
+                <span>添加</span>
+              </button>
+            )}
+          </div>
+          {hostAuthorizations.length === 0 ? (
+            <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
+              暂无授权主机
+            </div>
+          ) : (
+            <div className="space-y-0.5">
+              {hostAuthorizations.map((authorization) => {
+                const host = hostsById.get(authorization.resourceId)
+                const badge = formatAuthorizationBadge(authorization, now)
+                const label = host?.alias ?? authorization.resourceId
+                return (
+                  <button
+                    key={authorization.resourceId}
+                    type="button"
+                    disabled={!host || !onOpenHostShell}
+                    onClick={() => {
+                      if (host && onOpenHostShell) onOpenHostShell(host.id, host.alias)
+                    }}
+                    title={
+                      host
+                        ? `${host.alias} (${host.hostname}:${host.port})`
+                        : authorization.resourceId
+                    }
+                    className="group flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-70"
+                  >
+                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                      <HostNodeIcon
+                        size={13}
+                        className="shrink-0 text-[var(--ink-secondary)]"
+                      />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[13px] text-[var(--ink-primary)]">
+                          {label}
+                        </span>
+                        {host && (
+                          <span className="block truncate font-mono text-[11px] text-[var(--ink-secondary)]">
+                            {host.hostname}:{host.port}
+                          </span>
+                        )}
+                      </span>
+                    </span>
+                    {badge && (
+                      <span
+                        className={`shrink-0 text-[10.5px] ${badge.tone}`}
+                        title={badge.title}
+                      >
+                        {badge.label}
+                      </span>
+                    )}
+                  </button>
+                )
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
+      <div className="order-2 mb-2 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
         <span>目录 ({dirs.length})</span>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
             onClick={refreshAll}
-            aria-label="刷新文件目录"
+            aria-label="刷新资源目录"
             title="刷新"
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           >
@@ -293,9 +419,9 @@ export function LocalFileTree({
         </div>
       </div>
 
-      <div className="mb-3">
+      <div className="order-4 mb-0">
         <div className="mb-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
-          <span>本地文件 ({files.length})</span>
+          <span>文件 ({files.length})</span>
           <button
             type="button"
             onClick={onAddFiles}
@@ -311,60 +437,84 @@ export function LocalFileTree({
           </div>
         ) : (
           <div className="space-y-0.5">
-            {files.map((file) => (
-              <div
-                key={file}
-                className="group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-subtle)]"
-              >
-                <button
-                  type="button"
-                  onClick={() => void openLocalPath(file)}
-                  title={file}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+            {files.map((file) => {
+              const authorization = fileAuthorizationByPath.get(file)
+              const badge = formatAuthorizationBadge(authorization, now)
+              const canRemove =
+                resourceAuthorizations === undefined ||
+                !authorization ||
+                authorization.source === 'granted'
+              return (
+                <div
+                  key={file}
+                  className="group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-subtle)]"
                 >
-                  <FileTextIcon
-                    size={13}
-                    className="shrink-0 text-[var(--ink-secondary)]"
-                  />
-                  <span className="truncate font-mono text-[13px] text-[var(--ink-primary)]">
-                    {file}
-                  </span>
-                </button>
-                <div className="flex shrink-0 items-center gap-0.5 opacity-55 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
                   <button
                     type="button"
-                    onClick={() => void openExternal(file)}
-                    aria-label={`外部打开文件 ${file}`}
-                    title="使用系统应用打开"
-                    className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    onClick={() => void openLocalPath(file)}
+                    title={file}
+                    className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                   >
-                    <ExternalLinkIcon size={11} />
+                    <FileTextIcon
+                      size={13}
+                      className="shrink-0 text-[var(--ink-secondary)]"
+                    />
+                    <span className="truncate font-mono text-[13px] text-[var(--ink-primary)]">
+                      {file}
+                    </span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => onRemoveFile(file)}
-                    aria-label={`移除 ${file}`}
-                    title="移除文件"
-                    className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <CloseIcon size={10} />
-                  </button>
+                  {badge && (
+                    <span
+                      className={`shrink-0 text-[10.5px] ${badge.tone}`}
+                      title={badge.title}
+                    >
+                      {badge.label}
+                    </span>
+                  )}
+                  <div className="flex shrink-0 items-center gap-0.5 opacity-55 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                    <button
+                      type="button"
+                      onClick={() => void openExternal(file)}
+                      aria-label={`外部打开文件 ${file}`}
+                      title="使用系统应用打开"
+                      className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <ExternalLinkIcon size={11} />
+                    </button>
+                    {canRemove && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveFile(file)}
+                        aria-label={`移除 ${file}`}
+                        title="移除文件"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        <CloseIcon size={10} />
+                      </button>
+                    )}
+                  </div>
                 </div>
-              </div>
-            ))}
+              )
+            })}
           </div>
         )}
       </div>
 
       {dirs.length === 0 ? (
-        <div className="py-10 text-center text-[13.5px] text-[var(--ink-secondary)]">
+        <div className="order-3 mb-3 rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
           暂无目录
         </div>
       ) : (
-        <div className="space-y-1">
+        <div className="order-3 mb-3 space-y-1">
           {dirs.map((dir) => {
             const isOpen = expanded[dir] !== false
             const state = directories[dir]
+            const authorization = dirAuthorizationByPath.get(dir)
+            const badge = formatAuthorizationBadge(authorization, now)
+            const canRemove =
+              resourceAuthorizations === undefined ||
+              !authorization ||
+              authorization.source === 'granted'
             return (
               <div key={dir}>
                 <div className="group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-subtle)]">
@@ -405,6 +555,14 @@ export function LocalFileTree({
                       />
                     )}
                   </button>
+                  {badge && (
+                    <span
+                      className={`shrink-0 text-[10.5px] ${badge.tone}`}
+                      title={badge.title}
+                    >
+                      {badge.label}
+                    </span>
+                  )}
                   <div className="flex shrink-0 items-center gap-0.5 opacity-55 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
                     <button
                       type="button"
@@ -415,15 +573,17 @@ export function LocalFileTree({
                     >
                       <ExternalLinkIcon size={11} />
                     </button>
-                    <button
-                      type="button"
-                      onClick={() => onRemoveDir(dir)}
-                      aria-label={`移除 ${dir}`}
-                      title="移除目录"
-                      className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      <CloseIcon size={10} />
-                    </button>
+                    {canRemove && (
+                      <button
+                        type="button"
+                        onClick={() => onRemoveDir(dir)}
+                        aria-label={`移除 ${dir}`}
+                        title="移除目录"
+                        className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        <CloseIcon size={10} />
+                      </button>
+                    )}
                   </div>
                 </div>
 

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { buildTestHopFromHost } from '@shared/host-utils'
+import { buildTestHopFromHost, resolveHostConnectionTarget } from '@shared/host-utils'
 import type { CreateFolderInput } from '@shared/ipc'
 import type {
   AuditLogEntry,
@@ -16,6 +16,7 @@ import {
   ChevronRightIcon,
   CloseIcon,
   ComposeIcon,
+  CopyIcon,
   DrawerToggleIcon,
   EditPencilIcon,
   FolderIcon,
@@ -29,6 +30,7 @@ import {
   SearchIcon,
   SidebarToggleIcon,
   SubAgentTreeIcon,
+  TerminalPromptIcon,
   TrashIcon
 } from './Icons'
 import { Collapse } from './Collapse'
@@ -149,7 +151,7 @@ export function SecondaryViews({
     'folder-prod-gw': true
   })
   const [hostQuery, setHostQuery] = useState('')
-  const [openHostMenuId, setOpenHostMenuId] = useState<string | null>(null)
+  const [copiedHostIpId, setCopiedHostIpId] = useState<string | null>(null)
   const [hostContextMenu, setHostContextMenu] = useState<{
     host: HostRecord
     x: number
@@ -188,25 +190,22 @@ export function SecondaryViews({
   }, [autoOpenAddHost, activeNav, onOpenCreateHost])
 
   useEffect(() => {
-    if (!openHostMenuId && !hostContextMenu) return
+    if (!hostContextMenu) return
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
       if (
         !target?.closest('[data-host-menu="true"]') &&
         !target?.closest('[data-host-context-menu="true"]')
       ) {
-        setOpenHostMenuId(null)
         setHostContextMenu(null)
       }
     }
     const onKeyDown = (e: KeyboardEvent) => {
       if (e.key === 'Escape') {
-        setOpenHostMenuId(null)
         setHostContextMenu(null)
       }
     }
     const onDismiss = () => {
-      setOpenHostMenuId(null)
       setHostContextMenu(null)
     }
     document.addEventListener('mousedown', onPointerDown)
@@ -219,7 +218,7 @@ export function SecondaryViews({
       window.removeEventListener('scroll', onDismiss, true)
       window.removeEventListener('resize', onDismiss)
     }
-  }, [openHostMenuId, hostContextMenu])
+  }, [hostContextMenu])
 
   const folderHostIdsMap = useMemo(() => {
     const map = new Map<string, string[]>()
@@ -293,8 +292,18 @@ export function SecondaryViews({
       ...prev,
       [host.id]: { status: 'testing', label: '测试中' }
     }))
+    const target = resolveHostConnectionTarget(host)
+    const hostById = new Map(hosts.map((item) => [item.id, item]))
+    const hops = (target.jumpChain?.hopHostIds ?? [])
+      .map((hostId) => hostById.get(hostId))
+      .filter((item): item is HostRecord => Boolean(item))
+      .map((item) => buildTestHopFromHost(item))
     const res = await getBridge().testHostConnection({
-      target: buildTestHopFromHost(host)
+      target: buildTestHopFromHost(host, {
+        address: target.address,
+        account: target.account
+      }),
+      hops
     })
     const failed = res.steps.find((s) => !s.ok)
     setHostTestStatus((prev) => ({
@@ -307,12 +316,35 @@ export function SecondaryViews({
   }
 
   const closeHostMenus = () => {
-    setOpenHostMenuId(null)
     setHostContextMenu(null)
+  }
+
+  const handleCopyHostIp = async (host: HostRecord) => {
+    try {
+      await navigator.clipboard.writeText(host.hostname)
+      setCopiedHostIpId(host.id)
+      window.setTimeout(() => {
+        setCopiedHostIpId((prev) => (prev === host.id ? null : prev))
+      }, 1500)
+    } catch {
+      // Clipboard permission may be unavailable.
+    }
   }
 
   const renderHostMenuItems = (host: HostRecord) => (
     <>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          closeHostMenus()
+          onConnectHost(host)
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+      >
+        <TerminalPromptIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+        <span>打开终端</span>
+      </button>
       <button
         type="button"
         role="menuitem"
@@ -439,7 +471,7 @@ export function SecondaryViews({
 
   const renderHostRow = (host: HostRecord, depth: number) => {
     const isSelected = selectedHostId === host.id
-    const isMenuOpen = openHostMenuId === host.id
+    const isMenuOpen = hostContextMenu?.host.id === host.id
     const isLeaving = leavingHostIds.has(host.id)
     const activeAgentCount = activeSubAgentCountByHost.get(host.id) ?? 0
     const addr = `${host.username}@${host.hostname}:${host.port}`
@@ -452,11 +484,10 @@ export function SecondaryViews({
           onContextMenu={(event) => {
             event.preventDefault()
             event.stopPropagation()
-            setOpenHostMenuId(null)
             setHostContextMenu({
               host,
               x: Math.max(8, Math.min(event.clientX, window.innerWidth - 156)),
-              y: Math.max(8, Math.min(event.clientY, window.innerHeight - 232))
+              y: Math.max(8, Math.min(event.clientY, window.innerHeight - 268))
             })
           }}
           aria-selected={isSelected}
@@ -537,10 +568,25 @@ export function SecondaryViews({
           >
             <button
               type="button"
-              onClick={() => onConnectHost(host)}
-              className="inline-flex h-7 items-center whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft-bg)] hover:text-[var(--accent-soft-ink)]"
+              onClick={() => void handleCopyHostIp(host)}
+              aria-label={`复制 ${host.alias} 的 IP 地址`}
+              title={`复制 IP：${host.hostname}`}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
-              连接
+              {copiedHostIpId === host.id ? (
+                <CheckIcon size={12} className="text-[var(--status-ok-ink)]" />
+              ) : (
+                <CopyIcon size={12} />
+              )}
+            </button>
+            <button
+              type="button"
+              onClick={() => onConnectHost(host)}
+              title="打开远程 Shell"
+              className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft-bg)] hover:text-[var(--accent-soft-ink)]"
+            >
+              <TerminalPromptIcon size={11} />
+              <span>终端</span>
             </button>
             <button
               type="button"
@@ -548,7 +594,24 @@ export function SecondaryViews({
               aria-haspopup="menu"
               aria-label={`主机 ${host.alias} 更多操作`}
               title="更多"
-              onClick={() => setOpenHostMenuId((cur) => (cur === host.id ? null : host.id))}
+              onClick={(event) => {
+                const rect = event.currentTarget.getBoundingClientRect()
+                setHostContextMenu((current) =>
+                  current?.host.id === host.id
+                    ? null
+                    : {
+                        host,
+                        x: Math.max(
+                          8,
+                          Math.min(rect.right - 132, window.innerWidth - 144)
+                        ),
+                        y: Math.max(
+                          8,
+                          Math.min(rect.bottom + 4, window.innerHeight - 268)
+                        )
+                      }
+                )
+              }}
               className={`inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
                 isMenuOpen ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]' : ''
               }`}
@@ -556,21 +619,6 @@ export function SecondaryViews({
               <MoreHorizontalIcon size={13} />
             </button>
 
-            {isMenuOpen && (
-              <div
-                role="menu"
-                aria-label={`${host.alias} 操作`}
-                data-host-menu="true"
-                onContextMenu={(event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                }}
-                className="absolute right-0 top-8 z-30 flex w-32 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
-                style={{ boxShadow: 'var(--shadow-popover)' }}
-              >
-                {renderHostMenuItems(host)}
-              </div>
-            )}
           </div>
         </div>
       </Collapse>

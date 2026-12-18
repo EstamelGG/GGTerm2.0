@@ -405,8 +405,3 @@ export function resolveModelMetadataFromCatalog(
 
   return null
 }
-
-export function resetModelsDevCatalogCache(): void {
-  cachedCatalog = null
-  inflight = null
-}

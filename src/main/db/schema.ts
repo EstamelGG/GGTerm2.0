@@ -61,6 +61,7 @@ CREATE TABLE IF NOT EXISTS threads (
   is_unread INTEGER NOT NULL DEFAULT 0,
   is_archived INTEGER NOT NULL DEFAULT 0,
   is_sample INTEGER NOT NULL DEFAULT 0,
+  title_auto_round INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE SET NULL
@@ -115,6 +116,8 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   category TEXT NOT NULL,
   status TEXT NOT NULL,
   output_preview TEXT,
+  output_gzip BLOB,
+  output_size INTEGER,
   duration_ms INTEGER,
   created_at INTEGER NOT NULL,
   is_sample INTEGER NOT NULL DEFAULT 0

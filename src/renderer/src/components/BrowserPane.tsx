@@ -1,8 +1,14 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { ShieldAlert } from 'lucide-react'
 import type { HostRecord } from '@shared/types'
 import { getBridge } from '../state/bridge'
-import { formatBrowserTabTitle, normalizeBrowserUrl } from '../utils/browser-url'
 import {
+  BROWSER_SESSION_PARTITION,
+  formatBrowserTabTitle,
+  normalizeBrowserUrl
+} from '../utils/browser-url'
+import {
+  ActivityRingIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -40,6 +46,15 @@ interface WebviewEvent extends Event {
   validatedURL?: string
 }
 
+function isCertificateError(errorCode?: number, errorDescription?: string): boolean {
+  if (errorDescription?.toUpperCase().startsWith('ERR_CERT_')) return true
+  return typeof errorCode === 'number' && errorCode <= -200 && errorCode >= -217
+}
+
+function isCertificateErrorMessage(message: string): boolean {
+  return message.includes('ERR_CERT_') || /\(-2(?:0\d|1[0-7])\)/.test(message)
+}
+
 export function BrowserPane({
   tabId,
   url,
@@ -62,9 +77,16 @@ export function BrowserPane({
   const [canGoForward, setCanGoForward] = useState(false)
   const [isLoading, setIsLoading] = useState(false)
   const [loadError, setLoadError] = useState<string | null>(null)
+  const [certificateError, setCertificateError] = useState<{
+    url: string
+    errorCode?: number
+    errorDescription?: string
+  } | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
+  const [agentControl, setAgentControl] = useState<{ label?: string } | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
+  const lockOverlayRef = useRef<HTMLDivElement>(null)
   const webviewRef = useRef<WebviewElement | null>(null)
   const desiredUrlRef = useRef(normalizedUrl ?? '')
   const currentUrlRef = useRef(normalizedUrl ?? '')
@@ -74,6 +96,27 @@ export function BrowserPane({
   desiredUrlRef.current = normalizedUrl ?? ''
   onNavigateRef.current = onNavigate
   isActiveRef.current = isActive
+  const agentLocked = agentControl !== null
+
+  useEffect(() => {
+    return bridge.onBrowserAgentControl((event) => {
+      if (event.tabId !== tabId) return
+      setAgentControl(event.locked ? { ...(event.label ? { label: event.label } : {}) } : null)
+    })
+  }, [bridge, tabId])
+
+  useEffect(() => {
+    if (!agentLocked) return
+    try {
+      webviewRef.current?.blur()
+    } catch {
+      // Ignore focus errors while the guest is attaching.
+    }
+    const frame = requestAnimationFrame(() => {
+      lockOverlayRef.current?.focus({ preventScroll: true })
+    })
+    return () => cancelAnimationFrame(frame)
+  }, [agentLocked])
 
   useEffect(() => {
     if (!isElectronRuntime || !isActive || !registeredRef.current) return
@@ -81,6 +124,7 @@ export function BrowserPane({
   }, [bridge, isActive, isElectronRuntime, tabId])
 
   useEffect(() => {
+    setCertificateError(null)
     if (normalizedUrl) {
       setAddressInput(normalizedUrl)
       setCurrentUrl(normalizedUrl)
@@ -106,8 +150,8 @@ export function BrowserPane({
     currentUrlRef.current = initialUrl
     const webview = document.createElement('webview') as unknown as WebviewElement
     webview.className = 'h-full w-full border-0 bg-white'
-    webview.setAttribute('partition', 'persist:ggterm-browser')
-    webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no')
+    webview.setAttribute('partition', BROWSER_SESSION_PARTITION)
+    webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no,plugins=yes')
     webview.setAttribute('allowpopups', '')
     webview.setAttribute('src', initialUrl)
 
@@ -138,6 +182,11 @@ export function BrowserPane({
             registered = true
             registeredRef.current = true
             stopRegisterPoll()
+            if (result.agentControl?.locked) {
+              setAgentControl({
+                ...(result.agentControl.label ? { label: result.agentControl.label } : {})
+              })
+            }
             if (isActiveRef.current) {
               bridge.activateBrowserView(tabId)
             }
@@ -222,6 +271,16 @@ export function BrowserPane({
       const detail = event as WebviewEvent
       if (detail.isMainFrame === false || detail.errorCode === -3) return
       setIsLoading(false)
+      if (isCertificateError(detail.errorCode, detail.errorDescription)) {
+        setCertificateError({
+          url: detail.validatedURL || detail.url || currentUrlRef.current,
+          ...(typeof detail.errorCode === 'number' ? { errorCode: detail.errorCode } : {}),
+          ...(detail.errorDescription ? { errorDescription: detail.errorDescription } : {})
+        })
+        setLoadError(null)
+        return
+      }
+      setCertificateError(null)
       setLoadError(
         detail.errorDescription
           ? `页面加载失败：${detail.errorDescription}`
@@ -246,7 +305,7 @@ export function BrowserPane({
         void webview.loadURL(desired).catch((error) => {
           if (!disposed) {
             const msg = error instanceof Error ? error.message : String(error)
-            if (!/ERR_ABORTED|-3/.test(msg)) {
+            if (!/ERR_ABORTED|-3/.test(msg) && !isCertificateErrorMessage(msg)) {
               setLoadError(msg || '页面加载失败')
             }
           }
@@ -305,7 +364,10 @@ export function BrowserPane({
     currentUrlRef.current = normalizedUrl
     setLoadError(null)
     void webview.loadURL(normalizedUrl).catch((error) => {
-      setLoadError(error instanceof Error ? error.message : '页面加载失败')
+      const message = error instanceof Error ? error.message : '页面加载失败'
+      if (!isCertificateErrorMessage(message)) {
+        setLoadError(message)
+      }
     })
   }, [isElectronRuntime, normalizedUrl])
 
@@ -323,12 +385,14 @@ export function BrowserPane({
   )
 
   const commitUrl = (raw: string) => {
+    if (agentLocked) return
     const normalized = normalizeBrowserUrl(raw)
     if (!normalized) {
       setLoadError('请输入有效的网址，例如 http://127.0.0.1:8080')
       return
     }
     setLoadError(null)
+    setCertificateError(null)
     setAddressInput(normalized)
     setCurrentUrl(normalized)
     onNavigateRef.current(normalized, formatBrowserTabTitle(normalized))
@@ -338,7 +402,10 @@ export function BrowserPane({
       if (webview && currentUrlRef.current !== normalized) {
         currentUrlRef.current = normalized
         void webview.loadURL(normalized).catch((error) => {
-          setLoadError(error instanceof Error ? error.message : '页面加载失败')
+          const message = error instanceof Error ? error.message : '页面加载失败'
+          if (!isCertificateErrorMessage(message)) {
+            setLoadError(message)
+          }
         })
       }
     }
@@ -346,10 +413,12 @@ export function BrowserPane({
 
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
+    if (agentLocked) return
     commitUrl(addressInput)
   }
 
   const handleBack = () => {
+    if (agentLocked) return
     const webview = webviewRef.current
     if (!webview) return
     try {
@@ -360,6 +429,7 @@ export function BrowserPane({
   }
 
   const handleForward = () => {
+    if (agentLocked) return
     const webview = webviewRef.current
     if (!webview) return
     try {
@@ -370,6 +440,7 @@ export function BrowserPane({
   }
 
   const handleReload = () => {
+    if (agentLocked) return
     if (isElectronRuntime) {
       const webview = webviewRef.current
       if (webview) {
@@ -380,13 +451,45 @@ export function BrowserPane({
     if (activeUrl) setReloadNonce((value) => value + 1)
   }
 
+  const handleContinueUnsafeCertificate = async () => {
+    if (agentLocked || !certificateError) return
+    const targetUrl = certificateError.url
+    try {
+      const allowed = await bridge.allowBrowserCertificate(tabId, targetUrl)
+      if (!allowed) {
+        setLoadError('无法放行该证书，请重试或检查网页标签状态')
+        return
+      }
+      setCertificateError(null)
+      setLoadError(null)
+      const webview = webviewRef.current
+      if (!webview) return
+      currentUrlRef.current = targetUrl
+      await webview.loadURL(targetUrl)
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : '继续访问失败')
+    }
+  }
+
+  const handleDismissCertificateError = () => {
+    if (agentLocked) return
+    setCertificateError(null)
+    const webview = webviewRef.current
+    if (!webview) return
+    try {
+      if (webview.canGoBack()) webview.goBack()
+    } catch {
+      // Ignore history errors after a failed certificate navigation.
+    }
+  }
+
   return (
     <div className="flex h-full flex-col bg-[var(--bg-canvas)]">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border-panel)] bg-[var(--bg-subtle)]/60 px-2">
         <button
           type="button"
           onClick={handleBack}
-          disabled={!isElectronRuntime || !canGoBack}
+          disabled={agentLocked || !isElectronRuntime || !canGoBack}
           aria-label="后退"
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
         >
@@ -395,7 +498,7 @@ export function BrowserPane({
         <button
           type="button"
           onClick={handleForward}
-          disabled={!isElectronRuntime || !canGoForward}
+          disabled={agentLocked || !isElectronRuntime || !canGoForward}
           aria-label="前进"
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
         >
@@ -404,7 +507,7 @@ export function BrowserPane({
         <button
           type="button"
           onClick={handleReload}
-          disabled={!activeUrl}
+          disabled={agentLocked || !activeUrl}
           aria-label="刷新"
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
         >
@@ -420,8 +523,9 @@ export function BrowserPane({
             type="text"
             value={addressInput}
             onChange={(event) => setAddressInput(event.target.value)}
+            disabled={agentLocked}
             placeholder="输入网址，如 http://127.0.0.1:8080"
-            className="h-7 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
+            className="h-7 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-60"
           />
         </form>
 
@@ -432,7 +536,13 @@ export function BrowserPane({
             rel="noreferrer"
             aria-label="外部打开"
             title="外部打开"
-            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            onClick={(event) => {
+              if (agentLocked) event.preventDefault()
+            }}
+            aria-disabled={agentLocked}
+            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
+              agentLocked ? 'pointer-events-none opacity-40' : ''
+            }`}
           >
             <ExternalLinkIcon size={12} />
           </a>
@@ -465,7 +575,8 @@ export function BrowserPane({
                 key={item.url}
                 type="button"
                 onClick={() => commitUrl(item.url)}
-                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[12.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                disabled={agentLocked}
+                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[12.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {item.label}
               </button>
@@ -473,8 +584,101 @@ export function BrowserPane({
           </div>
         </div>
       ) : isElectronRuntime ? (
-        <div className="min-h-0 flex-1 bg-white">
+        <div className="relative min-h-0 flex-1 bg-white">
           <div ref={containerRef} className="h-full w-full" />
+          {certificateError && (
+            <div className="absolute inset-0 z-20 flex items-center justify-center overflow-y-auto bg-[var(--bg-canvas)] p-5">
+              <div className="w-full max-w-[420px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">
+                <div className="flex items-start gap-3">
+                  <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--warning-bg)] text-[var(--warning-ink)]">
+                    <ShieldAlert size={18} strokeWidth={1.8} aria-hidden="true" />
+                  </span>
+                  <div className="min-w-0">
+                    <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                      此连接不是私密连接
+                    </div>
+                    <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
+                      目标站点的 HTTPS 证书无效或不受信任。继续访问可能泄露数据，请确认这是可信的内部系统。
+                    </p>
+                  </div>
+                </div>
+                <div className="mt-3 break-all rounded-lg bg-[var(--bg-subtle)] px-3 py-2 font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                  {certificateError.url}
+                </div>
+                {certificateError.errorDescription && (
+                  <div className="mt-1.5 font-mono text-[11px] text-[var(--ink-secondary)]">
+                    {certificateError.errorDescription}
+                  </div>
+                )}
+                <div className="mt-4 flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={handleDismissCertificateError}
+                    disabled={agentLocked}
+                    className="inline-flex h-8 items-center justify-center rounded-lg px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                  >
+                    返回
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleContinueUnsafeCertificate()}
+                    disabled={agentLocked}
+                    className="inline-flex h-8 items-center justify-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
+                  >
+                    继续访问（不安全）
+                  </button>
+                </div>
+              </div>
+            </div>
+          )}
+          {agentLocked && (
+            <div
+              ref={lockOverlayRef}
+              tabIndex={-1}
+              role="status"
+              aria-live="polite"
+              aria-label="Agent 正在操作网页，已暂时锁定用户操作"
+              onKeyDown={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+              }}
+              onMouseDown={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+              }}
+              onContextMenu={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+              }}
+              onDragStart={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+              }}
+              onWheel={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+              }}
+              className="browser-agent-lock-overlay absolute inset-0 z-30 cursor-not-allowed select-none bg-transparent outline-none"
+            >
+              <div className="browser-agent-lock-ring" />
+              <div className="pointer-events-none absolute inset-x-0 top-3 flex justify-center px-3">
+                <div
+                  className="inline-flex max-w-full items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 px-3 py-1.5 text-[12px] font-medium text-[var(--ink-primary)] backdrop-blur"
+                  style={{ boxShadow: 'var(--shadow-popover)' }}
+                >
+                  <ActivityRingIcon size={12} className="shrink-0 text-[var(--accent-link)]" />
+                  <span className="truncate">
+                    {agentControl?.label
+                      ? `Agent 正在操作网页 · ${agentControl.label}`
+                      : 'Agent 正在操作网页'}
+                  </span>
+                  <span className="hidden shrink-0 text-[var(--ink-secondary)] @[360px]:inline">
+                    用户操作已锁定
+                  </span>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       ) : (
         <div className="relative min-h-0 flex-1 bg-white">

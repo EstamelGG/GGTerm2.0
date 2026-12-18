@@ -60,6 +60,7 @@ export interface JumpChain {
   name: string
   addressId: string
   hopHostIds: string[]
+  isDefault?: boolean
 }
 
 export interface HostRecord {
@@ -116,6 +117,22 @@ export interface ThreadRecord {
   updatedAt: number
 }
 
+export type ResourceAuthorizationKind = 'host' | 'directory' | 'file'
+
+export type ResourceAuthorizationSource =
+  | 'granted'
+  | 'temporary'
+  | 'jump-dependency'
+  | 'session-temp'
+
+export interface SessionResourceAuthorization {
+  threadId: string
+  kind: ResourceAuthorizationKind
+  resourceId: string
+  source: ResourceAuthorizationSource
+  expiresAt?: number
+}
+
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'executed' | 'failed'
 
 export type CommandOutputStream = 'stdout' | 'stderr'
@@ -163,6 +180,7 @@ export type MessagePart =
       hostId: string
       hostAlias: string
       command: string
+      summary?: string
       reason: string
       status: ApprovalStatus
       resultSummary?: string
@@ -177,6 +195,7 @@ export type MessagePart =
       hostId?: string
       hostAlias: string
       command: string
+      summary?: string
       status: 'running' | 'completed' | 'failed'
       resultSummary?: string
       startedAt?: number
@@ -248,6 +267,12 @@ export interface AuditLogEntry {
   category: 'readonly' | 'mutation'
   status: 'completed' | 'pending' | 'rejected' | 'failed'
   outputPreview?: string
+  /** Full output text. Persisted compressed in SQLite and stripped before list IPC. */
+  output?: string
+  /** Pre-compressed full output for SQLite persistence only. */
+  outputCompressed?: Uint8Array
+  /** Uncompressed character count of the full output. */
+  outputSize?: number
   durationMs?: number
   isSample?: boolean
 }
@@ -297,7 +322,6 @@ export interface ModelPreset {
   contextWindowSource?: ContextWindowSource
   reasoningEfforts?: ReasoningEffort[]
   reasoningEffortSource?: ReasoningEffortSource
-  effortLabel?: string
 }
 
 export interface DiscoverModelsInput {
@@ -351,7 +375,7 @@ export interface StreamCoalescedChunk {
   threadId: string
   messageId: string
   partId: string
-  kind: 'text-delta' | 'reasoning-delta' | 'tool-input-delta'
+  kind: 'text-delta' | 'reasoning-delta'
   delta: string
 }
 
@@ -375,6 +399,7 @@ export interface BootstrapPayload {
   messagesByThread: Record<string, ChatMessage[]>
   subAgents: SubAgentRun[]
   auditLogs: AuditLogEntry[]
+  resourceAuthorizations: SessionResourceAuthorization[]
   metricsByHost: Record<string, HostMetricSnapshot>
   settings: AppSettings
   models: ModelPreset[]

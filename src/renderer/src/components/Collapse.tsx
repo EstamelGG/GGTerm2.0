@@ -47,7 +47,13 @@ export function Collapse({
         open ? 'grid-rows-[1fr] opacity-100' : 'pointer-events-none grid-rows-[0fr] opacity-0'
       } ${className}`}
     >
-      <div className={`min-h-0 min-w-0 ${innerOverflow}`}>{children}</div>
+      <div
+        className={`min-h-0 min-w-0 origin-top transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          open ? 'translate-y-0' : '-translate-y-1'
+        } ${innerOverflow}`}
+      >
+        {children}
+      </div>
     </div>
   )
 }

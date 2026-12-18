@@ -1,6 +1,6 @@
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { generateText } from 'ai'
 import type { ReasoningEffort } from '@shared/types'
+import { buildReasoningProviderOptions, createOpenAICompatibleModel } from './llm-helpers'
 
 export interface ComposerPredictionMessage {
   role: 'user' | 'assistant'
@@ -58,17 +58,18 @@ export async function predictNextUserMessage(params: {
     }))
   if (history.length === 0) return null
 
-  const provider = createOpenAICompatible({
-    name: params.config.providerName ?? 'ggterm-composer-prediction',
-    baseURL: params.config.baseURL.trim().replace(/\/+$/, ''),
-    apiKey: params.config.apiKey
+  const model = createOpenAICompatibleModel({
+    providerName: params.config.providerName ?? 'ggterm-composer-prediction',
+    baseURL: params.config.baseURL,
+    apiKey: params.config.apiKey,
+    modelId: params.config.modelId
   })
   const transcript = history
     .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${message.content}`)
     .join('\n\n')
 
   const result = await generateText({
-    model: provider(params.config.modelId),
+    model,
     instructions: [
       'You predict the next message the human user is most likely to send in an infrastructure operations chat.',
       'Output ONLY the predicted user message, in the same language as the conversation.',
@@ -79,15 +80,9 @@ export async function predictNextUserMessage(params: {
     ].join('\n'),
     prompt: `${params.contextLabel ? `会话上下文：${params.contextLabel}\n\n` : ''}最近对话：\n${transcript}\n\n预测用户接下来最可能发送的一条消息：`,
     temperature: 0.4,
-    maxOutputTokens: 128,
+    maxOutputTokens: 256,
     maxRetries: 0,
-    ...(params.config.reasoningEffort && params.config.reasoningEffort !== 'default'
-      ? {
-          providerOptions: {
-            openaiCompatible: { reasoningEffort: params.config.reasoningEffort }
-          }
-        }
-      : {}),
+    ...buildReasoningProviderOptions(params.config.reasoningEffort),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {})
   })
 

@@ -1,43 +1,36 @@
 import { contextBridge, ipcRenderer } from 'electron'
 import {
   IPC_CHANNELS,
+  type AbortAgentInput,
   type ApprovalDecisionInput,
-  type BrowserOpenRequestEvent,
+  type AuditLogOutputResult,
   type BrowserRegisterViewInput,
+  type ComposerPredictInput,
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
-  type ComposerPredictInput,
-  type DataChangedScope,
   type EditAction,
-  type FetchUrlTitleResult,
   type GGTermBridgeAPI,
-  type ListLocalDirectoryResult,
-  type LocalOpenRequestEvent,
-  type OpenLocalPathResult,
-  type ReadLocalFileResult,
   type RunAgentInput,
   type SendMessageInput,
   type ShellLocalStartInput,
-  type ShellResizeInput,
   type ShellRemoteStartInput,
+  type ShellResizeInput,
   type ShellSessionInput,
   type ShellWriteInput,
   type SubAgentUserMessageInput,
   type TestHostConnectionInput,
-  type UpdateThreadPatch,
-  type WriteLocalFileResult
+  type UpdateThreadPatch
 } from '@shared/ipc'
-import type {
-  AppSettings,
-  AuditLogEntry,
-  DiscoverModelsInput,
-  StreamCoalescedChunk,
-  StreamDoneEvent,
-  StreamPartUpdate,
-  SubAgentRun,
-  ThemeMode
-} from '@shared/types'
+import type { AppSettings, DiscoverModelsInput, ThemeMode } from '@shared/types'
+
+function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
+  const handler = (_event: Electron.IpcRendererEvent, payload: T) => {
+    listener(payload)
+  }
+  ipcRenderer.on(channel, handler)
+  return () => ipcRenderer.removeListener(channel, handler)
+}
 
 const bridge: GGTermBridgeAPI = {
   bootstrap: () => ipcRenderer.invoke(IPC_CHANNELS.APP_BOOTSTRAP),
@@ -62,8 +55,6 @@ const bridge: GGTermBridgeAPI = {
   deleteHost: (hostId: string) => ipcRenderer.invoke(IPC_CHANNELS.HOST_DELETE, hostId),
   toggleHostPin: (hostId: string) => ipcRenderer.invoke(IPC_CHANNELS.HOST_TOGGLE_PIN, hostId),
   touchHost: (hostId: string) => ipcRenderer.invoke(IPC_CHANNELS.HOST_TOUCH, hostId),
-  moveHostFolder: (hostId: string, folderId: string | null) =>
-    ipcRenderer.invoke(IPC_CHANNELS.HOST_MOVE_FOLDER, hostId, folderId),
   testHostConnection: (input: TestHostConnectionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOST_TEST_CONNECTION, input),
   createFolder: (input: CreateFolderInput) => ipcRenderer.invoke(IPC_CHANNELS.FOLDER_CREATE, input),
@@ -77,6 +68,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_SEND_MESSAGE, input),
   runAgent: (input: RunAgentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_RUN_AGENT, input),
+  stopAgent: (input: AbortAgentInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.THREAD_STOP_AGENT, input),
   decideApproval: (input: ApprovalDecisionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.APPROVAL_DECIDE, input),
   toggleSubAgentPause: (runId: string) =>
@@ -85,68 +78,27 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SUBAGENT_SEND_MESSAGE, input),
   predictComposer: (input: ComposerPredictInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.COMPOSER_PREDICT, input),
-  onStreamDelta: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, chunk: StreamCoalescedChunk) => {
-      listener(chunk)
-    }
-    ipcRenderer.on(IPC_CHANNELS.STREAM_DELTA, handler)
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.STREAM_DELTA, handler)
-  },
-  onStreamPartUpdate: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, update: StreamPartUpdate) => {
-      listener(update)
-    }
-    ipcRenderer.on(IPC_CHANNELS.STREAM_PART_UPDATE, handler)
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.STREAM_PART_UPDATE, handler)
-  },
-  onStreamDone: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, event: StreamDoneEvent) => {
-      listener(event)
-    }
-    ipcRenderer.on(IPC_CHANNELS.STREAM_DONE, handler)
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.STREAM_DONE, handler)
-  },
-  onAuditLogUpdate: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, entry: AuditLogEntry) => {
-      listener(entry)
-    }
-    ipcRenderer.on(IPC_CHANNELS.AUDIT_LOG_UPDATE, handler)
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.AUDIT_LOG_UPDATE, handler)
-  },
-  onSubAgentUpdate: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, run: SubAgentRun) => {
-      listener(run)
-    }
-    ipcRenderer.on(IPC_CHANNELS.SUBAGENT_UPDATE, handler)
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.SUBAGENT_UPDATE, handler)
-  },
+  onStreamDelta: (listener) => subscribe(IPC_CHANNELS.STREAM_DELTA, listener),
+  onStreamPartUpdate: (listener) => subscribe(IPC_CHANNELS.STREAM_PART_UPDATE, listener),
+  onStreamDone: (listener) => subscribe(IPC_CHANNELS.STREAM_DONE, listener),
+  onAuditLogUpdate: (listener) => subscribe(IPC_CHANNELS.AUDIT_LOG_UPDATE, listener),
+  getAuditLogOutput: (entryId: string): Promise<AuditLogOutputResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET, entryId),
+  onSubAgentUpdate: (listener) => subscribe(IPC_CHANNELS.SUBAGENT_UPDATE, listener),
   registerBrowserView: (input: BrowserRegisterViewInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_REGISTER_VIEW, input),
   unregisterBrowserView: (tabId: string) =>
     ipcRenderer.send(IPC_CHANNELS.BROWSER_UNREGISTER_VIEW, tabId),
   activateBrowserView: (tabId: string) =>
     ipcRenderer.send(IPC_CHANNELS.BROWSER_ACTIVATE_VIEW, tabId),
-  onBrowserOpenRequest: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, request: BrowserOpenRequestEvent) => {
-      listener(request)
-    }
-    ipcRenderer.on(IPC_CHANNELS.BROWSER_OPEN_REQUEST, handler)
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.BROWSER_OPEN_REQUEST, handler)
-  },
-  onDataChanged: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, scope: DataChangedScope) => {
-      listener(scope)
-    }
-    ipcRenderer.on(IPC_CHANNELS.DATA_CHANGED, handler)
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.DATA_CHANGED, handler)
-  },
-  onOpenLocalPathRequest: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, request: LocalOpenRequestEvent) => {
-      listener(request)
-    }
-    ipcRenderer.on(IPC_CHANNELS.LOCAL_OPEN_REQUEST, handler)
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.LOCAL_OPEN_REQUEST, handler)
-  },
+  onBrowserOpenRequest: (listener) => subscribe(IPC_CHANNELS.BROWSER_OPEN_REQUEST, listener),
+  onBrowserAgentControl: (listener) => subscribe(IPC_CHANNELS.BROWSER_AGENT_CONTROL, listener),
+  allowBrowserCertificate: (tabId: string, url: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_ALLOW_CERTIFICATE, tabId, url),
+  onDataChanged: (listener) => subscribe(IPC_CHANNELS.DATA_CHANGED, listener),
+  onThreadTitleUpdated: (listener) =>
+    subscribe(IPC_CHANNELS.THREAD_TITLE_UPDATED, listener),
+  onOpenLocalPathRequest: (listener) => subscribe(IPC_CHANNELS.LOCAL_OPEN_REQUEST, listener),
   startRemoteShell: (input: ShellRemoteStartInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_REMOTE_START, input),
   startLocalShell: (input: ShellLocalStartInput) =>
@@ -155,8 +107,6 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_WRITE, input),
   readShellSession: (input: ShellSessionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_READ, input),
-  interruptShellSession: (input: ShellSessionInput) =>
-    ipcRenderer.invoke(IPC_CHANNELS.SHELL_INTERRUPT, input),
   closeShellSession: (sessionId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_CLOSE, sessionId),
   resizeShellSession: (input: ShellResizeInput) =>
@@ -166,39 +116,22 @@ const bridge: GGTermBridgeAPI = {
   windowClose: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_CLOSE),
   windowToggleFullscreen: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN),
   windowIsMaximized: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_IS_MAXIMIZED),
-  onWindowMaximizedChange: (listener) => {
-    const handler = (_event: Electron.IpcRendererEvent, maximized: boolean) => {
-      listener(maximized)
-    }
-    ipcRenderer.on(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, handler)
-    return () => ipcRenderer.removeListener(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, handler)
-  },
+  onWindowMaximizedChange: (listener) => subscribe(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, listener),
   quitApp: () => ipcRenderer.send(IPC_CHANNELS.APP_QUIT),
   editAction: (action: EditAction) => ipcRenderer.send(IPC_CHANNELS.EDIT_ACTION, action),
-  listLocalDirectory: (
-    path: string,
-    baseDir?: string
-  ): Promise<ListLocalDirectoryResult> =>
+  listLocalDirectory: (path, baseDir) =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_LIST_DIRECTORY, path, baseDir),
-  readLocalFile: (path: string, baseDir?: string): Promise<ReadLocalFileResult> =>
-    ipcRenderer.invoke(IPC_CHANNELS.FILE_READ, path, baseDir),
-  writeLocalFile: (
-    path: string,
-    content: string,
-    baseDir?: string
-  ): Promise<WriteLocalFileResult> =>
+  readLocalFile: (path, baseDir) => ipcRenderer.invoke(IPC_CHANNELS.FILE_READ, path, baseDir),
+  writeLocalFile: (path, content, baseDir) =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_WRITE, path, content, baseDir),
-  openLocalPathExternal: (
-    path: string,
-    baseDir?: string
-  ): Promise<OpenLocalPathResult> =>
+  openLocalPathExternal: (path, baseDir) =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_OPEN_EXTERNAL, path, baseDir),
-  revealLocalPath: (path: string, baseDir?: string): Promise<OpenLocalPathResult> =>
-    ipcRenderer.invoke(IPC_CHANNELS.FILE_REVEAL, path, baseDir),
-  fetchUrlTitle: (url: string): Promise<FetchUrlTitleResult> =>
-    ipcRenderer.invoke(IPC_CHANNELS.URL_FETCH_TITLE, url),
+  revealLocalPath: (path, baseDir) => ipcRenderer.invoke(IPC_CHANNELS.FILE_REVEAL, path, baseDir),
+  getSessionTempDir: (threadId) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILE_SESSION_TEMP_DIR, threadId),
+  fetchUrlTitle: (url) => ipcRenderer.invoke(IPC_CHANNELS.URL_FETCH_TITLE, url),
   getPlatform: () => process.platform,
-  setNativeTheme: (mode: ThemeMode) => ipcRenderer.send('ggterm:theme:native', mode)
+  setNativeTheme: (mode: ThemeMode) => ipcRenderer.send(IPC_CHANNELS.THEME_NATIVE, mode)
 }
 
 contextBridge.exposeInMainWorld('ggterm', bridge)

@@ -323,18 +323,6 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       }
       return target
     },
-    moveHostFolder: async (hostId: string, folderId: string | null) => {
-      let target: HostRecord | null = null
-      state = {
-        ...state,
-        hosts: state.hosts.map((h) => {
-          if (h.id !== hostId) return h
-          target = { ...h, folderId, updatedAt: Date.now() }
-          return target
-        })
-      }
-      return target
-    },
     testHostConnection: async (input: TestHostConnectionInput): Promise<TestHostConnectionResult> =>
       runSimulatedConnectionTest(input),
     createFolder: async (input: CreateFolderInput) => {
@@ -583,6 +571,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         error: '当前处于浏览器预览模式，真实 Agent 运行时仅在 Electron 桌面端可用'
       }
     },
+    stopAgent: async () => ({
+      ok: false,
+      error: '当前处于浏览器预览模式，无法停止 Agent'
+    }),
     decideApproval: async (input: ApprovalDecisionInput) => {
       const decisionStatus = input.decision === 'approve' ? 'approved' : 'rejected'
       const status = input.decision === 'approve' ? 'executed' : 'rejected'
@@ -710,6 +702,11 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       auditLogListeners.add(listener)
       return () => auditLogListeners.delete(listener)
     },
+    getAuditLogOutput: async (entryId: string) => {
+      const entry = state.auditLogs.find((item) => item.id === entryId)
+      if (!entry) return { ok: false, error: '命令记录不存在' }
+      return { ok: true, output: entry.output ?? entry.outputPreview ?? '' }
+    },
     onSubAgentUpdate: (listener) => {
       subAgentListeners.add(listener)
       return () => subAgentListeners.delete(listener)
@@ -721,7 +718,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     unregisterBrowserView: (_tabId: string) => {},
     activateBrowserView: (_tabId: string) => {},
     onBrowserOpenRequest: (_listener: (event: BrowserOpenRequestEvent) => void) => () => {},
+    onBrowserAgentControl: (_listener) => () => {},
+    allowBrowserCertificate: async () => false,
     onDataChanged: (_listener: (scope: DataChangedScope) => void) => () => {},
+    onThreadTitleUpdated: (_listener: (thread: ThreadRecord) => void) => () => {},
     onOpenLocalPathRequest: (_listener: (event: LocalOpenRequestEvent) => void) => () => {},
     startRemoteShell: async (_input: ShellRemoteStartInput) => ({
       ok: false,
@@ -740,11 +740,6 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       sessionId: input.sessionId,
       error: '浏览器预览模式无法读取 Shell 会话'
-    }),
-    interruptShellSession: async (input: ShellSessionInput) => ({
-      ok: false,
-      sessionId: input.sessionId,
-      error: '浏览器预览模式无法中断 Shell 会话'
     }),
     closeShellSession: async (_sessionId: string) => ({
       ok: false,
@@ -793,6 +788,8 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       path,
       error: '浏览器预览模式无法打开文件管理器'
     }),
+    getSessionTempDir: async (threadId) =>
+      `/tmp/GGTerm2.0/${threadId.replace(/[^A-Za-z0-9._-]/g, '_')}`,
     fetchUrlTitle: async (rawUrl) => {
       const normalized = parseStandaloneUrl(rawUrl) ?? rawUrl
       return {

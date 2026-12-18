@@ -42,6 +42,7 @@ import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
 import { AUTO_COMPACTION_WARNING_RATIO } from '@shared/context-window'
 import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
 import { getReasoningEffortLabel } from '@shared/reasoning-effort'
+import { isUserStoppedAssistantMessage } from '@shared/streaming'
 import { estimateTextTokens } from '@shared/token-budget'
 import {
   applyAutocompleteInsertion,
@@ -65,6 +66,7 @@ import {
   type SlashCommandId
 } from '@shared/composer-directives'
 import {
+  ActivityRingIcon,
   ArrowUpIcon,
   BrandMarkIcon,
   CheckIcon,
@@ -79,6 +81,7 @@ import {
   HostNodeIcon,
   LightbulbPlanIcon,
   PaperclipIcon,
+  PlayIcon,
   PlusIcon,
   PolicyOctagonIcon,
   SidebarToggleIcon,
@@ -88,6 +91,7 @@ import {
 } from './Icons'
 import { ContextCompactionNotice } from './ContextCompactionNotice'
 import { MarkdownBlocks } from './MarkdownBlocks'
+import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprovalPanel'
 import { ProcessTrace, type ProcessTraceEntry } from './ProcessTrace'
 import { ReasoningTrace } from './ReasoningTrace'
 import { ReasoningSlider } from './ReasoningSlider'
@@ -125,6 +129,8 @@ interface CenterStageProps {
   sidebarCollapsed: boolean
   drawerCollapsed: boolean
   isSending: boolean
+  onStopExecution: () => Promise<{ ok?: boolean } | void> | void
+  onResumeExecution: (activeModes?: ComposerMode[]) => Promise<void> | void
   onExpandSidebar: () => void
   onToggleDrawer: () => void
   onOpenSaveAsProject: () => void
@@ -136,7 +142,7 @@ interface CenterStageProps {
   onOpenHostPicker: (onConfirmed?: (pickedAliases: string[]) => void) => void
   onFetchUrlTitle: (url: string) => Promise<{ ok: boolean; url: string; title: string }>
   onOpenUrl: (url: string) => void
-  onInspectHostMetrics: (hostId: string) => void
+  onOpenHostShell: (hostId: string) => void
   onChangeApprovalPolicy: (policy: ApprovalPolicy) => void
   onChangeModel: (modelId: string) => void
   onChangeReasoningEffort: (effort: ReasoningEffort) => void
@@ -147,6 +153,7 @@ interface CenterStageProps {
   ) => void
   onOpenSubAgentsDrawer: (subAgentId?: string) => void
   onOpenAuditDrawer: (hostId?: string) => void
+  onOpenAuditEntry: (entryId: string) => void
   onOpenSettings: () => void
   onDecideApproval: (
     messageId: string,
@@ -239,7 +246,7 @@ function renderHighlightedUserMessage(
   hosts: readonly HostRecord[],
   localDirs: readonly string[],
   localFiles: readonly string[],
-  onInspectHostMetrics: (hostId: string) => void,
+  onOpenHostShell: (hostId: string) => void,
   onOpenUrl: (url: string) => void,
   keyPrefix = 'user'
 ): ReactNode {
@@ -296,12 +303,12 @@ function renderHighlightedUserMessage(
           tabIndex={0}
           onClick={() => {
             if (window.getSelection()?.toString()) return
-            onInspectHostMetrics(m.hostId)
+            onOpenHostShell(m.hostId)
           }}
           onKeyDown={(e) => {
             if (e.key === 'Enter' || e.key === ' ') {
               e.preventDefault()
-              onInspectHostMetrics(m.hostId)
+              onOpenHostShell(m.hostId)
             }
           }}
           title={`${m.alias} (${m.hostname}:${m.port})`}
@@ -460,6 +467,8 @@ export function CenterStage({
   sidebarCollapsed,
   drawerCollapsed,
   isSending,
+  onStopExecution,
+  onResumeExecution,
   onExpandSidebar,
   onToggleDrawer,
   onOpenSaveAsProject,
@@ -471,13 +480,14 @@ export function CenterStage({
   onOpenHostPicker,
   onFetchUrlTitle,
   onOpenUrl,
-  onInspectHostMetrics,
+  onOpenHostShell,
   onChangeApprovalPolicy,
   onChangeModel,
   onChangeReasoningEffort,
   onSendMessage,
   onOpenSubAgentsDrawer,
   onOpenAuditDrawer,
+  onOpenAuditEntry,
   onOpenSettings,
   onDecideApproval,
   onDecideApprovals,
@@ -505,6 +515,8 @@ export function CenterStage({
     text: string
   } | null>(null)
   const [predictionDismissedKey, setPredictionDismissedKey] = useState<string | null>(null)
+  const [predictionLoading, setPredictionLoading] = useState(false)
+  const [stopping, setStopping] = useState(false)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
@@ -626,14 +638,23 @@ export function CenterStage({
   }, [mentionMenuOpen, safeMentionIndex])
 
   useEffect(() => {
-    if (!predictionContextKey || !activeThread?.id) return
-    if (predictionDismissedKey === predictionContextKey) return
+    if (!predictionContextKey || !activeThread?.id) {
+      setPredictionLoading(false)
+      return
+    }
+    if (predictionDismissedKey === predictionContextKey) {
+      setPredictionLoading(false)
+      return
+    }
     let cancelled = false
     const timer = window.setTimeout(() => {
+      if (cancelled) return
+      setPredictionLoading(true)
       void onPredictComposerRef
         .current({ threadId: activeThread.id })
         .then((result) => {
           if (cancelled) return
+          setPredictionLoading(false)
           const suggestion = result.ok ? result.suggestion?.trim() : ''
           if (suggestion) {
             setReplyPrediction({ key: predictionContextKey, text: suggestion })
@@ -641,11 +662,14 @@ export function CenterStage({
             setReplyPrediction((prev) => (prev?.key === predictionContextKey ? null : prev))
           }
         })
-        .catch(() => {})
+        .catch(() => {
+          if (!cancelled) setPredictionLoading(false)
+        })
     }, 800)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
+      setPredictionLoading(false)
     }
   }, [predictionContextKey, predictionDismissedKey, activeThread?.id])
 
@@ -660,6 +684,14 @@ export function CenterStage({
     !isSending
       ? replyPrediction.text
       : null
+  const showPredictionLoading =
+    predictionLoading &&
+    composerDraft.length === 0 &&
+    pendingImages.length === 0 &&
+    !slashMenuOpen &&
+    !mentionMenuOpen &&
+    !isSending &&
+    !visiblePrediction
 
   const activeModes = useMemo<ComposerMode[]>(() => {
     const list: ComposerMode[] = []
@@ -757,6 +789,43 @@ export function CenterStage({
   const popoverHasExplicitEffort = previewEffort !== undefined || hasExplicitEffort
   const showEffortInTrigger = reasoningEfforts.length > 0 || reasoningEffort !== 'default'
   const canSend = (composerDraft.trim().length > 0 || pendingImages.length > 0) && !isSending
+  const isAgentRunning =
+    messages.some((message) => Boolean(message.isStreaming)) ||
+    (isSending && Boolean(activeThread?.id))
+  const isSessionActive = isAgentRunning || hasActiveSubAgent
+  const canResumeStopped =
+    isUserStoppedAssistantMessage(lastAssistantMessage) &&
+    !isAgentRunning &&
+    !hasActiveSubAgent &&
+    !isSending &&
+    composerDraft.trim().length === 0 &&
+    pendingImages.length === 0
+
+  useEffect(() => {
+    if (!isAgentRunning) setStopping(false)
+  }, [isAgentRunning])
+
+  useEffect(() => {
+    if (!stopping) return
+    const timer = window.setTimeout(() => setStopping(false), 4000)
+    return () => window.clearTimeout(timer)
+  }, [stopping])
+
+  const handleStopExecution = async () => {
+    if (stopping || !isAgentRunning) return
+    setStopping(true)
+    try {
+      const result = await onStopExecution()
+      if (result && result.ok === false) setStopping(false)
+    } catch {
+      setStopping(false)
+    }
+  }
+
+  const handleResumeExecution = () => {
+    if (!canResumeStopped) return
+    void onResumeExecution(activeModes.length > 0 ? activeModes : undefined)
+  }
 
   const contextUsage = useMemo(() => {
     const windowSize = currentModel?.contextWindow ?? 0
@@ -809,20 +878,19 @@ export function CenterStage({
     ? subAgents.filter((run) => run.threadId === activeThread.id)
     : []
   const pendingApprovals = useMemo(() => {
-    const items: Array<{
-      messageId: string
-      toolCallId: string
-      command: string
-      hostAlias: string
-    }> = []
+    const items: PendingApprovalItem[] = []
     for (const message of messages) {
       for (const part of message.parts) {
         if (part.type === 'approval-request' && part.status === 'pending') {
           items.push({
+            partId: part.id,
             messageId: message.id,
             toolCallId: part.toolCallId,
             command: part.command,
-            hostAlias: part.hostAlias
+            hostAlias: part.hostAlias,
+            ...(part.hostId ? { hostId: part.hostId } : {}),
+            ...(part.summary ? { summary: part.summary } : {}),
+            ...(part.reason ? { reason: part.reason } : {})
           })
         }
       }
@@ -1279,9 +1347,10 @@ export function CenterStage({
             selectedLocalFiles={selectedLocalFiles}
             subAgents={subAgents}
             auditLogs={auditLogs}
-            onOpenHost={onInspectHostMetrics}
+            onOpenHost={onOpenHostShell}
             onOpenUrl={onOpenUrl}
             onOpenAudit={() => onOpenAuditDrawer()}
+            onOpenAuditEntry={onOpenAuditEntry}
             onOpenSubAgents={(subAgentId) => onOpenSubAgentsDrawer(subAgentId)}
           />
         </div>
@@ -1379,7 +1448,7 @@ export function CenterStage({
                                 hosts,
                                 selectedLocalDirs,
                                 selectedLocalFiles,
-                                onInspectHostMetrics,
+                                onOpenHostShell,
                                 onOpenUrl,
                                 keyPrefix
                               )
@@ -1511,6 +1580,7 @@ export function CenterStage({
                     }
 
                     if (part.type === 'approval-request') {
+                      if (part.status === 'pending') return null
                       const isDeciding = decidingToolCalls.has(part.toolCallId)
                       if (part.status === 'approved') {
                         return (
@@ -1550,7 +1620,7 @@ export function CenterStage({
                             {part.hostId ? (
                               <button
                                 type="button"
-                                onClick={() => onInspectHostMetrics(part.hostId)}
+                                onClick={() => onOpenHostShell(part.hostId)}
                                 className="font-mono text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                               >
                                 {part.hostAlias}
@@ -1625,6 +1695,12 @@ export function CenterStage({
                     const pendingApproval = msg.parts.some(
                       (part) => part.type === 'approval-request' && part.status === 'pending'
                     )
+                    const commandParts = msg.parts.filter(
+                      (part) => part.type === 'execution-badge'
+                    )
+                    const failedCommandCount = commandParts.filter(
+                      (part) => part.status === 'failed'
+                    ).length
                     return (
                       <>
                         <TaskActivity
@@ -1632,6 +1708,8 @@ export function CenterStage({
                           completedAt={msg.completedAt}
                           isStreaming={Boolean(msg.isStreaming)}
                           hasPendingApproval={pendingApproval}
+                          commandCount={commandParts.length}
+                          failedCommandCount={failedCommandCount}
                         >
                           {processNodes}
                         </TaskActivity>
@@ -1663,52 +1741,16 @@ export function CenterStage({
             />
       )}
 
-      {pendingApprovals.length > 0 && (
-        <div className="shrink-0 px-3 pb-1 @[480px]:px-6">
-          <div
-            className="conversation-card-enter mx-auto flex max-w-[700px] items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2"
-            style={{ boxShadow: 'var(--shadow-popover)' }}
-          >
-            <div className="flex min-w-0 items-center gap-2.5">
-              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--warning-bg)] text-[var(--warning-ink)]">
-                <PolicyOctagonIcon size={14} />
-              </span>
-              <div className="min-w-0">
-                <div className="text-[13px] font-medium text-[var(--ink-primary)]">
-                  {pendingApprovals.length > 1
-                    ? `有 ${pendingApprovals.length} 项操作等待审批`
-                    : '有 1 项操作等待审批'}
-                </div>
-                <div className="truncate text-[11.5px] text-[var(--ink-secondary)]">
-                  {pendingApprovals.length > 1
-                    ? '批量批准后将并行执行'
-                    : '确认后执行该操作'}
-                </div>
-              </div>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                disabled={batchApprovalDeciding}
-                onClick={() => void handleBatchApproval('reject')}
-                className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              >
-                {pendingApprovals.length > 1 ? '全部拒绝' : '拒绝'}
-              </button>
-              <button
-                type="button"
-                disabled={batchApprovalDeciding}
-                onClick={() => void handleBatchApproval('approve')}
-                className="rounded-lg bg-[var(--btn-solid-bg)] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
-              >
-                {pendingApprovals.length > 1
-                  ? `全部批准（${pendingApprovals.length}）`
-                  : '批准'}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
+      <PendingApprovalPanel
+        approvals={pendingApprovals}
+        decidingToolCalls={decidingToolCalls}
+        batchDeciding={batchApprovalDeciding}
+        copiedId={copiedId}
+        onSingleDecide={handleSingleApproval}
+        onBatchDecide={handleBatchApproval}
+        onCopyCommand={handleCopyCommand}
+        onOpenHostShell={onOpenHostShell}
+      />
 
       {/* Clean Codex floating composer without upper host/folder shelf */}
       <div className="shrink-0 px-3 pb-3 pt-1.5 @[480px]:px-6 @[480px]:pb-4" ref={composerAreaRef}>
@@ -1964,7 +2006,11 @@ export function CenterStage({
           )}
 
           <div
-            className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 pb-2.5 pt-3"
+            className={`rounded-2xl border bg-[var(--bg-elevated)] px-3.5 pb-2.5 pt-3 ${
+              isSessionActive
+                ? 'composer-frame-running border-transparent'
+                : 'border-[var(--border-hairline)]'
+            }`}
             style={{ boxShadow: 'var(--shadow-composer)' }}
             onDragOver={(event) => {
               if (Array.from(event.dataTransfer.types).includes('Files')) {
@@ -2357,6 +2403,16 @@ export function CenterStage({
                       </span>
                     </span>
                   )}
+                {showPredictionLoading && (
+                  <span
+                    role="status"
+                    aria-label="正在预测下一句"
+                    title="正在预测下一句"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center text-[var(--ink-secondary)]"
+                  >
+                    <ActivityRingIcon size={12} />
+                  </span>
+                )}
                 <div className="relative min-w-0">
                   <button
                     type="button"
@@ -2561,20 +2617,50 @@ export function CenterStage({
                   )}
                 </div>
 
-                <button
-                  type="button"
-                  onClick={handleSubmitMessage}
-                  disabled={!canSend}
-                  aria-label="发送消息"
-                  title={
-                    sendShortcut === 'mod-enter'
-                      ? '发送 (Ctrl/⌘ + Enter)'
-                      : '发送 (Enter)'
-                  }
-                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-hover)] disabled:text-[var(--ink-secondary)]"
-                >
-                  <ArrowUpIcon size={14} />
-                </button>
+                {isAgentRunning ? (
+                  <button
+                    type="button"
+                    onClick={() => void handleStopExecution()}
+                    disabled={stopping}
+                    aria-label="停止执行"
+                    title="停止执行"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-70"
+                  >
+                    {stopping ? (
+                      <ActivityRingIcon size={13} />
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="block h-2.5 w-2.5 rounded-[2px] bg-current"
+                      />
+                    )}
+                  </button>
+                ) : canResumeStopped ? (
+                  <button
+                    type="button"
+                    onClick={handleResumeExecution}
+                    aria-label="继续上一条指令"
+                    title="继续上一条指令"
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
+                  >
+                    <PlayIcon size={14} />
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleSubmitMessage}
+                    disabled={!canSend}
+                    aria-label="发送消息"
+                    title={
+                      sendShortcut === 'mod-enter'
+                        ? '发送 (Ctrl/⌘ + Enter)'
+                        : '发送 (Enter)'
+                    }
+                    className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-hover)] disabled:text-[var(--ink-secondary)]"
+                  >
+                    <ArrowUpIcon size={14} />
+                  </button>
+                )}
               </div>
             </div>
           </div>

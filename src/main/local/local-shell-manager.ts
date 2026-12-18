@@ -5,44 +5,41 @@ import { createRequire } from 'node:module'
 import os from 'node:os'
 import path from 'node:path'
 import * as pty from 'node-pty'
-import { ShellSessionBuffer } from '../shell/session-buffer'
-import {
-  truncateHeadTail,
-  type ManagedShellSession,
-  type ShellSessionOutput,
-  type UnifiedExecResult,
-  type UnifiedExecSessionSummary
-} from '../shell/types'
+import type { ShellLaunchKind } from '@shared/ipc'
 import type { CommandOutputListener } from '@shared/types'
+import {
+  appendCapped,
+  buildUnifiedExecResult,
+  closeMatchingExecSessions,
+  listActiveExecSessions,
+  pruneExecSessions,
+  toExecSummary,
+  waitForSessionYield,
+  type BaseExecSession
+} from '../shell/exec-session-helpers'
+import { ShellSessionBuffer } from '../shell/session-buffer'
+import type {
+  ManagedShellSession,
+  UnifiedExecResult,
+  UnifiedExecSessionSummary
+} from '../shell/types'
+import { expandHomePath } from './local-files'
 
-export type LocalShellKind = 'auto' | 'powershell' | 'cmd' | 'bash' | 'sh'
-
-export interface LocalExecOptions {
-  cwd?: string
-  timeoutMs?: number
-  shell?: LocalShellKind
-  env?: NodeJS.ProcessEnv
-  onOutput?: CommandOutputListener
-}
-
-export interface LocalExecResult {
-  ok: boolean
-  stdout: string
-  stderr: string
-  exitCode: number | null
-  durationMs: number
-  error?: string
-}
+export type LocalShellKind = ShellLaunchKind
 
 export interface LocalShellStartOptions {
   cwd?: string
   shell?: LocalShellKind
   cols?: number
   rows?: number
-  ownerThreadId?: string
 }
 
-export interface LocalUnifiedExecOptions extends LocalExecOptions {
+export interface LocalUnifiedExecOptions {
+  cwd?: string
+  shell?: LocalShellKind
+  env?: NodeJS.ProcessEnv
+  onOutput?: CommandOutputListener
+  abortSignal?: AbortSignal
   tty?: boolean
   cols?: number
   rows?: number
@@ -57,8 +54,6 @@ export interface LocalWriteStdinOptions {
   onOutput?: CommandOutputListener
 }
 
-const MAX_CAPTURE_CHARS = 2_000_000
-const MAX_LOCAL_EXEC_SESSIONS = 32
 const requireFromMain = createRequire(import.meta.url)
 let ptyHelperPermissionsChecked = false
 
@@ -83,14 +78,6 @@ function ensurePtySpawnHelperExecutable(): void {
   }
 }
 
-function expandHomePath(input: string): string {
-  if (input === '~') return os.homedir()
-  if (input.startsWith('~/') || input.startsWith('~\\')) {
-    return path.join(os.homedir(), input.slice(2))
-  }
-  return input
-}
-
 function resolveWorkingDirectory(rawCwd?: string): string {
   const candidate = rawCwd?.trim()
   if (!candidate) return os.homedir()
@@ -105,10 +92,29 @@ function resolveWorkingDirectory(rawCwd?: string): string {
   return resolved
 }
 
-function appendCapped(target: string, chunk: Buffer | string): string {
-  const text = typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-  if (target.length + text.length <= MAX_CAPTURE_CHARS) return target + text
-  return target.slice(-(MAX_CAPTURE_CHARS - text.length)) + text
+function spawnLocalPty(
+  file: string,
+  args: string[],
+  cwd: string,
+  options: { cols?: number; rows?: number; env?: NodeJS.ProcessEnv } = {}
+): pty.IPty {
+  const cols = Math.max(20, Math.min(240, options.cols ?? 120))
+  const rows = Math.max(5, Math.min(80, options.rows ?? 30))
+  ensurePtySpawnHelperExecutable()
+  return pty.spawn(file, args, {
+    name: 'xterm-256color',
+    cols,
+    rows,
+    cwd,
+    env: {
+      ...process.env,
+      ...options.env,
+      TERM: 'xterm-256color',
+      COLORTERM: 'truecolor',
+      COLUMNS: String(cols),
+      LINES: String(rows)
+    }
+  })
 }
 
 function buildOneShotCommand(
@@ -164,7 +170,7 @@ function buildInteractiveCommand(shell: LocalShellKind): { file: string; args: s
   }
 }
 
-function terminateChildProcess(child: ChildProcess, processGroup = false): void {
+function terminateChildProcess(child: ChildProcess): void {
   if (child.exitCode !== null || child.killed) return
   if (process.platform === 'win32') {
     if (child.pid) {
@@ -177,70 +183,25 @@ function terminateChildProcess(child: ChildProcess, processGroup = false): void 
     child.kill()
     return
   }
-  if (processGroup && child.pid) {
-    try {
-      process.kill(-child.pid, 'SIGTERM')
-    } catch {
-      child.kill('SIGTERM')
-    }
-  } else {
-    child.kill('SIGTERM')
-  }
+  child.kill('SIGTERM')
   const timer = setTimeout(() => {
     if (child.exitCode !== null) return
-    if (processGroup && child.pid) {
-      try {
-        process.kill(-child.pid, 'SIGKILL')
-        return
-      } catch {
-        // Fall back to signaling the direct child when the process group is gone.
-      }
-    }
     child.kill('SIGKILL')
   }, 800)
   timer.unref?.()
 }
 
-interface LocalExecSession {
-  readonly id: string
-  readonly command: string
+interface LocalExecSession extends BaseExecSession {
+  readonly kind: 'local'
   readonly cwd: string
-  readonly tty: boolean
-  readonly createdAt: number
-  lastActivityAt: number
-  readonly ownerThreadId?: string
   readonly ptyProcess: pty.IPty | null
   readonly childProcess: ChildProcess | null
-  readonly ptyBuffer: ShellSessionBuffer | null
-  stdoutChunk: string
-  stderrChunk: string
-  closed: boolean
-  exitCode: number | null
   liveOutputListener: CommandOutputListener | null
-  readonly closeWaiters: Set<() => void>
-  close: () => void
 }
 
 export class LocalShellManager {
   private readonly sessions = new Map<string, ManagedShellSession>()
   private readonly execSessions = new Map<string, LocalExecSession>()
-
-  private pruneExecSessionsIfNeeded(): void {
-    for (const [id, session] of this.execSessions) {
-      if (session.closed) {
-        this.execSessions.delete(id)
-      }
-    }
-    if (this.execSessions.size < MAX_LOCAL_EXEC_SESSIONS) return
-    const oldest = Array.from(this.execSessions.values()).sort(
-      (a, b) => a.lastActivityAt - b.lastActivityAt
-    )
-    while (this.execSessions.size >= MAX_LOCAL_EXEC_SESSIONS && oldest.length > 0) {
-      const victim = oldest.shift()!
-      victim.close()
-      this.execSessions.delete(victim.id)
-    }
-  }
 
   async execUnified(
     command: string,
@@ -268,33 +229,31 @@ export class LocalShellManager {
         error: message
       }
     }
+    if (options.abortSignal?.aborted) {
+      return {
+        ok: false,
+        running: false,
+        output: '',
+        stderr: '命令已中止',
+        exitCode: null,
+        durationMs: Date.now() - started,
+        tty,
+        hostAlias: '本机',
+        error: '命令已中止'
+      }
+    }
 
     const built = buildOneShotCommand(command, options.shell ?? 'auto')
     const id = `local-exec-${randomUUID().slice(0, 8)}`
     const now = Date.now()
     let ptyProcess: pty.IPty | null = null
     let childProcess: ChildProcess | null = null
-    const ptyBuffer = tty ? new ShellSessionBuffer() : null
+    const ptyBuffer = tty ? new ShellSessionBuffer(0, 400_000) : null
+    let detachAbort: (() => void) | null = null
 
     try {
       if (tty) {
-        const cols = Math.max(20, Math.min(240, options.cols ?? 120))
-        const rows = Math.max(5, Math.min(80, options.rows ?? 30))
-        ensurePtySpawnHelperExecutable()
-        ptyProcess = pty.spawn(built.file, built.args, {
-          name: 'xterm-256color',
-          cols,
-          rows,
-          cwd,
-          env: {
-            ...process.env,
-            ...options.env,
-            TERM: 'xterm-256color',
-            COLORTERM: 'truecolor',
-            COLUMNS: String(cols),
-            LINES: String(rows)
-          }
-        })
+        ptyProcess = spawnLocalPty(built.file, built.args, cwd, options)
       } else {
         childProcess = spawn(built.file, built.args, {
           cwd,
@@ -320,6 +279,9 @@ export class LocalShellManager {
 
     const session: LocalExecSession = {
       id,
+      kind: 'local',
+      hostId: '',
+      hostAlias: '本机',
       command,
       cwd,
       tty,
@@ -358,6 +320,8 @@ export class LocalShellManager {
 
     const finalizeClose = (code: number | null) => {
       if (session.closed) return
+      detachAbort?.()
+      detachAbort = null
       session.closed = true
       session.exitCode = code
       session.lastActivityAt = Date.now()
@@ -367,6 +331,17 @@ export class LocalShellManager {
         waiter()
       }
       session.closeWaiters.clear()
+    }
+
+    if (options.abortSignal) {
+      const abortSignal = options.abortSignal
+      const onAbort = () => session.close()
+      if (abortSignal.aborted) {
+        session.close()
+      } else {
+        abortSignal.addEventListener('abort', onAbort, { once: true })
+        detachAbort = () => abortSignal.removeEventListener('abort', onAbort)
+      }
     }
 
     if (ptyProcess && ptyBuffer) {
@@ -400,56 +375,14 @@ export class LocalShellManager {
       })
     }
 
-    await new Promise<void>((resolve) => {
-      if (session.closed) {
-        resolve()
-        return
-      }
-      const onDone = () => {
-        clearTimeout(timer)
-        session.closeWaiters.delete(onDone)
-        resolve()
-      }
-      const timer = setTimeout(onDone, yieldMs)
-      session.closeWaiters.add(onDone)
-    })
-
+    await waitForSessionYield(session, yieldMs)
     session.liveOutputListener = null
-    const output = ptyBuffer
-      ? ptyBuffer.take(maxChars)
-      : truncateHeadTail(session.stdoutChunk, maxChars)
-    const stderr = ptyBuffer
-      ? ''
-      : truncateHeadTail(session.stderrChunk, maxChars)
-    session.stdoutChunk = ''
-    session.stderrChunk = ''
 
-    if (session.closed) {
-      return {
-        ok: session.exitCode === 0,
-        running: false,
-        output,
-        ...(stderr ? { stderr } : {}),
-        exitCode: session.exitCode,
-        durationMs: Date.now() - started,
-        tty,
-        hostAlias: '本机'
-      }
+    if (!session.closed) {
+      pruneExecSessions(this.execSessions)
+      this.execSessions.set(id, session)
     }
-
-    this.pruneExecSessionsIfNeeded()
-    this.execSessions.set(id, session)
-    return {
-      ok: true,
-      sessionId: id,
-      running: true,
-      output,
-      ...(stderr ? { stderr } : {}),
-      exitCode: null,
-      durationMs: Date.now() - started,
-      tty,
-      hostAlias: '本机'
-    }
+    return buildUnifiedExecResult(session, started, maxChars)
   }
 
   async writeExecStdin(
@@ -504,211 +437,37 @@ export class LocalShellManager {
       }
     }
 
-    if (!session.closed) {
-      await new Promise<void>((resolve) => {
-        const onDone = () => {
-          clearTimeout(timer)
-          session.closeWaiters.delete(onDone)
-          resolve()
-        }
-        const timer = setTimeout(onDone, yieldMs)
-        session.closeWaiters.add(onDone)
-      })
-    }
-
+    await waitForSessionYield(session, yieldMs)
     session.liveOutputListener = null
-    const output = session.ptyBuffer
-      ? session.ptyBuffer.take(maxChars)
-      : truncateHeadTail(session.stdoutChunk, maxChars)
-    const stderr = session.ptyBuffer
-      ? ''
-      : truncateHeadTail(session.stderrChunk, maxChars)
-    session.stdoutChunk = ''
-    session.stderrChunk = ''
-
     if (session.closed) {
       this.execSessions.delete(session.id)
-      return {
-        ok: session.exitCode === 0,
-        running: false,
-        output,
-        ...(stderr ? { stderr } : {}),
-        exitCode: session.exitCode,
-        durationMs: Date.now() - started,
-        tty: session.tty,
-        hostAlias: '本机'
-      }
     }
-
-    return {
-      ok: true,
-      sessionId: session.id,
-      running: true,
-      output,
-      ...(stderr ? { stderr } : {}),
-      exitCode: null,
-      durationMs: Date.now() - started,
-      tty: session.tty,
-      hostAlias: '本机'
-    }
+    return buildUnifiedExecResult(session, started, maxChars)
   }
 
   getExecSession(sessionId: string): UnifiedExecSessionSummary | null {
-    const s = this.execSessions.get(sessionId)
-    if (!s) return null
-    return {
-      sessionId: s.id,
-      kind: 'local',
-      hostId: '',
-      hostAlias: '本机',
-      command: s.command,
-      cwd: s.cwd,
-      tty: s.tty,
-      running: !s.closed,
-      createdAt: s.createdAt,
-      lastActivityAt: s.lastActivityAt,
-      ownerThreadId: s.ownerThreadId
-    }
+    const session = this.execSessions.get(sessionId)
+    return session ? toExecSummary(session) : null
   }
 
   listExecSessions(ownerThreadId?: string): UnifiedExecSessionSummary[] {
-    const result: UnifiedExecSessionSummary[] = []
-    for (const s of this.execSessions.values()) {
-      if (s.closed) continue
-      if (ownerThreadId && s.ownerThreadId !== ownerThreadId) continue
-      result.push({
-        sessionId: s.id,
-        kind: 'local',
-        hostId: '',
-        hostAlias: '本机',
-        command: s.command,
-        cwd: s.cwd,
-        tty: s.tty,
-        running: !s.closed,
-        createdAt: s.createdAt,
-        lastActivityAt: s.lastActivityAt,
-        ownerThreadId: s.ownerThreadId
-      })
-    }
-    return result
+    return listActiveExecSessions(this.execSessions, ownerThreadId)
   }
 
   closeExecSession(sessionId: string): boolean {
-    const s = this.execSessions.get(sessionId)
-    if (!s) return false
-    s.close()
+    const session = this.execSessions.get(sessionId)
+    if (!session) return false
+    session.close()
     this.execSessions.delete(sessionId)
     return true
-  }
-
-  async execCommand(command: string, options: LocalExecOptions = {}): Promise<LocalExecResult> {
-    const started = Date.now()
-    const timeoutMs = Math.max(500, Math.min(30 * 60_000, options.timeoutMs ?? 30_000))
-    let cwd: string
-    try {
-      cwd = resolveWorkingDirectory(options.cwd)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      return {
-        ok: false,
-        stdout: '',
-        stderr: message,
-        exitCode: null,
-        durationMs: Date.now() - started,
-        error: message
-      }
-    }
-
-    const built = buildOneShotCommand(command, options.shell ?? 'auto')
-    return new Promise<LocalExecResult>((resolve) => {
-      let stdout = ''
-      let stderr = ''
-      let settled = false
-      let timedOut = false
-
-      const child = spawn(built.file, built.args, {
-        cwd,
-        env: { ...process.env, ...options.env },
-        windowsHide: true,
-        stdio: ['ignore', 'pipe', 'pipe']
-      })
-
-      const finish = (result: LocalExecResult) => {
-        if (settled) return
-        settled = true
-        clearTimeout(timer)
-        resolve(result)
-      }
-
-      const timer = setTimeout(() => {
-        timedOut = true
-        terminateChildProcess(child)
-      }, timeoutMs)
-
-      child.stdout.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8')
-        stdout = appendCapped(stdout, text)
-        options.onOutput?.('stdout', text)
-      })
-      child.stderr.on('data', (chunk: Buffer) => {
-        const text = chunk.toString('utf8')
-        stderr = appendCapped(stderr, text)
-        options.onOutput?.('stderr', text)
-      })
-      child.on('error', (error) => {
-        finish({
-          ok: false,
-          stdout,
-          stderr: stderr || error.message,
-          exitCode: null,
-          durationMs: Date.now() - started,
-          error: error.message
-        })
-      })
-      child.on('close', (code) => {
-        if (timedOut) {
-          finish({
-            ok: false,
-            stdout,
-            stderr,
-            exitCode: code,
-            durationMs: Date.now() - started,
-            error: `本地命令超时（${timeoutMs}ms）`
-          })
-          return
-        }
-        finish({
-          ok: code === 0,
-          stdout,
-          stderr,
-          exitCode: code,
-          durationMs: Date.now() - started
-        })
-      })
-    })
   }
 
   startShellSession(options: LocalShellStartOptions = {}): ManagedShellSession {
     const cwd = resolveWorkingDirectory(options.cwd)
     const built = buildInteractiveCommand(options.shell ?? 'auto')
-    const cols = Math.max(20, Math.min(240, options.cols ?? 120))
-    const rows = Math.max(5, Math.min(80, options.rows ?? 30))
-    ensurePtySpawnHelperExecutable()
-    const ptyProcess = pty.spawn(built.file, built.args, {
-      name: 'xterm-256color',
-      cols,
-      rows,
-      cwd,
-      env: {
-        ...process.env,
-        TERM: 'xterm-256color',
-        COLORTERM: 'truecolor',
-        COLUMNS: String(cols),
-        LINES: String(rows)
-      }
-    })
+    const ptyProcess = spawnLocalPty(built.file, built.args, cwd, options)
 
-    const buffer = new ShellSessionBuffer()
+    const buffer = new ShellSessionBuffer(1_000_000, 0)
     const id = `local-shell-${randomUUID().slice(0, 8)}`
     const createdAt = Date.now()
 
@@ -718,19 +477,6 @@ export class LocalShellManager {
       buffer.markClosed()
     })
 
-    const toOutput = (waitMs: number, maxChars?: number): Promise<ShellSessionOutput> => {
-      return buffer.waitForOutput(waitMs, 'agent').then(() => ({
-        output: buffer.take(maxChars),
-        closed: buffer.isClosed()
-      }))
-    }
-    const toRawOutput = (waitMs: number, maxChars?: number): Promise<ShellSessionOutput> => {
-      return buffer.waitForOutput(waitMs, 'terminal').then(() => ({
-        output: buffer.takeRaw(maxChars),
-        closed: buffer.isClosed()
-      }))
-    }
-
     const session: ManagedShellSession = {
       id,
       kind: 'local',
@@ -739,18 +485,6 @@ export class LocalShellManager {
       label: `本地 · ${cwd}`,
       cwd,
       createdAt,
-      ...(options.ownerThreadId ? { ownerThreadId: options.ownerThreadId } : {}),
-      async write(data, waitMs = 300, maxChars = 12_000) {
-        if (buffer.isClosed()) {
-          return { output: '', closed: true }
-        }
-        try {
-          ptyProcess.write(data)
-        } catch {
-          return { output: '', closed: true }
-        }
-        return toOutput(waitMs, maxChars)
-      },
       writeInput(data) {
         if (buffer.isClosed()) return
         try {
@@ -759,20 +493,12 @@ export class LocalShellManager {
           // Ignore input after the PTY has exited.
         }
       },
-      async read(waitMs = 0, maxChars = 12_000) {
-        return toOutput(waitMs, maxChars)
-      },
       async readRaw(waitMs = 0, maxChars = 200_000) {
-        return toRawOutput(waitMs, maxChars)
-      },
-      async interrupt(waitMs = 300, maxChars = 12_000) {
-        if (buffer.isClosed()) return { output: '', closed: true }
-        try {
-          ptyProcess.write('\x03')
-        } catch {
-          return { output: '', closed: true }
+        await buffer.waitForOutput(waitMs, 'terminal')
+        return {
+          output: buffer.takeRaw(maxChars),
+          closed: buffer.isClosed()
         }
-        return toOutput(waitMs, maxChars)
       },
       resize(nextCols, nextRows) {
         try {
@@ -806,10 +532,6 @@ export class LocalShellManager {
     return this.sessions.get(sessionId) ?? null
   }
 
-  listShellSessions(): ManagedShellSession[] {
-    return Array.from(this.sessions.values()).filter((session) => !session.isClosed())
-  }
-
   closeShellSession(sessionId: string): boolean {
     const session = this.sessions.get(sessionId)
     if (!session) return false
@@ -819,28 +541,9 @@ export class LocalShellManager {
   }
 
   closeShellSessionsForThread(threadId: string): number {
-    let closed = 0
-    for (const [sessionId, session] of this.sessions) {
-      if (session.ownerThreadId !== threadId) continue
-      try {
-        session.close()
-      } catch {
-        // Ignore session close errors while removing thread sessions.
-      }
-      this.sessions.delete(sessionId)
-      closed += 1
-    }
-    for (const [sessionId, session] of this.execSessions) {
-      if (session.ownerThreadId !== threadId) continue
-      try {
-        session.close()
-      } catch {
-        // Ignore exec session close errors while removing thread sessions.
-      }
-      this.execSessions.delete(sessionId)
-      closed += 1
-    }
-    return closed
+    const before = this.execSessions.size
+    closeMatchingExecSessions(this.execSessions, (session) => session.ownerThreadId === threadId)
+    return before - this.execSessions.size
   }
 
   disposeAll(): void {

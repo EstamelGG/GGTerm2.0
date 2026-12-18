@@ -8,6 +8,7 @@ import {
 } from 'react'
 import {
   buildTestHopFromHost,
+  getDefaultHostJumpChain,
   getHostAccounts,
   getHostAddresses,
   getHostJumpChains
@@ -202,6 +203,7 @@ export function HostEditorModal({
       const nextAccs = getHostAccounts(host).map((a) => ({ ...a }))
       const defAddr = nextAddrs.find((a) => a.isDefault) ?? nextAddrs[0]
       const defAcc = nextAccs.find((a) => a.isDefault) ?? nextAccs[0]
+      const defaultJumpChain = getDefaultHostJumpChain(host)
       setAlias(host.alias)
       setFolderId(host.folderId ?? '')
       setAddresses(nextAddrs)
@@ -213,8 +215,20 @@ export function HostEditorModal({
             .map((acc) => acc.id)
         )
       )
-      setJumpChains(getHostJumpChains(host).map((c) => ({ ...c, hopHostIds: [...c.hopHostIds] })))
-      setAccountTestRouteId(defAddr ? `direct:${defAddr.id}` : '')
+      setJumpChains(
+        getHostJumpChains(host).map((c) => ({
+          ...c,
+          hopHostIds: [...c.hopHostIds],
+          isDefault: c.id === defaultJumpChain?.id
+        }))
+      )
+      setAccountTestRouteId(
+        defaultJumpChain
+          ? `jump:${defaultJumpChain.id}`
+          : defAddr
+            ? `direct:${defAddr.id}`
+            : ''
+      )
       setJumpTestAccountId(defAcc?.id ?? '')
     } else {
       const initAddrId = makeId('addr')
@@ -248,6 +262,10 @@ export function HostEditorModal({
   })
 
   const hostById = useMemo(() => new Map(allHosts.map((h) => [h.id, h])), [allHosts])
+  const effectiveDefaultJumpChain = useMemo(() => {
+    const usableChains = jumpChains.filter((chain) => chain.hopHostIds.length > 0)
+    return usableChains.find((chain) => chain.isDefault) ?? usableChains[0]
+  }, [jumpChains])
 
   const folderSelectOptions = useMemo<SelectOption[]>(() => {
     const byParent = new Map<string | null, HostFolder[]>()
@@ -303,7 +321,7 @@ export function HostEditorModal({
     const opts: SelectOption[] = addresses.map((addr) => ({
       value: `direct:${addr.id}`,
       label: `直连 · ${addr.label || addr.hostname || '未填地址'}`,
-      sublabel: `${addr.isDefault ? '默认 · ' : ''}${addr.hostname || '未填'}:${addr.port}`
+      sublabel: `${!effectiveDefaultJumpChain && addr.isDefault ? '默认 · ' : ''}${addr.hostname || '未填'}:${addr.port}`
     }))
     for (const chain of jumpChains) {
       if (chain.hopHostIds.length === 0) continue
@@ -312,11 +330,11 @@ export function HostEditorModal({
       opts.push({
         value: `jump:${chain.id}`,
         label: `跳板 · ${chain.name || '未命名'}`,
-        sublabel: `${hopNames} → ${targetAddr?.hostname || '未填'}${targetAddr?.port ? `:${targetAddr.port}` : ''}`
+        sublabel: `${chain.id === effectiveDefaultJumpChain?.id ? '默认 · ' : ''}${hopNames} → ${targetAddr?.hostname || '未填'}${targetAddr?.port ? `:${targetAddr.port}` : ''}`
       })
     }
     return opts
-  }, [addresses, jumpChains, hostById])
+  }, [addresses, jumpChains, hostById, effectiveDefaultJumpChain])
 
   const jumpTestAccountOptions = useMemo<SelectOption[]>(
     () =>
@@ -332,9 +350,15 @@ export function HostEditorModal({
     if (accountTestRouteOptions.length === 0) return
     if (!accountTestRouteOptions.some((o) => o.value === accountTestRouteId)) {
       const defAddr = addresses.find((a) => a.isDefault) ?? addresses[0]
-      setAccountTestRouteId(defAddr ? `direct:${defAddr.id}` : accountTestRouteOptions[0]!.value)
+      setAccountTestRouteId(
+        effectiveDefaultJumpChain
+          ? `jump:${effectiveDefaultJumpChain.id}`
+          : defAddr
+            ? `direct:${defAddr.id}`
+            : accountTestRouteOptions[0]!.value
+      )
     }
-  }, [accountTestRouteOptions, accountTestRouteId, addresses])
+  }, [accountTestRouteOptions, accountTestRouteId, addresses, effectiveDefaultJumpChain])
 
   useEffect(() => {
     if (accounts.length === 0) return
@@ -656,15 +680,40 @@ export function HostEditorModal({
 
   const addJumpChain = () => {
     const defAddrId = addresses.find((a) => a.isDefault)?.id ?? addresses[0]?.id ?? ''
+    const chainId = makeId('jump')
     setJumpChains((prev) => [
       ...prev,
       {
-        id: makeId('jump'),
+        id: chainId,
         name: `跳板链 ${prev.length + 1}`,
         addressId: defAddrId,
-        hopHostIds: []
+        hopHostIds: [],
+        isDefault: prev.length === 0
       }
     ])
+    if (jumpChains.length === 0) {
+      setAccountTestRouteId(`jump:${chainId}`)
+    }
+  }
+
+  const setDefaultJumpChain = (chainId: string) => {
+    setJumpChains((prev) =>
+      prev.map((chain) => ({
+        ...chain,
+        isDefault: chain.id === chainId
+      }))
+    )
+  }
+
+  const removeJumpChain = (chainId: string) => {
+    clearChainTest(chainId)
+    setJumpChains((prev) => {
+      const next = prev.filter((chain) => chain.id !== chainId)
+      if (next.length > 0 && !next.some((chain) => chain.isDefault)) {
+        next[0] = { ...next[0]!, isDefault: true }
+      }
+      return next
+    })
   }
 
   const moveHop = (chainId: string, hopIdx: number, delta: -1 | 1) => {
@@ -746,13 +795,20 @@ export function HostEditorModal({
     const defaultAddr = cleanAddresses.find((a) => a.isDefault) ?? cleanAddresses[0]!
     const defaultAcc = cleanAccounts.find((a) => a.isDefault) ?? cleanAccounts[0]!
     const validAddrIds = new Set(cleanAddresses.map((a) => a.id))
-    const cleanChains = jumpChains
+    const usableChains = jumpChains
       .filter((c) => c.hopHostIds.length > 0)
       .map((c, idx) => ({
         ...c,
         name: c.name.trim() || `跳板链 ${idx + 1}`,
-        addressId: validAddrIds.has(c.addressId) ? c.addressId : defaultAddr.id
+        addressId: validAddrIds.has(c.addressId) ? c.addressId : defaultAddr.id,
+        isDefault: c.isDefault === true
       }))
+    const defaultChainId =
+      usableChains.find((chain) => chain.isDefault)?.id ?? usableChains[0]?.id
+    const cleanChains = usableChains.map((chain) => ({
+      ...chain,
+      isDefault: chain.id === defaultChainId
+    }))
 
     const targetFolderId = folderId || null
     const groupName = targetFolderId ? buildFolderPath(folders, targetFolderId) : '未分组'
@@ -1390,7 +1446,9 @@ export function HostEditorModal({
                         跳板链配置
                       </span>
                       <span className="mt-0.5 block truncate text-[12px] text-[var(--ink-secondary)]">
-                        配置多跳 SSH 连接路径
+                        {effectiveDefaultJumpChain
+                          ? `默认经 ${effectiveDefaultJumpChain.name}`
+                          : '配置多跳 SSH 连接路径'}
                       </span>
                     </span>
                   </span>
@@ -1487,7 +1545,7 @@ export function HostEditorModal({
                     暂无跳板链
                   </p>
                   <p className="mt-1 text-[12.5px] text-[var(--ink-secondary)]">
-                    需要经跳板机连接时，可以添加自定义跳板链。
+                    需要经跳板机连接时，可以添加自定义跳板链；未指定时首条会作为默认链路。
                   </p>
                   <button
                     type="button"
@@ -1536,6 +1594,30 @@ export function HostEditorModal({
                           placeholder="跳板链名称 *"
                           className={`h-8 min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)] focus:border-[var(--accent)] focus:bg-[var(--bg-elevated)] focus:outline-none ${fieldInvalidClass(nameKey)}`}
                         />
+                        <button
+                          type="button"
+                          aria-pressed={chain.isDefault}
+                          title={chain.isDefault ? '默认连接链路' : '设为默认连接链路'}
+                          onClick={() => setDefaultJumpChain(chain.id)}
+                          className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[11.5px] transition-colors ${
+                            chain.isDefault
+                              ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                          }`}
+                        >
+                          <span
+                            className={`inline-flex h-3 w-3 items-center justify-center rounded-full border ${
+                              chain.isDefault
+                                ? 'border-[var(--accent)]'
+                                : 'border-[var(--ink-secondary)]'
+                            }`}
+                          >
+                            {chain.isDefault && (
+                              <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
+                            )}
+                          </span>
+                          <span>默认</span>
+                        </button>
                         {renderTestChip(
                           chainTest,
                           () => void runTestJumpChain(chain),
@@ -1546,8 +1628,7 @@ export function HostEditorModal({
                           onClick={() => {
                             clearInvalid(nameKey)
                             clearInvalid(hopsKey)
-                            clearChainTest(chain.id)
-                            setJumpChains((prev) => prev.filter((c) => c.id !== chain.id))
+                            removeJumpChain(chain.id)
                           }}
                           aria-label={`删除跳板链 ${chain.name || chainIdx + 1}`}
                           title="删除"
@@ -1746,7 +1827,13 @@ export function HostEditorModal({
             >
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[12.5px] tabular-nums text-[var(--ink-secondary)]">
-                  {jumpChains.length > 0 ? `共 ${jumpChains.length} 条` : '默认直连'}
+                  {configuredJumpCount > 0
+                    ? `共 ${configuredJumpCount} 条${
+                        effectiveDefaultJumpChain
+                          ? ` · 默认：${effectiveDefaultJumpChain.name}`
+                          : ''
+                      }`
+                    : '默认直连'}
                 </span>
                 {accounts.length > 1 && jumpChains.length > 0 && (
                   <div className="flex items-center gap-2">

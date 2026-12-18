@@ -1,4 +1,29 @@
+import { DEFAULT_CONTEXT_WINDOW } from './context-window'
 import type { AppSettings, BootstrapPayload } from './types'
+
+export const DEFAULT_APP_SETTINGS: AppSettings = {
+  theme: 'light',
+  themePreset: 'default',
+  accentColor: 'blue',
+  customAccentColor: '#2563eb',
+  customBackground: null,
+  customForeground: null,
+  fontFamily: 'system',
+  fontSize: 'standard',
+  reduceMotion: false,
+  defaultApprovalPolicy: 'readonly-auto',
+  selectedModelId: 'deepseek-v4-pro',
+  contextWindow: DEFAULT_CONTEXT_WINDOW,
+  contextWindowSource: 'default',
+  reasoningEffort: 'default',
+  apiBaseURL: 'https://api.deepseek.com/v1',
+  apiKeyConfigured: false,
+  discoveredModels: [],
+  sendShortcut: 'enter',
+  spellCheck: true,
+  showContextUsage: true,
+  autoArchiveInactiveDays: 0
+}
 
 export function createEmptyBootstrapPayload(settings: AppSettings): BootstrapPayload {
   return {
@@ -9,6 +34,7 @@ export function createEmptyBootstrapPayload(settings: AppSettings): BootstrapPay
     messagesByThread: {},
     subAgents: [],
     auditLogs: [],
+    resourceAuthorizations: [],
     metricsByHost: {},
     settings,
     models: []

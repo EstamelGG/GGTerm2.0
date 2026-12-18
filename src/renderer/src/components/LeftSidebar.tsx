@@ -13,6 +13,7 @@ import {
   ArchiveIcon,
   ArchiveRestoreIcon,
   AuditShieldIcon,
+  BrandMarkIcon,
   ChevronRightIcon,
   ClockTaskIcon,
   ComposeIcon,
@@ -42,8 +43,6 @@ import { isReducedMotion } from '../utils/motion'
 const ThreadContextMenu = lazy(() =>
   import('./ThreadContextMenu').then((m) => ({ default: m.ThreadContextMenu }))
 )
-
-const MAX_RECENT_ACTIVE_THREADS = 5
 
 interface LeftSidebarProps {
   activeNav: PrimaryNavKey
@@ -473,7 +472,6 @@ export function LeftSidebar({
       if (aHot !== bHot) return bHot - aHot
       return b.updatedAt - a.updatedAt
     })
-    .slice(0, MAX_RECENT_ACTIVE_THREADS)
 
   const activityThreads = activeThreads
     .filter((t) => matchesThreadFilter(t))
@@ -1004,9 +1002,12 @@ export function LeftSidebar({
       className="flex h-full w-full flex-col border-r border-[var(--border-panel)] bg-[var(--bg-sidebar)] select-none"
     >
       <div className="flex items-center justify-between px-3 pb-1.5 pt-2.5">
-        <span className="px-1 text-[15.5px] font-semibold tracking-tight text-[var(--ink-primary)]">
-          <span className="text-[var(--accent)]">GG</span>Term
-        </span>
+        <div className="flex items-center gap-1.5 px-1">
+          <BrandMarkIcon size={17} />
+          <span className="text-[15.5px] font-semibold tracking-tight text-[var(--ink-primary)]">
+            <span className="text-[var(--accent)]">GG</span>Term
+          </span>
+        </div>
 
         <div className="flex items-center gap-0.5">
           <button

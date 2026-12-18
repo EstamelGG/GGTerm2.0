@@ -1,5 +1,4 @@
 import { randomUUID } from 'node:crypto'
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import {
   ToolLoopAgent,
   stepCountIs,
@@ -9,7 +8,7 @@ import {
 } from 'ai'
 import { z } from 'zod'
 import { resolveModelContextWindow } from '@shared/context-window'
-import { getDefaultHostAccount, getDefaultHostAddress } from '@shared/host-utils'
+import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
 import type { DataChangedScope, LocalOpenRequestEvent } from '@shared/ipc'
 import {
   normalizeReasoningEffort,
@@ -30,7 +29,14 @@ import type { GGTermDatabase } from '../db/database'
 import type { LocalShellManager } from '../local/local-shell-manager'
 import type { SshManager } from '../ssh/ssh-manager'
 import type { ApprovalGate } from './approval-gate'
-import { AgentToolExecutor } from './tool-runtime'
+import {
+  buildReasoningProviderOptions,
+  buildScreenshotInjectionMessage,
+  createOpenAICompatibleModel,
+  describeAgentError,
+  formatAuthorizedHostLines
+} from './llm-helpers'
+import { AgentToolExecutor, truncateText } from './tool-runtime'
 import { createAgentTools } from './tools'
 
 const MAX_SUBAGENT_STEPS = 24
@@ -172,25 +178,20 @@ interface LiveSubAgentSession {
   pauseResolvers: Array<() => void>
   yieldForParentReply: boolean
   needsParentReply: boolean
+  stoppedByParent?: boolean
   latestReportedResult: string | null
   parentCtx: SubAgentParentContext
 }
 
 function truncate(text: string, maxChars: number): string {
-  const trimmed = text.trim()
-  if (trimmed.length <= maxChars) return trimmed
-  return `${trimmed.slice(0, maxChars)}\n...[已截断，共 ${trimmed.length} 字符]`
+  return truncateText(text.trim(), maxChars)
 }
 
 function buildSubAgentScopeMessage(session: LiveSubAgentSession, initialTask: string): string {
-  const hostLines =
-    session.hosts.length > 0
-      ? session.hosts.map((host) => {
-          const addr = getDefaultHostAddress(host)
-          const acc = getDefaultHostAccount(host)
-          return `  - ${host.alias}（hostId: ${host.id}，默认地址: ${addr.hostname}:${addr.port}，默认账号: ${acc.username}）`
-        })
-      : ['  - 无（本子代理未指定远程主机，可使用本地工具或内置浏览器）']
+  const hostLines = formatAuthorizedHostLines(
+    session.hosts,
+    '无（本子代理没有已授权远程主机，可使用本地工具或内置浏览器）'
+  )
 
   const localLines = [
     session.localDirs.length > 0 ? `本地目录：${session.localDirs.join('；')}` : '本地目录：未挂载',
@@ -203,7 +204,7 @@ function buildSubAgentScopeMessage(session: LiveSubAgentSession, initialTask: st
     `- 角色：${session.role || '通用执行子代理'}`,
     `- 使用模型：${session.model.label}（${session.model.modelId}）`,
     ...localLines.map((line) => `- ${line}`),
-    '- 授权远程主机：',
+    '- 已授权远程主机：',
     ...hostLines,
     '',
     '主代理分配的任务：',
@@ -501,11 +502,6 @@ export class SubAgentManager {
     return updated
   }
 
-  recordRun(run: SubAgentRun): SubAgentRun {
-    this.emitRun(run)
-    return run
-  }
-
   reconcileInterruptedRuns(): SubAgentRun[] {
     return this.db.listSubAgents().map((run) => {
       const isLive = this.sessions.has(run.id) && Boolean(this.sessions.get(run.id)?.activePromise)
@@ -537,6 +533,7 @@ export class SubAgentManager {
     }
     this.sessions.clear()
     this.parentInboxByThread.clear()
+    this.runIdsByParentMessage.clear()
   }
 
   private buildSnapshotResult(
@@ -566,6 +563,7 @@ export class SubAgentManager {
     session.abortController = abortController
     session.yieldForParentReply = false
     session.needsParentReply = false
+    session.stoppedByParent = false
     session.latestReportedResult = null
 
     const parentSignal = session.parentCtx.abortSignal
@@ -585,13 +583,13 @@ export class SubAgentManager {
       }
       this.emitRun(session.run, session.parentCtx)
 
-      const provider = createOpenAICompatible({
-        name: session.model.providerName ?? 'ggterm-subagent',
-        baseURL: session.model.baseURL.trim().replace(/\/+$/, ''),
+      const languageModel = createOpenAICompatibleModel({
+        providerName: session.model.providerName ?? 'ggterm-subagent',
+        baseURL: session.model.baseURL,
         apiKey: session.model.apiKey,
+        modelId: session.model.modelId,
         includeUsage: true
       })
-      const languageModel = provider(session.model.modelId)
 
       const subExecutor = new AgentToolExecutor({
         db: this.db,
@@ -755,20 +753,7 @@ export class SubAgentManager {
 
           const images = subExecutor.drainModelImages()
           if (images.length > 0) {
-            injected.push({
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text: '以下是 browser_screenshot 返回的网页截图，请直接查看并继续任务。'
-                },
-                ...images.map((image) => ({
-                  type: 'file' as const,
-                  data: { type: 'data' as const, data: image.data },
-                  mediaType: image.mediaType
-                }))
-              ]
-            })
+            injected.push(buildScreenshotInjectionMessage(images))
           }
 
           if (injected.length === 0) return undefined
@@ -779,13 +764,7 @@ export class SubAgentManager {
       try {
         const result = await agent.generate({
           messages: session.conversation,
-          ...(session.model.reasoningEffort === 'default'
-            ? {}
-            : {
-                providerOptions: {
-                  openaiCompatible: { reasoningEffort: session.model.reasoningEffort }
-                }
-              }),
+          ...buildReasoningProviderOptions(session.model.reasoningEffort),
           abortSignal: abortController.signal
         })
 
@@ -847,12 +826,12 @@ export class SubAgentManager {
         this.emitRun(session.run, session.parentCtx)
         return this.buildSnapshotResult(session, true)
       } catch (error) {
-        const errMsg =
-          abortController.signal.aborted
-            ? '子代理执行已中止'
-            : error instanceof Error
-              ? error.message
-              : String(error)
+        if (session.stoppedByParent) {
+          return this.buildSnapshotResult(session, true)
+        }
+        const errMsg = abortController.signal.aborted
+          ? '子代理执行已中止'
+          : describeAgentError(error, session.model.apiKey, '子代理执行已中止')
         const settledSteps: SubAgentStep[] = session.run.steps.map((step) =>
           step.status === 'running' || step.status === 'waiting'
             ? { ...step, status: 'paused' }
@@ -912,12 +891,14 @@ export class SubAgentManager {
           title: input.title,
           hostAlias: '',
           status: 'failed',
-          error: `以下主机未在当前会话授权范围内，无法分配给子代理：${unauthorized.join(', ')}`,
+          error: `以下主机尚未在当前会话授权，无法分配给子代理：${unauthorized.join(', ')}`,
           steps: [],
           messages: []
         }
       }
-      scopedHosts = requestedHostIds.map((id) => authorizedById.get(id)!)
+      scopedHosts = getHostIdsWithJumpDependencies(parentCtx.hosts, requestedHostIds)
+        .map((id) => authorizedById.get(id))
+        .filter((host): host is HostRecord => Boolean(host))
     } else {
       scopedHosts = [...parentCtx.hosts]
     }
@@ -1298,15 +1279,20 @@ export class SubAgentManager {
 
     let timedOut = false
     if (activePromises.length > 0) {
-      await Promise.race([
-        Promise.allSettled(activePromises),
-        new Promise<void>((resolve) => {
-          setTimeout(() => {
-            timedOut = true
-            resolve()
-          }, clampedTimeout)
-        })
-      ])
+      let timeoutHandle: ReturnType<typeof setTimeout> | null = null
+      try {
+        await Promise.race([
+          Promise.allSettled(activePromises),
+          new Promise<void>((resolve) => {
+            timeoutHandle = setTimeout(() => {
+              timedOut = true
+              resolve()
+            }, clampedTimeout)
+          })
+        ])
+      } finally {
+        if (timeoutHandle) clearTimeout(timeoutHandle)
+      }
     }
 
     const allStored = this.listRuns(threadId)
@@ -1352,6 +1338,7 @@ export class SubAgentManager {
         messages: []
       }
     }
+    session.stoppedByParent = true
     session.abortController?.abort()
     this.flushPauseResolvers(session)
     const note = reason?.trim() ? `主代理中止：${reason.trim()}` : '已由主代理停止'

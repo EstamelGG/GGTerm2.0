@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { promises as fs } from 'node:fs'
-import os from 'node:os'
-import path from 'node:path'
 import { TextDecoder } from 'node:util'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage, shell } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage } from 'electron'
 import {
   IPC_CHANNELS,
+  type AbortAgentInput,
+  type AgentAbortResult,
   type ApprovalDecisionInput,
   type ApprovalDecisionResult,
+  type AuditLogOutputResult,
   type BrowserRegisterViewInput,
   type CreateFolderInput,
   type CreateHostInput,
@@ -17,11 +17,7 @@ import {
   type DataChangedScope,
   type EditAction,
   type FetchUrlTitleResult,
-  type ListLocalDirectoryResult,
-  type LocalFileEntry,
   type LocalOpenRequestEvent,
-  type OpenLocalPathResult,
-  type ReadLocalFileResult,
   type RunAgentInput,
   type SendMessageInput,
   type SendMessageResult,
@@ -35,8 +31,7 @@ import {
   type SubAgentUserMessageInput,
   type SubAgentUserMessageResult,
   type TestHostConnectionInput,
-  type UpdateThreadPatch,
-  type WriteLocalFileResult
+  type UpdateThreadPatch
 } from '@shared/ipc'
 import {
   formatFallbackUrlTitle,
@@ -45,13 +40,13 @@ import {
   sanitizeUrlMentionTitle
 } from '@shared/composer-directives'
 import { resolveModelContextWindow } from '@shared/context-window'
-import { getAllowedHostAccounts } from '@shared/host-utils'
-import { getLocalFileMediaFormat } from '@shared/local-file-format'
+import { getAllowedHostAccounts, getHostIdsWithJumpDependencies } from '@shared/host-utils'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import {
   normalizeReasoningEffort,
   resolveReasoningEffortForModel
 } from '@shared/reasoning-effort'
+import { isUserStoppedAssistantMessage } from '@shared/streaming'
 import type {
   AppSettings,
   AuditLogEntry,
@@ -65,6 +60,7 @@ import type {
   ModelDiscoveryResult,
   ProjectRecord,
   ReasoningEffort,
+  SessionResourceAuthorization,
   StreamCoalescedChunk,
   StreamDoneEvent,
   StreamPartUpdate,
@@ -74,18 +70,23 @@ import type {
 } from '@shared/types'
 import type { AgentRuntime } from '../agent/runtime'
 import { predictNextUserMessage } from '../agent/composer-prediction'
+import { summarizeThreadTitle } from '../agent/thread-title'
 import type { SubAgentManager, SubAgentParentContext } from '../agent/subagent-manager'
 import type { BrowserController } from '../browser/browser-controller'
 import type { GGTermDatabase } from '../db/database'
 import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
+import { sanitizeTerminalOutput } from '../shell/session-buffer'
+import {
+  listLocalDirectory,
+  openLocalPathExternal,
+  readLocalFile,
+  revealLocalPath,
+  writeLocalFile
+} from '../local/local-files'
 import type { LocalShellManager } from '../local/local-shell-manager'
 import type { SshManager } from '../ssh/ssh-manager'
 import { IpcDeltaCoalescer } from './delta-coalescer'
 
-const MAX_DIRECTORY_ENTRIES = 500
-const MAX_EDITABLE_FILE_BYTES = 4 * 1024 * 1024
-const MAX_MEDIA_FILE_BYTES = 80 * 1024 * 1024
-const MAX_MEDIA_FILE_MEGABYTES = Math.floor(MAX_MEDIA_FILE_BYTES / (1024 * 1024))
 const MAX_URL_TITLE_BYTES = 65_536
 const URL_TITLE_TIMEOUT_MS = 4_000
 const MAX_MESSAGE_IMAGE_COUNT = 6
@@ -122,6 +123,14 @@ function createUserImageParts(
         ? { name: image.name.trim().slice(0, 120) }
         : {})
     }))
+}
+
+function getMessageTextContent(message: ChatMessage): string {
+  return message.parts
+    .filter((part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text')
+    .map((part) => part.text)
+    .join('\n')
+    .trim()
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -215,289 +224,6 @@ async function fetchUrlPageTitle(rawUrl: string): Promise<FetchUrlTitleResult> {
   }
 }
 
-function formatFileError(error: unknown): string {
-  const code = (error as NodeJS.ErrnoException | null)?.code
-  switch (code) {
-    case 'ENOENT':
-      return '路径不存在'
-    case 'EACCES':
-    case 'EPERM':
-      return '没有访问该路径的权限'
-    case 'ENOTDIR':
-      return '目标不是目录'
-    case 'EISDIR':
-      return '目标是目录，无法按文件处理'
-    case 'ENOSPC':
-      return '磁盘空间不足'
-    case 'ELOOP':
-      return '符号链接层级过多'
-    default:
-      return error instanceof Error && error.message ? error.message : '文件操作失败'
-  }
-}
-
-function expandHomePath(input: string): string {
-  if (input === '~') return os.homedir()
-  if (input.startsWith('~/') || input.startsWith('~\\')) {
-    return path.join(os.homedir(), input.slice(2))
-  }
-  return input
-}
-
-function resolveLocalPath(rawPath: string, baseDir?: string): string {
-  const cleaned = typeof rawPath === 'string' ? rawPath.trim() : ''
-  if (!cleaned) {
-    throw Object.assign(new Error('路径不能为空'), { code: 'EINVAL' })
-  }
-
-  let target = expandHomePath(cleaned)
-  if (!path.isAbsolute(target)) {
-    const expandedBase = typeof baseDir === 'string' && baseDir.trim() ? expandHomePath(baseDir.trim()) : ''
-    target =
-      expandedBase && path.isAbsolute(expandedBase)
-        ? path.resolve(expandedBase, target)
-        : path.resolve(target)
-  }
-  return path.normalize(target)
-}
-
-function decodeTextBuffer(buffer: Buffer): { content: string; binary: boolean } {
-  if (buffer.length >= 2 && buffer[0] === 0xff && buffer[1] === 0xfe) {
-    return { content: buffer.subarray(2).toString('utf16le'), binary: false }
-  }
-  if (buffer.length >= 2 && buffer[0] === 0xfe && buffer[1] === 0xff) {
-    const payload = buffer.subarray(2)
-    const swapped = Buffer.alloc(payload.length - (payload.length % 2))
-    for (let i = 0; i + 1 < payload.length; i += 2) {
-      swapped[i] = payload[i + 1]!
-      swapped[i + 1] = payload[i]!
-    }
-    return { content: swapped.toString('utf16le'), binary: false }
-  }
-
-  const payload =
-    buffer.length >= 3 && buffer[0] === 0xef && buffer[1] === 0xbb && buffer[2] === 0xbf
-      ? buffer.subarray(3)
-      : buffer
-  const sniffLength = Math.min(payload.length, 8192)
-  for (let i = 0; i < sniffLength; i += 1) {
-    if (payload[i] === 0) {
-      return { content: '', binary: true }
-    }
-  }
-  try {
-    const decoder = new TextDecoder('utf-8', { fatal: true })
-    return { content: decoder.decode(payload), binary: false }
-  } catch {
-    return { content: '', binary: true }
-  }
-}
-
-function toArrayBuffer(buffer: Buffer): ArrayBuffer {
-  return buffer.buffer.slice(
-    buffer.byteOffset,
-    buffer.byteOffset + buffer.byteLength
-  ) as ArrayBuffer
-}
-
-async function listLocalDirectory(
-  rawPath: string,
-  baseDir?: string
-): Promise<ListLocalDirectoryResult> {
-  let resolved = ''
-  try {
-    resolved = resolveLocalPath(rawPath, baseDir)
-    const stats = await fs.stat(resolved)
-    if (!stats.isDirectory()) {
-      return { ok: false, path: resolved, error: '目标不是目录' }
-    }
-
-    const dirents = await fs.readdir(resolved, { withFileTypes: true })
-    const visible = dirents.slice(0, MAX_DIRECTORY_ENTRIES)
-    const entries = await Promise.all(
-      visible.map(async (dirent): Promise<LocalFileEntry> => {
-        const childPath = path.join(resolved, dirent.name)
-        try {
-          const childStats = await fs.stat(childPath)
-          const isDirectory = childStats.isDirectory()
-          return {
-            name: dirent.name,
-            path: childPath,
-            isDirectory,
-            ...(isDirectory ? {} : { size: childStats.size }),
-            modifiedAt: childStats.mtimeMs
-          }
-        } catch {
-          return {
-            name: dirent.name,
-            path: childPath,
-            isDirectory: dirent.isDirectory()
-          }
-        }
-      })
-    )
-    entries.sort((left, right) => {
-      if (left.isDirectory !== right.isDirectory) return left.isDirectory ? -1 : 1
-      return left.name.localeCompare(right.name, 'zh-CN', {
-        numeric: true,
-        sensitivity: 'base'
-      })
-    })
-
-    return {
-      ok: true,
-      path: resolved,
-      entries,
-      total: dirents.length,
-      truncated: dirents.length > visible.length
-    }
-  } catch (error) {
-    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
-  }
-}
-
-async function readLocalFile(rawPath: string, baseDir?: string): Promise<ReadLocalFileResult> {
-  let resolved = ''
-  try {
-    resolved = resolveLocalPath(rawPath, baseDir)
-    const stats = await fs.stat(resolved)
-    if (stats.isDirectory()) {
-      return {
-        ok: true,
-        path: resolved,
-        kind: 'directory',
-        modifiedAt: stats.mtimeMs
-      }
-    }
-
-    const mediaFormat = getLocalFileMediaFormat(resolved)
-    if (mediaFormat) {
-      if (stats.size > MAX_MEDIA_FILE_BYTES) {
-        return {
-          ok: true,
-          path: resolved,
-          kind: 'too-large',
-          size: stats.size,
-          modifiedAt: stats.mtimeMs,
-          error: `文件超过内置预览大小上限（${MAX_MEDIA_FILE_MEGABYTES} MB），请使用外部方式打开`
-        }
-      }
-
-      const mediaBuffer = await fs.readFile(resolved)
-      return {
-        ok: true,
-        path: resolved,
-        kind: mediaFormat.kind,
-        data: toArrayBuffer(mediaBuffer),
-        mimeType: mediaFormat.mimeType,
-        size: mediaBuffer.length,
-        modifiedAt: stats.mtimeMs
-      }
-    }
-
-    if (stats.size > MAX_EDITABLE_FILE_BYTES) {
-      return {
-        ok: true,
-        path: resolved,
-        kind: 'too-large',
-        size: stats.size,
-        modifiedAt: stats.mtimeMs,
-        error: '文件超过内置文本查看大小上限（4 MB），请使用外部方式打开'
-      }
-    }
-
-    const buffer = await fs.readFile(resolved)
-    const { content, binary } = decodeTextBuffer(buffer)
-    if (binary) {
-      return {
-        ok: true,
-        path: resolved,
-        kind: 'binary',
-        size: buffer.length,
-        modifiedAt: stats.mtimeMs
-      }
-    }
-    return {
-      ok: true,
-      path: resolved,
-      kind: 'text',
-      content,
-      size: buffer.length,
-      modifiedAt: stats.mtimeMs
-    }
-  } catch (error) {
-    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
-  }
-}
-
-async function writeLocalFile(
-  rawPath: string,
-  content: string,
-  baseDir?: string
-): Promise<WriteLocalFileResult> {
-  let resolved = ''
-  try {
-    if (typeof content !== 'string') {
-      return { ok: false, error: '写入内容格式无效' }
-    }
-    resolved = resolveLocalPath(rawPath, baseDir)
-    const stats = await fs.stat(resolved)
-    if (stats.isDirectory()) {
-      return { ok: false, path: resolved, error: '目标是目录，无法写入' }
-    }
-    await fs.writeFile(resolved, content, 'utf8')
-    const nextStats = await fs.stat(resolved)
-    return {
-      ok: true,
-      path: resolved,
-      size: nextStats.size,
-      modifiedAt: nextStats.mtimeMs
-    }
-  } catch (error) {
-    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
-  }
-}
-
-async function openLocalPathExternal(
-  rawPath: string,
-  baseDir?: string
-): Promise<OpenLocalPathResult> {
-  let resolved = ''
-  try {
-    resolved = resolveLocalPath(rawPath, baseDir)
-    await fs.access(resolved)
-    const openError = await shell.openPath(resolved)
-    if (openError) {
-      return { ok: false, path: resolved, error: `无法调用系统应用打开：${openError}` }
-    }
-    return { ok: true, path: resolved }
-  } catch (error) {
-    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
-  }
-}
-
-async function revealLocalPath(
-  rawPath: string,
-  baseDir?: string
-): Promise<OpenLocalPathResult> {
-  let resolved = ''
-  try {
-    resolved = resolveLocalPath(rawPath, baseDir)
-    const stats = await fs.stat(resolved)
-    if (stats.isDirectory()) {
-      const openError = await shell.openPath(resolved)
-      if (openError) {
-        return { ok: false, path: resolved, error: `无法调用系统文件管理器：${openError}` }
-      }
-      return { ok: true, path: resolved }
-    }
-    shell.showItemInFolder(resolved)
-    return { ok: true, path: resolved }
-  } catch (error) {
-    return { ok: false, path: resolved || undefined, error: formatFileError(error) }
-  }
-}
-
 export function registerIpcHandlers(
   db: GGTermDatabase,
   runtime: AgentRuntime,
@@ -538,6 +264,12 @@ export function registerIpcHandlers(
     db.saveSecret(API_KEY_SECRET, stored)
   }
 
+  const sendToWindow = (channel: string, payload: unknown): void => {
+    const win = getWindow()
+    if (!win || win.isDestroyed()) return
+    win.webContents.send(channel, payload)
+  }
+
   const coalescer = new IpcDeltaCoalescer((chunks: StreamCoalescedChunk[]) => {
     const win = getWindow()
     if (!win || win.isDestroyed()) return
@@ -546,35 +278,30 @@ export function registerIpcHandlers(
     }
   })
 
-  const sendPartUpdate = (update: StreamPartUpdate): void => {
-    const win = getWindow()
-    if (!win || win.isDestroyed()) return
-    win.webContents.send(IPC_CHANNELS.STREAM_PART_UPDATE, update)
+  const sendPartUpdate = (update: StreamPartUpdate): void =>
+    sendToWindow(IPC_CHANNELS.STREAM_PART_UPDATE, update)
+
+  const sendStreamDone = (event: StreamDoneEvent): void =>
+    sendToWindow(IPC_CHANNELS.STREAM_DONE, event)
+
+  const toUiAuditLogEntry = (entry: AuditLogEntry): AuditLogEntry => {
+    const { output: _output, outputCompressed: _outputCompressed, ...rest } = entry
+    return rest
   }
 
-  const sendStreamDone = (event: StreamDoneEvent): void => {
-    const win = getWindow()
-    if (!win || win.isDestroyed()) return
-    win.webContents.send(IPC_CHANNELS.STREAM_DONE, event)
-  }
+  const sendAuditUpdate = (entry: AuditLogEntry): void =>
+    sendToWindow(IPC_CHANNELS.AUDIT_LOG_UPDATE, toUiAuditLogEntry(entry))
 
-  const sendAuditUpdate = (entry: AuditLogEntry): void => {
-    const win = getWindow()
-    if (!win || win.isDestroyed()) return
-    win.webContents.send(IPC_CHANNELS.AUDIT_LOG_UPDATE, entry)
-  }
+  const sendDataChanged = (scope: DataChangedScope): void =>
+    sendToWindow(IPC_CHANNELS.DATA_CHANGED, scope)
 
-  const sendDataChanged = (scope: DataChangedScope): void => {
-    const win = getWindow()
-    if (!win || win.isDestroyed()) return
-    win.webContents.send(IPC_CHANNELS.DATA_CHANGED, scope)
-  }
+  const sendThreadTitleUpdated = (thread: ThreadRecord): void =>
+    sendToWindow(IPC_CHANNELS.THREAD_TITLE_UPDATED, thread)
 
-  const sendLocalOpenRequest = (request: LocalOpenRequestEvent): void => {
-    const win = getWindow()
-    if (!win || win.isDestroyed()) return
-    win.webContents.send(IPC_CHANNELS.LOCAL_OPEN_REQUEST, request)
-  }
+  const sendLocalOpenRequest = (request: LocalOpenRequestEvent): void =>
+    sendToWindow(IPC_CHANNELS.LOCAL_OPEN_REQUEST, request)
+
+  const activeAgentRuns = new Map<string, Set<AbortController>>()
 
   const getManagedShellSession = (sessionId: string) =>
     localShellManager.getShellSession(sessionId) ?? sshManager.getShellSession(sessionId)
@@ -652,11 +379,28 @@ export function registerIpcHandlers(
       runtimeModel,
       normalizeReasoningEffort(thread.reasoningEffort ?? settings.reasoningEffort)
     )
-    const hostsById = new Map(db.listHosts().map((host) => [host.id, host]))
-    const hostIds = thread.hostIds.length > 0 ? thread.hostIds : run.hostId ? [run.hostId] : []
-    const hosts = hostIds
+    const allHosts = db.listHosts()
+    const hostsById = new Map(allHosts.map((host) => [host.id, host]))
+    const temporaryHostIds = runtime.approvalGate.getTemporarilyAuthorizedHostIds(run.threadId)
+    const hostIds = Array.from(
+      new Set([
+        ...(thread.hostIds.length > 0 ? thread.hostIds : run.hostId ? [run.hostId] : []),
+        ...temporaryHostIds
+      ])
+    )
+    const hosts = getHostIdsWithJumpDependencies(allHosts, hostIds)
       .map((id) => hostsById.get(id))
       .filter((host): host is HostRecord => Boolean(host))
+    const temporaryLocalDirs = runtime.approvalGate.getTemporarilyAuthorizedLocalDirs(
+      run.threadId
+    )
+    const temporaryLocalFiles = runtime.approvalGate.getTemporarilyAuthorizedLocalFiles(
+      run.threadId
+    )
+    const baseLocalDirs =
+      thread.localDirs.length > 0 ? thread.localDirs : [getSessionTempDir(run.threadId)]
+    const localDirs = Array.from(new Set([...baseLocalDirs, ...temporaryLocalDirs]))
+    const localFiles = Array.from(new Set([...thread.localFiles, ...temporaryLocalFiles]))
     const parentMessage = db.listMessagesByThread(run.threadId).find((message) =>
       message.parts.some(
         (part) => part.type === 'subagent-summary' && part.runIds.includes(run.id)
@@ -675,11 +419,8 @@ export function registerIpcHandlers(
       localShellManager,
       browserController,
       approvalPolicy: settings.defaultApprovalPolicy,
-      localDirs:
-        thread.localDirs.length > 0
-          ? [...thread.localDirs]
-          : [getSessionTempDir(run.threadId)],
-      localFiles: [...thread.localFiles],
+      localDirs,
+      localFiles,
       hosts,
       ...(thread.hostAccountScope ? { hostAccountScope: thread.hostAccountScope } : {}),
       modelDefaults: {
@@ -713,6 +454,92 @@ export function registerIpcHandlers(
     }
   }
 
+  const autoTitleInFlight = new Set<string>()
+  let titleBackfillStarted = false
+
+  const maybeAutoSummarizeThreadTitle = async (threadId: string): Promise<void> => {
+    if (autoTitleInFlight.has(threadId)) return
+    const thread = db.listThreads().find((item) => item.id === threadId)
+    if (!thread) return
+    const rawMessages = db.listMessagesByThread(threadId)
+    const roundCount = rawMessages.filter((message) => message.role === 'user').length
+    if (roundCount === 0) return
+    const lastMessage = rawMessages[rawMessages.length - 1]
+    if (lastMessage?.role === 'assistant' && !lastMessage.isStreaming) {
+      const lastAssistantContent = lastMessage.parts
+        .filter(
+          (part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text'
+        )
+        .map((part) => part.text)
+        .join('\n')
+        .trim()
+      if (lastAssistantContent.startsWith('> Agent 执行失败')) return
+    }
+    const lastAutoRound = db.getThreadTitleAutoRound(threadId)
+    const shouldSummarize =
+      roundCount === 1 || (roundCount > 0 && roundCount % 10 === 0) || lastAutoRound === 0
+    if (!shouldSummarize) return
+    if (lastAutoRound >= roundCount) return
+
+    autoTitleInFlight.add(threadId)
+    let timer: ReturnType<typeof setTimeout> | undefined
+    try {
+      const settings = db.getSettings()
+      const apiKey = readStoredApiKey().trim()
+      if (!apiKey || !settings.apiBaseURL.trim()) return
+      const runtimeModel = resolveRuntimeModel(settings, thread.modelId || settings.selectedModelId)
+      if (!runtimeModel.modelId) return
+      const reasoningEffort = resolveReasoningEffortForModel(runtimeModel, 'none')
+      const messages = rawMessages
+        .map((message) => ({
+          role: message.role,
+          content: message.parts
+            .filter(
+              (part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text'
+            )
+            .map((part) => part.text)
+            .join('\n')
+            .trim()
+        }))
+        .filter((message) => message.content.length > 0)
+      if (messages.length === 0) return
+
+      const controller = new AbortController()
+      timer = setTimeout(() => controller.abort(), 15_000)
+      const title = await summarizeThreadTitle({
+        messages,
+        currentTitle: thread.title,
+        config: {
+          baseURL: runtimeModel.baseURL,
+          apiKey,
+          modelId: runtimeModel.modelId,
+          ...(runtimeModel.providerName ? { providerName: runtimeModel.providerName } : {}),
+          reasoningEffort
+        },
+        abortSignal: controller.signal
+      })
+      if (!title) return
+
+      const currentThread = db.listThreads().find((item) => item.id === threadId)
+      if (!currentThread) return
+      const currentRoundCount = db
+        .listMessagesByThread(threadId)
+        .filter((message) => message.role === 'user').length
+      if (currentRoundCount < roundCount) return
+      if (currentThread.title === title) {
+        db.markThreadTitleAutoRound(threadId, roundCount)
+        return
+      }
+      const updated = db.setThreadAutoTitle(threadId, title, roundCount)
+      if (updated) sendThreadTitleUpdated(updated)
+    } catch {
+      // Keep the existing title when automatic summarization fails.
+    } finally {
+      if (timer) clearTimeout(timer)
+      autoTitleInFlight.delete(threadId)
+    }
+  }
+
   subAgentManager.subscribe((run) => {
     const win = getWindow()
     if (win && !win.isDestroyed()) {
@@ -736,6 +563,10 @@ export function registerIpcHandlers(
     const messagesByThread: Record<string, ChatMessage[]> = {}
     for (const thread of threads) {
       const rawMessages = db.listMessagesByThread(thread.id)
+      if (activeAgentRuns.has(thread.id)) {
+        messagesByThread[thread.id] = rawMessages
+        continue
+      }
       const reconciled = rawMessages.map((msg) => {
         let changed = false
         const nextParts = msg.parts.map((part) => {
@@ -815,6 +646,71 @@ export function registerIpcHandlers(
       return entry
     })
 
+    if (!titleBackfillStarted) {
+      titleBackfillStarted = true
+      const titleCandidates = threads
+        .filter(
+          (thread) => !thread.isArchived && db.getThreadTitleAutoRound(thread.id) === 0
+        )
+        .slice(0, 20)
+      if (titleCandidates.length > 0) {
+        setTimeout(() => {
+          void (async () => {
+            for (const candidate of titleCandidates) {
+              await maybeAutoSummarizeThreadTitle(candidate.id)
+            }
+          })()
+        }, 900)
+      }
+    }
+
+    const resourceAuthorizations: SessionResourceAuthorization[] = []
+    const seenAuthorizations = new Set<string>()
+    const addAuthorization = (
+      threadId: string,
+      kind: SessionResourceAuthorization['kind'],
+      resourceId: string,
+      source: SessionResourceAuthorization['source'],
+      expiresAt?: number
+    ) => {
+      const key = `${threadId}\u0000${kind}\u0000${resourceId}`
+      if (seenAuthorizations.has(key)) return
+      seenAuthorizations.add(key)
+      resourceAuthorizations.push({
+        threadId,
+        kind,
+        resourceId,
+        source,
+        ...(expiresAt !== undefined ? { expiresAt } : {})
+      })
+    }
+
+    for (const thread of threads) {
+      const primaryHostIds = new Set(thread.hostIds)
+      const longTermHostIds = getHostIdsWithJumpDependencies(existingHosts, primaryHostIds)
+      const longTermHostIdSet = new Set(longTermHostIds)
+      for (const hostId of longTermHostIds) {
+        addAuthorization(
+          thread.id,
+          'host',
+          hostId,
+          primaryHostIds.has(hostId) ? 'granted' : 'jump-dependency'
+        )
+      }
+      for (const grant of runtime.approvalGate.listTemporaryGrants(thread.id)) {
+        if (grant.kind === 'host' && longTermHostIdSet.has(grant.resourceId)) continue
+        if (grant.kind === 'directory' && thread.localDirs.includes(grant.resourceId)) continue
+        if (grant.kind === 'file' && thread.localFiles.includes(grant.resourceId)) continue
+        addAuthorization(thread.id, grant.kind, grant.resourceId, 'temporary', grant.expiresAt)
+      }
+      for (const dir of thread.localDirs) {
+        addAuthorization(thread.id, 'directory', dir, 'granted')
+      }
+      for (const file of thread.localFiles) {
+        addAuthorization(thread.id, 'file', file, 'granted')
+      }
+    }
+
     return {
       projects: db.listProjects(),
       hosts: existingHosts,
@@ -823,11 +719,26 @@ export function registerIpcHandlers(
       messagesByThread,
       subAgents: subAgentManager.reconcileInterruptedRuns(),
       auditLogs,
+      resourceAuthorizations,
       metricsByHost: {},
       settings,
       models: []
     }
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET,
+    (_event, entryId: string): AuditLogOutputResult => {
+      if (typeof entryId !== 'string' || !entryId) {
+        return { ok: false, error: '无效的命令记录 ID' }
+      }
+      const output = db.getAuditLogOutput(entryId)
+      if (output === null) {
+        return { ok: false, error: '该命令记录没有可读取的输出' }
+      }
+      return { ok: true, output: sanitizeTerminalOutput(output) }
+    }
+  )
 
   ipcMain.handle(
     IPC_CHANNELS.SETTINGS_UPDATE,
@@ -967,6 +878,10 @@ export function registerIpcHandlers(
     (_event, targetPath: string, baseDir?: string) => revealLocalPath(targetPath, baseDir)
   )
 
+  ipcMain.handle(IPC_CHANNELS.FILE_SESSION_TEMP_DIR, (_event, threadId: string) =>
+    getSessionTempDir(typeof threadId === 'string' ? threadId : 'session')
+  )
+
   ipcMain.handle(IPC_CHANNELS.URL_FETCH_TITLE, (_event, rawUrl: string) =>
     fetchUrlPageTitle(typeof rawUrl === 'string' ? rawUrl : '')
   )
@@ -983,6 +898,11 @@ export function registerIpcHandlers(
   ipcMain.on(IPC_CHANNELS.BROWSER_ACTIVATE_VIEW, (_event, tabId: string) => {
     browserController.activateView(tabId)
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.BROWSER_ALLOW_CERTIFICATE,
+    (_event, tabId: string, url: string) => browserController.allowCertificate(tabId, url)
+  )
 
   ipcMain.handle(
     IPC_CHANNELS.SHELL_REMOTE_START,
@@ -1013,6 +933,7 @@ export function registerIpcHandlers(
           addressId: input.addressId,
           accountId: input.accountId,
           jumpChainId: input.jumpChainId,
+          direct: input.direct,
           allHosts: db.listHosts(),
           cols: input.cols,
           rows: input.rows,
@@ -1091,38 +1012,6 @@ export function registerIpcHandlers(
       try {
         const result = await session.readRaw(
           clampShellWait(input.waitMs, 0),
-          clampShellMaxChars(input.maxChars)
-        )
-        return {
-          ok: true,
-          sessionId: session.id,
-          output: result.output,
-          closed: result.closed
-        }
-      } catch (error) {
-        return {
-          ok: false,
-          sessionId: session.id,
-          error: error instanceof Error ? error.message : String(error)
-        }
-      }
-    }
-  )
-
-  ipcMain.handle(
-    IPC_CHANNELS.SHELL_INTERRUPT,
-    async (_event, input: ShellSessionInput): Promise<ShellSessionResult> => {
-      const session = getManagedShellSession(input.sessionId)
-      if (!session) {
-        return {
-          ok: false,
-          sessionId: input.sessionId,
-          error: 'Shell 会话不存在或已关闭'
-        }
-      }
-      try {
-        const result = await session.interrupt(
-          clampShellWait(input.waitMs, 300, 10_000),
           clampShellMaxChars(input.maxChars)
         )
         return {
@@ -1223,15 +1112,6 @@ export function registerIpcHandlers(
   })
 
   ipcMain.handle(
-    IPC_CHANNELS.HOST_MOVE_FOLDER,
-    (_event, hostId: string, folderId: string | null) => {
-      const updated = db.moveHostFolder(hostId, folderId)
-      if (updated) sendDataChanged('hosts')
-      return updated
-    }
-  )
-
-  ipcMain.handle(
     IPC_CHANNELS.HOST_TEST_CONNECTION,
     (_event, input: TestHostConnectionInput) => {
       return sshManager.testConnection(input)
@@ -1327,6 +1207,7 @@ export function registerIpcHandlers(
     if (deleted) {
       sshManager.closeShellSessionsForThread(threadId)
       localShellManager.closeShellSessionsForThread(threadId)
+      runtime.approvalGate.clearThread(threadId)
       removeSessionTempDir(threadId)
       sendDataChanged('threads')
     }
@@ -1337,6 +1218,71 @@ export function registerIpcHandlers(
     IPC_CHANNELS.THREAD_SEND_MESSAGE,
     (_event, input: SendMessageInput): SendMessageResult => {
       const now = Date.now()
+      const settings = db.getSettings()
+      const apiKey = readStoredApiKey().trim()
+      const shouldRun = Boolean(apiKey && settings.apiBaseURL.trim())
+      const createAssistantMessage = (
+        streaming: boolean,
+        fallbackText = '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+      ): ChatMessage => ({
+        id: `msg-${randomUUID().slice(0, 8)}`,
+        threadId: input.threadId,
+        role: 'assistant',
+        createdAt: now + 1,
+        parts: streaming
+          ? []
+          : [
+              {
+                id: `part-${randomUUID().slice(0, 8)}`,
+                type: 'text',
+                text: fallbackText
+              }
+            ],
+        isStreaming: streaming
+      })
+
+      if (input.resume) {
+        const existingMessages = db.listMessagesByThread(input.threadId)
+        const lastMessage = existingMessages[existingMessages.length - 1]
+        const lastUserMessage = [...existingMessages]
+          .reverse()
+          .find((message) => message.role === 'user')
+        if (!lastUserMessage || !isUserStoppedAssistantMessage(lastMessage)) {
+          const assistantMessage = createAssistantMessage(
+            false,
+            '无法继续：当前没有可恢复的已停止指令。'
+          )
+          db.upsertMessage(assistantMessage)
+          const fallbackUserMessage: ChatMessage = lastUserMessage ?? {
+            id: `msg-${randomUUID().slice(0, 8)}`,
+            threadId: input.threadId,
+            role: 'user',
+            createdAt: now,
+            parts: [
+              {
+                id: `part-${randomUUID().slice(0, 8)}`,
+                type: 'text',
+                text: input.content
+              }
+            ]
+          }
+          return {
+            userMessage: fallbackUserMessage,
+            assistantMessage,
+            shouldRun: false,
+            resumed: true
+          }
+        }
+        const assistantMessage = createAssistantMessage(shouldRun)
+        db.upsertMessage(assistantMessage)
+        return {
+          userMessage: lastUserMessage,
+          assistantMessage,
+          shouldRun,
+          resumed: true
+        }
+      }
+
       const userMessage: ChatMessage = {
         id: `msg-${randomUUID().slice(0, 8)}`,
         threadId: input.threadId,
@@ -1349,35 +1295,9 @@ export function registerIpcHandlers(
       }
       db.upsertMessage(userMessage)
 
-      const settings = db.getSettings()
-      const apiKey = readStoredApiKey().trim()
-      const shouldRun = Boolean(apiKey && settings.apiBaseURL.trim())
-
-      const partId = `part-${randomUUID().slice(0, 8)}`
-      const assistantMessage: ChatMessage = shouldRun
-        ? {
-            id: `msg-${randomUUID().slice(0, 8)}`,
-            threadId: input.threadId,
-            role: 'assistant',
-            createdAt: now + 1,
-            parts: [],
-            isStreaming: true
-          }
-        : {
-            id: `msg-${randomUUID().slice(0, 8)}`,
-            threadId: input.threadId,
-            role: 'assistant',
-            createdAt: now + 1,
-            isStreaming: false,
-            parts: [
-              {
-                id: partId,
-                type: 'text',
-                text: '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
-              }
-            ]
-          }
+      const assistantMessage = createAssistantMessage(shouldRun)
       db.upsertMessage(assistantMessage)
+      void maybeAutoSummarizeThreadTitle(input.threadId)
 
       return { userMessage, assistantMessage, shouldRun }
     }
@@ -1429,6 +1349,7 @@ export function registerIpcHandlers(
           messageId: assistantMessage.id,
           completedAt
         })
+        void maybeAutoSummarizeThreadTitle(input.threadId)
       }
 
       const settings = db.getSettings()
@@ -1447,23 +1368,97 @@ export function registerIpcHandlers(
         return { started: false, error: '当前没有可用模型' }
       }
 
+      const rawHistory = db.listMessagesByThread(input.threadId)
+      const resumeTargetAssistant = input.resume
+        ? [...rawHistory]
+            .reverse()
+            .find(
+              (message) =>
+                message.id !== input.assistantMessageId && message.role === 'assistant'
+            )
+        : null
+      const resumeOriginalUser = input.resume
+        ? [...rawHistory]
+            .reverse()
+            .find(
+              (message) => message.id !== input.assistantMessageId && message.role === 'user'
+            )
+        : null
+      if (
+        input.resume &&
+        (!resumeOriginalUser || !isUserStoppedAssistantMessage(resumeTargetAssistant))
+      ) {
+        finishWithError('当前没有可继续的已停止指令')
+        return { started: false, error: '当前没有可继续的已停止指令' }
+      }
+      const resumeOriginalContent = resumeOriginalUser
+        ? getMessageTextContent(resumeOriginalUser)
+        : ''
+      const effectiveContent = input.resume ? resumeOriginalContent : input.content
+
       const allHosts = db.listHosts()
       const hostsById = new Map(allHosts.map((host) => [host.id, host]))
       const parsedDirective = parseComposerInput(
-        input.content,
+        effectiveContent,
         allHosts,
         input.localDirs,
         input.activeModes ?? [],
         [],
         input.localFiles
       )
-      const effectiveHostIds = Array.from(
+      const effectiveHostIds = getHostIdsWithJumpDependencies(
+        allHosts,
         new Set([...input.hostIds, ...parsedDirective.mentionedHostIds])
       )
       const scopedHosts = effectiveHostIds
         .map((hostId) => hostsById.get(hostId))
         .filter((host): host is HostRecord => Boolean(host))
-      const history = db.listMessagesByThread(input.threadId)
+      const temporaryHostIds = runtime.approvalGate.getTemporarilyAuthorizedHostIds(
+        input.threadId
+      )
+      const temporaryLocalDirs = runtime.approvalGate.getTemporarilyAuthorizedLocalDirs(
+        input.threadId
+      )
+      const temporaryLocalFiles = runtime.approvalGate.getTemporarilyAuthorizedLocalFiles(
+        input.threadId
+      )
+      const baseLocalDirs =
+        input.localDirs.length > 0 ? input.localDirs : [getSessionTempDir(input.threadId)]
+      const effectiveLocalDirs = Array.from(
+        new Set([...baseLocalDirs, ...temporaryLocalDirs])
+      )
+      const effectiveLocalFiles = Array.from(
+        new Set([...input.localFiles, ...temporaryLocalFiles])
+      )
+      const contextHostIds =
+        temporaryHostIds.length > 0
+          ? getHostIdsWithJumpDependencies(
+              allHosts,
+              new Set([...effectiveHostIds, ...temporaryHostIds])
+            )
+          : effectiveHostIds
+      const contextHosts = contextHostIds
+        .map((hostId) => hostsById.get(hostId))
+        .filter((host): host is HostRecord => Boolean(host))
+      const continuationMessage: ChatMessage = {
+        id: `msg-resume-${randomUUID().slice(0, 8)}`,
+        threadId: input.threadId,
+        role: 'user',
+        createdAt: Date.now(),
+        parts: [
+          {
+            id: `part-resume-${randomUUID().slice(0, 8)}`,
+            type: 'text',
+            text: '[续跑请求] 用户主动停止了上一轮执行。请继续完成上一条用户指令，结合已有进度和工具结果继续推进，不要重复已完成的工作。'
+          }
+        ]
+      }
+      const history = input.resume
+        ? [
+            ...rawHistory.filter((message) => message.id !== input.assistantMessageId),
+            continuationMessage
+          ]
+        : rawHistory
       const contextSummary = db.getContextSummary(input.threadId)
       const requestedReasoningEffort = normalizeReasoningEffort(
         input.reasoningEffort ?? thread.reasoningEffort ?? settings.reasoningEffort
@@ -1472,6 +1467,20 @@ export function registerIpcHandlers(
         runtimeModel,
         requestedReasoningEffort
       )
+
+      const abortController = new AbortController()
+      let threadControllers = activeAgentRuns.get(input.threadId)
+      if (!threadControllers) {
+        threadControllers = new Set()
+        activeAgentRuns.set(input.threadId, threadControllers)
+      }
+      threadControllers.add(abortController)
+      const cleanupActiveRun = () => {
+        const controllers = activeAgentRuns.get(input.threadId)
+        if (!controllers) return
+        controllers.delete(abortController)
+        if (controllers.size === 0) activeAgentRuns.delete(input.threadId)
+      }
 
       setImmediate(() => {
         void (async () => {
@@ -1489,13 +1498,16 @@ export function registerIpcHandlers(
               contextWindow: runtimeModel.contextWindow,
               reasoningEffort,
               approvalPolicy: input.approvalPolicy,
-              localDirs: input.localDirs,
-              localFiles: input.localFiles,
+              localDirs: effectiveLocalDirs,
+              localFiles: effectiveLocalFiles,
               hosts: scopedHosts,
+              scopeHosts: contextHosts,
               hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
               parsedDirective,
               history,
               contextSummary,
+              ...(input.resume ? { userGoalOverride: resumeOriginalContent } : {}),
+              abortSignal: abortController.signal,
               onDelta: (kind, partId, delta) => {
                 coalescer.push({
                   threadId: input.threadId,
@@ -1551,9 +1563,15 @@ export function registerIpcHandlers(
               messageId: input.assistantMessageId,
               completedAt
             })
+            if (!abortController.signal.aborted) {
+              void maybeAutoSummarizeThreadTitle(input.threadId)
+            }
           } catch (error) {
             coalescer.flush()
             finishWithError(error instanceof Error ? error.message : '未知错误')
+          } finally {
+            browserController.releaseAgentControlForThread(input.threadId)
+            cleanupActiveRun()
           }
         })()
       })
@@ -1678,6 +1696,23 @@ export function registerIpcHandlers(
   })
 
   ipcMain.handle(
+    IPC_CHANNELS.THREAD_STOP_AGENT,
+    (_event, input: AbortAgentInput): AgentAbortResult => {
+      const controllers = activeAgentRuns.get(input.threadId)
+      if (!controllers || controllers.size === 0) {
+        return { ok: false, error: '当前会话没有正在执行的任务' }
+      }
+      for (const controller of Array.from(controllers)) {
+        controller.abort()
+      }
+      sshManager.closeShellSessionsForThread(input.threadId)
+      localShellManager.closeShellSessionsForThread(input.threadId)
+      browserController.releaseAgentControlForThread(input.threadId)
+      return { ok: true }
+    }
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.SUBAGENT_SEND_MESSAGE,
     async (_event, input: SubAgentUserMessageInput): Promise<SubAgentUserMessageResult> => {
       try {
@@ -1718,7 +1753,7 @@ export function registerIpcHandlers(
     if (!apiKey || !settings.apiBaseURL.trim()) return null
     const runtimeModel = resolveRuntimeModel(settings, modelSeed || settings.selectedModelId)
     if (!runtimeModel.modelId) return null
-    const reasoningEffort = resolveReasoningEffortForModel(runtimeModel, 'low')
+    const reasoningEffort = resolveReasoningEffortForModel(runtimeModel, 'none')
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), 9_000)
     const task = predictNextUserMessage({
@@ -1821,7 +1856,7 @@ export function registerIpcHandlers(
     }
   )
 
-  ipcMain.on('ggterm:theme:native', (_event, mode: ThemeMode) => {
+  ipcMain.on(IPC_CHANNELS.THEME_NATIVE, (_event, mode: ThemeMode) => {
     nativeTheme.themeSource = mode
   })
 

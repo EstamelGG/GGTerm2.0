@@ -204,7 +204,7 @@ function toModelPreset(
   }
 }
 
-function extractApiErrorMessage(body: string): string {
+export function extractApiErrorMessage(body: string): string {
   const trimmed = body.trim()
   if (!trimmed) return ''
   try {
@@ -415,7 +415,7 @@ export function mergeModelPresets(
       scanned.contextWindow > 0 ? scanned.contextWindow : model.contextWindow
     const nextContextWindowSource =
       scanned.contextWindow > 0
-        ? (scanned.contextWindowSource ?? (scanned.contextWindow > 0 ? 'api' : 'unknown'))
+        ? (scanned.contextWindowSource ?? 'api')
         : model.contextWindowSource
     const nextReasoningEfforts = scanned.reasoningEfforts?.length
       ? scanned.reasoningEfforts

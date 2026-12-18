@@ -1,5 +1,6 @@
 import { useEffect, useId, useState, type ReactNode } from 'react'
 import type { MessagePart } from '@shared/types'
+import { Collapse } from './Collapse'
 import { ActivityRingIcon, ChevronRightIcon } from './Icons'
 
 function isTaskWorkPart(part: MessagePart): boolean {
@@ -60,6 +61,8 @@ interface TaskActivityProps {
   completedAt?: number
   isStreaming: boolean
   hasPendingApproval: boolean
+  commandCount?: number
+  failedCommandCount?: number
   children: ReactNode
 }
 
@@ -68,6 +71,8 @@ export function TaskActivity({
   completedAt,
   isStreaming,
   hasPendingApproval,
+  commandCount = 0,
+  failedCommandCount = 0,
   children
 }: TaskActivityProps) {
   const [expanded, setExpanded] = useState(() => isStreaming || hasPendingApproval)
@@ -90,11 +95,17 @@ export function TaskActivity({
   const open = hasPendingApproval || expanded
   const endTime = isStreaming ? now : completedAt
   const duration = endTime !== undefined ? formatTaskDuration(endTime - startedAt) : null
+  const commandSummary =
+    commandCount > 0
+      ? failedCommandCount > 0
+        ? ` · ${commandCount} 条命令（${failedCommandCount} 失败）`
+        : ` · ${commandCount} 条命令`
+      : ''
   const label = isStreaming
-    ? `${hasPendingApproval ? '等待确认' : '正在执行'} · 已用时 ${duration ?? formatTaskDuration(now - startedAt)}`
+    ? `${hasPendingApproval ? '等待确认' : '正在执行'} · 已用时 ${duration ?? formatTaskDuration(now - startedAt)}${commandSummary}`
     : duration !== null
-      ? `用时 ${duration}`
-      : '执行过程'
+      ? `用时 ${duration}${commandSummary}`
+      : `执行过程${commandSummary}`
 
   return (
     <div className="task-activity">
@@ -113,17 +124,16 @@ export function TaskActivity({
         <ChevronRightIcon
           size={12}
           strokeWidth={1.9}
-          className={`shrink-0 transition-transform duration-150 ${open ? 'rotate-90' : ''}`}
+          className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-90' : ''}`}
         />
       </button>
-      {open && (
-        <div
-          id={contentId}
-          className="conversation-card-enter ml-1 mt-2 space-y-3 border-l border-[var(--border-hairline)] pl-3.5"
-        >
-          {children}
+      <Collapse open={open}>
+        <div id={contentId} className="ml-1 pt-1.5">
+          <div className="space-y-1.5 border-l border-[var(--border-hairline)] pl-3">
+            {children}
+          </div>
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }

@@ -630,6 +630,11 @@
   background: color-mix(in srgb, var(--ink-secondary) 46%, transparent);
 }
 
+.command-output-scroll::-webkit-scrollbar:vertical {
+  width: 0;
+  height: 0;
+}
+
 @keyframes ggterm-reasoning-label-switch {
   0% {
     opacity: 0;
@@ -938,4 +943,88 @@
 
 [class~='text-[28px]'] {
   font-size: calc(28px * var(--font-scale));
+}
+
+@property --rainbow-angle {
+  syntax: '<angle>';
+  initial-value: 0deg;
+  inherits: false;
+}
+
+@keyframes ggterm-rainbow-spin {
+  to {
+    --rainbow-angle: 360deg;
+  }
+}
+
+.composer-frame-running {
+  position: relative;
+}
+
+.composer-frame-running::before {
+  content: '';
+  position: absolute;
+  inset: -1.5px;
+  z-index: 0;
+  padding: 1.5px;
+  border-radius: inherit;
+  background: conic-gradient(
+    from var(--rainbow-angle),
+    #ff5f6d,
+    #ff9966,
+    #ffd166,
+    #4ade80,
+    #22d3ee,
+    #60a5fa,
+    #a78bfa,
+    #ff5f6d
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  pointer-events: none;
+  animation: ggterm-rainbow-spin 2.6s linear infinite;
+}
+
+.browser-agent-lock-ring {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  padding: 3px;
+  background: conic-gradient(
+    from var(--rainbow-angle),
+    #22d3ee,
+    #60a5fa,
+    #a78bfa,
+    #f472b6,
+    #fbbf24,
+    #34d399,
+    #22d3ee
+  );
+  -webkit-mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  -webkit-mask-composite: xor;
+  mask:
+    linear-gradient(#000 0 0) content-box,
+    linear-gradient(#000 0 0);
+  mask-composite: exclude;
+  animation: ggterm-rainbow-spin 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .composer-frame-running::before,
+  .browser-agent-lock-ring {
+    animation: none;
+  }
+}
+
+:root[data-reduce-motion='true'] .composer-frame-running::before,
+:root[data-reduce-motion='true'] .browser-agent-lock-ring {
+  animation: none !important;
 }

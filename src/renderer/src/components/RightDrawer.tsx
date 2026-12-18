@@ -5,8 +5,10 @@ import type {
   AuditLogEntry,
   DrawerTab,
   DrawerTabKind,
+  HostFolder,
   HostMetricSnapshot,
   HostRecord,
+  SessionResourceAuthorization,
   SubAgentRun
 } from '@shared/types'
 import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
@@ -42,6 +44,8 @@ import type { PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
 import { isReducedMotion } from '../utils/motion'
 import { LocalFileTree } from './LocalFileTree'
 import { closeShellPane } from '../state/shell-sessions'
+import { getBridge } from '../state/bridge'
+import { useNow } from '../hooks/useNow'
 import { SubAgentChat } from './SubAgentChat'
 
 const BrowserPane = lazy(() =>
@@ -50,6 +54,22 @@ const BrowserPane = lazy(() =>
 const ShellPane = lazy(() =>
   import('./ShellPane').then((m) => ({ default: m.ShellPane }))
 )
+
+interface AuditOutputState {
+  key: string
+  status: 'loading' | 'ready' | 'error'
+  content?: string
+  error?: string
+}
+
+export interface AuditFocusRequest {
+  entryId: string
+  nonce: number
+}
+
+function getAuditOutputKey(entry: AuditLogEntry): string {
+  return `${entry.status}:${entry.durationMs ?? ''}:${entry.outputSize ?? ''}`
+}
 
 interface RightDrawerProps {
   contextMode: 'session' | 'asset'
@@ -62,11 +82,15 @@ interface RightDrawerProps {
   sessionLocalFiles: string[]
   scopedHosts: HostRecord[]
   allHosts: HostRecord[]
+  folders: HostFolder[]
   hostAccountScope?: Record<string, string[]>
   selectedAssetHost: HostRecord | null
   metricsByHost: Record<string, HostMetricSnapshot>
   subAgents: SubAgentRun[]
   auditLogs: AuditLogEntry[]
+  resourceAuthorizations: SessionResourceAuthorization[]
+  auditFocusRequest?: AuditFocusRequest | null
+  onAuditFocusRequestHandled?: (nonce: number) => void
   onSelectTab: (tabId: string) => void
   onCloseTab: (tabId: string) => void
   onCloseOtherTabs: (tabId: string) => void
@@ -78,6 +102,7 @@ interface RightDrawerProps {
     options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
   ) => void
   onUpdateTabUrl: (tabId: string, url: string, title: string, ownerSessionKey?: string) => void
+  onBindRemoteShellHost: (tabId: string, hostId: string, title: string) => void
   onToggleFullscreen: () => void
   onCollapseDrawer: () => void
   onToggleSubAgentPause: (runId: string) => void
@@ -91,7 +116,6 @@ interface RightDrawerProps {
   onRemoveLocalDir: (dirPath: string) => void
   onRemoveLocalFile: (filePath: string) => void
   onOpenHostPicker: () => void
-  onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject') => void
 }
 
 const SESSION_TILES: Array<{
@@ -101,8 +125,9 @@ const SESSION_TILES: Array<{
 }> = [
   { kind: 'remote-shell', title: '远程 Shell', Icon: HostNodeIcon },
   { kind: 'local-shell', title: '本地 Shell', Icon: TerminalPromptIcon },
-  { kind: 'files', title: '文件目录', Icon: FolderIcon },
+  { kind: 'files', title: '资源目录', Icon: FolderIcon },
   { kind: 'browser', title: '网页', Icon: GlobeIcon },
+  { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
   { kind: 'audit', title: '命令记录', Icon: CommandTraceIcon }
 ]
 
@@ -112,6 +137,7 @@ const ASSET_TILES: Array<{
   Icon: typeof TerminalPromptIcon
 }> = [
   { kind: 'remote-shell', title: '远程 Shell', Icon: TerminalPromptIcon },
+  { kind: 'local-shell', title: '本地 Shell', Icon: TerminalPromptIcon },
   { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
   { kind: 'audit', title: '命令记录', Icon: CommandTraceIcon }
 ]
@@ -161,11 +187,15 @@ export function RightDrawer({
   sessionLocalFiles,
   scopedHosts,
   allHosts,
+  folders,
   hostAccountScope,
   selectedAssetHost,
   metricsByHost,
   subAgents,
   auditLogs,
+  resourceAuthorizations,
+  auditFocusRequest,
+  onAuditFocusRequestHandled,
   onSelectTab,
   onCloseTab,
   onCloseOtherTabs,
@@ -174,6 +204,7 @@ export function RightDrawer({
   onAddNewTab,
   onOpenToolInTab,
   onUpdateTabUrl,
+  onBindRemoteShellHost,
   onToggleFullscreen,
   onCollapseDrawer,
   onToggleSubAgentPause,
@@ -183,8 +214,7 @@ export function RightDrawer({
   onAddLocalFiles,
   onRemoveLocalDir,
   onRemoveLocalFile,
-  onOpenHostPicker,
-  onDecideAuditApproval
+  onOpenHostPicker
 }: RightDrawerProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [auditHostFilter, setAuditHostFilter] = useState<string>('all')
@@ -194,14 +224,17 @@ export function RightDrawer({
   )
   const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({})
   const [copiedAuditId, setCopiedAuditId] = useState<string | null>(null)
-  const [remoteShellHostId, setRemoteShellHostId] = useState<string | null>(null)
+  const [auditOutputs, setAuditOutputs] = useState<Record<string, AuditOutputState>>({})
+  const now = useNow(30_000)
   const [tabContextMenu, setTabContextMenu] = useState<DrawerTabContextMenuState | null>(null)
   const [tabsViewportWidth, setTabsViewportWidth] = useState(0)
+  const drawerScrollRef = useRef<HTMLDivElement>(null)
   const [closingTabIds, setClosingTabIds] = useState<Set<string>>(() => new Set())
   const closeTimersRef = useRef<number[]>([])
   const previousTabsRef = useRef(tabs)
   const previousActiveTabIdRef = useRef(activeTabId)
   const previousContextKeyRef = useRef(`${contextMode}:${sessionKey}`)
+  const loadingAuditOutputIdsRef = useRef<Set<string>>(new Set())
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
   const shellPaneKeyForTab = (tab: DrawerTab) =>
@@ -212,7 +245,8 @@ export function RightDrawer({
     setAuditHostFilter('all')
     setAuditCategoryFilter('all')
     setExpandedAuditIds({})
-    setRemoteShellHostId(null)
+    setAuditOutputs({})
+    loadingAuditOutputIdsRef.current.clear()
     setTabContextMenu(null)
     for (const timer of closeTimersRef.current) window.clearTimeout(timer)
     closeTimersRef.current = []
@@ -294,12 +328,6 @@ export function RightDrawer({
   }, [tabs, activeTabId, contextMode, sessionKey])
 
   useEffect(() => {
-    if (activeTab?.kind === 'remote-shell' && activeTab.hostId) {
-      setRemoteShellHostId(activeTab.hostId)
-    }
-  }, [activeTab?.kind, activeTab?.subAgentId, activeTab?.hostId])
-
-  useEffect(() => {
     if (auditHostFilter !== 'all' && !scopedHosts.some((h) => h.id === auditHostFilter)) {
       setAuditHostFilter('all')
     }
@@ -317,6 +345,52 @@ export function RightDrawer({
     }
     return scopedHosts
   }, [contextMode, selectedAssetHost, scopedHosts])
+
+  const activeResourceAuthorizations = useMemo(() => {
+    const sourceOrder: Record<SessionResourceAuthorization['source'], number> = {
+      granted: 0,
+      'session-temp': 1,
+      'jump-dependency': 2,
+      temporary: 3
+    }
+    return resourceAuthorizations
+      .filter((entry) => entry.expiresAt === undefined || entry.expiresAt > now)
+      .slice()
+      .sort(
+        (left, right) =>
+          sourceOrder[left.source] - sourceOrder[right.source] ||
+          left.resourceId.localeCompare(right.resourceId, 'zh-CN')
+      )
+  }, [resourceAuthorizations, now])
+
+  const resourceHosts = useMemo(() => {
+    if (contextMode !== 'session') return scopedHosts
+    const hostsById = new Map(allHosts.map((host) => [host.id, host]))
+    return activeResourceAuthorizations
+      .filter((entry) => entry.kind === 'host')
+      .map((entry) => hostsById.get(entry.resourceId))
+      .filter((host): host is HostRecord => Boolean(host))
+  }, [contextMode, scopedHosts, allHosts, activeResourceAuthorizations])
+
+  const resourceDirs = useMemo(
+    () =>
+      contextMode === 'session'
+        ? activeResourceAuthorizations
+            .filter((entry) => entry.kind === 'directory')
+            .map((entry) => entry.resourceId)
+        : sessionLocalDirs,
+    [contextMode, activeResourceAuthorizations, sessionLocalDirs]
+  )
+
+  const resourceFiles = useMemo(
+    () =>
+      contextMode === 'session'
+        ? activeResourceAuthorizations
+            .filter((entry) => entry.kind === 'file')
+            .map((entry) => entry.resourceId)
+        : sessionLocalFiles,
+    [contextMode, activeResourceAuthorizations, sessionLocalFiles]
+  )
 
   const auditHostOptions = useMemo(() => {
     const map = new Map<string, string>()
@@ -339,16 +413,92 @@ export function RightDrawer({
     })
   }, [auditLogs, auditHostFilter, auditCategoryFilter])
 
+  const loadAuditOutput = async (entry: AuditLogEntry) => {
+    const key = getAuditOutputKey(entry)
+    const existing = auditOutputs[entry.id]
+    if (existing?.key === key && (existing.status === 'ready' || existing.status === 'loading')) {
+      return
+    }
+    if (loadingAuditOutputIdsRef.current.has(entry.id)) return
+    loadingAuditOutputIdsRef.current.add(entry.id)
+    setAuditOutputs((prev) => ({
+      ...prev,
+      [entry.id]: {
+        key,
+        status: 'loading',
+        ...(prev[entry.id]?.key === key && prev[entry.id]?.content !== undefined
+          ? { content: prev[entry.id]!.content }
+          : {})
+      }
+    }))
+    try {
+      const result = await getBridge().getAuditLogOutput(entry.id)
+      if (!result.ok) {
+        throw new Error(result.error ?? '无法读取完整输出')
+      }
+      setAuditOutputs((prev) => ({
+        ...prev,
+        [entry.id]: { key, status: 'ready', content: result.output ?? '' }
+      }))
+    } catch (error) {
+      setAuditOutputs((prev) => ({
+        ...prev,
+        [entry.id]: {
+          key,
+          status: 'error',
+          error: error instanceof Error ? error.message : '无法读取完整输出'
+        }
+      }))
+    } finally {
+      loadingAuditOutputIdsRef.current.delete(entry.id)
+    }
+  }
+
+  useEffect(() => {
+    if (activeTab?.kind !== 'audit') return
+    for (const entry of filteredAudits) {
+      if (!expandedAuditIds[entry.id] || entry.status === 'pending') continue
+      const key = getAuditOutputKey(entry)
+      if (auditOutputs[entry.id]?.key === key) continue
+      void loadAuditOutput(entry)
+    }
+  }, [activeTab?.kind, filteredAudits, expandedAuditIds, auditOutputs])
+
+  useEffect(() => {
+    if (!auditFocusRequest || activeTab?.kind !== 'audit') return
+    const entry = auditLogs.find((item) => item.id === auditFocusRequest.entryId)
+    if (!entry) {
+      onAuditFocusRequestHandled?.(auditFocusRequest.nonce)
+      return
+    }
+    setAuditHostFilter('all')
+    setAuditCategoryFilter('all')
+    setExpandedAuditIds((prev) => ({ ...prev, [entry.id]: true }))
+    if (entry.status !== 'pending') void loadAuditOutput(entry)
+    let firstFrame = 0
+    let secondFrame = 0
+    firstFrame = requestAnimationFrame(() => {
+      secondFrame = requestAnimationFrame(() => {
+        const target = drawerScrollRef.current?.querySelector<HTMLElement>(
+          `[data-audit-entry-id="${CSS.escape(entry.id)}"]`
+        )
+        target?.scrollIntoView({ block: 'center', behavior: 'smooth' })
+        onAuditFocusRequestHandled?.(auditFocusRequest.nonce)
+      })
+    })
+    return () => {
+      cancelAnimationFrame(firstFrame)
+      cancelAnimationFrame(secondFrame)
+    }
+  }, [auditFocusRequest, activeTab?.kind, auditLogs])
+
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
     if (!q) return null
     return {
-      dirs: contextMode === 'session' ? sessionLocalDirs.filter((d) => d.toLowerCase().includes(q)) : [],
-      files:
-        contextMode === 'session'
-          ? sessionLocalFiles.filter((file) => file.toLowerCase().includes(q))
-          : [],
-      hosts: scopedHosts.filter(
+      dirs: resourceDirs.filter((dir) => dir.toLowerCase().includes(q)),
+      files: resourceFiles.filter((file) => file.toLowerCase().includes(q)),
+      hosts: resourceHosts.filter(
         (h) => h.alias.toLowerCase().includes(q) || h.hostname.toLowerCase().includes(q)
       ),
       subAgents: subAgents.filter(
@@ -364,9 +514,9 @@ export function RightDrawer({
   }, [
     searchQuery,
     contextMode,
-    sessionLocalDirs,
-    sessionLocalFiles,
-    scopedHosts,
+    resourceDirs,
+    resourceFiles,
+    resourceHosts,
     subAgents,
     auditLogs
   ])
@@ -387,7 +537,10 @@ export function RightDrawer({
         : SESSION_TILES
 
   const tileCounts: Partial<Record<Exclude<DrawerTabKind, 'new-tab'>, number>> = {
-    files: sessionLocalDirs.length + sessionLocalFiles.length,
+    files:
+      contextMode === 'session'
+        ? activeResourceAuthorizations.length
+        : sessionLocalDirs.length + sessionLocalFiles.length,
     audit: auditLogs.length,
     subagents: subAgents.length,
     metrics: metricHosts.length
@@ -395,7 +548,7 @@ export function RightDrawer({
 
   const effectiveRemoteHostId =
     activeTab?.kind === 'remote-shell'
-      ? (activeTab.hostId ?? remoteShellHostId ?? selectedAssetHost?.id ?? scopedHosts[0]?.id ?? null)
+      ? (activeTab.hostId ?? null)
       : null
 
   const computedTabWidth =
@@ -604,6 +757,7 @@ export function RightDrawer({
 
         {activeTab?.kind !== 'browser' && (
           <div
+            ref={drawerScrollRef}
             className={`relative z-10 h-full min-h-0 bg-[var(--bg-canvas)] ${
               activeTab?.kind === 'subagents' ? 'overflow-hidden' : 'overflow-y-auto'
             }`}
@@ -745,14 +899,17 @@ export function RightDrawer({
                         key={kind}
                         type="button"
                         onClick={() => {
-                          if (kind === 'remote-shell' && contextMode === 'asset' && selectedAssetHost) {
-                            onOpenToolInTab('remote-shell', {
-                              hostId: selectedAssetHost.id,
-                              title: selectedAssetHost.alias
-                            })
-                          } else {
-                            onOpenToolInTab(kind)
+                          if (kind === 'remote-shell' && contextMode === 'session') {
+                            if (scopedHosts.length === 1) {
+                              const directHost = scopedHosts[0]!
+                              onOpenToolInTab('remote-shell', {
+                                hostId: directHost.id,
+                                title: directHost.alias
+                              })
+                              return
+                            }
                           }
+                          onOpenToolInTab(kind)
                         }}
                         className="flex flex-col items-start gap-2.5 rounded-2xl bg-[var(--bg-subtle)] p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                       >
@@ -782,14 +939,35 @@ export function RightDrawer({
               key={shellPaneKeyForTab(activeTab)}
               paneKey={shellPaneKeyForTab(activeTab)}
               mode="remote"
-              hosts={contextMode === 'asset' && selectedAssetHost ? [selectedAssetHost] : scopedHosts}
+              hosts={allHosts}
               allHosts={allHosts}
+              folders={folders}
+              preferredHostIds={contextMode === 'session' ? scopedHosts.map((host) => host.id) : []}
               activeHostId={effectiveRemoteHostId}
               hostAccountScope={contextMode === 'session' ? hostAccountScope : undefined}
               onSelectHost={
-                contextMode === 'session' ? (id) => setRemoteShellHostId(id) : undefined
+                !activeTab.hostId
+                  ? (hostId) => {
+                      const host =
+                        scopedHosts.find((item) => item.id === hostId) ??
+                        allHosts.find((item) => item.id === hostId)
+                      const existing = tabs.find(
+                        (tab) =>
+                          tab.id !== activeTab.id &&
+                          tab.kind === 'remote-shell' &&
+                          tab.hostId === hostId
+                      )
+                      if (existing) {
+                        void closeShellPane(shellPaneKeyForTab(activeTab))
+                      }
+                      onBindRemoteShellHost(
+                        activeTab.id,
+                        hostId,
+                        host?.alias ?? '远程 Shell'
+                      )
+                    }
+                  : undefined
               }
-              onOpenHostPicker={contextMode === 'session' ? onOpenHostPicker : undefined}
             />
           </Suspense>
         )}
@@ -807,8 +985,17 @@ export function RightDrawer({
 
         {activeTab?.kind === 'files' && (
           <LocalFileTree
-            dirs={sessionLocalDirs}
-            files={sessionLocalFiles}
+            dirs={resourceDirs}
+            files={resourceFiles}
+            resourceAuthorizations={
+              contextMode === 'session' ? activeResourceAuthorizations : undefined
+            }
+            hosts={contextMode === 'session' ? allHosts : undefined}
+            now={now}
+            onOpenHostShell={(hostId, title) =>
+              onOpenToolInTab('remote-shell', { hostId, title })
+            }
+            onAddHosts={onOpenHostPicker}
             onAddDir={onAddLocalDir}
             onAddFiles={onAddLocalFiles}
             onRemoveDir={onRemoveLocalDir}
@@ -899,6 +1086,23 @@ export function RightDrawer({
                 {filteredAudits.map((entry) => {
                   const isPending = entry.status === 'pending'
                   const isExpanded = isPending || Boolean(expandedAuditIds[entry.id])
+                  const outputKey = getAuditOutputKey(entry)
+                  const outputState = auditOutputs[entry.id]
+                  const hasCurrentOutput = outputState?.key === outputKey
+                  const fullOutput =
+                    hasCurrentOutput && outputState?.status === 'ready'
+                      ? outputState.content ?? ''
+                      : undefined
+                  const isLoadingOutput =
+                    !isPending && (!hasCurrentOutput || outputState?.status === 'loading')
+                  const outputError =
+                    !isPending &&
+                    hasCurrentOutput &&
+                    outputState?.status === 'error'
+                      ? outputState.error ?? '无法读取完整输出'
+                      : null
+                  const displayOutput =
+                    fullOutput !== undefined ? fullOutput || entry.outputPreview : entry.outputPreview
                   const statusText =
                     entry.status === 'completed' && entry.category === 'mutation'
                       ? '已完成'
@@ -909,13 +1113,22 @@ export function RightDrawer({
                           : '只读'
 
                   return (
-                    <div key={entry.id} className="px-3.5 py-2.5">
+                    <div
+                      key={entry.id}
+                      data-audit-entry-id={entry.id}
+                      className="px-3.5 py-2.5"
+                    >
                       <button
                         type="button"
                         aria-expanded={isExpanded}
-                        onClick={() =>
-                          setExpandedAuditIds((prev) => ({ ...prev, [entry.id]: !prev[entry.id] }))
-                        }
+                        onClick={() => {
+                          const nextExpanded = !isExpanded
+                          setExpandedAuditIds((prev) => ({
+                            ...prev,
+                            [entry.id]: nextExpanded
+                          }))
+                          if (nextExpanded && !isPending) void loadAuditOutput(entry)
+                        }}
                         className="flex w-full items-start justify-between gap-2 text-left"
                       >
                         <div className="flex min-w-0 flex-1 items-start gap-1.5">
@@ -929,11 +1142,20 @@ export function RightDrawer({
                             <div className="truncate text-[13.5px] font-medium text-[var(--ink-primary)]">
                               {entry.summary}
                             </div>
-                            <div className="mt-0.5 flex items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
-                              <span className="tabular-nums">{entry.timestamp}</span>
-                              <span className="font-mono">{entry.hostAlias}</span>
+                            <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
+                              <span className="shrink-0 whitespace-nowrap tabular-nums">
+                                {entry.timestamp}
+                              </span>
+                              <span
+                                className="min-w-0 flex-1 truncate font-mono"
+                                title={entry.hostAlias}
+                              >
+                                {entry.hostAlias}
+                              </span>
                               {entry.durationMs !== undefined && entry.durationMs > 0 && (
-                                <span className="tabular-nums">{entry.durationMs}ms</span>
+                                <span className="shrink-0 whitespace-nowrap tabular-nums">
+                                  {entry.durationMs}ms
+                                </span>
                               )}
                             </div>
                           </div>
@@ -954,8 +1176,8 @@ export function RightDrawer({
 
                       <Collapse open={isExpanded}>
                         <div className="ml-4 mt-2 space-y-2 rounded-lg bg-[var(--bg-subtle)] p-2.5 text-[12.5px]">
-                          <div className="flex items-start justify-between gap-2">
-                            <code className="overflow-x-auto font-mono text-[var(--ink-primary)]">
+                          <div className="flex min-w-0 items-start justify-between gap-2">
+                            <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[var(--ink-primary)]">
                               $ {entry.command}
                             </code>
                             <button
@@ -971,27 +1193,25 @@ export function RightDrawer({
                               )}
                             </button>
                           </div>
-                          {entry.outputPreview && (
-                            <p className="font-mono leading-relaxed text-[var(--ink-secondary)]">
-                              {entry.outputPreview}
-                            </p>
+                          {isLoadingOutput && (
+                            <div className="inline-flex items-center gap-1 text-[11.5px] text-[var(--ink-secondary)]">
+                              <ActivityRingIcon size={9} />
+                              <span>正在加载完整输出...</span>
+                            </div>
+                          )}
+                          {outputError && (
+                            <div className="text-[11.5px] text-[var(--status-err-ink)]">
+                              完整输出读取失败：{outputError}
+                            </div>
+                          )}
+                          {displayOutput && (
+                            <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--bg-elevated)]/60 px-2 py-1.5 font-mono text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                              {displayOutput}
+                            </pre>
                           )}
                           {isPending && (
-                            <div className="flex items-center gap-1.5 pt-1">
-                              <button
-                                type="button"
-                                onClick={() => onDecideAuditApproval(entry, 'approve')}
-                                className="inline-flex h-7 items-center whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                              >
-                                批准
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onDecideAuditApproval(entry, 'reject')}
-                                className="inline-flex h-7 items-center whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                              >
-                                拒绝
-                              </button>
+                            <div className="pt-1 text-[12px] text-[var(--status-warn-text)]">
+                              请在输入框上方的审批卡中处理
                             </div>
                           )}
                         </div>

@@ -9,6 +9,7 @@ import { applyStreamDelta, applyStreamDone, applyStreamPartUpdate } from '@share
 import { mergeModelPresets } from '@shared/model-discovery'
 import { DEFAULT_CONTEXT_WINDOW, resolveModelContextWindow } from '@shared/context-window'
 import { resolveReasoningEffortForModel } from '@shared/reasoning-effort'
+import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
 import type {
   AppSettings,
   ApprovalPolicy,
@@ -21,6 +22,7 @@ import type {
   ModelPreset,
   ProjectRecord,
   ReasoningEffort,
+  SessionResourceAuthorization,
   SubAgentRun,
   ThemeMode,
   ThreadRecord,
@@ -29,7 +31,7 @@ import type {
 import { CenterStage } from './components/CenterStage'
 import { LeftSidebar } from './components/LeftSidebar'
 import { LocalFileActionsProvider } from './components/LocalFileActions'
-import { RightDrawer } from './components/RightDrawer'
+import { RightDrawer, type AuditFocusRequest } from './components/RightDrawer'
 import { SecondaryViews } from './components/SecondaryViews'
 import { SettingsPage, type SettingsSection } from './components/SettingsPage'
 import { TitleBar } from './components/TitleBar'
@@ -92,6 +94,10 @@ export function App() {
   const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>({})
   const [subAgents, setSubAgents] = useState<SubAgentRun[]>([])
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
+  const [auditFocusRequest, setAuditFocusRequest] = useState<AuditFocusRequest | null>(null)
+  const [resourceAuthorizations, setResourceAuthorizations] = useState<
+    SessionResourceAuthorization[]
+  >([])
   const [metricsByHost, setMetricsByHost] = useState<Record<string, HostMetricSnapshot>>({})
   const [baseModels, setBaseModels] = useState<ModelPreset[]>([])
   const [settings, setSettings] = useState<AppSettings>(INITIAL_SETTINGS)
@@ -126,6 +132,7 @@ export function App() {
 
   const [selectedLocalDirs, setSelectedLocalDirs] = useState<string[]>([])
   const [selectedLocalFiles, setSelectedLocalFiles] = useState<string[]>([])
+  const [sessionTempDir, setSessionTempDir] = useState<string | null>(null)
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('readonly-auto')
   const [draftModelSelections, setDraftModelSelections] = useState<
@@ -159,6 +166,25 @@ export function App() {
     activeThread?.hostAccountScope ?? activeProject?.hostAccountScope
   const pendingContextMutationRef = useRef(0)
   const appliedContextKeyRef = useRef<string | null>(null)
+
+  useEffect(() => {
+    let cancelled = false
+    if (!activeThreadId) {
+      setSessionTempDir(null)
+      return
+    }
+    void bridge
+      .getSessionTempDir(activeThreadId)
+      .then((dir) => {
+        if (!cancelled) setSessionTempDir(dir)
+      })
+      .catch(() => {
+        if (!cancelled) setSessionTempDir(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [activeThreadId, bridge])
 
   useEffect(() => {
     const persisted = activeThread ?? activeProject
@@ -235,6 +261,7 @@ export function App() {
   sidebarOpenRef.current = sidebarOpen
   const activityViewRef = useRef(activityView)
   activityViewRef.current = activityView
+  const auditFocusNonceRef = useRef(0)
 
   const handleBeforeOpenDrawer = useCallback(() => {
     if (window.innerWidth < 760) setSidebarOpen(false)
@@ -257,12 +284,21 @@ export function App() {
     closeTabsToRight: handleCloseDrawerTabsToRight,
     closeAllTabs: handleCloseAllDrawerTabs,
     updateTabUrl: handleUpdateTabUrl,
+    bindRemoteShellTab,
     migrateSessionDrawer
   } = useDrawerTabs({
     activeNav,
     sessionKey,
     onBeforeOpenDrawer: handleBeforeOpenDrawer
   })
+  const handleOpenAuditEntry = useCallback(
+    (entryId: string) => {
+      auditFocusNonceRef.current += 1
+      setAuditFocusRequest({ entryId, nonce: auditFocusNonceRef.current })
+      openDrawerTab('audit')
+    },
+    [openDrawerTab]
+  )
   const drawerFullscreenRef = useRef(drawerFullscreen)
   drawerFullscreenRef.current = drawerFullscreen
 
@@ -279,6 +315,7 @@ export function App() {
       setMessagesByThread(data.messagesByThread)
       setSubAgents(data.subAgents)
       setAuditLogs(data.auditLogs)
+      setResourceAuthorizations(data.resourceAuthorizations)
       setMetricsByHost(data.metricsByHost)
       setBaseModels(data.models)
       setSettings(data.settings)
@@ -325,6 +362,7 @@ export function App() {
       })
       setSubAgents(data.subAgents)
       setAuditLogs(data.auditLogs)
+      setResourceAuthorizations(data.resourceAuthorizations)
     } catch {
       // Keep the current workspace visible when a background refresh fails.
     }
@@ -457,6 +495,11 @@ export function App() {
     }
 
     const offData = bridge.onDataChanged(() => scheduleRefresh())
+    const offThreadTitle = bridge.onThreadTitleUpdated((updated) => {
+      setThreads((prev) =>
+        prev.map((thread) => (thread.id === updated.id ? { ...thread, ...updated } : thread))
+      )
+    })
     const offBrowser = bridge.onBrowserOpenRequest((request) => {
       openDrawerTab('browser', { url: request.url })
     })
@@ -464,6 +507,7 @@ export function App() {
     return () => {
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
       offData()
+      offThreadTitle()
       offBrowser()
     }
   }, [bridge, openDrawerTab, refreshWorkspaceData])
@@ -1004,10 +1048,6 @@ export function App() {
     }
   }
 
-  const handleOpenHostMetricsView = (hostId: string) => {
-    openTabInStack('session', 'metrics', { hostId })
-  }
-
   const handleSelectAssetHost = (hostId: string) => {
     setSelectedAssetHostId(hostId)
     openTabInStack('asset', 'metrics', { hostId }, { revealDrawer: false })
@@ -1042,6 +1082,17 @@ export function App() {
     } catch (error) {
       console.error('创建主机会话失败', error)
     }
+  }
+
+  const handleOpenHostShell = (hostId: string) => {
+    const host = hosts.find((item) => item.id === hostId)
+    if (!host) return
+    setSelectedAssetHostId(host.id)
+    void touchHosts([host.id])
+    openTabInStack('session', 'remote-shell', {
+      hostId: host.id,
+      title: host.alias
+    })
   }
 
   const handleAddLocalDirFromDrawer = async () => {
@@ -1280,6 +1331,64 @@ export function App() {
     })
   }
 
+  const beginAgentRun = (params: {
+    threadId: string
+    assistantMessageId: string
+    content: string
+    images?: ImageAttachmentInput[]
+    activeModes?: ComposerMode[]
+    localDirs: string[]
+    localFiles: string[]
+    hostIds: string[]
+    hostAccountScope?: Record<string, string[]>
+    resume?: boolean
+  }) => {
+    const failAssistant = (message: string) => {
+      const errorPart = {
+        id: `part-error-${Date.now()}`,
+        type: 'text' as const,
+        text: `> Agent 执行失败：${message}`
+      }
+      setMessagesByThread((prev) => {
+        const list = prev[params.threadId] ?? []
+        const withError = applyStreamPartUpdate(list, {
+          threadId: params.threadId,
+          messageId: params.assistantMessageId,
+          part: errorPart
+        })
+        const nextList = applyStreamDone(withError, {
+          threadId: params.threadId,
+          messageId: params.assistantMessageId
+        })
+        return nextList === list ? prev : { ...prev, [params.threadId]: nextList }
+      })
+    }
+
+    void bridge
+      .runAgent({
+        threadId: params.threadId,
+        assistantMessageId: params.assistantMessageId,
+        content: params.content,
+        images: params.images,
+        localDirs: params.localDirs,
+        localFiles: params.localFiles,
+        hostIds: params.hostIds,
+        hostAccountScope: params.hostAccountScope,
+        approvalPolicy,
+        modelId: selectedModelId,
+        reasoningEffort: selectedReasoningEffort,
+        activeModes: params.activeModes,
+        ...(params.resume ? { resume: true } : {})
+      })
+      .then((result) => {
+        if (result.started || !result.error) return
+        failAssistant(result.error)
+      })
+      .catch((error) => {
+        failAssistant(error instanceof Error ? error.message : '无法启动 Agent')
+      })
+  }
+
   const handleSendMessage = async (
     contentOverride?: string,
     activeModes?: ComposerMode[],
@@ -1333,7 +1442,7 @@ export function App() {
           return next
         })
         threadId = created.id
-        migrateSessionDrawer(sessionKey, `thread:${created.id}`)
+        migrateSessionDrawer(sessionKey, created.id)
         navigate({ nav: 'chat', projectId: activeProjectId, threadId })
       } else if (activeThread && (!activeThread.modelId || !activeThread.reasoningEffort)) {
         const selection = {
@@ -1369,49 +1478,74 @@ export function App() {
       }))
 
       if (shouldRun) {
-        const failAssistant = (message: string) => {
-          const errorPart = {
-            id: `part-error-${Date.now()}`,
-            type: 'text' as const,
-            text: `> Agent 执行失败：${message}`
-          }
-          setMessagesByThread((prev) => {
-            const list = prev[targetThreadId] ?? []
-            const withError = applyStreamPartUpdate(list, {
-              threadId: targetThreadId,
-              messageId: assistantMessage.id,
-              part: errorPart
-            })
-            const nextList = applyStreamDone(withError, {
-              threadId: targetThreadId,
-              messageId: assistantMessage.id
-            })
-            return nextList === list ? prev : { ...prev, [targetThreadId]: nextList }
-          })
-        }
+        beginAgentRun({
+          threadId: targetThreadId,
+          assistantMessageId: assistantMessage.id,
+          content: trimmed,
+          images: messageImages.length > 0 ? messageImages : undefined,
+          activeModes,
+          localDirs: selectedLocalDirs,
+          localFiles: effectiveLocalFiles,
+          hostIds: effectiveHostIds,
+          hostAccountScope: effectiveHostAccountScope
+        })
+      }
+    } finally {
+      setIsSending(false)
+    }
+  }
 
-        void bridge
-          .runAgent({
-            threadId: targetThreadId,
-            assistantMessageId: assistantMessage.id,
-            content: trimmed,
-            images: messageImages.length > 0 ? messageImages : undefined,
-            localDirs: selectedLocalDirs,
-            localFiles: effectiveLocalFiles,
-            hostIds: effectiveHostIds,
-            hostAccountScope: effectiveHostAccountScope,
-            approvalPolicy,
-            modelId: selectedModelId,
-            reasoningEffort: selectedReasoningEffort,
-            activeModes
-          })
-          .then((result) => {
-            if (result.started || !result.error) return
-            failAssistant(result.error)
-          })
-          .catch((error) => {
-            failAssistant(error instanceof Error ? error.message : '无法启动 Agent')
-          })
+  const handleStopExecution = async () => {
+    if (!activeThreadId) return { ok: false }
+    return bridge.stopAgent({ threadId: activeThreadId })
+  }
+
+  const handleResumeExecution = async (activeModes?: ComposerMode[]) => {
+    if (!activeThreadId || isSending) return
+    const targetThreadId = activeThreadId
+    const threadMessages = messagesByThread[targetThreadId] ?? []
+    const lastUserMessage = [...threadMessages]
+      .reverse()
+      .find((message) => message.role === 'user')
+    if (!lastUserMessage) return
+    const lastUserContent = lastUserMessage.parts
+      .map((part) => (part.type === 'text' ? part.text : ''))
+      .filter(Boolean)
+      .join('\n')
+      .trim()
+
+    setIsSending(true)
+    try {
+      const { assistantMessage, shouldRun, resumed } = await bridge.sendMessage({
+        threadId: targetThreadId,
+        content: lastUserContent,
+        localDirs: selectedLocalDirs,
+        localFiles: selectedLocalFiles,
+        hostIds: selectedHostIds,
+        hostAccountScope: effectiveHostAccountScope,
+        approvalPolicy,
+        modelId: selectedModelId,
+        reasoningEffort: selectedReasoningEffort,
+        activeModes,
+        resume: true
+      })
+      if (!resumed) return
+      setMessagesByThread((prev) => ({
+        ...prev,
+        [targetThreadId]: [...(prev[targetThreadId] ?? []), assistantMessage]
+      }))
+      if (shouldRun) {
+        beginAgentRun({
+          threadId: targetThreadId,
+          assistantMessageId: assistantMessage.id,
+          content: lastUserContent,
+          activeModes,
+          localDirs: selectedLocalDirs,
+          localFiles: selectedLocalFiles,
+          hostIds: selectedHostIds,
+          hostAccountScope: effectiveHostAccountScope,
+          resume: true
+        })
       }
     } finally {
       setIsSending(false)
@@ -1580,12 +1714,81 @@ export function App() {
     return auditLogs.filter((entry) => entry.threadId === activeThreadId)
   }, [auditLogs, activeThreadId])
 
+  const scopedResourceAuthorizations = useMemo(() => {
+    const scopeThreadId = activeThreadId ?? 'draft'
+    const result: SessionResourceAuthorization[] = []
+    const seen = new Set<string>()
+    const add = (
+      kind: SessionResourceAuthorization['kind'],
+      resourceId: string,
+      source: SessionResourceAuthorization['source'],
+      expiresAt?: number
+    ) => {
+      const key = `${kind}\u0000${resourceId}`
+      if (seen.has(key)) return
+      seen.add(key)
+      result.push({
+        threadId: scopeThreadId,
+        kind,
+        resourceId,
+        source,
+        ...(expiresAt !== undefined ? { expiresAt } : {})
+      })
+    }
+
+    const hostIds = Array.from(
+      new Set(activeThreadId ? (activeThread?.hostIds ?? selectedHostIds) : selectedHostIds)
+    )
+    const primaryHostIds = new Set(hostIds)
+    const expandedHostIds = getHostIdsWithJumpDependencies(hosts, hostIds)
+    for (const hostId of expandedHostIds) {
+      add('host', hostId, primaryHostIds.has(hostId) ? 'granted' : 'jump-dependency')
+    }
+
+    const localDirs = Array.from(
+      new Set(
+        activeThreadId
+          ? (activeThread?.localDirs ?? selectedLocalDirs)
+          : selectedLocalDirs
+      )
+    )
+    const localFiles = Array.from(
+      new Set(
+        activeThreadId
+          ? (activeThread?.localFiles ?? selectedLocalFiles)
+          : selectedLocalFiles
+      )
+    )
+    for (const dir of localDirs) add('directory', dir, 'granted')
+    for (const file of localFiles) add('file', file, 'granted')
+
+    if (activeThreadId) {
+      if (localDirs.length === 0 && sessionTempDir) {
+        add('directory', sessionTempDir, 'session-temp')
+      }
+      for (const entry of resourceAuthorizations) {
+        if (entry.threadId !== activeThreadId) continue
+        add(entry.kind, entry.resourceId, entry.source, entry.expiresAt)
+      }
+    }
+    return result
+  }, [
+    activeThreadId,
+    activeThread,
+    selectedLocalDirs,
+    selectedLocalFiles,
+    selectedHostIds,
+    sessionTempDir,
+    resourceAuthorizations,
+    hosts
+  ])
+
   const scopedSessionHosts = useMemo(() => {
     return hosts.filter((h) => selectedHostIds.includes(h.id))
   }, [hosts, selectedHostIds])
 
   return (
-    <LocalFileActionsProvider localDirs={selectedLocalDirs}>
+    <LocalFileActionsProvider localDirs={selectedLocalDirs} sessionTempDir={sessionTempDir}>
       <div className="flex h-dvh w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <TitleBar
         isElectronDarwin={isElectronDarwin}
@@ -1757,6 +1960,8 @@ export function App() {
             sidebarCollapsed={!sidebarOpen}
             drawerCollapsed={!drawerOpen}
             isSending={isSending}
+            onStopExecution={handleStopExecution}
+            onResumeExecution={handleResumeExecution}
             onExpandSidebar={openLeftDocked}
             onToggleDrawer={openRightDocked}
             onOpenSaveAsProject={handleOpenSaveAsProject}
@@ -1768,7 +1973,7 @@ export function App() {
             onOpenHostPicker={openSessionHostPicker}
             onFetchUrlTitle={(url) => bridge.fetchUrlTitle(url)}
             onOpenUrl={(url) => openDrawerTab('browser', { url })}
-            onInspectHostMetrics={handleOpenHostMetricsView}
+            onOpenHostShell={handleOpenHostShell}
             onChangeApprovalPolicy={setApprovalPolicy}
             onChangeModel={handleChangeModel}
             onChangeReasoningEffort={handleChangeReasoningEffort}
@@ -1777,6 +1982,7 @@ export function App() {
             }
             onOpenSubAgentsDrawer={(subAgentId) => openDrawerTab('subagents', { subAgentId })}
             onOpenAuditDrawer={() => openDrawerTab('audit')}
+            onOpenAuditEntry={handleOpenAuditEntry}
             onOpenSettings={() => openSettings('models')}
             onDecideApproval={handleDecideApproval}
             onDecideApprovals={handleDecideApprovals}
@@ -1880,11 +2086,17 @@ export function App() {
             sessionLocalFiles={selectedLocalFiles}
             scopedHosts={isHostsView ? hosts : scopedSessionHosts}
             allHosts={hosts}
+            folders={folders}
             hostAccountScope={effectiveHostAccountScope}
             selectedAssetHost={selectedAssetHost}
             metricsByHost={metricsByHost}
             subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
             auditLogs={isHostsView ? assetHostAuditLogs : scopedAuditLogs}
+            resourceAuthorizations={isHostsView ? [] : scopedResourceAuthorizations}
+            auditFocusRequest={isHostsView ? null : auditFocusRequest}
+            onAuditFocusRequestHandled={(nonce) =>
+              setAuditFocusRequest((prev) => (prev?.nonce === nonce ? null : prev))
+            }
             onSelectTab={handleSelectDrawerTab}
             onCloseTab={handleCloseTab}
             onCloseOtherTabs={handleCloseOtherDrawerTabs}
@@ -1893,6 +2105,10 @@ export function App() {
             onAddNewTab={handleAddNewTab}
             onOpenToolInTab={openDrawerTab}
             onUpdateTabUrl={handleUpdateTabUrl}
+            onBindRemoteShellHost={(tabId, hostId, title) => {
+              bindRemoteShellTab(tabId, hostId, title)
+              void touchHosts([hostId])
+            }}
             onToggleFullscreen={() => setDrawerFullscreen((f) => !f)}
             onCollapseDrawer={() => {
               setDrawerFullscreen(false)
@@ -1906,7 +2122,6 @@ export function App() {
             onRemoveLocalDir={handleRemoveLocalDir}
             onRemoveLocalFile={handleRemoveLocalFile}
             onOpenHostPicker={openSessionHostPicker}
-            onDecideAuditApproval={(entry, dec) => void handleDecideAuditApproval(entry, dec)}
           />
         </div>
       </div>

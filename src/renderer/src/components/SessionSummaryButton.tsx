@@ -38,6 +38,7 @@ interface SessionSummaryButtonProps {
   onOpenHost: (hostId: string) => void
   onOpenUrl: (url: string) => void
   onOpenAudit: () => void
+  onOpenAuditEntry: (entryId: string) => void
   onOpenSubAgents: (subAgentId?: string) => void
 }
 
@@ -108,6 +109,7 @@ export function SessionSummaryButton({
   onOpenHost,
   onOpenUrl,
   onOpenAudit,
+  onOpenAuditEntry,
   onOpenSubAgents
 }: SessionSummaryButtonProps) {
   const [open, setOpen] = useState(false)
@@ -436,10 +438,10 @@ export function SessionSummaryButton({
                     <button
                       key={entry.id}
                       type="button"
-                      title={entry.command}
+                      title={entry.summary || entry.command}
                       onClick={() => {
                         setOpen(false)
-                        onOpenAudit()
+                        onOpenAuditEntry(entry.id)
                       }}
                       className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                     >
@@ -448,9 +450,9 @@ export function SessionSummaryButton({
                         className="shrink-0 text-[var(--ink-secondary)]"
                         style={{ color: getAuditStatusColor(entry.status) }}
                       />
-                      <code className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
-                        {entry.command}
-                      </code>
+                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-primary)]">
+                        {entry.summary || entry.command}
+                      </span>
                       <span className="max-w-[72px] shrink-0 truncate text-[11px] text-[var(--ink-secondary)]">
                         {entry.hostAlias}
                       </span>

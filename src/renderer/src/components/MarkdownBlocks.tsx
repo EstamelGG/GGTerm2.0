@@ -2,8 +2,7 @@ import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
 import {
   findLocalPathRanges,
   formatPathMiddleEllipsis,
-  isInlineCodeLocalPath,
-  looksLikeDirectoryPath
+  isInlineCodeLocalPath
 } from '@shared/local-path'
 import { parseCommandLinkUrl, type SlashCommandDef } from '@shared/composer-directives'
 import {
@@ -14,6 +13,7 @@ import {
   FolderOpenIcon
 } from './Icons'
 import { useLocalFileActions } from './LocalFileActions'
+import { useSmoothStreamingText } from '../hooks/useSmoothStreamingText'
 
 type TableAlignment = 'left' | 'center' | 'right' | null
 type PlainTextRenderer = (text: string, keyPrefix: string) => ReactNode
@@ -32,8 +32,22 @@ type PlainRange =
   | { kind: 'url'; start: number; end: number; url: string }
 
 const HR_RE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/
-const HEADING_RE = /^(#{1,6})\s+(.+)$/
+const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.+?)\s*$/
+const UNORDERED_LIST_RE = /^\s{0,3}[-*]\s+/
+const ORDERED_LIST_RE = /^\s{0,3}\d+\.\s+/
+const FENCE_OPEN_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*(.*)$/
+const FENCE_CLOSE_RE = /^[ \t]*(`{3,}|~{3,})[ \t]*$/
 const TABLE_SEPARATOR_CELL_RE = /^:?-{3,}:?$/
+
+function stripUpToThreeSpaces(line: string): string {
+  return line.replace(/^ {1,3}/, '')
+}
+
+function stripIndent(line: string, width: number): string {
+  let index = 0
+  while (index < width && line[index] === ' ') index += 1
+  return line.slice(index)
+}
 
 function splitTableRow(line: string): string[] {
   const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '')
@@ -73,27 +87,42 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
   let i = 0
 
   while (i < lines.length) {
-    const line = lines[i] ?? ''
+    const line = stripUpToThreeSpaces(lines[i] ?? '')
 
     if (!line.trim()) {
       i += 1
       continue
     }
 
-    const fenceMatch = line.match(/^```(\S*)\s*$/)
-    if (fenceMatch) {
-      const language = fenceMatch[1] ?? ''
+    const fenceMatch = (lines[i] ?? '').match(FENCE_OPEN_RE)
+    if (
+      fenceMatch &&
+      !(fenceMatch[1]!.startsWith('`') && (fenceMatch[2] ?? '').includes('`'))
+    ) {
+      const marker = fenceMatch[1]!
+      const fenceChar = marker[0]!
+      const rawFenceLine = lines[i] ?? ''
+      const indent = rawFenceLine.length - rawFenceLine.trimStart().length
+      const language = (fenceMatch[2] ?? '').trim().split(/\s+/)[0] ?? ''
+      const startIndex = i
       const codeLines: string[] = []
       let isClosed = false
       i += 1
       while (i < lines.length) {
         const current = lines[i] ?? ''
-        if (/^```\s*$/.test(current)) {
+        const closeMatch = current.match(FENCE_CLOSE_RE)
+        const closeIndent = current.length - current.trimStart().length
+        if (
+          closeMatch &&
+          closeIndent <= indent + 3 &&
+          closeMatch[1]?.[0] === fenceChar &&
+          closeMatch[1].length >= marker.length
+        ) {
           isClosed = true
           i += 1
           break
         }
-        codeLines.push(current)
+        codeLines.push(stripIndent(current, indent))
         i += 1
       }
       const code = codeLines.join('\n')
@@ -102,7 +131,7 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
         language,
         code,
         isClosed,
-        raw: `\`\`\`${language}\n${code}\n${isClosed ? '```' : ''}`
+        raw: lines.slice(startIndex, i).join('\n')
       })
       continue
     }
@@ -147,7 +176,7 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
       continue
     }
 
-    if (/^\s{0,3}>/.test(line)) {
+    if (/^\s{0,3}>/.test(lines[i] ?? '')) {
       const quoteLines: string[] = []
       const rawLines: string[] = []
       while (i < lines.length && /^\s{0,3}>/.test(lines[i] ?? '')) {
@@ -160,18 +189,18 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
       continue
     }
 
-    if (/^[-*]\s+/.test(line) || /^\d+\.\s+/.test(line)) {
-      const ordered = /^\d+\.\s+/.test(line)
+    if (UNORDERED_LIST_RE.test(line) || ORDERED_LIST_RE.test(line)) {
+      const ordered = ORDERED_LIST_RE.test(line)
       const items: string[] = []
       const rawLines: string[] = []
       while (i < lines.length) {
-        const current = lines[i] ?? ''
-        if (ordered && /^\d+\.\s+/.test(current)) {
-          items.push(current.replace(/^\d+\.\s+/, ''))
+        const current = stripUpToThreeSpaces(lines[i] ?? '')
+        if (ordered && ORDERED_LIST_RE.test(current)) {
+          items.push(current.replace(ORDERED_LIST_RE, ''))
           rawLines.push(current)
           i += 1
-        } else if (!ordered && /^[-*]\s+/.test(current)) {
-          items.push(current.replace(/^[-*]\s+/, ''))
+        } else if (!ordered && UNORDERED_LIST_RE.test(current)) {
+          items.push(current.replace(UNORDERED_LIST_RE, ''))
           rawLines.push(current)
           i += 1
         } else {
@@ -184,15 +213,16 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
 
     const paraLines: string[] = []
     while (i < lines.length) {
-      const current = lines[i] ?? ''
+      const rawCurrent = lines[i] ?? ''
+      const current = stripUpToThreeSpaces(rawCurrent)
       if (
         current.trim() === '' ||
-        /^```/.test(current) ||
+        FENCE_OPEN_RE.test(rawCurrent) ||
         HEADING_RE.test(current) ||
         HR_RE.test(current) ||
         /^\s{0,3}>/.test(current) ||
-        /^[-*]\s+/.test(current) ||
-        /^\d+\.\s+/.test(current) ||
+        UNORDERED_LIST_RE.test(current) ||
+        ORDERED_LIST_RE.test(current) ||
         isTableStart(lines, i)
       ) {
         break
@@ -218,18 +248,39 @@ function LocalPathLink({
   path: string
   variant: 'code' | 'plain'
 }) {
-  const { openLocalPath, openExternal } = useLocalFileActions()
-  const isDirectory = looksLikeDirectoryPath(path)
+  const { openLocalPath, openExternal, resolveLocalPathTarget } = useLocalFileActions()
+  const resolved = resolveLocalPathTarget(path)
+  if (resolved.unresolvedTruncated) {
+    if (variant === 'code') {
+      return (
+        <code
+          title={path}
+          className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ink-primary)]"
+        >
+          {path}
+        </code>
+      )
+    }
+    return (
+      <span title={path} className="font-mono text-[13px] text-[var(--ink-primary)]">
+        {path}
+      </span>
+    )
+  }
+  const targetPath = resolved.path
+  const isDirectory = resolved.isDirectory
   const Icon = isDirectory ? FolderOpenIcon : FileTextIcon
-  const openTitle = isDirectory ? `打开目录 ${path}` : `在本地文件查看器中打开 ${path}`
-  const displayPath = formatPathMiddleEllipsis(path)
+  const openTitle = isDirectory
+    ? `打开目录 ${targetPath}`
+    : `在本地文件查看器中打开 ${targetPath}`
+  const displayPath = formatPathMiddleEllipsis(targetPath)
 
   if (variant === 'code') {
     return (
       <span className="group my-0.5 inline-flex max-w-full items-center gap-0.5 rounded-md bg-[var(--accent-soft-bg)] py-0.5 pl-1.5 pr-0.5 align-baseline font-mono text-[12.5px] text-[var(--accent-soft-ink)]">
         <button
           type="button"
-          onClick={() => void openLocalPath(path)}
+          onClick={() => void openLocalPath(targetPath)}
           title={openTitle}
           className="inline-flex min-w-0 items-center gap-1 text-left hover:underline"
         >
@@ -240,9 +291,9 @@ function LocalPathLink({
           type="button"
           onClick={(event) => {
             event.stopPropagation()
-            void openExternal(path)
+            void openExternal(targetPath)
           }}
-          aria-label={`在外部打开 ${path}`}
+          aria-label={`在外部打开 ${targetPath}`}
           title="使用外部方式打开"
           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-current opacity-65 transition-all hover:bg-[var(--bg-hover)] hover:opacity-100"
         >
@@ -256,21 +307,21 @@ function LocalPathLink({
     <span className="group inline-flex max-w-full items-center gap-0.5 rounded px-0.5 align-baseline font-mono text-[13px] text-[var(--accent-link)]">
       <button
         type="button"
-        onClick={() => void openLocalPath(path)}
+        onClick={() => void openLocalPath(targetPath)}
         title={openTitle}
         className="inline-flex min-w-0 items-center gap-1 text-left underline decoration-current/35 underline-offset-2 transition-colors hover:decoration-current"
       >
         <Icon size={11} className="shrink-0" />
         <span className="whitespace-nowrap">{displayPath}</span>
-        <span className="sr-only">{path}</span>
+        <span className="sr-only">{targetPath}</span>
       </button>
       <button
         type="button"
         onClick={(event) => {
           event.stopPropagation()
-          void openExternal(path)
+          void openExternal(targetPath)
         }}
-        aria-label={`在外部打开 ${path}`}
+        aria-label={`在外部打开 ${targetPath}`}
         title="使用外部方式打开"
         className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-55 transition-all hover:bg-[var(--accent-soft-bg)] hover:opacity-100"
       >
@@ -668,7 +719,8 @@ export const MarkdownBlocks = memo(function MarkdownBlocks({
   renderPlainText,
   onSelectCommand
 }: MarkdownBlocksProps) {
-  const blocks = useMemo(() => parseMarkdownBlocks(content), [content])
+  const visibleContent = useSmoothStreamingText(content, isStreaming)
+  const blocks = useMemo(() => parseMarkdownBlocks(visibleContent), [visibleContent])
 
   return (
     <div className="space-y-3">

@@ -218,6 +218,14 @@ export function ArrowUpIcon(props: IconProps) {
   )
 }
 
+export function PlayIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M6 4.2V13.8L13.6 9L6 4.2Z" fill="currentColor" stroke="none" />
+    </BaseIcon>
+  )
+}
+
 export function CopyIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
@@ -322,35 +330,31 @@ export function ActivityRingIcon({ className = '', size = 14 }: { className?: st
 export function BrandMarkIcon({ size = 44 }: { size?: number }) {
   const renderedSize = scaledIconSize(size)
   return (
-    <svg width={renderedSize} height={renderedSize} viewBox="0 0 48 48" fill="none" aria-hidden="true">
+    <svg
+      width={renderedSize}
+      height={renderedSize}
+      viewBox="0 0 48 48"
+      fill="none"
+      aria-hidden="true"
+    >
+      <rect x="4.69" y="4.69" width="38.62" height="38.62" rx="8.72" fill="#F7F9FC" />
       <rect
-        x="7"
-        y="9"
-        width="34"
-        height="30"
-        rx="9"
-        stroke="currentColor"
-        strokeOpacity="0.45"
-        strokeWidth="2.1"
+        x="4.78"
+        y="4.78"
+        width="38.44"
+        height="38.44"
+        rx="8.62"
+        stroke="#DCE3EC"
+        strokeWidth="0.19"
       />
       <path
-        d="M17.5 19.5L22.5 24L17.5 28.5"
-        stroke="currentColor"
-        strokeOpacity="0.6"
-        strokeWidth="2.2"
+        d="M16.78 17.91L22.59 23.53L16.78 29.16"
+        stroke="#111827"
+        strokeWidth="2.91"
         strokeLinecap="round"
         strokeLinejoin="round"
       />
-      <line
-        x1="25.5"
-        y1="28.5"
-        x2="31"
-        y2="28.5"
-        stroke="currentColor"
-        strokeOpacity="0.6"
-        strokeWidth="2.2"
-        strokeLinecap="round"
-      />
+      <rect x="25.13" y="27" width="8.25" height="2.72" rx="1.36" fill="#2563EB" />
     </svg>
   )
 }

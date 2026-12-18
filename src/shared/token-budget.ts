@@ -60,3 +60,18 @@ export function computeCanonicalPrefixHash(parts: readonly string[]): string {
 
   return hash.toString(16).padStart(16, '0')
 }
+
+export function formatCompactTokenCount(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return '0'
+  if (value >= 1_000_000) {
+    const m = value / 1_000_000
+    return `${Number.isInteger(m) ? m : m.toFixed(1).replace(/\.0$/, '')}M`
+  }
+  if (value >= 1_000) {
+    const k = value / 1_000
+    return k >= 100
+      ? `${Math.round(k)}k`
+      : `${Number.isInteger(k) ? k : k.toFixed(1).replace(/\.0$/, '')}k`
+  }
+  return `${Math.round(value)}`
+}

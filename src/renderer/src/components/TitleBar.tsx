@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { getBridge } from '../state/bridge'
 import {
+  BrandMarkIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -330,13 +331,16 @@ export function TitleBar({
             className="w-full max-w-[340px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
             style={{ boxShadow: 'var(--shadow-popover)' }}
           >
-            <div className="flex items-center justify-between">
-              <h2
-                id="about-title"
-                className="text-[16.5px] font-semibold text-[var(--ink-primary)]"
-              >
-                关于 GGTerm2.0
-              </h2>
+            <div className="flex items-center justify-between gap-3">
+              <div className="flex min-w-0 items-center gap-2.5">
+                <BrandMarkIcon size={24} />
+                <h2
+                  id="about-title"
+                  className="text-[16.5px] font-semibold text-[var(--ink-primary)]"
+                >
+                  关于 GGTerm2.0
+                </h2>
+              </div>
               <button
                 type="button"
                 onClick={() => setAboutOpen(false)}

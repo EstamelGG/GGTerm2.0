@@ -1,10 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import os from 'node:os'
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import {
-  APICallError,
   ToolLoopAgent,
-  experimental_createSteering,
   generateText,
   stepCountIs,
   type LanguageModel,
@@ -21,8 +18,8 @@ import {
   AUTO_COMPACTION_TRIGGER_RATIO,
   DEFAULT_CONTEXT_WINDOW
 } from '@shared/context-window'
-import { getDefaultHostAccount, getDefaultHostAddress } from '@shared/host-utils'
 import { computeCanonicalPrefixHash } from '@shared/token-budget'
+import { USER_STOPPED_TEXT } from '@shared/streaming'
 import type { DataChangedScope, LocalOpenRequestEvent } from '@shared/ipc'
 import type {
   ApprovalPolicy,
@@ -39,8 +36,15 @@ import type { LocalShellManager } from '../local/local-shell-manager'
 import type { SshManager } from '../ssh/ssh-manager'
 import { ApprovalGate, type ApprovalRequestContext } from './approval-gate'
 import { ContextCompactor, type CompactableMessage } from './context-compactor'
+import {
+  buildReasoningProviderOptions,
+  buildScreenshotInjectionMessage,
+  createOpenAICompatibleModel,
+  describeAgentError,
+  formatAuthorizedHostLines
+} from './llm-helpers'
 import type { SubAgentManager } from './subagent-manager'
-import { AgentToolExecutor } from './tool-runtime'
+import { AgentToolExecutor, truncateText } from './tool-runtime'
 import { createAgentTools } from './tools'
 
 const BUILTIN_SLASH_COMMAND_NAMES = SLASH_COMMANDS.map((command) => command.command).join(', ')
@@ -49,16 +53,15 @@ const BUILTIN_SLASH_COMMAND_NAMES = SLASH_COMMANDS.map((command) => command.comm
 export const STATIC_SYSTEM_PROMPT = `You are GGTerm2.0, an infrastructure operations agent working in a conversation-first desktop workspace.
 Keep responses concise, structured, and grounded in real tool outputs.
 You can manage projects and conversation threads, hosts, folders, accounts, addresses, and jump chains; run one-shot or interactive commands on the local machine and authorized remote hosts; list, read, write, create, rename, remove, upload, and download files over SFTP or the local filesystem; and operate the embedded browser, including taking screenshots and inspecting them visually.
-Use list_projects, list_threads, list_hosts, and list_folders before referencing existing IDs. Use fork_thread to branch a conversation when it is useful to continue from an existing context without altering the source thread. Only hosts, directories, and files explicitly authorized in the runtime context are accessible; tool calls targeting anything else are rejected. Respect the active host account scope when selecting accounts.
-Session host authorization controls remote connection,
-execution, shell, and SFTP access. Workspace organization and host-record management such as
-moving, pinning, creating, updating, or deleting host records do not require execution authorization,
-but still follow the active approval policy.
+Use list_projects, list_threads, list_hosts, and list_folders before referencing existing IDs. Use fork_thread to branch a conversation when it is useful to continue from an existing context without altering the source thread. Only remote hosts explicitly authorized in this session, local directories/files explicitly authorized, and jump-chain prerequisite hosts of authorized hosts are accessible; tool calls targeting anything else are rejected. Respect the active host account scope when selecting accounts.
+When a required host, local directory, or local file is not authorized, call request_resource_authorization to open an approval card before using it. Approving grants temporary access for 15 minutes by default; pass longTerm=true when the user wants persistent access for this conversation. Jump-chain prerequisite hosts are included automatically without extra approval.
 When a task affects multiple authorized hosts, issue the corresponding tool calls in the same step so the user can review and approve them together.
 For independent, multi-host, or complex subtasks, you can autonomously delegate work to subagents via spawn_subagent, inspect configured models with list_available_models to assign a suitable modelId/reasoningEffort for each subagent, and communicate bidirectionally with subagents via message_subagent, wait_subagents, list_subagents, and stop_subagent.
 Host and project configuration tools may manage configured records when required by the user, but remote execution, interactive shells, SFTP, connection tests, and local/browser operations must stay within the active runtime context. Never fabricate command output or claim an operation succeeded without a successful tool result.
 Use exec_command for both remote SSH (pass hostId) and local commands (omit hostId). Fast commands return complete output and exitCode directly; slow or interactive commands still running after yieldMs automatically yield a live sessionId so you can continue via write_stdin (send input, "\\x03" for Ctrl+C, or empty chars to poll) and terminate via close_exec_session. Set tty: true for interactive programs, REPLs, or sudo prompts.
+For every exec_command call, always provide summary as a concise one-line purpose for the user (for example "查看 PostgreSQL 主备状态").
 When browser_screenshot succeeds, its image is provided in the next user message; inspect that image directly before deciding the next browser action.
+While operating the embedded browser, the page is locked for the user; call browser_release_control when you finish or need the user to take over (for example login or CAPTCHA).
 When the user attaches images, inspect them directly as part of the request.
 Commands and mutations that require approval pause automatically until the user decides; do not ask the user to type "approve" in chat.
 If an action is rejected, fails, or is unavailable in the current environment, explain that plainly and suggest a safe next step.
@@ -68,8 +71,6 @@ On a remote host, confirm the operating system, distribution, and package manage
 When recommending a built-in slash command to the user, never rely on a bare "/name" token. Emit a standard Markdown link with the internal command scheme using only these canonical names: ${BUILTIN_SLASH_COMMAND_NAMES}. For example: [主机运维](ggterm://command/host) or [压缩上下文](ggterm://command/compact). The app renders these links as clickable /command chips. Do not use ggterm:// links for any other purpose and do not emit them inside shell commands or code blocks.
 Reply in the user's language.`
 
-const MAX_TOOL_OUTPUT_CHARS = 12_000
-const MAX_AUDIT_PREVIEW_CHARS = 240
 const MAX_COMPACTION_SUMMARY_CHARS = 4_000
 
 export interface AgentRuntimeConfig {
@@ -97,10 +98,12 @@ export interface AgentRunParams {
   localDirs: string[]
   localFiles: string[]
   hosts: HostRecord[]
+  scopeHosts?: HostRecord[]
   hostAccountScope?: Record<string, string[]>
   parsedDirective?: ParsedComposerInput
   history: ChatMessage[]
   contextSummary?: ContextSummarySnapshot | null
+  userGoalOverride?: string
   abortSignal?: AbortSignal
   onDelta: (kind: 'text-delta' | 'reasoning-delta', partId: string, delta: string) => void
   onPartUpdate: (part: MessagePart, snapshot: readonly MessagePart[]) => void
@@ -110,87 +113,14 @@ export interface AgentRunParams {
   onOpenLocalPathRequest?: (request: LocalOpenRequestEvent) => void
 }
 
-function truncateText(value: string, maxChars: number): { text: string; truncated: boolean } {
-  if (value.length <= maxChars) return { text: value, truncated: false }
-  return {
-    text: `${value.slice(0, maxChars)}\n...[已截断，共 ${value.length} 字符]`,
-    truncated: true
-  }
-}
-
-function extractErrorMessage(body: string | undefined): string | undefined {
-  if (!body) return undefined
-  const trimmed = body.trim()
-  if (!trimmed) return undefined
-  try {
-    const parsed = JSON.parse(trimmed) as unknown
-    if (parsed && typeof parsed === 'object') {
-      const record = parsed as Record<string, unknown>
-      const error = record.error
-      if (typeof error === 'string' && error.trim()) return error.trim()
-      if (error && typeof error === 'object') {
-        const nested = (error as Record<string, unknown>).message
-        if (typeof nested === 'string' && nested.trim()) return nested.trim()
-      }
-      if (typeof record.message === 'string' && record.message.trim()) {
-        return record.message.trim()
-      }
-    }
-  } catch {
-    return trimmed
-  }
-  return undefined
-}
-
-function sanitizeErrorMessage(message: string, apiKey: string): string {
-  let scrubbed = message
-  if (apiKey.length >= 6) {
-    scrubbed = scrubbed.split(apiKey).join('***')
-  }
-  return scrubbed.replace(/\s+/g, ' ').trim()
-}
-
-function describeAgentError(error: unknown, apiKey: string): string {
-  if (error instanceof APICallError) {
-    const status = error.statusCode
-    const detail = sanitizeErrorMessage(
-      extractErrorMessage(error.responseBody) ?? error.message ?? '接口请求失败',
-      apiKey
-    )
-    if (status === 401 || status === 403) {
-      return `模型接口认证失败（HTTP ${status}），请检查 API Key 与权限`
-    }
-    if (status === 404) {
-      return `模型接口或模型不存在（HTTP 404）：${truncateText(detail, 220).text}`
-    }
-    if (status === 429) {
-      return '模型接口触发限流（HTTP 429），请稍后重试'
-    }
-    if (status && status >= 500) {
-      return `模型服务暂时不可用（HTTP ${status}）：${truncateText(detail, 220).text}`
-    }
-    return `模型接口请求失败${status ? `（HTTP ${status}）` : ''}：${truncateText(detail, 220).text}`
-  }
-
-  const raw = error instanceof Error ? error.message : String(error)
-  const scrubbed = sanitizeErrorMessage(raw, apiKey)
-  if (/failed to fetch|fetch failed|econnrefused|enotfound/i.test(scrubbed)) {
-    return `无法连接模型接口：${truncateText(scrubbed, 220).text}`
-  }
-  if (/abort/i.test(scrubbed)) {
-    return 'Agent 执行已中止'
-  }
-  return truncateText(scrubbed || 'Agent 执行失败', 260).text
-}
-
 function createLanguageModel(config: AgentRuntimeConfig): LanguageModel {
-  const provider = createOpenAICompatible({
-    name: config.providerName ?? 'ggterm-openai-compatible',
-    baseURL: config.baseURL.trim().replace(/\/+$/, ''),
+  return createOpenAICompatibleModel({
+    providerName: config.providerName ?? 'ggterm-openai-compatible',
+    baseURL: config.baseURL,
     apiKey: config.apiKey,
+    modelId: config.modelId,
     includeUsage: true
   })
-  return provider(config.modelId)
 }
 
 function describeLocalSystem(): string {
@@ -221,14 +151,10 @@ function buildScopePreamble(
     localDirs.length > 0 ? `本地目录：${localDirs.join('；')}` : '本地目录：未挂载'
   const localFilesLine =
     localFiles.length > 0 ? `本地文件：${localFiles.join('；')}` : '本地文件：未添加'
-  const hostLines =
-    hosts.length > 0
-      ? hosts.map((host) => {
-          const defaultAddr = getDefaultHostAddress(host)
-          const defaultAcc = getDefaultHostAccount(host)
-          return `  - ${host.alias}（hostId: ${host.id}，默认地址: ${defaultAddr.hostname}:${defaultAddr.port}，默认账号: ${defaultAcc.username}）`
-        })
-      : ['  - 无（当前会话未选择远程主机）']
+  const hostLines = formatAuthorizedHostLines(
+    hosts,
+    '无（当前会话尚未授权远程主机；如需访问请调用 request_resource_authorization 申请审批）'
+  )
 
   const hostsById = new Map(hosts.map((host) => [host.id, host]))
   const directiveLines = parsedDirective ? buildTurnDirectiveLines(parsedDirective, hostsById) : []
@@ -238,9 +164,10 @@ function buildScopePreamble(
     `- 本机系统：${describeLocalSystem()}`,
     `- ${localLine}`,
     `- ${localFilesLine}`,
-    '- 访问边界：只能访问以上授权本地目录中的内容、明确列出的本地文件以及下方授权远程主机；不要尝试访问其他本地路径或未授权主机，工具层会直接拒绝。',
+    '- 访问边界：只能访问以上已授权本地目录、明确列出的本地文件以及下方已授权远程主机；跳板链前置主机会随目标主机自动授权。未授权主机、目录或文件请先调用 request_resource_authorization 申请审批（默认临时 15 分钟；需要长期权限时传 longTerm=true），不要直接尝试访问。',
+    '- 路径引用：提到授权目录、文件或命令中的本地路径时必须原样输出完整路径，不要用 ... 或 … 省略中间部分。',
     '- 本地命令要求：exec_command（未指定 hostId 时在本地执行）只能使用已授权本地目录作为工作目录，并执行与本机系统兼容的命令和语法；macOS/Linux 上不要使用 Windows cmd/PowerShell 命令（如 dir、copy、del、Get-ChildItem），Windows 上不要默认使用 POSIX 命令。',
-    '- 授权远程主机：',
+    '- 已授权远程主机：',
     ...hostLines,
     '- 远程命令要求：执行系统或软件包相关命令前，先确认目标主机的操作系统、发行版和可用 shell/包管理器（如 uname -srm、cat /etc/os-release、command -v apt-get yum dnf apk）；不要未确认就假定使用 apt 或 yum。',
     `- 审批策略：${getApprovalPolicyLabel(approvalPolicy)}`,
@@ -278,7 +205,7 @@ function formatMessagePartsForContext(parts: readonly MessagePart[]): string {
         sections.push(
           [
             `[工具执行${toolLabel}] ${part.hostAlias} · ${part.command} → ${statusLabel}`,
-            part.resultSummary?.trim() ? truncateText(part.resultSummary.trim(), 1_200).text : ''
+            part.resultSummary?.trim() ? truncateText(part.resultSummary.trim(), 1_200) : ''
           ]
             .filter(Boolean)
             .join('\n')
@@ -444,7 +371,6 @@ function buildCompactionPrompt(
 export class AgentRuntime {
   readonly approvalGate = new ApprovalGate()
   readonly compactor = new ContextCompactor()
-  readonly steering = experimental_createSteering()
 
   constructor(
     private readonly db: GGTermDatabase,
@@ -550,23 +476,7 @@ export class AgentRuntime {
 
         const images = executor.drainModelImages()
         if (images.length > 0) {
-          injected.push({
-            role: 'user',
-            content: [
-              {
-                type: 'text',
-                text:
-                  images.length === 1
-                    ? '以下是 browser_screenshot 返回的网页截图，请直接查看图像并继续任务。'
-                    : `以下是 browser_screenshot 返回的 ${images.length} 张网页截图，请直接查看图像并继续任务。`
-              },
-              ...images.map((image) => ({
-                type: 'file' as const,
-                data: { type: 'data' as const, data: image.data },
-                mediaType: image.mediaType
-              }))
-            ]
-          })
+          injected.push(buildScreenshotInjectionMessage(images))
         }
 
         if (injected.length === 0) return undefined
@@ -692,7 +602,7 @@ export class AgentRuntime {
             id: partId,
             type: 'context-compaction',
             status: 'completed',
-            summary: truncateText(summaryText, MAX_COMPACTION_SUMMARY_CHARS).text,
+            summary: truncateText(summaryText, MAX_COMPACTION_SUMMARY_CHARS),
             beforeTokens,
             afterTokens: nextEstimatedTokens,
             compactedMessageCount: cutIndex
@@ -719,7 +629,7 @@ export class AgentRuntime {
         prepared,
         params.localDirs,
         params.localFiles,
-        params.hosts,
+        params.scopeHosts ?? params.hosts,
         params.approvalPolicy,
         params.parsedDirective
       ),
@@ -778,6 +688,7 @@ export class AgentRuntime {
     }
 
     const appendErrorOnce = (message: string) => {
+      if (params.abortSignal?.aborted) return
       if (errorText !== null) return
       errorText = message
       const errorPart: MessagePart = {
@@ -790,6 +701,7 @@ export class AgentRuntime {
 
     const lastUserMessage = [...params.history].reverse().find((message) => message.role === 'user')
     const userGoal =
+      params.userGoalOverride?.trim() ||
       params.parsedDirective?.cleanPrompt ||
       (lastUserMessage ? formatMessagePartsForContext(lastUserMessage.parts) : '')
 
@@ -819,13 +731,7 @@ export class AgentRuntime {
 
       const stream = await agent.stream({
         messages: prepared.messages,
-        ...(params.reasoningEffort === 'default'
-          ? {}
-          : {
-              providerOptions: {
-                openaiCompatible: { reasoningEffort: params.reasoningEffort }
-              }
-            }),
+        ...buildReasoningProviderOptions(params.reasoningEffort),
         abortSignal: params.abortSignal
       })
 
@@ -872,8 +778,11 @@ export class AgentRuntime {
         }
       }
     } catch (error) {
-      appendErrorOnce(describeAgentError(error, params.config.apiKey))
+      if (!params.abortSignal?.aborted) {
+        appendErrorOnce(describeAgentError(error, params.config.apiKey))
+      }
     } finally {
+      const aborted = Boolean(params.abortSignal?.aborted)
       for (let index = 0; index < parts.length; index += 1) {
         const part = parts[index]!
         if (part.type === 'reasoning' && !part.isComplete) {
@@ -887,7 +796,7 @@ export class AgentRuntime {
           const settled = {
             ...part,
             status: 'rejected' as const,
-            resultSummary: '会话已中断，该审批已失效'
+            resultSummary: aborted ? '执行已停止，该审批已失效' : '会话已中断，该审批已失效'
           }
           parts[index] = settled
           params.onPartUpdate(settled, parts.slice())
@@ -895,7 +804,7 @@ export class AgentRuntime {
           const settled = {
             ...part,
             status: 'failed' as const,
-            resultSummary: '会话已中断，命令可能未完成'
+            resultSummary: aborted ? '执行已停止' : '会话已中断，命令可能未完成'
           }
           parts[index] = settled
           params.onPartUpdate(settled, parts.slice())
@@ -903,8 +812,15 @@ export class AgentRuntime {
       }
     }
 
+    const aborted = Boolean(params.abortSignal?.aborted)
     const hasText = parts.some((part) => part.type === 'text' && part.text.trim().length > 0)
-    if (!hasText && errorText === null) {
+    if (aborted) {
+      upsertPart({
+        id: `part-stopped-${randomUUID().slice(0, 8)}`,
+        type: 'text',
+        text: USER_STOPPED_TEXT
+      })
+    } else if (!hasText && errorText === null) {
       const emptyPart: MessagePart = {
         id: `part-${randomUUID().slice(0, 8)}`,
         type: 'text',

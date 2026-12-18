@@ -1,6 +1,7 @@
 import fs from 'node:fs'
-import os from 'node:os'
 import path from 'node:path'
+import { hasExplicitPathRoot } from '@shared/local-path'
+import { expandHomePath } from './local-files'
 
 export type LocalPathKind = 'any' | 'file' | 'directory'
 
@@ -22,14 +23,6 @@ export interface ScopedLocalPathOptions {
 
 function comparablePath(value: string): string {
   return process.platform === 'win32' ? value.toLowerCase() : value
-}
-
-function expandHomePath(input: string): string {
-  if (input === '~') return os.homedir()
-  if (input.startsWith('~/') || input.startsWith('~\\')) {
-    return path.join(os.homedir(), input.slice(2))
-  }
-  return input
 }
 
 function resolveInputPath(rawPath: string, baseDir?: string): string {
@@ -97,13 +90,18 @@ function canonicalAllowedFile(rawPath: string): string | null {
 }
 
 function isExplicitPath(rawPath: string): boolean {
-  return (
-    rawPath === '~' ||
-    rawPath.startsWith('~/') ||
-    rawPath.startsWith('~\\') ||
-    path.isAbsolute(rawPath) ||
-    /^[A-Za-z]:[\\/]/.test(rawPath)
-  )
+  return hasExplicitPathRoot(rawPath) || path.isAbsolute(rawPath)
+}
+
+export function canonicalLocalResourcePath(
+  rawPath: string,
+  kind: 'directory' | 'file',
+  baseDir?: string
+): string | null {
+  const trimmed = rawPath.trim()
+  if (!trimmed) return null
+  const resolved = resolveInputPath(trimmed, baseDir)
+  return kind === 'directory' ? canonicalAllowedDir(resolved) : canonicalAllowedFile(resolved)
 }
 
 export function prepareLocalAccessScope(scope: LocalAccessScope): PreparedLocalAccessScope {
@@ -133,7 +131,9 @@ export function resolveScopedLocalPath(
   )
 
   if (allowedDirs.length === 0 && allowedFiles.size === 0) {
-    throw new Error('当前会话未授权访问任何本地目录或文件')
+    throw new Error(
+      '当前会话未授权访问任何本地目录或文件，请先调用 request_resource_authorization 申请访问权限'
+    )
   }
 
   let baseDir: string | undefined
@@ -165,7 +165,9 @@ export function resolveScopedLocalPath(
   const exactAllowedFile = allowedFiles.has(comparablePath(canonicalTarget))
 
   if (!insideAllowedDir && !exactAllowedFile) {
-    throw new Error(`无权访问本地路径：${resolved}（仅允许当前会话已授权的目录和文件）`)
+    throw new Error(
+      `无权访问本地路径：${resolved}（仅允许当前会话已授权的目录和文件；如需访问请调用 request_resource_authorization）`
+    )
   }
 
   const kind = options.kind ?? 'any'
@@ -173,18 +175,10 @@ export function resolveScopedLocalPath(
     throw new Error(`只能访问当前会话已授权目录内的目录：${resolved}`)
   }
 
-  if (options.mustExist) {
-    if (!fs.existsSync(canonicalTarget)) {
-      throw new Error(`路径不存在：${resolved}`)
-    }
-    const stat = fs.statSync(canonicalTarget)
-    if (kind === 'directory' && !stat.isDirectory()) {
-      throw new Error(`目标不是目录：${resolved}`)
-    }
-    if (kind === 'file' && !stat.isFile()) {
-      throw new Error(`目标不是文件：${resolved}`)
-    }
-  } else if (fs.existsSync(canonicalTarget)) {
+  if (options.mustExist && !fs.existsSync(canonicalTarget)) {
+    throw new Error(`路径不存在：${resolved}`)
+  }
+  if (fs.existsSync(canonicalTarget)) {
     const stat = fs.statSync(canonicalTarget)
     if (kind === 'directory' && !stat.isDirectory()) {
       throw new Error(`目标不是目录：${resolved}`)

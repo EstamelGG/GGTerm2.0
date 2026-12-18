@@ -14,7 +14,11 @@ import type {
   ReadLocalFileResult,
   WriteLocalFileResult
 } from '@shared/ipc'
-import { getPathDisplayName, hasExplicitPathRoot } from '@shared/local-path'
+import {
+  getPathDisplayName,
+  hasExplicitPathRoot,
+  looksLikeDirectoryPath
+} from '@shared/local-path'
 import { getBridge } from '../state/bridge'
 import { FileEditorModal, type FileEditorTarget } from './FileEditorModal'
 import { CloseIcon } from './Icons'
@@ -33,7 +37,14 @@ interface LocalFileActionsValue {
   revealPath: (path: string) => Promise<void>
   listDirectory: (path: string) => Promise<ListLocalDirectoryResult>
   saveFile: (path: string, content: string, baseDir?: string) => Promise<WriteLocalFileResult>
+  resolveLocalPathTarget: (path: string) => ResolvedLocalPathTarget
   notify: (message: string, tone?: FileToastTone) => void
+}
+
+export interface ResolvedLocalPathTarget {
+  path: string
+  isDirectory: boolean
+  unresolvedTruncated: boolean
 }
 
 const LocalFileActionsContext = createContext<LocalFileActionsValue | null>(null)
@@ -48,15 +59,46 @@ export function useLocalFileActions(): LocalFileActionsValue {
 
 interface LocalFileActionsProviderProps {
   localDirs: string[]
+  sessionTempDir?: string | null
   children: ReactNode
+}
+
+function isTruncatedLocalPath(value: string): boolean {
+  return /(?:\.{2,}|…)/.test(value)
+}
+
+function matchTruncatedLocalPath(
+  value: string,
+  directories: readonly string[]
+): string | null {
+  const parts = value.split(/(?:\.{2,}|…)/)
+  if (parts.length !== 2) return null
+  const [head = '', tail = ''] = parts
+  const normalizedTail = tail.replace(/[\\/]+$/, '')
+  if (!head || !normalizedTail) return null
+  return (
+    directories.find((dir) => {
+      const normalizedDir = dir.replace(/[\\/]+$/, '')
+      return normalizedDir.startsWith(head) && normalizedDir.endsWith(normalizedTail)
+    }) ?? null
+  )
+}
+
+function comparablePath(value: string): string {
+  return value.trim().replace(/[\\/]+$/, '')
 }
 
 export function LocalFileActionsProvider({
   localDirs,
+  sessionTempDir,
   children
 }: LocalFileActionsProviderProps) {
   const bridge = useMemo(() => getBridge(), [])
-  const primaryBaseDir = localDirs[0]
+  const effectiveLocalDirs = useMemo(
+    () => (localDirs.length > 0 ? localDirs : sessionTempDir ? [sessionTempDir] : []),
+    [localDirs, sessionTempDir]
+  )
+  const primaryBaseDir = effectiveLocalDirs[0]
   const [editorTarget, setEditorTarget] = useState<FileEditorTarget | null>(null)
   const [toasts, setToasts] = useState<FileToast[]>([])
   const toastTimersRef = useRef<Map<string, number>>(new Map())
@@ -98,29 +140,60 @@ export function LocalFileActionsProvider({
     [primaryBaseDir]
   )
 
+  const resolveLocalPathTarget = useCallback(
+    (rawPath: string): ResolvedLocalPathTarget => {
+      const value = rawPath.trim()
+      const truncated = isTruncatedLocalPath(value)
+      const matched = truncated ? matchTruncatedLocalPath(value, effectiveLocalDirs) : null
+      const resolvedPath = matched ?? value
+      const normalized = comparablePath(resolvedPath)
+      const matchesKnownDir = effectiveLocalDirs.some(
+        (dir) => comparablePath(dir) === normalized
+      )
+      return {
+        path: resolvedPath,
+        isDirectory:
+          Boolean(matched) ||
+          matchesKnownDir ||
+          looksLikeDirectoryPath(resolvedPath),
+        unresolvedTruncated: truncated && !matched
+      }
+    },
+    [effectiveLocalDirs]
+  )
+
   const openExternal = useCallback(
     async (targetPath: string) => {
+      const resolved = resolveLocalPathTarget(targetPath)
+      if (resolved.unresolvedTruncated) {
+        notify(
+          `无法外部打开 ${getPathDisplayName(targetPath)}：路径已缩写，无法解析完整路径`,
+          'error'
+        )
+        return
+      }
+      const resolvedPath = resolved.path
       try {
         const result = await bridge.openLocalPathExternal(
-          targetPath,
-          baseDirFor(targetPath)
+          resolvedPath,
+          baseDirFor(resolvedPath)
         )
         if (!result.ok) {
           notify(
-            `无法外部打开 ${getPathDisplayName(targetPath)}：${result.error ?? '系统未返回可用应用'}`,
+            `无法外部打开 ${getPathDisplayName(resolvedPath)}：${result.error ?? '系统未返回可用应用'}`,
             'error'
           )
         }
       } catch (error) {
         notify(
-          `无法外部打开 ${getPathDisplayName(targetPath)}：${
+          `无法外部打开 ${getPathDisplayName(resolvedPath)}：${
             error instanceof Error ? error.message : '系统调用失败'
           }`,
           'error'
         )
       }
     },
-    [baseDirFor, bridge, notify]
+    [baseDirFor, bridge, notify, resolveLocalPathTarget]
   )
 
   const revealPath = useCallback(
@@ -157,13 +230,22 @@ export function LocalFileActionsProvider({
         return
       }
 
-      const baseDir = baseDirFor(cleaned)
+      const resolved = resolveLocalPathTarget(cleaned)
+      if (resolved.unresolvedTruncated) {
+        notify(
+          `无法打开 ${getPathDisplayName(cleaned)}：路径已缩写，无法解析完整路径`,
+          'error'
+        )
+        return
+      }
+      const resolvedPath = resolved.path
+      const baseDir = baseDirFor(resolvedPath)
       let result: ReadLocalFileResult
       try {
-        result = await bridge.readLocalFile(cleaned, baseDir)
+        result = await bridge.readLocalFile(resolvedPath, baseDir)
       } catch (error) {
         notify(
-          `无法打开 ${getPathDisplayName(cleaned)}：${
+          `无法打开 ${getPathDisplayName(resolvedPath)}：${
             error instanceof Error ? error.message : '读取路径失败'
           }`,
           'error'
@@ -172,22 +254,22 @@ export function LocalFileActionsProvider({
       }
       if (!result.ok) {
         notify(
-          `无法打开 ${getPathDisplayName(cleaned)}：${result.error ?? '路径不可用'}`,
+          `无法打开 ${getPathDisplayName(resolvedPath)}：${result.error ?? '路径不可用'}`,
           'error'
         )
         return
       }
       if (result.kind === 'directory') {
-        await openExternal(result.path ?? cleaned)
+        await openExternal(result.path ?? resolvedPath)
         return
       }
       setEditorTarget({
-        path: result.path ?? cleaned,
+        path: result.path ?? resolvedPath,
         baseDir,
         initial: result
       })
     },
-    [baseDirFor, bridge, notify, openExternal]
+    [baseDirFor, bridge, notify, openExternal, resolveLocalPathTarget]
   )
 
   useEffect(() => {
@@ -239,9 +321,18 @@ export function LocalFileActionsProvider({
       revealPath,
       listDirectory,
       saveFile,
+      resolveLocalPathTarget,
       notify
     }),
-    [listDirectory, notify, openExternal, openLocalPath, revealPath, saveFile]
+    [
+      listDirectory,
+      notify,
+      openExternal,
+      openLocalPath,
+      resolveLocalPathTarget,
+      revealPath,
+      saveFile
+    ]
   )
 
   const toastPortal =

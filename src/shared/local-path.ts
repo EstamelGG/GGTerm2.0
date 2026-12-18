@@ -1,5 +1,3 @@
-import { SLASH_COMMANDS } from './composer-directives'
-
 export interface LocalPathRange {
   start: number
   end: number
@@ -17,11 +15,25 @@ const BARE_PATH_SOURCE = [
   String.raw`(?<![\p{L}\p{N}._:/\\-])\/(?:${SEGMENT_CHARS}+\/)*${SEGMENT_CHARS}+`
 ].join('|')
 
-const SLASH_COMMAND_TOKENS = new Set(
-  SLASH_COMMANDS.flatMap((def) => [def.command, ...(def.aliases ?? [])]).map((name) =>
-    name.toLowerCase()
-  )
-)
+const SLASH_COMMAND_TOKENS = new Set([
+  'host',
+  'ssh',
+  'server',
+  'inspect',
+  'audit',
+  'check',
+  'health',
+  'deploy',
+  'release',
+  'files',
+  'sftp',
+  'file',
+  'web',
+  'browser',
+  'plan',
+  'goal',
+  'compact'
+])
 
 const COMMON_FILE_EXTENSIONS = new Set([
   'conf',
@@ -174,9 +186,11 @@ export function findLocalPathRanges(text: string): LocalPathRange[] {
     /(["'])((?:[A-Za-z]:[\\/]|~[\\/]|\.{1,2}[\\/]|\\\\|\/(?!\/))[^"'\n]+)\1/g
   let quotedMatch: RegExpExecArray | null
   while ((quotedMatch = quotedMatcher.exec(text)) !== null) {
-    const path = (quotedMatch[2] ?? '').trim()
+    const rawInside = quotedMatch[2] ?? ''
+    const leadingTrim = rawInside.length - rawInside.trimStart().length
+    const path = rawInside.trim()
     if (!isLikelyLocalPath(path)) continue
-    const start = quotedMatch.index + 1
+    const start = quotedMatch.index + 1 + leadingTrim
     quotedRanges.push({ start, end: start + path.length, path })
   }
 

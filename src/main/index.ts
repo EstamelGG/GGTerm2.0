@@ -1,10 +1,12 @@
 import { join } from 'node:path'
-import { app, BrowserWindow, Menu, nativeTheme, shell } from 'electron'
+import { existsSync } from 'node:fs'
+import { app, BrowserWindow, Menu, nativeImage, nativeTheme, shell } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc'
 import type { ThemeMode } from '@shared/types'
 import { AgentRuntime } from './agent/runtime'
 import { SubAgentManager } from './agent/subagent-manager'
 import { BrowserController } from './browser/browser-controller'
+import { configureBrowserSession } from './browser/browser-session'
 import { GGTermDatabase } from './db/database'
 import { registerIpcHandlers } from './ipc/handlers'
 import { LocalShellManager } from './local/local-shell-manager'
@@ -18,8 +20,30 @@ let browserController: BrowserController | null = null
 const sshManager = new SshManager()
 const localShellManager = new LocalShellManager()
 
+const existingFeatures = app.commandLine.getSwitchValue('enable-features')
+const chromiumFeatures = ['HttpsFirstBalancedModeAutoEnable', 'HttpsUpgrades']
+const mergedFeatures = Array.from(
+  new Set(
+    [...(existingFeatures ? existingFeatures.split(',') : []), ...chromiumFeatures]
+      .map((feature) => feature.trim())
+      .filter(Boolean)
+  )
+)
+if (mergedFeatures.length > 0) {
+  app.commandLine.appendSwitch('enable-features', mergedFeatures.join(','))
+}
+
+function resolveAppIconPath(): string | null {
+  const candidates = [
+    join(__dirname, '../../build/icon.png'),
+    join(process.resourcesPath, 'icon.png')
+  ]
+  return candidates.find((candidate) => existsSync(candidate)) ?? null
+}
+
 function createMainWindow(theme: ThemeMode): BrowserWindow {
   nativeTheme.themeSource = theme
+  const iconPath = resolveAppIconPath()
 
   const win = new BrowserWindow({
     width: 1320,
@@ -28,6 +52,7 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
     minHeight: 560,
     show: false,
     title: 'GGTerm2.0',
+    icon: process.platform === 'darwin' ? undefined : (iconPath ?? undefined),
     autoHideMenuBar: true,
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1C1C1F' : '#FFFFFF',
     frame: process.platform === 'darwin',
@@ -74,6 +99,15 @@ app.whenReady().then(() => {
     Menu.setApplicationMenu(null)
   }
 
+  configureBrowserSession()
+  if (process.platform === 'darwin' && app.dock) {
+    const iconPath = resolveAppIconPath()
+    const dockIcon = iconPath ? nativeImage.createFromPath(iconPath) : null
+    if (dockIcon && !dockIcon.isEmpty()) {
+      app.dock.setIcon(dockIcon)
+    }
+  }
+
   const dbPath = join(app.getPath('userData'), 'ggterm2.db')
   db = new GGTermDatabase(dbPath)
   browserController = new BrowserController(() => mainWindow)
@@ -89,6 +123,12 @@ app.whenReady().then(() => {
     browserController,
     () => mainWindow
   )
+  app.on('certificate-error', (event, contents, url, _error, _certificate, callback) => {
+    if (browserController?.shouldTrustCertificate(contents.id, url)) {
+      event.preventDefault()
+      callback(true)
+    }
+  })
   mainWindow = createMainWindow(db.getSettings().theme)
 
   app.on('activate', () => {
