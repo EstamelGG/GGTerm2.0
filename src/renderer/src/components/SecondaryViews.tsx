@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { createPortal } from 'react-dom'
 import { buildTestHopFromHost, resolveHostConnectionTarget } from '@shared/host-utils'
 import type { CreateFolderInput } from '@shared/ipc'
 import type {
@@ -1152,25 +1153,28 @@ export function SecondaryViews({
         </div>
       )}
 
-      {hostContextMenu && (
-        <div
-          role="menu"
-          aria-label={`${hostContextMenu.host.alias} 操作`}
-          data-host-context-menu="true"
-          onContextMenu={(event) => {
-            event.preventDefault()
-            event.stopPropagation()
-          }}
-          className="fixed z-[95] flex w-32 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
-          style={{
-            left: `${hostContextMenu.x}px`,
-            top: `${hostContextMenu.y}px`,
-            boxShadow: 'var(--shadow-popover)'
-          }}
-        >
-          {renderHostMenuItems(hostContextMenu.host)}
-        </div>
-      )}
+      {hostContextMenu &&
+        createPortal(
+          <div
+            role="menu"
+            aria-label={`${hostContextMenu.host.alias} 操作`}
+            data-host-context-menu="true"
+            onMouseDown={(event) => event.stopPropagation()}
+            onContextMenu={(event) => {
+              event.preventDefault()
+              event.stopPropagation()
+            }}
+            className="fixed z-[95] flex w-32 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
+            style={{
+              left: `${hostContextMenu.x}px`,
+              top: `${hostContextMenu.y}px`,
+              boxShadow: 'var(--shadow-popover)'
+            }}
+          >
+            {renderHostMenuItems(hostContextMenu.host)}
+          </div>,
+          document.body
+        )}
 
       <ConfirmDialog
         open={Boolean(confirmDeleteHost)}

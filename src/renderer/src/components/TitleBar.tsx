@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { ExternalLink } from 'lucide-react'
 import { getBridge } from '../state/bridge'
 import {
@@ -317,20 +318,21 @@ export function TitleBar({
         )}
       </header>
 
-      {aboutOpen && (
-        <div
-          className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4"
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget) setAboutOpen(false)
-          }}
-        >
+      {aboutOpen &&
+        createPortal(
           <div
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="about-title"
-            className="w-full max-w-[340px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
-            style={{ boxShadow: 'var(--shadow-popover)' }}
+            className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) setAboutOpen(false)
+            }}
           >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="about-title"
+              className="w-full max-w-[340px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
+              style={{ boxShadow: 'var(--shadow-popover)' }}
+            >
             <div className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2.5">
                 <BrandMarkIcon size={24} />
@@ -369,9 +371,10 @@ export function TitleBar({
                 </a>
               </div>
             </div>
-          </div>
-        </div>
-      )}
+            </div>
+          </div>,
+          document.body
+        )}
     </>
   )
 }

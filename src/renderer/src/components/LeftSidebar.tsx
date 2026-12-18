@@ -7,6 +7,7 @@ import {
   useState,
   type MouseEvent as ReactMouseEvent
 } from 'react'
+import { createPortal } from 'react-dom'
 import type { PrimaryNavKey, ProjectRecord, ThemeMode, ThreadRecord } from '@shared/types'
 import {
   ActivityRingIcon,
@@ -130,7 +131,11 @@ export function LeftSidebar({
   onChangeTheme,
   onOpenSettings
 }: LeftSidebarProps) {
-  const [projectMenuKey, setProjectMenuKey] = useState<string | null>(null)
+  const [projectMenu, setProjectMenu] = useState<{
+    project: ProjectRecord
+    x: number
+    y: number
+  } | null>(null)
   const [pinnedOpen, setPinnedOpen] = useState(true)
   const [projectsOpen, setProjectsOpen] = useState(true)
   const [recentOpen, setRecentOpen] = useState(true)
@@ -406,15 +411,32 @@ export function LeftSidebar({
   }, [contextMenu, selectedThreadIds.size])
 
   useEffect(() => {
-    const onDocDown = (e: MouseEvent) => {
-      const target = e.target as HTMLElement | null
-      if (!target?.closest('[data-project-menu="true"]')) {
-        setProjectMenuKey(null)
+    if (!projectMenu) return
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      if (
+        target?.closest('[data-project-context-menu="true"]') ||
+        target?.closest(`[data-project-menu-trigger="${projectMenu.project.id}"]`)
+      ) {
+        return
       }
+      setProjectMenu(null)
     }
-    document.addEventListener('mousedown', onDocDown)
-    return () => document.removeEventListener('mousedown', onDocDown)
-  }, [])
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setProjectMenu(null)
+    }
+    const onDismiss = () => setProjectMenu(null)
+    document.addEventListener('mousedown', onPointerDown)
+    document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('scroll', onDismiss, true)
+    window.addEventListener('resize', onDismiss)
+    return () => {
+      document.removeEventListener('mousedown', onPointerDown)
+      document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('scroll', onDismiss, true)
+      window.removeEventListener('resize', onDismiss)
+    }
+  }, [projectMenu])
 
   const normalizedQuery = query.trim().toLowerCase()
 
@@ -588,7 +610,7 @@ export function LeftSidebar({
     rowKey: string
   ) => {
     event.preventDefault()
-    setProjectMenuKey(null)
+    setProjectMenu(null)
     const wasSelected = selectedThreadIds.has(thread.id)
     let targets = wasSelected
       ? threads.filter((item) => selectedThreadIds.has(item.id))
@@ -787,7 +809,7 @@ export function LeftSidebar({
     const projectThreads = getProjectThreads(project.id, Boolean(project.isArchived))
     const isComposingDraft =
       activeNav === 'chat' && activeProjectId === project.id && activeThreadId === null
-    const isMenuOpen = projectMenuKey === project.id
+    const isMenuOpen = projectMenu?.project.id === project.id
     const hasPendingApproval = pendingApprovalProjectIds.has(project.id)
     const isRunning = !isExpanded && project.activeSubAgentCount > 0
     const statusIndicator = !isMenuOpen
@@ -871,9 +893,26 @@ export function LeftSidebar({
           >
             <button
               type="button"
+              data-project-menu-trigger={project.id}
               aria-expanded={isMenuOpen}
               aria-haspopup="menu"
-              onClick={() => setProjectMenuKey((cur) => (cur === project.id ? null : project.id))}
+              onClick={(event) => {
+                const triggerRect = event.currentTarget.getBoundingClientRect()
+                const rowRect = event.currentTarget
+                  .closest<HTMLElement>('[data-project-menu="true"]')
+                  ?.getBoundingClientRect()
+                const anchorRight = rowRect?.right ?? triggerRect.right
+                const anchorBottom = rowRect?.bottom ?? triggerRect.bottom
+                setProjectMenu((current) =>
+                  current?.project.id === project.id
+                    ? null
+                    : {
+                        project,
+                        x: Math.max(8, Math.min(anchorRight - 144, window.innerWidth - 152)),
+                        y: Math.max(8, Math.min(anchorBottom + 4, window.innerHeight - 176))
+                      }
+                )
+              }}
               aria-label={`项目 ${project.name} 更多操作`}
               title="更多"
               className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--ink-primary)]"
@@ -883,7 +922,7 @@ export function LeftSidebar({
             <button
               type="button"
               onClick={() => {
-                setProjectMenuKey(null)
+                setProjectMenu(null)
                 setExpandedProjectIds((prev) => ({ ...prev, [project.id]: true }))
                 onNewProjectThread(project.id)
               }}
@@ -895,66 +934,6 @@ export function LeftSidebar({
             </button>
           </div>
 
-          {isMenuOpen && (
-            <div
-              role="menu"
-              aria-label={`${project.name} 项目操作`}
-              className="absolute right-1 top-8 z-30 flex w-32 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
-              style={{ boxShadow: 'var(--shadow-popover)' }}
-            >
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setProjectMenuKey(null)
-                  onEditProject(project.id)
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-              >
-                <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-                <span>编辑</span>
-              </button>
-              {!project.isArchived && (
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setProjectMenuKey(null)
-                    triggerProjectPinFlip(project)
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  {project.isPinned ? (
-                    <PinOffIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                  ) : (
-                    <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                  )}
-                  <span>{project.isPinned ? '取消置顶' : '置顶'}</span>
-                </button>
-              )}
-              <div className="my-1 border-t border-[var(--border-hairline)]" />
-              <button
-                type="button"
-                role="menuitem"
-                onClick={() => {
-                  setProjectMenuKey(null)
-                  if (project.isArchived) {
-                    triggerProjectArchive(project, false)
-                  } else {
-                    setConfirmArchiveProject(project)
-                  }
-                }}
-                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-              >
-                {project.isArchived ? (
-                  <ArchiveRestoreIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                ) : (
-                  <ArchiveIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                )}
-                <span>{project.isArchived ? '取消归档' : '归档'}</span>
-              </button>
-            </div>
-          )}
         </div>
 
         <Collapse open={isExpanded} allowOverflowWhenOpen>
@@ -1498,6 +1477,79 @@ export function LeftSidebar({
           }
         }}
       />
+
+      {projectMenu &&
+        createPortal(
+          <div
+            role="menu"
+            aria-label={`${projectMenu.project.name} 项目操作`}
+            data-project-context-menu="true"
+            onMouseDown={(event) => event.stopPropagation()}
+            onContextMenu={(event) => event.preventDefault()}
+            className="fixed z-[95] flex w-36 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
+            style={{
+              left: projectMenu.x,
+              top: projectMenu.y,
+              boxShadow: 'var(--shadow-popover)'
+            }}
+          >
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = projectMenu.project
+                setProjectMenu(null)
+                onEditProject(target.id)
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+              <span>编辑</span>
+            </button>
+            {!projectMenu.project.isArchived && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  const target = projectMenu.project
+                  setProjectMenu(null)
+                  triggerProjectPinFlip(target)
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                {projectMenu.project.isPinned ? (
+                  <PinOffIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+                ) : (
+                  <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+                )}
+                <span>{projectMenu.project.isPinned ? '取消置顶' : '置顶'}</span>
+              </button>
+            )}
+            <div className="my-1 border-t border-[var(--border-hairline)]" />
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                const target = projectMenu.project
+                setProjectMenu(null)
+                if (target.isArchived) {
+                  triggerProjectArchive(target, false)
+                } else {
+                  setConfirmArchiveProject(target)
+                }
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              {projectMenu.project.isArchived ? (
+                <ArchiveRestoreIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+              ) : (
+                <ArchiveIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+              )}
+              <span>{projectMenu.project.isArchived ? '取消归档' : '归档'}</span>
+            </button>
+          </div>,
+          document.body
+        )}
     </aside>
   )
 }
