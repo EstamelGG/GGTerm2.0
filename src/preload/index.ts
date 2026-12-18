@@ -9,6 +9,7 @@ import {
   type CreateProjectInput,
   type DataChangedScope,
   type EditAction,
+  type FetchUrlTitleResult,
   type GGTermBridgeAPI,
   type ListLocalDirectoryResult,
   type LocalOpenRequestEvent,
@@ -17,6 +18,7 @@ import {
   type RunAgentInput,
   type SendMessageInput,
   type ShellLocalStartInput,
+  type ShellResizeInput,
   type ShellRemoteStartInput,
   type ShellSessionInput,
   type ShellWriteInput,
@@ -51,6 +53,7 @@ const bridge: GGTermBridgeAPI = {
   setProjectArchived: (projectId: string, archived: boolean) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROJECT_SET_ARCHIVED, projectId, archived),
   pickLocalDirectory: () => ipcRenderer.invoke(IPC_CHANNELS.DIALOG_PICK_DIRECTORY),
+  pickLocalFiles: () => ipcRenderer.invoke(IPC_CHANNELS.DIALOG_PICK_FILES),
   createHost: (input: CreateHostInput) => ipcRenderer.invoke(IPC_CHANNELS.HOST_CREATE, input),
   updateHost: (hostId: string, patch: Partial<CreateHostInput>) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOST_UPDATE, hostId, patch),
@@ -115,6 +118,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_REGISTER_VIEW, input),
   unregisterBrowserView: (tabId: string) =>
     ipcRenderer.send(IPC_CHANNELS.BROWSER_UNREGISTER_VIEW, tabId),
+  activateBrowserView: (tabId: string) =>
+    ipcRenderer.send(IPC_CHANNELS.BROWSER_ACTIVATE_VIEW, tabId),
   onBrowserOpenRequest: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, request: BrowserOpenRequestEvent) => {
       listener(request)
@@ -148,6 +153,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_INTERRUPT, input),
   closeShellSession: (sessionId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_CLOSE, sessionId),
+  resizeShellSession: (input: ShellResizeInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SHELL_RESIZE, input),
   windowMinimize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_MINIMIZE),
   windowToggleMaximize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
   windowClose: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_CLOSE),
@@ -182,6 +189,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.FILE_OPEN_EXTERNAL, path, baseDir),
   revealLocalPath: (path: string, baseDir?: string): Promise<OpenLocalPathResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_REVEAL, path, baseDir),
+  fetchUrlTitle: (url: string): Promise<FetchUrlTitleResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.URL_FETCH_TITLE, url),
   getPlatform: () => process.platform,
   setNativeTheme: (mode: ThemeMode) => ipcRenderer.send('ggterm:theme:native', mode)
 }

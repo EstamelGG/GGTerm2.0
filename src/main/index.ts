@@ -31,7 +31,7 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
     backgroundColor: nativeTheme.shouldUseDarkColors ? '#1C1C1F' : '#FFFFFF',
     frame: process.platform === 'darwin',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 14 } : undefined,
+    trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 12 } : undefined,
     webPreferences: {
       preload: join(__dirname, '../preload/index.cjs'),
       contextIsolation: true,

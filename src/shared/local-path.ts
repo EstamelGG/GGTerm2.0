@@ -221,3 +221,15 @@ export function getPathDisplayName(input: string): string {
   const name = separatorIndex >= 0 ? value.slice(separatorIndex + 1) : value
   return name || value
 }
+
+export function formatPathMiddleEllipsis(input: string, maxLength = 48): string {
+  const value = input.trim()
+  if (value.length <= maxLength) return value
+  const budget = Math.max(12, maxLength - 1)
+  const tailLength = Math.min(
+    budget - 8,
+    Math.max(18, Math.floor(budget * 0.6))
+  )
+  const headLength = budget - tailLength
+  return `${value.slice(0, headLength)}…${value.slice(-tailLength)}`
+}

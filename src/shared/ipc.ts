@@ -1,3 +1,4 @@
+import type { ComposerMode } from './composer-directives'
 import type {
   AppSettings,
   ApprovalPolicy,
@@ -9,6 +10,7 @@ import type {
   HostAddress,
   HostFolder,
   HostRecord,
+  ImageAttachmentInput,
   JumpChain,
   ModelDiscoveryResult,
   ProjectRecord,
@@ -31,6 +33,7 @@ export const IPC_CHANNELS = {
   PROJECT_TOGGLE_PIN: 'ggterm:project:toggle-pin',
   PROJECT_SET_ARCHIVED: 'ggterm:project:set-archived',
   DIALOG_PICK_DIRECTORY: 'ggterm:dialog:pick-directory',
+  DIALOG_PICK_FILES: 'ggterm:dialog:pick-files',
   HOST_CREATE: 'ggterm:host:create',
   HOST_UPDATE: 'ggterm:host:update',
   HOST_DELETE: 'ggterm:host:delete',
@@ -56,6 +59,7 @@ export const IPC_CHANNELS = {
   DATA_CHANGED: 'ggterm:data:changed',
   BROWSER_REGISTER_VIEW: 'ggterm:browser:register-view',
   BROWSER_UNREGISTER_VIEW: 'ggterm:browser:unregister-view',
+  BROWSER_ACTIVATE_VIEW: 'ggterm:browser:activate-view',
   BROWSER_OPEN_REQUEST: 'ggterm:browser:open-request',
   LOCAL_OPEN_REQUEST: 'ggterm:local:open-request',
   SHELL_REMOTE_START: 'ggterm:shell:remote-start',
@@ -64,6 +68,7 @@ export const IPC_CHANNELS = {
   SHELL_READ: 'ggterm:shell:read',
   SHELL_INTERRUPT: 'ggterm:shell:interrupt',
   SHELL_CLOSE: 'ggterm:shell:close',
+  SHELL_RESIZE: 'ggterm:shell:resize',
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'ggterm:window:toggle-maximize',
   WINDOW_CLOSE: 'ggterm:window:close',
@@ -76,7 +81,8 @@ export const IPC_CHANNELS = {
   FILE_READ: 'ggterm:file:read',
   FILE_WRITE: 'ggterm:file:write',
   FILE_OPEN_EXTERNAL: 'ggterm:file:open-external',
-  FILE_REVEAL: 'ggterm:file:reveal'
+  FILE_REVEAL: 'ggterm:file:reveal',
+  URL_FETCH_TITLE: 'ggterm:url:fetch-title'
 } as const
 
 export type EditAction = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'select-all'
@@ -141,6 +147,12 @@ export interface ShellWriteInput extends ShellSessionInput {
   data: string
 }
 
+export interface ShellResizeInput {
+  sessionId: string
+  cols: number
+  rows: number
+}
+
 export interface ShellSessionResult {
   ok: boolean
   sessionId?: string
@@ -194,9 +206,16 @@ export interface OpenLocalPathResult {
   error?: string
 }
 
+export interface FetchUrlTitleResult {
+  ok: boolean
+  url: string
+  title: string
+}
+
 export interface CreateProjectInput {
   name: string
   localDirs: string[]
+  localFiles: string[]
   hostIds: string[]
   hostAccountScope?: Record<string, string[]>
 }
@@ -228,6 +247,7 @@ export interface TestConnectionHopInput {
   authMethod: 'key' | 'password'
   password?: string
   privateKeyPath?: string
+  privateKey?: string
   isSample?: boolean
 }
 
@@ -260,6 +280,7 @@ export interface UpdateThreadPatch {
   title?: string
   projectId?: string | null
   localDirs?: string[]
+  localFiles?: string[]
   hostIds?: string[]
   hostAccountScope?: Record<string, string[]> | null
   modelId?: string
@@ -272,12 +293,15 @@ export interface UpdateThreadPatch {
 export interface SendMessageInput {
   threadId: string
   content: string
+  images?: ImageAttachmentInput[]
   localDirs: string[]
+  localFiles: string[]
   hostIds: string[]
   hostAccountScope?: Record<string, string[]>
   approvalPolicy: ApprovalPolicy
   modelId: string
   reasoningEffort: ReasoningEffort
+  activeModes?: ComposerMode[]
 }
 
 export interface RunAgentInput extends SendMessageInput {
@@ -316,6 +340,7 @@ export interface GGTermBridgeAPI {
     archived: boolean
   ) => Promise<{ project: ProjectRecord | null; archivedThreadIds: string[] }>
   pickLocalDirectory: () => Promise<string | null>
+  pickLocalFiles: () => Promise<string[]>
   createHost: (input: CreateHostInput) => Promise<HostRecord>
   updateHost: (hostId: string, patch: Partial<CreateHostInput>) => Promise<HostRecord | null>
   deleteHost: (hostId: string) => Promise<{ deleted: boolean }>
@@ -328,6 +353,7 @@ export interface GGTermBridgeAPI {
   createThread: (options: {
     projectId?: string | null
     localDirs: string[]
+    localFiles: string[]
     hostIds: string[]
     hostAccountScope?: Record<string, string[]>
     title?: string
@@ -348,6 +374,7 @@ export interface GGTermBridgeAPI {
   onSubAgentUpdate: (listener: (run: SubAgentRun) => void) => () => void
   registerBrowserView: (input: BrowserRegisterViewInput) => Promise<BrowserRegisterViewResult>
   unregisterBrowserView: (tabId: string) => void
+  activateBrowserView: (tabId: string) => void
   onBrowserOpenRequest: (listener: (event: BrowserOpenRequestEvent) => void) => () => void
   onDataChanged: (listener: (scope: DataChangedScope) => void) => () => void
   onOpenLocalPathRequest: (listener: (event: LocalOpenRequestEvent) => void) => () => void
@@ -357,6 +384,7 @@ export interface GGTermBridgeAPI {
   readShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>
   interruptShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>
   closeShellSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
+  resizeShellSession: (input: ShellResizeInput) => Promise<{ ok: boolean; error?: string }>
   windowMinimize: () => void
   windowToggleMaximize: () => void
   windowClose: () => void
@@ -374,6 +402,7 @@ export interface GGTermBridgeAPI {
   ) => Promise<WriteLocalFileResult>
   openLocalPathExternal: (path: string, baseDir?: string) => Promise<OpenLocalPathResult>
   revealLocalPath: (path: string, baseDir?: string) => Promise<OpenLocalPathResult>
+  fetchUrlTitle: (url: string) => Promise<FetchUrlTitleResult>
   getPlatform: () => string
   setNativeTheme?: (mode: ThemeMode) => void
 }

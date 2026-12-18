@@ -440,7 +440,8 @@ export function LeftSidebar({
     if (!normalizedQuery) return true
     const projectMatch =
       project.name.toLowerCase().includes(normalizedQuery) ||
-      project.localDirs.some((d) => d.toLowerCase().includes(normalizedQuery))
+      project.localDirs.some((d) => d.toLowerCase().includes(normalizedQuery)) ||
+      project.localFiles.some((file) => file.toLowerCase().includes(normalizedQuery))
     return projectMatch || matchingThreads.length > 0
   }
 
@@ -836,8 +837,8 @@ export function LeftSidebar({
             aria-expanded={isExpanded}
             onClick={() => toggleProjectExpand(project.id)}
             title={
-              project.localDirs.length > 0
-                ? `${project.name} (${project.localDirs.join(', ')})`
+              project.localDirs.length + project.localFiles.length > 0
+                ? `${project.name} (${[...project.localDirs, ...project.localFiles].join(', ')})`
                 : project.name
             }
             className={`flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 text-left transition-[padding] duration-150 group-hover:pr-20 focus-within:pr-20 ${

@@ -14,6 +14,7 @@ import {
   type CreateProjectInput,
   type DataChangedScope,
   type EditAction,
+  type FetchUrlTitleResult,
   type ListLocalDirectoryResult,
   type LocalFileEntry,
   type LocalOpenRequestEvent,
@@ -23,6 +24,7 @@ import {
   type SendMessageInput,
   type SendMessageResult,
   type ShellLocalStartInput,
+  type ShellResizeInput,
   type ShellRemoteStartInput,
   type ShellSessionInput,
   type ShellSessionResult,
@@ -32,6 +34,12 @@ import {
   type UpdateThreadPatch,
   type WriteLocalFileResult
 } from '@shared/ipc'
+import {
+  formatFallbackUrlTitle,
+  parseComposerInput,
+  parseStandaloneUrl,
+  sanitizeUrlMentionTitle
+} from '@shared/composer-directives'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { getAllowedHostAccounts } from '@shared/host-utils'
 import { getLocalFileMediaFormat } from '@shared/local-file-format'
@@ -48,6 +56,7 @@ import type {
   DiscoverModelsInput,
   HostFolder,
   HostRecord,
+  ImageAttachmentInput,
   MessagePart,
   ModelDiscoveryResult,
   ProjectRecord,
@@ -62,6 +71,7 @@ import type { AgentRuntime } from '../agent/runtime'
 import type { SubAgentManager } from '../agent/subagent-manager'
 import type { BrowserController } from '../browser/browser-controller'
 import type { GGTermDatabase } from '../db/database'
+import { removeSessionTempDir } from '../local/default-workspace'
 import type { LocalShellManager } from '../local/local-shell-manager'
 import type { SshManager } from '../ssh/ssh-manager'
 import { IpcDeltaCoalescer } from './delta-coalescer'
@@ -70,6 +80,134 @@ const MAX_DIRECTORY_ENTRIES = 500
 const MAX_EDITABLE_FILE_BYTES = 4 * 1024 * 1024
 const MAX_MEDIA_FILE_BYTES = 80 * 1024 * 1024
 const MAX_MEDIA_FILE_MEGABYTES = Math.floor(MAX_MEDIA_FILE_BYTES / (1024 * 1024))
+const MAX_URL_TITLE_BYTES = 65_536
+const URL_TITLE_TIMEOUT_MS = 4_000
+const MAX_MESSAGE_IMAGE_COUNT = 6
+const MAX_MESSAGE_IMAGE_BASE64_CHARS = 16 * 1024 * 1024
+const ALLOWED_MESSAGE_IMAGE_TYPES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/webp',
+  'image/gif',
+  'image/bmp'
+])
+
+function createUserImageParts(
+  images: readonly ImageAttachmentInput[] | undefined
+): Array<Extract<MessagePart, { type: 'image' }>> {
+  if (!Array.isArray(images)) return []
+  return images
+    .filter(
+      (image) =>
+        image &&
+        typeof image.data === 'string' &&
+        image.data.length > 0 &&
+        image.data.length <= MAX_MESSAGE_IMAGE_BASE64_CHARS &&
+        typeof image.mediaType === 'string' &&
+        ALLOWED_MESSAGE_IMAGE_TYPES.has(image.mediaType.toLowerCase())
+    )
+    .slice(0, MAX_MESSAGE_IMAGE_COUNT)
+    .map((image) => ({
+      id: `part-${randomUUID().slice(0, 8)}`,
+      type: 'image',
+      data: image.data,
+      mediaType: image.mediaType.toLowerCase(),
+      ...(typeof image.name === 'string' && image.name.trim()
+        ? { name: image.name.trim().slice(0, 120) }
+        : {})
+    }))
+}
+
+function decodeHtmlEntities(input: string): string {
+  return input
+    .replace(/&nbsp;/gi, ' ')
+    .replace(/&amp;/gi, '&')
+    .replace(/&lt;/gi, '<')
+    .replace(/&gt;/gi, '>')
+    .replace(/&quot;/gi, '"')
+    .replace(/&#39;|&apos;/gi, "'")
+    .replace(/&#x([0-9a-fA-F]+);/g, (_match, hex: string) => {
+      const code = Number.parseInt(hex, 16)
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : ''
+    })
+    .replace(/&#(\d+);/g, (_match, dec: string) => {
+      const code = Number.parseInt(dec, 10)
+      return Number.isFinite(code) && code > 0 ? String.fromCodePoint(code) : ''
+    })
+}
+
+function extractHtmlTitle(html: string): string | null {
+  const titleMatch = html.match(/<title[^>]*>([\s\S]*?)<\/title>/i)
+  if (titleMatch?.[1]) {
+    const decoded = decodeHtmlEntities(titleMatch[1]).trim()
+    if (decoded) return decoded
+  }
+  const ogMatch =
+    html.match(/<meta[^>]+property=["']og:title["'][^>]+content=["']([^"']+)["']/i) ??
+    html.match(/<meta[^>]+content=["']([^"']+)["'][^>]+property=["']og:title["']/i)
+  if (ogMatch?.[1]) {
+    const decoded = decodeHtmlEntities(ogMatch[1]).trim()
+    if (decoded) return decoded
+  }
+  return null
+}
+
+async function fetchUrlPageTitle(rawUrl: string): Promise<FetchUrlTitleResult> {
+  const normalized = parseStandaloneUrl(rawUrl)
+  if (!normalized) {
+    return { ok: false, url: rawUrl, title: formatFallbackUrlTitle(rawUrl) }
+  }
+  const fallback = formatFallbackUrlTitle(normalized)
+  try {
+    const response = await fetch(normalized, {
+      method: 'GET',
+      redirect: 'follow',
+      signal: AbortSignal.timeout(URL_TITLE_TIMEOUT_MS),
+      headers: {
+        'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 GGTerm/2.0',
+        Accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.5'
+      }
+    })
+    if (!response.ok) {
+      return { ok: false, url: normalized, title: fallback }
+    }
+    const contentType = (response.headers.get('content-type') ?? '').toLowerCase()
+    if (contentType && !contentType.includes('html') && !contentType.includes('xml')) {
+      return { ok: false, url: normalized, title: fallback }
+    }
+
+    const reader = response.body?.getReader()
+    if (!reader) {
+      return { ok: false, url: normalized, title: fallback }
+    }
+
+    const decoder = new TextDecoder('utf-8', { fatal: false })
+    let html = ''
+    let totalBytes = 0
+    while (totalBytes < MAX_URL_TITLE_BYTES) {
+      const { value, done } = await reader.read()
+      if (done || !value) break
+      totalBytes += value.byteLength
+      html += decoder.decode(value, { stream: true })
+      if (/<\/title>/i.test(html) || /<\/head>/i.test(html)) {
+        void reader.cancel().catch(() => {})
+        break
+      }
+    }
+    html += decoder.decode()
+    const rawTitle = extractHtmlTitle(html)
+    if (!rawTitle) {
+      return { ok: false, url: normalized, title: fallback }
+    }
+    return {
+      ok: true,
+      url: normalized,
+      title: sanitizeUrlMentionTitle(rawTitle, normalized)
+    }
+  } catch {
+    return { ok: false, url: normalized, title: fallback }
+  }
+}
 
 function formatFileError(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | null)?.code
@@ -514,8 +652,77 @@ export function registerIpcHandlers(
     const threads = db.listThreads()
     const messagesByThread: Record<string, ChatMessage[]> = {}
     for (const thread of threads) {
-      messagesByThread[thread.id] = db.listMessagesByThread(thread.id)
+      const rawMessages = db.listMessagesByThread(thread.id)
+      const reconciled = rawMessages.map((msg) => {
+        let changed = false
+        const nextParts = msg.parts.map((part) => {
+          if (
+            part.type === 'approval-request' &&
+            (part.status === 'pending' || part.status === 'approved') &&
+            !runtime.approvalGate.isActive(part.toolCallId)
+          ) {
+            changed = true
+            return {
+              ...part,
+              status: 'rejected' as const,
+              resultSummary: '会话已中断，该审批已失效'
+            }
+          }
+          if (
+            part.type === 'execution-badge' &&
+            part.status === 'running' &&
+            (!part.toolCallId || !runtime.approvalGate.isActive(part.toolCallId))
+          ) {
+            changed = true
+            return {
+              ...part,
+              status: 'failed' as const,
+              resultSummary: '会话已中断，命令可能未完成'
+            }
+          }
+          return part
+        })
+        const hasLivePending = nextParts.some(
+          (part) =>
+            (part.type === 'approval-request' &&
+              (part.status === 'pending' || part.status === 'approved') &&
+              runtime.approvalGate.isActive(part.toolCallId)) ||
+            (part.type === 'execution-badge' &&
+              part.status === 'running' &&
+              Boolean(part.toolCallId) &&
+              runtime.approvalGate.isActive(part.toolCallId!))
+        )
+        const nextIsStreaming = hasLivePending ? msg.isStreaming : false
+        if (nextIsStreaming !== Boolean(msg.isStreaming)) {
+          changed = true
+        }
+        if (!changed) return msg
+        const updated: ChatMessage = {
+          ...msg,
+          parts: nextParts,
+          isStreaming: nextIsStreaming
+        }
+        db.upsertMessage(updated)
+        return updated
+      })
+      messagesByThread[thread.id] = reconciled
     }
+
+    const auditLogs = db.listAuditLogs().map((entry) => {
+      if (
+        entry.status === 'pending' &&
+        (!entry.toolCallId || !runtime.approvalGate.isActive(entry.toolCallId))
+      ) {
+        const updated: AuditLogEntry = {
+          ...entry,
+          status: 'rejected',
+          outputPreview: '会话已中断，该审批已失效'
+        }
+        db.insertAuditLog(updated)
+        return updated
+      }
+      return entry
+    })
 
     return {
       projects: db.listProjects(),
@@ -524,7 +731,7 @@ export function registerIpcHandlers(
       threads,
       messagesByThread,
       subAgents: db.listSubAgents(),
-      auditLogs: db.listAuditLogs(),
+      auditLogs,
       metricsByHost: {},
       settings,
       models: []
@@ -574,6 +781,7 @@ export function registerIpcHandlers(
       id: `proj-${randomUUID().slice(0, 8)}`,
       name: input.name.trim(),
       localDirs: input.localDirs,
+      localFiles: input.localFiles ?? [],
       hostIds: input.hostIds,
       hostAccountScope: input.hostAccountScope,
       isPinned: false,
@@ -629,6 +837,18 @@ export function registerIpcHandlers(
     return result.filePaths[0] ?? null
   })
 
+  ipcMain.handle(IPC_CHANNELS.DIALOG_PICK_FILES, async () => {
+    const win = getWindow()
+    const options: Electron.OpenDialogOptions = {
+      properties: ['openFile', 'multiSelections']
+    }
+    const result = win
+      ? await dialog.showOpenDialog(win, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled) return []
+    return result.filePaths
+  })
+
   ipcMain.handle(
     IPC_CHANNELS.FILE_LIST_DIRECTORY,
     (_event, targetPath: string, baseDir?: string) => listLocalDirectory(targetPath, baseDir)
@@ -656,6 +876,10 @@ export function registerIpcHandlers(
     (_event, targetPath: string, baseDir?: string) => revealLocalPath(targetPath, baseDir)
   )
 
+  ipcMain.handle(IPC_CHANNELS.URL_FETCH_TITLE, (_event, rawUrl: string) =>
+    fetchUrlPageTitle(typeof rawUrl === 'string' ? rawUrl : '')
+  )
+
   ipcMain.handle(
     IPC_CHANNELS.BROWSER_REGISTER_VIEW,
     (_event, input: BrowserRegisterViewInput) => browserController.registerView(input)
@@ -663,6 +887,10 @@ export function registerIpcHandlers(
 
   ipcMain.on(IPC_CHANNELS.BROWSER_UNREGISTER_VIEW, (_event, tabId: string) => {
     browserController.unregisterView(tabId)
+  })
+
+  ipcMain.on(IPC_CHANNELS.BROWSER_ACTIVATE_VIEW, (_event, tabId: string) => {
+    browserController.activateView(tabId)
   })
 
   ipcMain.handle(
@@ -836,6 +1064,21 @@ export function registerIpcHandlers(
     }
   )
 
+  ipcMain.handle(
+    IPC_CHANNELS.SHELL_RESIZE,
+    (_event, input: ShellResizeInput): { ok: boolean; error?: string } => {
+      const session = getManagedShellSession(input.sessionId)
+      if (!session) {
+        return { ok: false, error: 'Shell 会话不存在或已关闭' }
+      }
+      session.resize(
+        Math.max(20, Math.min(240, Math.round(input.cols))),
+        Math.max(5, Math.min(80, Math.round(input.rows)))
+      )
+      return { ok: true }
+    }
+  )
+
   ipcMain.handle(IPC_CHANNELS.HOST_CREATE, (_event, input: CreateHostInput): HostRecord => {
     const now = Date.now()
     const record: HostRecord = {
@@ -935,6 +1178,7 @@ export function registerIpcHandlers(
       options: {
         projectId?: string | null
         localDirs: string[]
+        localFiles: string[]
         hostIds: string[]
         hostAccountScope?: Record<string, string[]>
         title?: string
@@ -958,6 +1202,7 @@ export function registerIpcHandlers(
         title: options.title?.trim() || '临时对话',
         projectId: options.projectId ?? null,
         localDirs: options.localDirs ?? [],
+        localFiles: options.localFiles ?? [],
         hostIds: options.hostIds ?? [],
         ...(options.hostAccountScope ? { hostAccountScope: options.hostAccountScope } : {}),
         modelId: storedModelId,
@@ -995,6 +1240,7 @@ export function registerIpcHandlers(
     if (deleted) {
       sshManager.closeShellSessionsForThread(threadId)
       localShellManager.closeShellSessionsForThread(threadId)
+      removeSessionTempDir(threadId)
       sendDataChanged('threads')
     }
     return { deleted }
@@ -1009,7 +1255,10 @@ export function registerIpcHandlers(
         threadId: input.threadId,
         role: 'user',
         createdAt: now,
-        parts: [{ id: `part-${randomUUID().slice(0, 8)}`, type: 'text', text: input.content }]
+        parts: [
+          { id: `part-${randomUUID().slice(0, 8)}`, type: 'text', text: input.content },
+          ...createUserImageParts(input.images)
+        ]
       }
       db.upsertMessage(userMessage)
 
@@ -1101,8 +1350,20 @@ export function registerIpcHandlers(
         return { started: false, error: '当前没有可用模型' }
       }
 
-      const hostsById = new Map(db.listHosts().map((host) => [host.id, host]))
-      const scopedHosts = input.hostIds
+      const allHosts = db.listHosts()
+      const hostsById = new Map(allHosts.map((host) => [host.id, host]))
+      const parsedDirective = parseComposerInput(
+        input.content,
+        allHosts,
+        input.localDirs,
+        input.activeModes ?? [],
+        [],
+        input.localFiles
+      )
+      const effectiveHostIds = Array.from(
+        new Set([...input.hostIds, ...parsedDirective.mentionedHostIds])
+      )
+      const scopedHosts = effectiveHostIds
         .map((hostId) => hostsById.get(hostId))
         .filter((host): host is HostRecord => Boolean(host))
       const history = db.listMessagesByThread(input.threadId)
@@ -1131,8 +1392,10 @@ export function registerIpcHandlers(
               reasoningEffort,
               approvalPolicy: input.approvalPolicy,
               localDirs: input.localDirs,
+              localFiles: input.localFiles,
               hosts: scopedHosts,
               hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
+              parsedDirective,
               history,
               contextSummary,
               onDelta: (kind, partId, delta) => {
@@ -1207,10 +1470,92 @@ export function registerIpcHandlers(
         messageId: input.messageId
       })
       if (!context) {
+        const cachedDecision = runtime.approvalGate.getCachedDecision(input.toolCallId)
+        if (cachedDecision) {
+          return {
+            accepted: true,
+            status: cachedDecision,
+            summary:
+              cachedDecision === 'approved'
+                ? '已批准，正在后台执行'
+                : '已拒绝本次操作'
+          }
+        }
+        // Settle any orphaned pending/approved approval persisted from an interrupted run so the UI never stays stuck.
+        const staleSummary = '原会话已中断，该审批已失效'
+        const targetMessage = db
+          .listMessagesByThread(input.threadId)
+          .find((msg) => msg.id === input.messageId)
+        if (targetMessage) {
+          const settledParts: MessagePart[] = []
+          const nextParts = targetMessage.parts.map((part) => {
+            if (
+              part.type === 'approval-request' &&
+              part.toolCallId === input.toolCallId &&
+              (part.status === 'pending' || part.status === 'approved')
+            ) {
+              const settled: MessagePart = {
+                ...part,
+                status: 'rejected',
+                resultSummary: staleSummary
+              }
+              settledParts.push(settled)
+              return settled
+            }
+            if (
+              part.type === 'execution-badge' &&
+              part.toolCallId === input.toolCallId &&
+              part.status === 'running'
+            ) {
+              const settled: MessagePart = {
+                ...part,
+                status: 'failed',
+                resultSummary: '原会话已中断，命令可能未完成'
+              }
+              settledParts.push(settled)
+              return settled
+            }
+            return part
+          })
+          if (settledParts.length > 0) {
+            db.upsertMessage({
+              ...targetMessage,
+              parts: nextParts,
+              isStreaming: false
+            })
+            for (const part of settledParts) {
+              sendPartUpdate({
+                threadId: input.threadId,
+                messageId: input.messageId,
+                part
+              })
+            }
+            sendStreamDone({ threadId: input.threadId, messageId: input.messageId })
+          }
+        }
+
+        const staleAudit = db
+          .listAuditLogs()
+          .find(
+            (entry) =>
+              entry.status === 'pending' &&
+              entry.toolCallId === input.toolCallId &&
+              entry.threadId === input.threadId
+          )
+        if (staleAudit) {
+          const updatedAudit: AuditLogEntry = {
+            ...staleAudit,
+            status: 'rejected',
+            outputPreview: staleSummary
+          }
+          db.insertAuditLog(updatedAudit)
+          sendAuditUpdate(updatedAudit)
+        }
+
         return {
           accepted: false,
-          status: decision,
-          summary: '审批请求不存在或已处理'
+          status: 'rejected',
+          summary: staleSummary
         }
       }
       return {

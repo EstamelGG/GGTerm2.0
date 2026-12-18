@@ -1,19 +1,34 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
 import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type ClipboardEvent,
+  type ReactNode
+} from 'react'
+import {
+  Activity,
+  AtSign,
   FolderOpen,
+  FolderPlus,
   Globe,
-  Monitor,
+  Lightbulb,
+  Minimize2,
+  Rocket,
   RotateCcw,
   Server,
-  ShieldCheck,
-  Terminal,
+  ServerCog,
+  Target,
   type LucideIcon
 } from 'lucide-react'
 import type {
   ApprovalPolicy,
   AuditLogEntry,
   ChatMessage,
+  DrawerTab,
   HostRecord,
+  ImageAttachmentInput,
   MessagePart,
   ModelPreset,
   ProjectRecord,
@@ -23,8 +38,30 @@ import type {
   ThreadRecord
 } from '@shared/types'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
+import { AUTO_COMPACTION_WARNING_RATIO } from '@shared/context-window'
 import { getReasoningEffortLabel } from '@shared/reasoning-effort'
 import { estimateTextTokens } from '@shared/token-budget'
+import {
+  applyAutocompleteInsertion,
+  expandDraftUrlMentions,
+  filterSlashCommands,
+  formatFallbackUrlTitle,
+  getMentionCandidates,
+  getMentionTrigger,
+  getSlashTrigger,
+  HOME_SLASH_COMMAND_IDS,
+  parseComposerInput,
+  parseStandaloneUrl,
+  sanitizeUrlMentionTitle,
+  SLASH_COMMANDS,
+  type ComposerMode,
+  type DraftUrlMention,
+  type MentionCandidate,
+  type ParsedComposerInput,
+  type ResolvedMention,
+  type SlashCommandDef,
+  type SlashCommandId
+} from '@shared/composer-directives'
 import {
   ArrowUpIcon,
   BrandMarkIcon,
@@ -35,13 +72,16 @@ import {
   CloseIcon,
   CopyIcon,
   DrawerToggleIcon,
+  FileTextIcon,
   FolderIcon,
   HostNodeIcon,
   LightbulbPlanIcon,
+  PaperclipIcon,
   PlusIcon,
   PolicyOctagonIcon,
   SidebarToggleIcon,
   SubAgentGlyph,
+  TargetGoalIcon,
   TerminalPromptIcon
 } from './Icons'
 import { ContextCompactionNotice } from './ContextCompactionNotice'
@@ -49,18 +89,25 @@ import { MarkdownBlocks } from './MarkdownBlocks'
 import { ProcessTrace, type ProcessTraceEntry } from './ProcessTrace'
 import { ReasoningTrace } from './ReasoningTrace'
 import { ReasoningSlider } from './ReasoningSlider'
+import { SessionSummaryButton } from './SessionSummaryButton'
 import { VirtualMessageList } from './VirtualMessageList'
 import { useDismissable } from '../hooks/useDismissable'
+import {
+  fileToImageAttachment,
+  MAX_IMAGE_ATTACHMENTS
+} from '../utils/image-attachments'
 
 interface CenterStageProps {
   activeProject: ProjectRecord | null
   activeThread: ThreadRecord | null
   messages: ChatMessage[]
   hosts: HostRecord[]
+  sessionTabs: DrawerTab[]
   subAgents: SubAgentRun[]
   auditLogs: AuditLogEntry[]
   hasPendingApproval: boolean
   selectedLocalDirs: string[]
+  selectedLocalFiles: string[]
   selectedHostIds: string[]
   approvalPolicy: ApprovalPolicy
   models: ModelPreset[]
@@ -79,64 +126,231 @@ interface CenterStageProps {
   onOpenSaveAsProject: () => void
   onComposerDraftChange: (value: string) => void
   onAddLocalDir: (dirPath: string) => void
+  onAddLocalFiles: (filePaths: string[]) => void
   onPickLocalDir: () => Promise<string | null>
-  onOpenHostPicker: () => void
+  onPickLocalFiles: () => Promise<string[]>
+  onOpenHostPicker: (onConfirmed?: (pickedAliases: string[]) => void) => void
+  onFetchUrlTitle: (url: string) => Promise<{ ok: boolean; url: string; title: string }>
+  onOpenUrl: (url: string) => void
   onInspectHostMetrics: (hostId: string) => void
   onChangeApprovalPolicy: (policy: ApprovalPolicy) => void
   onChangeModel: (modelId: string) => void
   onChangeReasoningEffort: (effort: ReasoningEffort) => void
-  onSendMessage: () => void
+  onSendMessage: (
+    contentOverride?: string,
+    activeModes?: ComposerMode[],
+    images?: ImageAttachmentInput[]
+  ) => void
   onOpenSubAgentsDrawer: (subAgentId?: string) => void
   onOpenAuditDrawer: (hostId?: string) => void
   onOpenSettings: () => void
-  onDecideApproval: (messageId: string, toolCallId: string, decision: 'approve' | 'reject') => void
+  onDecideApproval: (
+    messageId: string,
+    toolCallId: string,
+    decision: 'approve' | 'reject'
+  ) => Promise<void> | void
+  onDecideApprovals: (
+    items: Array<{ messageId: string; toolCallId: string }>,
+    decision: 'approve' | 'reject'
+  ) => Promise<void> | void
 }
 
 const POLICY_OPTIONS = APPROVAL_POLICY_OPTIONS
 
-const HOME_TIPS: Array<{
-  icon: LucideIcon
-  title: string
-  description: string
-  prompt: string
-}> = [
-  {
-    icon: Server,
-    title: '主机管理',
-    description: '添加、编辑主机，整理地址与分组',
-    prompt: '帮我检查所有主机资产，找出配置不完整的主机。'
-  },
-  {
-    icon: ShieldCheck,
-    title: '账号与跳板',
-    description: '维护登录账号、私钥与多跳链路',
-    prompt: '检查现有主机的账号和跳板链配置，指出潜在问题。'
-  },
-  {
-    icon: Terminal,
-    title: '执行命令',
-    description: '在远端或本机执行命令并查看输出',
-    prompt: '查看当前主机的进程、端口和磁盘占用情况。'
-  },
-  {
-    icon: FolderOpen,
-    title: '文件管理',
-    description: '浏览目录、读取 SFTP 文件、上传下载',
-    prompt: '列出当前主机的目录结构，帮我找到最近的日志文件。'
-  },
-  {
-    icon: Globe,
-    title: '操作网页',
-    description: '打开网页、点击、输入、复制并截图',
-    prompt: '打开一个网页并帮我检查页面内容。'
-  },
-  {
-    icon: Monitor,
-    title: '资源巡检',
-    description: '检查 CPU、内存、磁盘与异常服务',
-    prompt: '对所有主机做一次资源巡检，并汇总异常项。'
+const COMMAND_ICONS: Record<SlashCommandId, LucideIcon> = {
+  host: Server,
+  inspect: Activity,
+  deploy: Rocket,
+  files: FolderOpen,
+  web: Globe,
+  plan: Lightbulb,
+  goal: Target,
+  compact: Minimize2
+}
+
+const HOME_COMMANDS = HOME_SLASH_COMMAND_IDS.map(
+  (id) => SLASH_COMMANDS.find((c) => c.id === id)!
+).filter(Boolean)
+
+function renderComposerBackdrop(text: string, parsed: ParsedComposerInput): ReactNode {
+  if (!text) return null
+  const spans: Array<{ start: number; end: number }> = []
+  if (parsed.commandSpan && parsed.slashCommand) {
+    spans.push(parsed.commandSpan)
   }
-]
+  for (const mention of parsed.mentions) {
+    spans.push({ start: mention.start, end: mention.end })
+  }
+  if (spans.length === 0) {
+    return text.endsWith('\n') ? `${text}\u200b` : text
+  }
+  spans.sort((a, b) => a.start - b.start)
+
+  const nodes: ReactNode[] = []
+  let cursor = 0
+  spans.forEach((span, idx) => {
+    if (span.start < cursor) return
+    if (span.start > cursor) {
+      nodes.push(text.slice(cursor, span.start))
+    }
+    nodes.push(
+      <mark
+        key={`hl-${idx}`}
+        className="rounded-[4px] bg-[var(--accent-soft-bg)] text-transparent"
+        style={{ boxShadow: '0 0 0 2px var(--accent-soft-bg)' }}
+      >
+        {text.slice(span.start, span.end)}
+      </mark>
+    )
+    cursor = span.end
+  })
+  if (cursor < text.length) {
+    const tail = text.slice(cursor)
+    nodes.push(tail.endsWith('\n') ? `${tail}\u200b` : tail)
+  } else if (text.endsWith('\n')) {
+    nodes.push('\u200b')
+  }
+  return nodes
+}
+
+function makeUniqueUrlTitle(
+  baseTitle: string,
+  url: string,
+  existing: readonly DraftUrlMention[]
+): string {
+  const existingSameUrl = existing.find((item) => item.url === url && item.title === baseTitle)
+  if (existingSameUrl) return baseTitle
+  const taken = new Set(existing.filter((item) => item.url !== url).map((item) => item.title))
+  if (!taken.has(baseTitle)) return baseTitle
+  let index = 2
+  while (taken.has(`${baseTitle} ${index}`)) {
+    index += 1
+  }
+  return `${baseTitle} ${index}`
+}
+
+function renderHighlightedUserMessage(
+  text: string,
+  hosts: readonly HostRecord[],
+  localDirs: readonly string[],
+  localFiles: readonly string[],
+  onInspectHostMetrics: (hostId: string) => void,
+  onOpenUrl: (url: string) => void,
+  keyPrefix = 'user'
+): ReactNode {
+  const parsed = parseComposerInput(text, hosts, localDirs, [], [], localFiles)
+  const spans: Array<
+    | { start: number; end: number; kind: 'command'; title: string }
+    | { start: number; end: number; kind: 'mention'; mention: ResolvedMention }
+  > = []
+
+  if (parsed.commandSpan && parsed.slashCommand) {
+    spans.push({
+      start: parsed.commandSpan.start,
+      end: parsed.commandSpan.end,
+      kind: 'command',
+      title: parsed.slashCommand.title
+    })
+  }
+  for (const mention of parsed.mentions) {
+    spans.push({
+      start: mention.start,
+      end: mention.end,
+      kind: 'mention',
+      mention
+    })
+  }
+
+  if (spans.length === 0) return text
+  spans.sort((a, b) => a.start - b.start)
+
+  const nodes: ReactNode[] = []
+  let cursor = 0
+  spans.forEach((span, idx) => {
+    if (span.start < cursor) return
+    if (span.start > cursor) {
+      nodes.push(text.slice(cursor, span.start))
+    }
+    const rawSlice = text.slice(span.start, span.end)
+    if (span.kind === 'command') {
+      nodes.push(
+        <span
+          key={`${keyPrefix}-cmd-${idx}`}
+          title={span.title}
+          className="rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)]"
+        >
+          {rawSlice}
+        </span>
+      )
+    } else if (span.mention.kind === 'host') {
+      const m = span.mention
+      nodes.push(
+        <span
+          key={`${keyPrefix}-mention-${idx}`}
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            if (window.getSelection()?.toString()) return
+            onInspectHostMetrics(m.hostId)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              onInspectHostMetrics(m.hostId)
+            }
+          }}
+          title={`${m.alias} (${m.hostname}:${m.port})`}
+          className="cursor-pointer select-text rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-85"
+        >
+          {rawSlice}
+        </span>
+      )
+    } else if (span.mention.kind === 'url') {
+      const m = span.mention
+      nodes.push(
+        <span
+          key={`${keyPrefix}-mention-${idx}`}
+          role="button"
+          tabIndex={0}
+          onClick={() => {
+            if (window.getSelection()?.toString()) return
+            onOpenUrl(m.url)
+          }}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault()
+              onOpenUrl(m.url)
+            }
+          }}
+          title={m.url}
+          className="cursor-pointer select-text rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-85"
+        >
+          @{m.title}
+        </span>
+      )
+    } else {
+      const title =
+        span.mention.kind === 'adhoc-host'
+          ? `未保存主机：${span.mention.hostname}${span.mention.port ? `:${span.mention.port}` : ''}`
+          : span.mention.path
+      nodes.push(
+        <span
+          key={`${keyPrefix}-mention-${idx}`}
+          title={title}
+          className="rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)]"
+        >
+          {rawSlice}
+        </span>
+      )
+    }
+    cursor = span.end
+  })
+
+  if (cursor < text.length) {
+    nodes.push(text.slice(cursor))
+  }
+  return nodes
+}
 
 type GroupableProcessPart =
   | Extract<MessagePart, { type: 'execution-badge' }>
@@ -150,7 +364,10 @@ function isGroupableProcessPart(part: MessagePart): part is GroupableProcessPart
   if (part.type === 'execution-badge') return true
   return (
     part.type === 'approval-request' &&
-    (part.status === 'executed' || part.status === 'failed' || part.status === 'rejected')
+    (part.status === 'approved' ||
+      part.status === 'executed' ||
+      part.status === 'failed' ||
+      part.status === 'rejected')
   )
 }
 
@@ -196,9 +413,20 @@ function getSubAgentShortStatus(status: SubAgentRun['status']): string {
   }
 }
 
-function formatTokenCount(value: number): string {
-  if (value >= 1_000_000) return `${(value / 1_000_000).toFixed(1)}M`
-  if (value >= 1000) return `${(value / 1000).toFixed(value >= 100_000 ? 0 : 1)}K`
+const CONTEXT_RING_RADIUS = 5
+const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS
+const AUTO_COMPACTION_WARNING_PERCENT = Math.ceil(AUTO_COMPACTION_WARNING_RATIO * 100)
+
+function formatCompactTokenCount(value: number): string {
+  if (value >= 1_000_000) {
+    return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
+  }
+  if (value >= 100_000) {
+    return `${Math.round(value / 1000)}K`
+  }
+  if (value >= 1000) {
+    return `${(value / 1000).toFixed(1).replace(/\.0$/, '')}K`
+  }
   return String(value)
 }
 
@@ -207,10 +435,12 @@ export function CenterStage({
   activeThread,
   messages,
   hosts,
+  sessionTabs,
   subAgents,
   auditLogs,
   hasPendingApproval,
   selectedLocalDirs,
+  selectedLocalFiles,
   selectedHostIds,
   approvalPolicy,
   models,
@@ -229,8 +459,12 @@ export function CenterStage({
   onOpenSaveAsProject,
   onComposerDraftChange,
   onAddLocalDir,
+  onAddLocalFiles,
   onPickLocalDir,
+  onPickLocalFiles,
   onOpenHostPicker,
+  onFetchUrlTitle,
+  onOpenUrl,
   onInspectHostMetrics,
   onChangeApprovalPolicy,
   onChangeModel,
@@ -239,7 +473,8 @@ export function CenterStage({
   onOpenSubAgentsDrawer,
   onOpenAuditDrawer,
   onOpenSettings,
-  onDecideApproval
+  onDecideApproval,
+  onDecideApprovals
 }: CenterStageProps) {
   const [policyPopoverOpen, setPolicyPopoverOpen] = useState(false)
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false)
@@ -247,20 +482,143 @@ export function CenterStage({
   const [modelPreviewIndex, setModelPreviewIndex] = useState<number | null>(null)
   const [plusMenuOpen, setPlusMenuOpen] = useState(false)
   const [planMode, setPlanMode] = useState(false)
+  const [goalMode, setGoalMode] = useState(false)
+  const [caretPos, setCaretPos] = useState(0)
+  const [slashIndex, setSlashIndex] = useState(0)
+  const [slashDismissed, setSlashDismissed] = useState(false)
+  const [mentionIndex, setMentionIndex] = useState(0)
+  const [mentionDismissed, setMentionDismissed] = useState(false)
+  const [draftUrlMentions, setDraftUrlMentions] = useState<DraftUrlMention[]>([])
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [decidingToolCalls, setDecidingToolCalls] = useState<Set<string>>(() => new Set())
+  const [pendingImages, setPendingImages] = useState<ImageAttachmentInput[]>([])
+  const [imageError, setImageError] = useState<string | null>(null)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const imageInputRef = useRef<HTMLInputElement>(null)
+  const backdropRef = useRef<HTMLDivElement>(null)
   const composerAreaRef = useRef<HTMLDivElement>(null)
+  const composerDraftRef = useRef(composerDraft)
+  composerDraftRef.current = composerDraft
+  const draftUrlMentionsRef = useRef(draftUrlMentions)
+  draftUrlMentionsRef.current = draftUrlMentions
+
+  useEffect(() => {
+    if (!composerDraft && draftUrlMentionsRef.current.length > 0) {
+      setDraftUrlMentions([])
+    }
+  }, [composerDraft])
+  const slashListRef = useRef<HTMLDivElement>(null)
+  const mentionListRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
     el.style.height = `${Math.min(el.scrollHeight, 168)}px`
+    if (backdropRef.current) {
+      backdropRef.current.scrollTop = el.scrollTop
+    }
   }, [composerDraft])
+
+  const effectiveCaret = Math.min(caretPos, composerDraft.length)
+  const slashTrigger = useMemo(
+    () => getSlashTrigger(composerDraft, effectiveCaret),
+    [composerDraft, effectiveCaret]
+  )
+  const mentionTrigger = useMemo(
+    () => (slashTrigger ? null : getMentionTrigger(composerDraft, effectiveCaret)),
+    [composerDraft, effectiveCaret, slashTrigger]
+  )
+
+  const slashQuery = slashTrigger?.query ?? null
+  const mentionQuery = mentionTrigger?.query ?? null
+
+  useEffect(() => {
+    setSlashIndex(0)
+    setSlashDismissed(false)
+  }, [slashQuery])
+
+  useEffect(() => {
+    setMentionIndex(0)
+    setMentionDismissed(false)
+  }, [mentionQuery])
+
+  const slashMatches = useMemo(
+    () => (slashTrigger !== null ? filterSlashCommands(slashTrigger.query) : []),
+    [slashTrigger]
+  )
+  const mentionMatches = useMemo(
+    () =>
+      mentionTrigger !== null
+        ? getMentionCandidates(
+            mentionTrigger.query,
+            hosts,
+            selectedLocalDirs,
+            selectedHostIds,
+            selectedLocalFiles
+          )
+        : [],
+    [mentionTrigger, hosts, selectedLocalDirs, selectedLocalFiles, selectedHostIds]
+  )
+
+  const slashMenuOpen = slashTrigger !== null && !slashDismissed && slashMatches.length > 0
+  const mentionMenuOpen =
+    !slashMenuOpen && mentionTrigger !== null && !mentionDismissed && mentionMatches.length > 0
+  const safeSlashIndex = slashMatches.length > 0 ? Math.min(slashIndex, slashMatches.length - 1) : 0
+  const safeMentionIndex =
+    mentionMatches.length > 0 ? Math.min(mentionIndex, mentionMatches.length - 1) : 0
+
+  useEffect(() => {
+    if (!slashMenuOpen) return
+    const item = slashListRef.current?.querySelector<HTMLElement>(
+      `[data-option-index="${safeSlashIndex}"]`
+    )
+    item?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [slashMenuOpen, safeSlashIndex])
+
+  useEffect(() => {
+    if (!mentionMenuOpen) return
+    const item = mentionListRef.current?.querySelector<HTMLElement>(
+      `[data-option-index="${safeMentionIndex}"]`
+    )
+    item?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+  }, [mentionMenuOpen, safeMentionIndex])
+
+  const activeModes = useMemo<ComposerMode[]>(() => {
+    const list: ComposerMode[] = []
+    if (planMode) list.push('plan')
+    if (goalMode) list.push('goal')
+    return list
+  }, [planMode, goalMode])
+
+  const parsedDraft = useMemo(
+    () =>
+      parseComposerInput(
+        composerDraft,
+        hosts,
+        selectedLocalDirs,
+        activeModes,
+        draftUrlMentions,
+        selectedLocalFiles
+      ),
+    [
+      composerDraft,
+      hosts,
+      selectedLocalDirs,
+      selectedLocalFiles,
+      activeModes,
+      draftUrlMentions
+    ]
+  )
 
   const activeProjectId = activeProject?.id ?? null
   const activeThreadId = activeThread?.id ?? null
+
+  useEffect(() => {
+    setPendingImages([])
+    setImageError(null)
+  }, [activeProjectId, activeThreadId])
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
@@ -268,6 +626,17 @@ export function CenterStage({
     })
     return () => cancelAnimationFrame(frame)
   }, [activeProjectId, activeThreadId, composerFocusSignal])
+
+  useDismissable({
+    open: slashMenuOpen,
+    onDismiss: () => setSlashDismissed(true),
+    ignoreRefs: [composerAreaRef]
+  })
+  useDismissable({
+    open: mentionMenuOpen,
+    onDismiss: () => setMentionDismissed(true),
+    ignoreRefs: [composerAreaRef]
+  })
 
   useDismissable({
     open: plusMenuOpen,
@@ -311,7 +680,7 @@ export function CenterStage({
   const popoverEffortKey = previewEffort ?? reasoningEffort
   const popoverHasExplicitEffort = previewEffort !== undefined || hasExplicitEffort
   const showEffortInTrigger = reasoningEfforts.length > 0 || reasoningEffort !== 'default'
-  const canSend = composerDraft.trim().length > 0 && !isSending
+  const canSend = (composerDraft.trim().length > 0 || pendingImages.length > 0) && !isSending
 
   const contextUsage = useMemo(() => {
     const windowSize = currentModel?.contextWindow ?? 0
@@ -321,6 +690,8 @@ export function CenterStage({
       for (const part of message.parts) {
         if (part.type === 'text') {
           used += estimateTextTokens(part.text)
+        } else if (part.type === 'image') {
+          used += 1024
         } else if (part.type === 'approval-request') {
           used += estimateTextTokens(part.command)
         } else if (part.type === 'subagent-summary') {
@@ -340,12 +711,48 @@ export function CenterStage({
     }
   }, [composerDraft, currentModel, messages])
 
+  const contextUsageTone =
+    contextUsage === null
+      ? 'normal'
+      : contextUsage.percent >= 90
+        ? 'critical'
+        : contextUsage.percent >= AUTO_COMPACTION_WARNING_PERCENT
+          ? 'warning'
+          : 'normal'
+  const contextUsageColor =
+    contextUsageTone === 'critical'
+      ? 'var(--status-err-ink)'
+      : contextUsageTone === 'warning'
+        ? 'var(--warning)'
+        : 'var(--ink-secondary)'
+
   const threadAudits = activeThread
     ? auditLogs.filter((a) => a.threadId === activeThread.id)
     : []
   const threadSubAgents = activeThread
     ? subAgents.filter((run) => run.threadId === activeThread.id)
     : []
+  const pendingApprovals = useMemo(() => {
+    const items: Array<{
+      messageId: string
+      toolCallId: string
+      command: string
+      hostAlias: string
+    }> = []
+    for (const message of messages) {
+      for (const part of message.parts) {
+        if (part.type === 'approval-request' && part.status === 'pending') {
+          items.push({
+            messageId: message.id,
+            toolCallId: part.toolCallId,
+            command: part.command,
+            hostAlias: part.hostAlias
+          })
+        }
+      }
+    }
+    return items
+  }, [messages])
 
   const handleCopyCommand = (id: string, command: string) => {
     void navigator.clipboard?.writeText(command)
@@ -361,14 +768,364 @@ export function CenterStage({
     }
   }
 
-  const handleTipClick = (prompt: string) => {
-    onComposerDraftChange(prompt)
+  const handlePickLocalFiles = async () => {
+    setPlusMenuOpen(false)
+    const picked = await onPickLocalFiles()
+    if (picked.length > 0) {
+      onAddLocalFiles(picked)
+    }
+  }
+
+  const focusComposerAt = (nextCaret: number) => {
+    setCaretPos(nextCaret)
     requestAnimationFrame(() => {
       const el = textareaRef.current
       if (!el) return
       el.focus({ preventScroll: true })
-      el.setSelectionRange(prompt.length, prompt.length)
+      el.setSelectionRange(nextCaret, nextCaret)
     })
+  }
+
+  const insertSlashCommand = (def: SlashCommandDef) => {
+    setSlashDismissed(true)
+    setMentionDismissed(true)
+    setPlusMenuOpen(false)
+    setPolicyPopoverOpen(false)
+    setModelPopoverOpen(false)
+
+    if (slashTrigger) {
+      const { nextText, nextCaret } = applyAutocompleteInsertion(
+        composerDraft,
+        slashTrigger,
+        `/${def.command}`
+      )
+      onComposerDraftChange(nextText)
+      focusComposerAt(nextCaret)
+      return
+    }
+
+    // Clicked from home screen card: prepend or replace leading /command without losing user's prompt
+    const prefix = `/${def.command} `
+    let nextText: string
+    if (parsedDraft.commandSpan) {
+      const tail = composerDraft.slice(parsedDraft.commandSpan.end).replace(/^\s+/, '')
+      nextText = `${prefix}${tail}`
+    } else if (composerDraft.trim().length > 0) {
+      nextText = `${prefix}${composerDraft.trimStart()}`
+    } else {
+      nextText = prefix
+    }
+    onComposerDraftChange(nextText)
+    focusComposerAt(prefix.length)
+  }
+
+  const insertMentionCandidate = (candidate: MentionCandidate) => {
+    if (!mentionTrigger) return
+    const triggerSnapshot = mentionTrigger
+    const draftSnapshot = composerDraft
+    setMentionDismissed(true)
+
+    if (candidate.kind === 'action') {
+      if (candidate.action === 'add-folder') {
+        void onPickLocalDir().then((picked) => {
+          if (!picked) return
+          onAddLocalDir(picked)
+          const currentDraft = composerDraftRef.current
+          if (currentDraft === draftSnapshot) {
+            const { nextText, nextCaret } = applyAutocompleteInsertion(
+              currentDraft,
+              triggerSnapshot,
+              `@${picked}`
+            )
+            onComposerDraftChange(nextText)
+            focusComposerAt(nextCaret)
+          } else {
+            const sep = currentDraft.length > 0 && !/\s$/.test(currentDraft) ? ' ' : ''
+            const nextText = `${currentDraft}${sep}@${picked} `
+            onComposerDraftChange(nextText)
+            focusComposerAt(nextText.length)
+          }
+        })
+        return
+      }
+
+      if (candidate.action === 'add-file') {
+        void onPickLocalFiles().then((pickedFiles) => {
+          if (pickedFiles.length === 0) return
+          onAddLocalFiles(pickedFiles)
+          const inserted = pickedFiles.map((file) => `@${file}`).join(' ')
+          const currentDraft = composerDraftRef.current
+          if (currentDraft === draftSnapshot) {
+            const { nextText, nextCaret } = applyAutocompleteInsertion(
+              currentDraft,
+              triggerSnapshot,
+              inserted
+            )
+            onComposerDraftChange(nextText)
+            focusComposerAt(nextCaret)
+          } else {
+            const sep = currentDraft.length > 0 && !/\s$/.test(currentDraft) ? ' ' : ''
+            const nextText = `${currentDraft}${sep}${inserted} `
+            onComposerDraftChange(nextText)
+            focusComposerAt(nextText.length)
+          }
+        })
+        return
+      }
+
+      if (candidate.action === 'add-host') {
+        onOpenHostPicker((pickedAliases) => {
+          if (pickedAliases.length === 0) return
+          const inserted = pickedAliases.map((alias) => `@${alias}`).join(' ')
+          const currentDraft = composerDraftRef.current
+          if (currentDraft === draftSnapshot) {
+            const { nextText, nextCaret } = applyAutocompleteInsertion(
+              currentDraft,
+              triggerSnapshot,
+              inserted
+            )
+            onComposerDraftChange(nextText)
+            focusComposerAt(nextCaret)
+          } else {
+            const sep = currentDraft.length > 0 && !/\s$/.test(currentDraft) ? ' ' : ''
+            const nextText = `${currentDraft}${sep}${inserted} `
+            onComposerDraftChange(nextText)
+            focusComposerAt(nextText.length)
+          }
+        })
+      }
+      return
+    }
+
+    const { nextText, nextCaret } = applyAutocompleteInsertion(
+      composerDraft,
+      triggerSnapshot,
+      `@${candidate.insertToken}`
+    )
+    onComposerDraftChange(nextText)
+    focusComposerAt(nextCaret)
+  }
+
+  const addImageFiles = async (files: File[]) => {
+    const imageFiles = files.filter(
+      (file) =>
+        file.type.startsWith('image/') ||
+        /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)
+    )
+    if (imageFiles.length === 0) return
+    const available = Math.max(0, MAX_IMAGE_ATTACHMENTS - pendingImages.length)
+    if (available === 0) {
+      setImageError(`最多添加 ${MAX_IMAGE_ATTACHMENTS} 张图片`)
+      return
+    }
+    const selected = imageFiles.slice(0, available)
+    const results = await Promise.allSettled(selected.map(fileToImageAttachment))
+    const attachments = results.flatMap((result) =>
+      result.status === 'fulfilled' ? [result.value] : []
+    )
+    const firstError = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected'
+    )
+    if (attachments.length > 0) {
+      setPendingImages((prev) => [...prev, ...attachments].slice(0, MAX_IMAGE_ATTACHMENTS))
+    }
+    setImageError(
+      imageFiles.length > available
+        ? `最多添加 ${MAX_IMAGE_ATTACHMENTS} 张图片`
+        : firstError
+          ? firstError.reason instanceof Error
+            ? firstError.reason.message
+            : '图片添加失败'
+          : null
+    )
+  }
+
+  const handleImageInputChange = (event: ChangeEvent<HTMLInputElement>) => {
+    const files = Array.from(event.target.files ?? [])
+    event.target.value = ''
+    void addImageFiles(files)
+  }
+
+  const removePendingImage = (index: number) => {
+    setPendingImages((prev) => prev.filter((_, itemIndex) => itemIndex !== index))
+    setImageError(null)
+  }
+
+  const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
+    const pastedImageFiles = Array.from(e.clipboardData?.items ?? [])
+      .filter((item) => item.kind === 'file' && item.type.startsWith('image/'))
+      .map((item) => item.getAsFile())
+      .filter((file): file is File => Boolean(file))
+    if (pastedImageFiles.length > 0) {
+      e.preventDefault()
+      void addImageFiles(pastedImageFiles)
+      return
+    }
+
+    const pastedText = e.clipboardData?.getData('text/plain') ?? ''
+    if (!pastedText) return
+
+    const el = e.currentTarget
+    const selStart = el.selectionStart ?? composerDraft.length
+    const selEnd = el.selectionEnd ?? selStart
+
+    // Hydrate copied messages containing `@[Title](https://...)` back into clean `@Title` mentions
+    const persistedUrlRe = /@\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi
+    if (persistedUrlRe.test(pastedText)) {
+      e.preventDefault()
+      persistedUrlRe.lastIndex = 0
+      const hydratedEntries: DraftUrlMention[] = []
+      const hydratedText = pastedText.replace(
+        persistedUrlRe,
+        (_full, rawTitle: string, rawUrl: string) => {
+          const title = makeUniqueUrlTitle(
+            sanitizeUrlMentionTitle(rawTitle, rawUrl),
+            rawUrl,
+            [...draftUrlMentionsRef.current, ...hydratedEntries]
+          )
+          hydratedEntries.push({ title, url: rawUrl })
+          return `@${title}`
+        }
+      )
+      if (hydratedEntries.length > 0) {
+        setDraftUrlMentions((prev) => [...prev, ...hydratedEntries])
+      }
+      const nextText = composerDraft.slice(0, selStart) + hydratedText + composerDraft.slice(selEnd)
+      const nextCaret = selStart + hydratedText.length
+      setMentionDismissed(true)
+      onComposerDraftChange(nextText)
+      focusComposerAt(nextCaret)
+      return
+    }
+
+    const normalizedUrl = parseStandaloneUrl(pastedText)
+    if (!normalizedUrl) return
+
+    e.preventDefault()
+    // Avoid double `@@` if user typed `@` right before pasting a URL
+    const replaceStart =
+      selStart > 0 &&
+      composerDraft[selStart - 1] === '@' &&
+      !(selStart >= 2 && /[A-Za-z0-9._%+-]/.test(composerDraft[selStart - 2]!))
+        ? selStart - 1
+        : selStart
+
+    const initialTitle = makeUniqueUrlTitle(
+      formatFallbackUrlTitle(normalizedUrl),
+      normalizedUrl,
+      draftUrlMentionsRef.current
+    )
+
+    setDraftUrlMentions((prev) => {
+      if (prev.some((item) => item.title === initialTitle && item.url === normalizedUrl)) {
+        return prev
+      }
+      return [...prev, { title: initialTitle, url: normalizedUrl }]
+    })
+
+    const { nextText, nextCaret } = applyAutocompleteInsertion(
+      composerDraft,
+      { start: replaceStart, end: selEnd, query: '' },
+      `@${initialTitle}`
+    )
+    setMentionDismissed(true)
+    onComposerDraftChange(nextText)
+    focusComposerAt(nextCaret)
+
+    void onFetchUrlTitle(normalizedUrl).then((result) => {
+      if (!result?.title) return
+      const sanitized = sanitizeUrlMentionTitle(result.title, normalizedUrl)
+      const finalTitle = makeUniqueUrlTitle(sanitized, normalizedUrl, draftUrlMentionsRef.current)
+      if (finalTitle === initialTitle) return
+
+      const currentDraft = composerDraftRef.current
+      const oldToken = `@${initialTitle}`
+      const tokenIdx = currentDraft.indexOf(oldToken)
+      if (tokenIdx === -1) return
+
+      setDraftUrlMentions((prev) => [
+        ...prev.filter((item) => !(item.url === normalizedUrl && item.title === initialTitle)),
+        { title: finalTitle, url: normalizedUrl }
+      ])
+
+      const newToken = `@${finalTitle}`
+      const updatedDraft =
+        currentDraft.slice(0, tokenIdx) +
+        newToken +
+        currentDraft.slice(tokenIdx + oldToken.length)
+      const activeCaret = textareaRef.current?.selectionStart ?? updatedDraft.length
+      const delta = newToken.length - oldToken.length
+      const adjustedCaret =
+        activeCaret > tokenIdx + oldToken.length
+          ? activeCaret + delta
+          : activeCaret > tokenIdx
+            ? tokenIdx + newToken.length
+            : activeCaret
+
+      onComposerDraftChange(updatedDraft)
+      setCaretPos(Math.max(0, Math.min(adjustedCaret, updatedDraft.length)))
+      requestAnimationFrame(() => {
+        const node = textareaRef.current
+        if (!node || document.activeElement !== node) return
+        const pos = Math.max(0, Math.min(adjustedCaret, updatedDraft.length))
+        node.setSelectionRange(pos, pos)
+      })
+    })
+  }
+
+  const handleSubmitMessage = () => {
+    if (!canSend) return
+    setSlashDismissed(true)
+    setMentionDismissed(true)
+    const expanded = expandDraftUrlMentions(composerDraft, draftUrlMentions)
+    setDraftUrlMentions([])
+    onSendMessage(
+      expanded,
+      activeModes.length > 0 ? activeModes : undefined,
+      pendingImages.length > 0 ? pendingImages : undefined
+    )
+    setPendingImages([])
+    setImageError(null)
+    setCaretPos(0)
+  }
+
+  const handleSingleApproval = async (
+    messageId: string,
+    toolCallId: string,
+    decision: 'approve' | 'reject'
+  ) => {
+    if (decidingToolCalls.has(toolCallId)) return
+    setDecidingToolCalls((prev) => new Set(prev).add(toolCallId))
+    try {
+      await onDecideApproval(messageId, toolCallId, decision)
+    } finally {
+      setDecidingToolCalls((prev) => {
+        const next = new Set(prev)
+        next.delete(toolCallId)
+        return next
+      })
+    }
+  }
+
+  const handleBatchApproval = async (decision: 'approve' | 'reject') => {
+    const actionable = pendingApprovals.filter(
+      (item) => !decidingToolCalls.has(item.toolCallId)
+    )
+    if (actionable.length === 0) return
+    const ids = new Set(actionable.map((item) => item.toolCallId))
+    setDecidingToolCalls((prev) => new Set([...prev, ...ids]))
+    try {
+      await onDecideApprovals(
+        actionable.map(({ messageId, toolCallId }) => ({ messageId, toolCallId })),
+        decision
+      )
+    } finally {
+      setDecidingToolCalls((prev) => {
+        const next = new Set(prev)
+        for (const id of ids) next.delete(id)
+        return next
+      })
+    }
   }
 
   const headerTitle = activeThread
@@ -378,6 +1135,9 @@ export function CenterStage({
       : '临时对话'
 
   const canOfferSaveAsProject = !activeProject
+  const batchApprovalDeciding = pendingApprovals.some((item) =>
+    decidingToolCalls.has(item.toolCallId)
+  )
 
   return (
     <main className="@container flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
@@ -433,6 +1193,21 @@ export function CenterStage({
               )}
             </button>
           )}
+          <SessionSummaryButton
+            key={activeThread?.id ?? activeProject?.id ?? 'draft'}
+            messages={messages}
+            hosts={hosts}
+            sessionTabs={sessionTabs}
+            selectedHostIds={selectedHostIds}
+            selectedLocalDirs={selectedLocalDirs}
+            selectedLocalFiles={selectedLocalFiles}
+            subAgents={subAgents}
+            auditLogs={auditLogs}
+            onOpenHost={onInspectHostMetrics}
+            onOpenUrl={onOpenUrl}
+            onOpenAudit={() => onOpenAuditDrawer()}
+            onOpenSubAgents={(subAgentId) => onOpenSubAgentsDrawer(subAgentId)}
+          />
         </div>
       </header>
 
@@ -451,24 +1226,27 @@ export function CenterStage({
                 常用操作
               </div>
               <div className="grid gap-2 @[520px]:grid-cols-2">
-                {HOME_TIPS.map((tip) => {
-                  const Icon = tip.icon
+                {HOME_COMMANDS.map((cmd) => {
+                  const Icon = COMMAND_ICONS[cmd.id]
                   return (
                     <button
-                      key={tip.title}
+                      key={cmd.id}
                       type="button"
-                      onClick={() => handleTipClick(tip.prompt)}
+                      onClick={() => insertSlashCommand(cmd)}
                       className="group flex w-full items-start gap-2.5 rounded-xl bg-[var(--bg-subtle)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                     >
                       <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-link)]">
                         <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
                       </span>
                       <span className="min-w-0">
-                        <span className="block text-[13px] font-medium leading-snug text-[var(--ink-primary)]">
-                          {tip.title}
+                        <span className="flex items-center gap-1.5 text-[13px] font-medium leading-snug text-[var(--ink-primary)]">
+                          <span className="font-mono text-[12.5px] text-[var(--accent-link)]">
+                            /{cmd.command}
+                          </span>
+                          <span>{cmd.title}</span>
                         </span>
                         <span className="mt-0.5 block text-[12px] leading-snug text-[var(--ink-secondary)]">
-                          {tip.description}
+                          {cmd.description}
                         </span>
                       </span>
                     </button>
@@ -493,17 +1271,75 @@ export function CenterStage({
                     .filter((p) => p.type === 'text')
                     .map((p) => p.text)
                     .join('\n')
+                  const userImages = msg.parts.filter(
+                    (p): p is Extract<MessagePart, { type: 'image' }> => p.type === 'image'
+                  )
+                  const isCopied = copiedId === msg.id
                   return (
-                    <div key={msg.id} className="history-item flex justify-end pb-4 @[480px]:pb-5">
-                      <div className="max-w-[82%] rounded-2xl bg-[var(--bg-bubble)] px-4 py-2 text-[14px] leading-[1.6] text-[var(--ink-primary)]">
-                        {text}
+                    <div
+                      key={msg.id}
+                      className="history-item group flex items-end justify-end gap-1.5 pb-4 @[480px]:pb-5"
+                    >
+                      {text.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyCommand(msg.id, text)}
+                          aria-label={isCopied ? '已复制消息' : '复制消息'}
+                          title={isCopied ? '已复制' : '复制'}
+                          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
+                            isCopied ? 'opacity-100 text-[var(--accent-link)]' : 'opacity-0 group-hover:opacity-100'
+                          }`}
+                        >
+                          {isCopied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                        </button>
+                      )}
+                      <div className="max-w-[82%] select-text break-words rounded-2xl bg-[var(--bg-bubble)] px-4 py-2 text-[14px] leading-[1.6] text-[var(--ink-primary)]">
+                        {text.length > 0 && (
+                          <MarkdownBlocks
+                            content={text}
+                            renderPlainText={(segment, keyPrefix) =>
+                              renderHighlightedUserMessage(
+                                segment,
+                                hosts,
+                                selectedLocalDirs,
+                                selectedLocalFiles,
+                                onInspectHostMetrics,
+                                onOpenUrl,
+                                keyPrefix
+                              )
+                            }
+                          />
+                        )}
+                        {userImages.length > 0 && (
+                          <div className={`flex flex-wrap gap-2 ${text.length > 0 ? 'mt-2' : ''}`}>
+                            {userImages.map((image) => (
+                              <img
+                                key={image.id}
+                                src={`data:${image.mediaType};base64,${image.data}`}
+                                alt={image.name ?? '图片附件'}
+                                title={image.name ?? '图片附件'}
+                                className="max-h-56 max-w-[min(100%,320px)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] object-contain"
+                              />
+                            ))}
+                          </div>
+                        )}
                       </div>
                     </div>
                   )
                 }
 
+                const assistantText = msg.parts
+                  .filter((p): p is Extract<MessagePart, { type: 'text' }> => p.type === 'text')
+                  .map((p) => p.text.trim())
+                  .filter(Boolean)
+                  .join('\n\n')
+                const isAssistantCopied = copiedId === msg.id
+
                 return (
-                  <article key={msg.id} className="history-item space-y-3 pb-4 @[480px]:pb-5">
+                  <article
+                    key={msg.id}
+                    className="history-item group select-text space-y-3 pb-4 @[480px]:pb-5"
+                  >
                   {msg.isStreaming && msg.parts.length === 0 && (
                     <div className="inline-flex items-center gap-2 text-[14px] text-[var(--ink-secondary)]">
                       <span
@@ -587,6 +1423,7 @@ export function CenterStage({
                     }
 
                     if (part.type === 'approval-request') {
+                      const isDeciding = decidingToolCalls.has(part.toolCallId)
                       if (part.status === 'approved') {
                         return (
                           <div
@@ -611,7 +1448,7 @@ export function CenterStage({
                       return (
                         <div
                           key={part.id}
-                          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5"
+                          className="conversation-card-enter rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5"
                         >
                           <div className="flex items-center justify-between gap-2 text-[13.5px]">
                             <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
@@ -651,18 +1488,30 @@ export function CenterStage({
                             </button>
                           </div>
 
+                          {part.reason && (
+                            <p className="mt-2 text-[12.5px] leading-snug text-[var(--ink-secondary)]">
+                              {part.reason}
+                            </p>
+                          )}
+
                           <div className="mt-3 flex items-center gap-2">
                             <button
                               type="button"
-                              onClick={() => onDecideApproval(msg.id, part.toolCallId, 'approve')}
-                              className="rounded-lg bg-[var(--btn-solid-bg)] px-3 py-1.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                              disabled={isDeciding}
+                              onClick={() =>
+                                void handleSingleApproval(msg.id, part.toolCallId, 'approve')
+                              }
+                              className="rounded-lg bg-[var(--btn-solid-bg)] px-3 py-1.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
                             >
                               批准
                             </button>
                             <button
                               type="button"
-                              onClick={() => onDecideApproval(msg.id, part.toolCallId, 'reject')}
-                              className="rounded-lg bg-[var(--bg-subtle)] px-3 py-1.5 text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                              disabled={isDeciding}
+                              onClick={() =>
+                                void handleSingleApproval(msg.id, part.toolCallId, 'reject')
+                              }
+                              className="rounded-lg bg-[var(--bg-subtle)] px-3 py-1.5 text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
                             >
                               拒绝
                             </button>
@@ -673,10 +1522,75 @@ export function CenterStage({
 
                     return null
                   })}
+                  {!msg.isStreaming && assistantText.length > 0 && (
+                    <div className="flex items-center gap-1 pt-0.5">
+                      <button
+                        type="button"
+                        onClick={() => handleCopyCommand(msg.id, assistantText)}
+                        aria-label={isAssistantCopied ? '已复制回复' : '复制回复'}
+                        title={isAssistantCopied ? '已复制' : '复制回复'}
+                        className={`inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[12px] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
+                          isAssistantCopied
+                            ? 'opacity-100 text-[var(--accent-link)]'
+                            : 'text-[var(--ink-secondary)] opacity-60 group-hover:opacity-100'
+                        }`}
+                      >
+                        {isAssistantCopied ? <CheckIcon size={12.5} /> : <CopyIcon size={12.5} />}
+                        <span>{isAssistantCopied ? '已复制' : '复制'}</span>
+                      </button>
+                    </div>
+                  )}
                   </article>
                 )
               }}
             />
+      )}
+
+      {pendingApprovals.length > 0 && (
+        <div className="shrink-0 px-3 pb-1 @[480px]:px-6">
+          <div
+            className="conversation-card-enter mx-auto flex max-w-[700px] items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2"
+            style={{ boxShadow: 'var(--shadow-popover)' }}
+          >
+            <div className="flex min-w-0 items-center gap-2.5">
+              <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--warning-bg)] text-[var(--warning-ink)]">
+                <PolicyOctagonIcon size={14} />
+              </span>
+              <div className="min-w-0">
+                <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+                  {pendingApprovals.length > 1
+                    ? `有 ${pendingApprovals.length} 项操作等待审批`
+                    : '有 1 项操作等待审批'}
+                </div>
+                <div className="truncate text-[11.5px] text-[var(--ink-secondary)]">
+                  {pendingApprovals.length > 1
+                    ? '批量批准后将并行执行'
+                    : '确认后执行该操作'}
+                </div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                disabled={batchApprovalDeciding}
+                onClick={() => void handleBatchApproval('reject')}
+                className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
+              >
+                {pendingApprovals.length > 1 ? '全部拒绝' : '拒绝'}
+              </button>
+              <button
+                type="button"
+                disabled={batchApprovalDeciding}
+                onClick={() => void handleBatchApproval('approve')}
+                className="rounded-lg bg-[var(--btn-solid-bg)] px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
+              >
+                {pendingApprovals.length > 1
+                  ? `全部批准（${pendingApprovals.length}）`
+                  : '批准'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
 
       {/* Clean Codex floating composer without upper host/folder shelf */}
@@ -697,6 +1611,16 @@ export function CenterStage({
               >
                 <FolderIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
                 <span className="font-medium text-[var(--ink-primary)]">文件夹</span>
+              </button>
+
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => void handlePickLocalFiles()}
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                <FileTextIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
+                <span className="font-medium text-[var(--ink-primary)]">本地文件</span>
               </button>
 
               <button
@@ -732,52 +1656,345 @@ export function CenterStage({
                   <CheckIcon size={14} className="shrink-0 text-[var(--accent-link)]" />
                 )}
               </button>
+
+              <button
+                type="button"
+                role="menuitemcheckbox"
+                aria-checked={goalMode}
+                onClick={() => {
+                  setGoalMode((prev) => !prev)
+                  setPlusMenuOpen(false)
+                }}
+                className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                <span className="flex items-center gap-2.5">
+                  <TargetGoalIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
+                  <span className="font-medium text-[var(--ink-primary)]">后台目标</span>
+                </span>
+                {goalMode && (
+                  <CheckIcon size={14} className="shrink-0 text-[var(--accent-link)]" />
+                )}
+              </button>
+            </div>
+          )}
+
+          {slashMenuOpen && (
+            <div
+              role="listbox"
+              aria-label="斜杠指令"
+              onMouseDown={(e) => e.preventDefault()}
+              className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+              style={{ boxShadow: 'var(--shadow-popover)' }}
+            >
+              <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
+                <span>Agent 指令</span>
+                <span className="font-mono">↑↓ 选择 · Enter / Tab 插入 · Esc 关闭</span>
+              </div>
+              <div ref={slashListRef} className="max-h-[280px] overflow-y-auto p-1">
+                {slashMatches.map((def, idx) => {
+                  const Icon = COMMAND_ICONS[def.id]
+                  const active = idx === safeSlashIndex
+                  return (
+                    <button
+                      key={def.id}
+                      type="button"
+                      role="option"
+                      data-option-index={idx}
+                      aria-selected={active}
+                      onMouseEnter={() => setSlashIndex(idx)}
+                      onClick={() => insertSlashCommand(def)}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                        active ? 'bg-[var(--bg-hover)]' : ''
+                      }`}
+                    >
+                      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                        <Icon size={13} strokeWidth={1.8} aria-hidden="true" />
+                      </span>
+                      <span className="shrink-0 font-mono text-[13px] font-medium text-[var(--accent-link)]">
+                        /{def.command}
+                      </span>
+                      <span className="shrink-0 text-[13.5px] font-medium text-[var(--ink-primary)]">
+                        {def.title}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-right text-[12px] text-[var(--ink-secondary)]">
+                        {def.description}
+                      </span>
+                    </button>
+                  )
+                })}
+              </div>
+            </div>
+          )}
+
+          {mentionMenuOpen && (
+            <div
+              role="listbox"
+              aria-label="@ 引用主机、目录或文件"
+              onMouseDown={(e) => e.preventDefault()}
+              className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+              style={{ boxShadow: 'var(--shadow-popover)' }}
+            >
+              <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
+                <span>@ 引用主机、目录与文件</span>
+                <span className="font-mono">↑↓ 选择 · Enter / Tab 插入 · Esc 关闭</span>
+              </div>
+              <div ref={mentionListRef} className="max-h-[280px] overflow-y-auto p-1">
+                {mentionMatches.map((item, idx) => {
+                  const active = idx === safeMentionIndex
+                  const prevItem = idx > 0 ? mentionMatches[idx - 1] : undefined
+                  const showActionDivider =
+                    item.kind === 'action' && prevItem !== undefined && prevItem.kind !== 'action'
+                  return (
+                    <div key={`${item.kind}:${item.id}`}>
+                      {showActionDivider && (
+                        <div className="my-1 border-t border-[var(--border-hairline)]" />
+                      )}
+                      <button
+                        type="button"
+                        role="option"
+                        data-option-index={idx}
+                        aria-selected={active}
+                        onMouseEnter={() => setMentionIndex(idx)}
+                        onClick={() => insertMentionCandidate(item)}
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                          active ? 'bg-[var(--bg-hover)]' : ''
+                        }`}
+                      >
+                        <span
+                          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
+                            item.kind === 'action'
+                              ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                              : item.kind === 'adhoc-host'
+                                ? 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
+                                : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                          }`}
+                        >
+                          {item.kind === 'action' ? (
+                            item.action === 'add-host' ? (
+                              <ServerCog size={13} strokeWidth={1.8} aria-hidden="true" />
+                            ) : item.action === 'add-file' ? (
+                              <FileTextIcon size={13} strokeWidth={1.8} aria-hidden="true" />
+                            ) : (
+                              <FolderPlus size={13} strokeWidth={1.8} aria-hidden="true" />
+                            )
+                          ) : item.kind === 'host' ? (
+                            <Server size={13} strokeWidth={1.8} aria-hidden="true" />
+                          ) : item.kind === 'local-dir' ? (
+                            <FolderOpen size={13} strokeWidth={1.8} aria-hidden="true" />
+                          ) : item.kind === 'local-file' ? (
+                            <FileTextIcon size={13} strokeWidth={1.8} aria-hidden="true" />
+                          ) : (
+                            <AtSign size={13} strokeWidth={1.8} aria-hidden="true" />
+                          )}
+                        </span>
+                        <span
+                          className={`shrink-0 text-[13px] font-medium ${
+                            item.kind === 'action'
+                              ? 'text-[var(--accent-link)]'
+                              : 'font-mono text-[var(--ink-primary)]'
+                          }`}
+                        >
+                          {item.kind === 'action' ? item.label : `@${item.label}`}
+                        </span>
+                        {item.kind === 'host' && item.isSelected && (
+                          <span className="shrink-0 rounded bg-[var(--accent-soft-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-soft-ink)]">
+                            当前会话
+                          </span>
+                        )}
+                        {item.kind === 'host' && item.meta && (
+                          <span className="hidden shrink-0 text-[11.5px] text-[var(--ink-secondary)] @[460px]:inline">
+                            {item.meta}
+                          </span>
+                        )}
+                        <span
+                          className={`min-w-0 flex-1 truncate text-right text-[12px] text-[var(--ink-secondary)] ${
+                            item.kind === 'action' ? '' : 'font-mono'
+                          }`}
+                        >
+                          {item.detail}
+                        </span>
+                      </button>
+                    </div>
+                  )
+                })}
+              </div>
             </div>
           )}
 
           <div
             className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 pb-2.5 pt-3"
             style={{ boxShadow: 'var(--shadow-composer)' }}
+            onDragOver={(event) => {
+              if (Array.from(event.dataTransfer.types).includes('Files')) {
+                event.preventDefault()
+              }
+            }}
+            onDrop={(event) => {
+              const files = Array.from(event.dataTransfer.files).filter((file) =>
+                file.type.startsWith('image/')
+              )
+              if (files.length === 0) return
+              event.preventDefault()
+              void addImageFiles(files)
+            }}
           >
-            {planMode && (
+            {(planMode || goalMode) && (
               <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
-                <span className="inline-flex h-5 items-center gap-1 rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[12px] font-medium text-[var(--accent-soft-ink)]">
-                  <LightbulbPlanIcon size={11} />
-                  <span>计划模式</span>
-                  <button
-                    type="button"
-                    onClick={() => setPlanMode(false)}
-                    aria-label="关闭计划模式"
-                    className="inline-flex h-3.5 w-3.5 items-center justify-center rounded hover:bg-black/10"
-                  >
-                    <CloseIcon size={8} />
-                  </button>
-                </span>
+                {planMode && (
+                  <span className="inline-flex h-5 items-center gap-1 rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[12px] font-medium text-[var(--accent-soft-ink)]">
+                    <LightbulbPlanIcon size={11} />
+                    <span>计划模式</span>
+                    <button
+                      type="button"
+                      onClick={() => setPlanMode(false)}
+                      aria-label="关闭计划模式"
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded hover:bg-black/10"
+                    >
+                      <CloseIcon size={8} />
+                    </button>
+                  </span>
+                )}
+                {goalMode && (
+                  <span className="inline-flex h-5 items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 text-[12px] font-medium text-[var(--ink-primary)]">
+                    <TargetGoalIcon size={11} />
+                    <span>后台目标</span>
+                    <button
+                      type="button"
+                      onClick={() => setGoalMode(false)}
+                      aria-label="关闭后台目标"
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded hover:bg-black/10"
+                    >
+                      <CloseIcon size={8} />
+                    </button>
+                  </span>
+                )}
               </div>
+            )}
+
+            {pendingImages.length > 0 && (
+              <div className="mb-2 flex flex-wrap gap-2">
+                {pendingImages.map((image, index) => (
+                  <div
+                    key={`${image.name ?? 'image'}-${index}`}
+                    className="group relative h-16 w-16 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]"
+                  >
+                    <img
+                      src={`data:${image.mediaType};base64,${image.data}`}
+                      alt={image.name ?? '待发送图片'}
+                      title={image.name ?? '待发送图片'}
+                      className="h-full w-full object-cover"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => removePendingImage(index)}
+                      aria-label="移除图片"
+                      title="移除图片"
+                      className="absolute right-1 top-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-black/60 text-white opacity-70 transition-opacity hover:opacity-100"
+                    >
+                      <CloseIcon size={8} />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+            {imageError && (
+              <div className="mb-2 text-[12px] text-[var(--status-err-ink)]">{imageError}</div>
             )}
 
             <label htmlFor="composer-input" className="sr-only">
               输入运维或部署指令
             </label>
-            <textarea
-              id="composer-input"
-              ref={textareaRef}
-              rows={1}
-              value={composerDraft}
-              spellCheck={spellCheck}
-              onChange={(e) => onComposerDraftChange(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key !== 'Enter' || e.nativeEvent.isComposing) return
-                const modifierPressed = e.metaKey || e.ctrlKey
-                const shouldSend =
-                  sendShortcut === 'mod-enter' ? modifierPressed : !e.shiftKey
-                if (!shouldSend) return
-                e.preventDefault()
-                if (canSend) onSendMessage()
-              }}
-              placeholder="随心输入"
-              className="max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
-            />
+            <div className="relative">
+              <div
+                ref={backdropRef}
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[15px] leading-relaxed text-transparent select-none"
+              >
+                {renderComposerBackdrop(composerDraft, parsedDraft)}
+              </div>
+              <textarea
+                id="composer-input"
+                ref={textareaRef}
+                rows={1}
+                value={composerDraft}
+                spellCheck={spellCheck}
+                onChange={(e) => {
+                  onComposerDraftChange(e.target.value)
+                  setCaretPos(e.target.selectionStart ?? e.target.value.length)
+                }}
+                onPaste={handlePaste}
+                onScroll={(e) => {
+                  if (backdropRef.current) {
+                    backdropRef.current.scrollTop = e.currentTarget.scrollTop
+                  }
+                }}
+                onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? composerDraft.length)}
+                onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? composerDraft.length)}
+                onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? composerDraft.length)}
+                onKeyDown={(e) => {
+                  if (e.nativeEvent.isComposing) return
+                  if (slashMenuOpen) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault()
+                      setSlashIndex((prev) => (prev + 1) % slashMatches.length)
+                      return
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault()
+                      setSlashIndex((prev) => (prev - 1 + slashMatches.length) % slashMatches.length)
+                      return
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setSlashDismissed(true)
+                      return
+                    }
+                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                      e.preventDefault()
+                      const selected = slashMatches[safeSlashIndex]
+                      if (selected) insertSlashCommand(selected)
+                      return
+                    }
+                  }
+
+                  if (mentionMenuOpen) {
+                    if (e.key === 'ArrowDown') {
+                      e.preventDefault()
+                      setMentionIndex((prev) => (prev + 1) % mentionMatches.length)
+                      return
+                    }
+                    if (e.key === 'ArrowUp') {
+                      e.preventDefault()
+                      setMentionIndex(
+                        (prev) => (prev - 1 + mentionMatches.length) % mentionMatches.length
+                      )
+                      return
+                    }
+                    if (e.key === 'Escape') {
+                      e.preventDefault()
+                      setMentionDismissed(true)
+                      return
+                    }
+                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
+                      e.preventDefault()
+                      const selected = mentionMatches[safeMentionIndex]
+                      if (selected) insertMentionCandidate(selected)
+                      return
+                    }
+                  }
+
+                  if (e.key !== 'Enter') return
+                  const modifierPressed = e.metaKey || e.ctrlKey
+                  const shouldSend =
+                    sendShortcut === 'mod-enter' ? modifierPressed : !e.shiftKey
+                  if (!shouldSend) return
+                  e.preventDefault()
+                  handleSubmitMessage()
+                }}
+                placeholder="输入任务，/ 选择指令，@ 引用主机、目录或文件"
+                className="relative z-10 block max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
+              />
+            </div>
 
             <div className="mt-2 flex items-center justify-between gap-1.5">
               <div className="flex min-w-0 items-center gap-1">
@@ -789,7 +2006,7 @@ export function CenterStage({
                     setModelPopoverOpen(false)
                   }}
                   aria-expanded={plusMenuOpen}
-                  aria-label="添加文件夹、远程主机或切换计划模式"
+                  aria-label="添加文件夹、本地文件、远程主机或切换计划模式"
                   title="添加"
                   className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
                     plusMenuOpen
@@ -798,6 +2015,24 @@ export function CenterStage({
                   }`}
                 >
                   <PlusIcon size={15} />
+                </button>
+
+                <input
+                  ref={imageInputRef}
+                  type="file"
+                  accept="image/png,image/jpeg,image/webp,image/gif,image/bmp"
+                  multiple
+                  className="hidden"
+                  onChange={handleImageInputChange}
+                />
+                <button
+                  type="button"
+                  onClick={() => imageInputRef.current?.click()}
+                  aria-label="上传图片"
+                  title="上传图片（也支持直接粘贴）"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <PaperclipIcon size={15} />
                 </button>
 
                 <div className="relative">
@@ -815,7 +2050,7 @@ export function CenterStage({
                     style={{
                       color:
                         approvalPolicy === 'full-auto'
-                          ? 'var(--status-warn-text)'
+                          ? 'var(--warning)'
                           : 'var(--ink-secondary)'
                     }}
                   >
@@ -862,31 +2097,75 @@ export function CenterStage({
               <div className="flex shrink-0 items-center gap-1">
                 {showContextUsage &&
                   contextUsage &&
-                  (messages.length > 0 || composerDraft.trim().length > 0) && (
+                  (messages.length > 0 ||
+                    composerDraft.trim().length > 0 ||
+                    pendingImages.length > 0) && (
                     <span
-                      title={`上下文约 ${formatTokenCount(contextUsage.used)} / ${formatTokenCount(contextUsage.windowSize)} tokens`}
-                      className="hidden h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12px] tabular-nums @[540px]:inline-flex"
-                      style={{
-                        color:
-                          contextUsage.percent >= 90
-                            ? 'var(--status-err-ink)'
-                            : contextUsage.percent >= 75
-                              ? 'var(--status-warn-text)'
-                              : 'var(--ink-secondary)'
-                      }}
+                      role="meter"
+                      tabIndex={0}
+                      aria-label={`上下文占用 ${contextUsage.percent}%`}
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={contextUsage.percent}
+                      className="group relative hidden h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12px] tabular-nums @[540px]:inline-flex"
+                      style={{ color: contextUsageColor }}
                     >
+                      <svg
+                        width="12"
+                        height="12"
+                        viewBox="0 0 12 12"
+                        className="shrink-0 -rotate-90"
+                        aria-hidden="true"
+                      >
+                        <circle
+                          cx="6"
+                          cy="6"
+                          r={CONTEXT_RING_RADIUS}
+                          fill="none"
+                          stroke="currentColor"
+                          strokeOpacity="0.14"
+                          strokeWidth="2"
+                        />
+                        {contextUsage.percent > 0 && (
+                          <circle
+                            cx="6"
+                            cy="6"
+                            r={CONTEXT_RING_RADIUS}
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                            strokeLinecap="round"
+                            strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
+                            strokeDashoffset={
+                              CONTEXT_RING_CIRCUMFERENCE *
+                              (1 - contextUsage.percent / 100)
+                            }
+                          />
+                        )}
+                      </svg>
                       <span
-                        className="h-1.5 w-1.5 rounded-full"
-                        style={{
-                          background:
-                            contextUsage.percent >= 90
-                              ? 'var(--status-err-dot)'
-                              : contextUsage.percent >= 75
-                                ? 'var(--status-warn-dot)'
-                                : 'var(--ink-secondary)'
-                        }}
-                      />
-                      <span>上下文 {contextUsage.percent}%</span>
+                        role="tooltip"
+                        className="pointer-events-none absolute bottom-[calc(100%+6px)] left-1/2 z-50 w-max -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-center text-[12px] leading-snug text-[var(--ink-primary)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                        style={{ boxShadow: 'var(--shadow-popover)' }}
+                      >
+                        <span className="block text-[var(--ink-secondary)]">上下文窗口：</span>
+                        <span className="block">
+                          已用{' '}
+                          <span
+                            className={
+                              contextUsageTone === 'normal' ? undefined : 'font-medium'
+                            }
+                            style={
+                              contextUsageTone === 'normal'
+                                ? undefined
+                                : { color: contextUsageColor }
+                            }
+                          >
+                            {contextUsage.percent}%
+                          </span>
+                          ，共{formatCompactTokenCount(contextUsage.windowSize)}
+                        </span>
+                      </span>
                     </span>
                   )}
                 <div className="relative min-w-0">
@@ -1095,7 +2374,7 @@ export function CenterStage({
 
                 <button
                   type="button"
-                  onClick={onSendMessage}
+                  onClick={handleSubmitMessage}
                   disabled={!canSend}
                   aria-label="发送消息"
                   title={

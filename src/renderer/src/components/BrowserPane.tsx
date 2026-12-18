@@ -14,6 +14,7 @@ import {
 interface BrowserPaneProps {
   tabId: string
   url?: string
+  isActive?: boolean
   sessionHosts: HostRecord[]
   onNavigate: (url: string, title: string) => void
 }
@@ -39,7 +40,13 @@ interface WebviewEvent extends Event {
   validatedURL?: string
 }
 
-export function BrowserPane({ tabId, url, sessionHosts, onNavigate }: BrowserPaneProps) {
+export function BrowserPane({
+  tabId,
+  url,
+  isActive = true,
+  sessionHosts,
+  onNavigate
+}: BrowserPaneProps) {
   const bridge = useMemo(() => getBridge(), [])
   const isElectronRuntime = bridge.getPlatform() !== 'web'
   const normalizedUrl = useMemo(() => {
@@ -62,8 +69,16 @@ export function BrowserPane({ tabId, url, sessionHosts, onNavigate }: BrowserPan
   const desiredUrlRef = useRef(normalizedUrl ?? '')
   const currentUrlRef = useRef(normalizedUrl ?? '')
   const onNavigateRef = useRef(onNavigate)
+  const registeredRef = useRef(false)
+  const isActiveRef = useRef(isActive)
   desiredUrlRef.current = normalizedUrl ?? ''
   onNavigateRef.current = onNavigate
+  isActiveRef.current = isActive
+
+  useEffect(() => {
+    if (!isElectronRuntime || !isActive || !registeredRef.current) return
+    bridge.activateBrowserView(tabId)
+  }, [bridge, isActive, isElectronRuntime, tabId])
 
   useEffect(() => {
     if (normalizedUrl) {
@@ -84,6 +99,7 @@ export function BrowserPane({ tabId, url, sessionHosts, onNavigate }: BrowserPan
 
     let disposed = false
     let registered = false
+    let registering = false
     const initialUrl = normalizeBrowserUrl(desiredUrlRef.current) ?? desiredUrlRef.current
     if (!initialUrl) return
 
@@ -94,6 +110,48 @@ export function BrowserPane({ tabId, url, sessionHosts, onNavigate }: BrowserPan
     webview.setAttribute('webpreferences', 'contextIsolation=yes,nodeIntegration=no')
     webview.setAttribute('allowpopups', '')
     webview.setAttribute('src', initialUrl)
+
+    let registerPollTimer: number | null = null
+    const stopRegisterPoll = () => {
+      if (registerPollTimer !== null) {
+        window.clearInterval(registerPollTimer)
+        registerPollTimer = null
+      }
+    }
+
+    const tryRegisterView = () => {
+      if (disposed || registered || registering) return
+      let webContentsId: number
+      try {
+        webContentsId = webview.getWebContentsId()
+      } catch {
+        return
+      }
+      if (!Number.isFinite(webContentsId) || webContentsId <= 0) return
+      registering = true
+      void bridge
+        .registerBrowserView({ tabId, webContentsId })
+        .then((result) => {
+          registering = false
+          if (disposed) return
+          if (result.ok) {
+            registered = true
+            registeredRef.current = true
+            stopRegisterPoll()
+            if (isActiveRef.current) {
+              bridge.activateBrowserView(tabId)
+            }
+          } else {
+            setLoadError(result.error ?? '内嵌浏览器视图注册失败')
+          }
+        })
+        .catch((error) => {
+          registering = false
+          if (!disposed) {
+            setLoadError(error instanceof Error ? error.message : '内嵌浏览器视图注册失败')
+          }
+        })
+    }
 
     const syncHistoryState = () => {
       if (disposed) return
@@ -149,6 +207,7 @@ export function BrowserPane({ tabId, url, sessionHosts, onNavigate }: BrowserPan
 
     const handleStartLoading = () => {
       if (disposed) return
+      tryRegisterView()
       setIsLoading(true)
       setLoadError(null)
     }
@@ -172,26 +231,9 @@ export function BrowserPane({ tabId, url, sessionHosts, onNavigate }: BrowserPan
 
     const handleDomReady = () => {
       if (disposed) return
-      try {
-        const webContentsId = webview.getWebContentsId()
-        registered = true
-        void bridge
-          .registerBrowserView({ tabId, webContentsId })
-          .then((result) => {
-            if (!disposed && !result.ok) {
-              setLoadError(result.error ?? '内嵌浏览器视图注册失败')
-            }
-          })
-          .catch((error) => {
-            if (!disposed) {
-              setLoadError(error instanceof Error ? error.message : '内嵌浏览器视图注册失败')
-            }
-          })
-      } catch (error) {
-        setLoadError(error instanceof Error ? error.message : '内嵌浏览器视图尚未就绪')
-      }
-
+      tryRegisterView()
       syncHistoryState()
+
       const desired = normalizeBrowserUrl(desiredUrlRef.current)
       let loaded = ''
       try {
@@ -199,11 +241,14 @@ export function BrowserPane({ tabId, url, sessionHosts, onNavigate }: BrowserPan
       } catch {
         loaded = ''
       }
-      if (desired && loaded !== desired) {
+      if (desired && desired !== 'about:blank' && (!loaded || loaded === 'about:blank')) {
         currentUrlRef.current = desired
         void webview.loadURL(desired).catch((error) => {
           if (!disposed) {
-            setLoadError(error instanceof Error ? error.message : '页面加载失败')
+            const msg = error instanceof Error ? error.message : String(error)
+            if (!/ERR_ABORTED|-3/.test(msg)) {
+              setLoadError(msg || '页面加载失败')
+            }
           }
         })
       }
@@ -220,8 +265,20 @@ export function BrowserPane({ tabId, url, sessionHosts, onNavigate }: BrowserPan
     container.replaceChildren(webview)
     webviewRef.current = webview
 
+    // Register guest webContents as soon as Electron attaches it, without waiting for remote dom-ready.
+    let pollAttempts = 0
+    tryRegisterView()
+    registerPollTimer = window.setInterval(() => {
+      pollAttempts += 1
+      tryRegisterView()
+      if (registered || pollAttempts >= 60) {
+        stopRegisterPoll()
+      }
+    }, 80)
+
     return () => {
       disposed = true
+      stopRegisterPoll()
       webview.removeEventListener('dom-ready', handleDomReady)
       webview.removeEventListener('did-start-loading', handleStartLoading)
       webview.removeEventListener('did-stop-loading', handleStopLoading)
@@ -230,6 +287,7 @@ export function BrowserPane({ tabId, url, sessionHosts, onNavigate }: BrowserPan
       webview.removeEventListener('page-title-updated', handleTitleUpdated)
       webview.removeEventListener('did-fail-load', handleFailLoad)
       if (registered || webviewRef.current === webview) {
+        registeredRef.current = false
         bridge.unregisterBrowserView(tabId)
       }
       webview.remove()

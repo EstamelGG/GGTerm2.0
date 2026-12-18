@@ -19,7 +19,7 @@ import type {
   TestHostConnectionInput,
   TestHostConnectionResult
 } from '@shared/ipc'
-import type { HostRecord } from '@shared/types'
+import type { CommandOutputListener, HostRecord } from '@shared/types'
 import { ShellSessionBuffer } from '../shell/session-buffer'
 import type { ManagedShellSession, ShellSessionOutput } from '../shell/types'
 
@@ -30,6 +30,7 @@ export interface SshExecOptions {
   jumpChainId?: string
   /** All hosts available for resolving jump-chain hop records. */
   allHosts?: HostRecord[]
+  onOutput?: CommandOutputListener
 }
 
 export interface SshExecResult {
@@ -118,6 +119,14 @@ function expandHomePath(filePath: string): string {
     return path.join(os.homedir(), filePath.slice(2))
   }
   return filePath
+}
+
+function normalizePrivateKeyMaterial(raw: string): string {
+  let value = raw.replace(/\r\n?/g, '\n').trim()
+  if (!value.includes('\n') && value.includes('\\n')) {
+    value = value.replace(/\\n/g, '\n')
+  }
+  return value ? `${value}\n` : ''
 }
 
 function appendCapped(target: string, chunk: string): string {
@@ -250,10 +259,14 @@ export class SshManager {
           })
         })
         stream.on('data', (chunk: Buffer) => {
-          stdout = appendCapped(stdout, chunk.toString('utf8'))
+          const text = chunk.toString('utf8')
+          stdout = appendCapped(stdout, text)
+          opts.onOutput?.('stdout', text)
         })
         stream.stderr.on('data', (chunk: Buffer) => {
-          stderr = appendCapped(stderr, chunk.toString('utf8'))
+          const text = chunk.toString('utf8')
+          stderr = appendCapped(stderr, text)
+          opts.onOutput?.('stderr', text)
         })
       })
     })
@@ -397,9 +410,17 @@ export class SshManager {
 
     if (hop.authMethod === 'password') {
       config.password = hop.password ?? ''
+    } else if (hop.privateKey?.trim()) {
+      const normalized = normalizePrivateKeyMaterial(hop.privateKey)
+      if (!normalized) return { error: '私钥为空' }
+      config.privateKey = Buffer.from(normalized, 'utf8')
     } else if (hop.privateKeyPath?.trim()) {
       try {
-        config.privateKey = fs.readFileSync(expandHomePath(hop.privateKeyPath.trim()))
+        const keyPath = expandHomePath(hop.privateKeyPath.trim())
+        config.privateKey = Buffer.from(
+          normalizePrivateKeyMaterial(fs.readFileSync(keyPath, 'utf8')),
+          'utf8'
+        )
       } catch {
         return { error: '私钥读取失败' }
       }

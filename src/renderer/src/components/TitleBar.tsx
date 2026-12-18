@@ -186,7 +186,7 @@ export function TitleBar({
     <>
       <header
         className={`app-drag-region relative z-50 flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-panel)] bg-[var(--bg-sidebar)] select-none ${
-          isElectronDarwin ? 'pl-[74px]' : 'pl-2'
+          isElectronDarwin ? 'pl-[90px]' : 'pl-2'
         } pr-0`}
         onDoubleClick={(event) => {
           if ((event.target as HTMLElement).closest('button')) return

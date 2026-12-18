@@ -15,8 +15,11 @@ import { useLocalFileActions } from './LocalFileActions'
 
 interface LocalFileTreeProps {
   dirs: string[]
+  files: string[]
   onAddDir: () => void
+  onAddFiles: () => void
   onRemoveDir: (dirPath: string) => void
+  onRemoveFile: (filePath: string) => void
 }
 
 interface DirectoryState {
@@ -37,7 +40,14 @@ function isWithinRoot(targetPath: string, rootPath: string): boolean {
   )
 }
 
-export function LocalFileTree({ dirs, onAddDir, onRemoveDir }: LocalFileTreeProps) {
+export function LocalFileTree({
+  dirs,
+  files,
+  onAddDir,
+  onAddFiles,
+  onRemoveDir,
+  onRemoveFile
+}: LocalFileTreeProps) {
   const { openLocalPath, openExternal, listDirectory } = useLocalFileActions()
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
   const [directories, setDirectories] = useState<Record<string, DirectoryState>>({})
@@ -261,7 +271,7 @@ export function LocalFileTree({ dirs, onAddDir, onRemoveDir }: LocalFileTreeProp
   return (
     <div className="p-3">
       <div className="mb-2 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
-        <span>文件目录 ({dirs.length})</span>
+        <span>目录 ({dirs.length})</span>
         <div className="flex items-center gap-0.5">
           <button
             type="button"
@@ -281,6 +291,69 @@ export function LocalFileTree({ dirs, onAddDir, onRemoveDir }: LocalFileTreeProp
             <span>添加</span>
           </button>
         </div>
+      </div>
+
+      <div className="mb-3">
+        <div className="mb-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
+          <span>本地文件 ({files.length})</span>
+          <button
+            type="button"
+            onClick={onAddFiles}
+            className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            <PlusIcon size={10} />
+            <span>添加</span>
+          </button>
+        </div>
+        {files.length === 0 ? (
+          <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
+            暂无文件
+          </div>
+        ) : (
+          <div className="space-y-0.5">
+            {files.map((file) => (
+              <div
+                key={file}
+                className="group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+              >
+                <button
+                  type="button"
+                  onClick={() => void openLocalPath(file)}
+                  title={file}
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+                >
+                  <FileTextIcon
+                    size={13}
+                    className="shrink-0 text-[var(--ink-secondary)]"
+                  />
+                  <span className="truncate font-mono text-[13px] text-[var(--ink-primary)]">
+                    {file}
+                  </span>
+                </button>
+                <div className="flex shrink-0 items-center gap-0.5 opacity-55 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+                  <button
+                    type="button"
+                    onClick={() => void openExternal(file)}
+                    aria-label={`外部打开文件 ${file}`}
+                    title="使用系统应用打开"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <ExternalLinkIcon size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => onRemoveFile(file)}
+                    aria-label={`移除 ${file}`}
+                    title="移除文件"
+                    className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <CloseIcon size={10} />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {dirs.length === 0 ? (

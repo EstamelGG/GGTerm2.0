@@ -1,7 +1,12 @@
-import { useId, useState } from 'react'
-import { ChevronRight, Terminal } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
 import type { MessagePart } from '@shared/types'
-import { CheckIcon, CloseIcon } from './Icons'
+import {
+  ActivityRingIcon,
+  CheckIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  TerminalPromptIcon
+} from './Icons'
 
 type ExecutionBadgePart = Extract<MessagePart, { type: 'execution-badge' }>
 type ApprovalRequestPart = Extract<MessagePart, { type: 'approval-request' }>
@@ -15,138 +20,250 @@ interface ProcessTraceProps {
   onOpenAuditDrawer: (hostId?: string) => void
 }
 
-function entryStatus(entry: ProcessTraceEntry): 'completed' | 'failed' | 'rejected' {
+function entryStatus(
+  entry: ProcessTraceEntry
+): 'running' | 'completed' | 'failed' | 'rejected' {
   if (entry.kind === 'execution') {
+    if (entry.part.status === 'running') return 'running'
     return entry.part.status === 'completed' ? 'completed' : 'failed'
   }
+  if (entry.part.status === 'approved') return 'running'
   if (entry.part.status === 'rejected') return 'rejected'
   return entry.part.status === 'failed' ? 'failed' : 'completed'
 }
 
-function statusLabel(status: ReturnType<typeof entryStatus>): string {
-  if (status === 'failed') return '执行失败'
-  if (status === 'rejected') return '已拒绝'
-  return '已执行'
+function formatElapsedDuration(milliseconds: number): string {
+  const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000))
+  const hours = Math.floor(totalSeconds / 3600)
+  const minutes = Math.floor((totalSeconds % 3600) / 60)
+  const seconds = totalSeconds % 60
+  if (hours > 0) return `${hours}h ${minutes}m`
+  if (minutes > 0) return `${minutes}m ${seconds}s`
+  return `${seconds}s`
 }
 
-export function ProcessTrace({ entries, onOpenAuditDrawer }: ProcessTraceProps) {
-  const [expanded, setExpanded] = useState(false)
-  const contentId = useId()
-
-  const failedCount = entries.filter((entry) => entryStatus(entry) === 'failed').length
-  const rejectedCount = entries.filter((entry) => entryStatus(entry) === 'rejected').length
-  const hasFailure = failedCount > 0 || rejectedCount > 0
-
-  let label = '运行了命令'
-  if (entries.length > 1) {
-    label = `已运行 ${entries.length} 条命令`
-  } else if (entries.length === 1) {
-    const status = entryStatus(entries[0]!)
-    if (status === 'failed') label = '命令执行失败'
-    if (status === 'rejected') label = '已拒绝命令'
+function getSectionLabel(toolName?: string): string {
+  if (!toolName) return 'Shell'
+  if (toolName.startsWith('browser_')) return 'Browser'
+  if (toolName.startsWith('sftp_')) return 'SFTP'
+  if (toolName.startsWith('local_') && !toolName.includes('shell') && toolName !== 'local_exec') {
+    return '本地文件'
   }
+  if (toolName.startsWith('ssh_') || toolName.startsWith('local_')) return 'Shell'
+  return 'Tool'
+}
+
+function ProcessEntryRow({
+  entry,
+  showConnector,
+  onOpenAuditDrawer
+}: {
+  entry: ProcessTraceEntry
+  showConnector: boolean
+  onOpenAuditDrawer: (hostId?: string) => void
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [now, setNow] = useState(() => Date.now())
+  const contentId = useId()
+  const liveOutputRef = useRef<HTMLPreElement | null>(null)
+  const status = entryStatus(entry)
+  const { part } = entry
+  const output = part.resultSummary?.trim() ?? ''
+  const rawLiveOutput = part.liveOutput ?? ''
+  const displayOutput =
+    status === 'running' ? rawLiveOutput : rawLiveOutput.trim() ? rawLiveOutput : output
+  const statusVerb =
+    status === 'running'
+      ? '正在运行'
+      : status === 'failed'
+        ? '执行失败'
+        : status === 'rejected'
+          ? '已拒绝'
+          : '已运行'
+  const statusText =
+    status === 'completed'
+      ? '成功'
+      : status === 'rejected'
+        ? '已拒绝'
+        : status === 'running'
+          ? '运行中'
+          : '失败'
+  const startedAt = part.startedAt
+  const elapsedLabel =
+    status === 'running' && startedAt
+      ? `，已用时 ${formatElapsedDuration(now - startedAt)}`
+      : ''
+  const sectionLabel = getSectionLabel(part.toolName)
+  const hostAlias =
+    part.hostAlias &&
+    part.hostAlias !== '本机' &&
+    part.hostAlias !== '内嵌浏览器' &&
+    part.hostAlias !== '工作区'
+      ? part.hostAlias
+      : null
+
+  useEffect(() => {
+    if (status !== 'running') return
+    setNow(Date.now())
+    const timer = window.setInterval(() => setNow(Date.now()), 1000)
+    return () => window.clearInterval(timer)
+  }, [status])
+
+  useEffect(() => {
+    if (!expanded || status !== 'running') return
+    const node = liveOutputRef.current
+    if (node) node.scrollTop = node.scrollHeight
+  }, [expanded, status, rawLiveOutput])
 
   return (
-    <div className="process-trace">
+    <div className="relative">
+      {showConnector && (
+        <span
+          aria-hidden="true"
+          className="absolute left-[9px] top-5 bottom-[-10px] w-px bg-[var(--border-hairline)]"
+        />
+      )}
+
       <button
         type="button"
         onClick={() => setExpanded((open) => !open)}
         aria-expanded={expanded}
         aria-controls={contentId}
-        className="inline-flex max-w-full items-center gap-2 rounded-lg py-0.5 text-left text-[13px] transition-colors"
-        style={{
-          color: hasFailure ? 'var(--status-err-ink)' : 'var(--ink-secondary)'
-        }}
+        className="group flex w-full min-w-0 items-start gap-2 rounded-lg py-0.5 text-left transition-colors"
       >
-        <Terminal size={13} strokeWidth={1.8} className="shrink-0" aria-hidden="true" />
-        <span>{label}</span>
-        {failedCount > 0 && (
-          <span className="text-[11.5px] opacity-80">{failedCount} 条失败</span>
-        )}
-        {rejectedCount > 0 && (
-          <span className="text-[11.5px] opacity-80">{rejectedCount} 条拒绝</span>
-        )}
-        <ChevronRight
-          size={12}
-          strokeWidth={1.9}
-          aria-hidden="true"
-          className={`shrink-0 transition-transform duration-150 ${
-            expanded ? 'rotate-90' : ''
+        <span
+          className={`relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border bg-[var(--bg-canvas)] ${
+            status === 'failed'
+              ? 'border-[var(--status-err-dot)] text-[var(--status-err-ink)]'
+              : 'border-[var(--border-hairline)] text-[var(--ink-secondary)]'
           }`}
-        />
+        >
+          <TerminalPromptIcon size={11} strokeWidth={1.8} aria-hidden="true" />
+        </span>
+        <span className="flex min-w-0 flex-1 items-center gap-1.5 pt-0.5 text-[13px]">
+          <span
+            className={`shrink-0 ${
+              status === 'failed'
+                ? 'text-[var(--status-err-ink)]'
+                : status === 'running'
+                  ? 'text-[var(--ink-primary)]'
+                : 'text-[var(--ink-secondary)]'
+            }`}
+          >
+            {statusVerb}
+          </span>
+          <span
+            title={part.command}
+            className={`min-w-0 truncate font-mono text-[13px] ${
+              status === 'failed'
+                ? 'text-[var(--status-err-ink)]'
+                : 'text-[var(--ink-primary)]'
+            }`}
+          >
+            {part.command}
+          </span>
+          {elapsedLabel && (
+            <span className="shrink-0 whitespace-nowrap text-[12px] tabular-nums text-[var(--ink-secondary)]">
+              {elapsedLabel}
+            </span>
+          )}
+          <ChevronDownIcon
+            size={12}
+            className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-150 ${
+              expanded ? 'rotate-180' : ''
+            }`}
+          />
+        </span>
       </button>
 
       {expanded && (
         <div
           id={contentId}
-          className="mt-1.5 space-y-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1.5"
+          className="conversation-card-enter ml-7 mt-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3.5"
         >
-          {entries.map((entry) => {
-            const status = entryStatus(entry)
-            const { part } = entry
-            const hostId = part.hostId || undefined
-            const reason =
-              entry.kind === 'approval'
-                ? entry.part.reason
-                : undefined
-            const resultSummary = part.resultSummary
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
+              {sectionLabel}
+            </span>
+            {hostAlias && (
+              <span className="truncate font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                {hostAlias}
+              </span>
+            )}
+          </div>
 
-            return (
-              <button
-                key={part.id}
-                type="button"
-                onClick={() => onOpenAuditDrawer(hostId)}
-                className="flex w-full flex-col gap-1 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+          <div className="mt-3 flex items-start gap-1.5 font-mono text-[13px] leading-[1.65]">
+            <span className="shrink-0 select-none text-[var(--ink-secondary)]">$</span>
+            <span className="min-w-0 flex-1 whitespace-pre-wrap break-words text-[var(--ink-primary)]">
+              {part.command}
+            </span>
+          </div>
+
+          {status === 'running' ? (
+            rawLiveOutput ? (
+              <pre
+                ref={liveOutputRef}
+                className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]"
               >
-                <div className="flex min-w-0 items-center gap-2">
-                  {status === 'completed' ? (
-                    <CheckIcon
-                      size={12}
-                      className="shrink-0 text-[var(--status-ok-dot)]"
-                    />
-                  ) : (
-                    <CloseIcon
-                      size={12}
-                      className="shrink-0"
-                      style={{
-                        color:
-                          status === 'rejected'
-                            ? 'var(--ink-secondary)'
-                            : 'var(--status-err-dot)'
-                      }}
-                    />
-                  )}
-                  <span
-                    className="shrink-0 text-[12px]"
-                    style={{
-                      color:
-                        status === 'failed'
-                          ? 'var(--status-err-ink)'
-                          : 'var(--ink-secondary)'
-                    }}
-                  >
-                    {statusLabel(status)}
-                  </span>
-                  <code
-                    title={part.command}
-                    className="min-w-0 flex-1 truncate font-mono text-[12.5px] text-[var(--ink-primary)]"
-                  >
-                    {part.command}
-                  </code>
-                  <span className="shrink-0 font-mono text-[11.5px] text-[var(--ink-secondary)]">
-                    {part.hostAlias}
-                  </span>
-                </div>
-                {(reason || resultSummary) && (
-                  <div className="pl-5 text-[12px] leading-snug text-[var(--ink-secondary)]">
-                    {resultSummary || reason}
-                  </div>
-                )}
-              </button>
+                {rawLiveOutput}
+              </pre>
+            ) : (
+              <div className="mt-2 text-[12.5px] text-[var(--ink-secondary)]">
+                命令正在执行中…
+              </div>
             )
-          })}
+          ) : displayOutput ? (
+            <pre className="mt-2 max-h-64 overflow-y-auto whitespace-pre-wrap break-words font-mono text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]">
+              {displayOutput}
+            </pre>
+          ) : null}
+
+          <div className="mt-3 flex justify-end">
+            {status === 'running' ? (
+              <span className="inline-flex items-center gap-1 text-[12px] text-[var(--ink-secondary)]">
+                <ActivityRingIcon size={10} />
+                <span>{statusText}</span>
+              </span>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onOpenAuditDrawer(part.hostId || undefined)}
+                title="查看命令记录"
+                className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+              >
+                {status === 'completed' ? (
+                  <CheckIcon size={11} className="text-[var(--status-ok-dot)]" />
+                ) : (
+                  <CloseIcon
+                    size={11}
+                    className={
+                      status === 'failed'
+                        ? 'text-[var(--status-err-dot)]'
+                        : 'text-[var(--ink-secondary)]'
+                    }
+                  />
+                )}
+                <span>{statusText}</span>
+              </button>
+            )}
+          </div>
         </div>
       )}
+    </div>
+  )
+}
+
+export function ProcessTrace({ entries, onOpenAuditDrawer }: ProcessTraceProps) {
+  return (
+    <div className="process-trace space-y-2">
+      {entries.map((entry, index) => (
+        <ProcessEntryRow
+          key={entry.part.id}
+          entry={entry}
+          showConnector={index < entries.length - 1}
+          onOpenAuditDrawer={onOpenAuditDrawer}
+        />
+      ))}
     </div>
   )
 }

@@ -9,6 +9,7 @@ export interface ManagedShellSession {
   readonly hostId: string
   readonly hostAlias: string
   readonly label: string
+  readonly cwd?: string
   readonly createdAt: number
   readonly ownerThreadId?: string
   write(data: string, waitMs?: number, maxChars?: number): Promise<ShellSessionOutput>

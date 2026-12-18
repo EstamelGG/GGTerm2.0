@@ -1,6 +1,7 @@
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
 import {
   findLocalPathRanges,
+  formatPathMiddleEllipsis,
   isInlineCodeLocalPath,
   looksLikeDirectoryPath
 } from '@shared/local-path'
@@ -13,11 +14,57 @@ import {
 } from './Icons'
 import { useLocalFileActions } from './LocalFileActions'
 
+type TableAlignment = 'left' | 'center' | 'right' | null
+type PlainTextRenderer = (text: string, keyPrefix: string) => ReactNode
+
 type ParsedBlock =
   | { kind: 'heading'; level: number; text: string; raw: string }
   | { kind: 'list'; items: string[]; ordered: boolean; raw: string }
   | { kind: 'code'; language: string; code: string; isClosed: boolean; raw: string }
+  | { kind: 'table'; headers: string[]; alignments: TableAlignment[]; rows: string[][]; raw: string }
+  | { kind: 'quote'; text: string; raw: string }
+  | { kind: 'hr'; raw: string }
   | { kind: 'paragraph'; text: string; raw: string }
+
+type PlainRange =
+  | { kind: 'path'; start: number; end: number; path: string }
+  | { kind: 'url'; start: number; end: number; url: string }
+
+const HR_RE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/
+const HEADING_RE = /^(#{1,6})\s+(.+)$/
+const TABLE_SEPARATOR_CELL_RE = /^:?-{3,}:?$/
+
+function splitTableRow(line: string): string[] {
+  const trimmed = line.trim().replace(/^\|/, '').replace(/\|$/, '')
+  return trimmed
+    .split(/(?<!\\)\|/)
+    .map((cell) => cell.replace(/\\\|/g, '|').trim())
+}
+
+function parseTableSeparator(line: string): TableAlignment[] | null {
+  if (!line.includes('|')) return null
+  const cells = splitTableRow(line)
+  if (cells.length === 0 || !cells.every((cell) => TABLE_SEPARATOR_CELL_RE.test(cell))) {
+    return null
+  }
+  return cells.map((cell) => {
+    const left = cell.startsWith(':')
+    const right = cell.endsWith(':')
+    if (left && right) return 'center'
+    if (right) return 'right'
+    if (left) return 'left'
+    return null
+  })
+}
+
+function isTableStart(lines: readonly string[], index: number): boolean {
+  const headerLine = lines[index] ?? ''
+  const separatorLine = lines[index + 1] ?? ''
+  if (!headerLine.includes('|')) return false
+  const alignments = parseTableSeparator(separatorLine)
+  if (!alignments) return false
+  return splitTableRow(headerLine).length === alignments.length
+}
 
 function parseMarkdownBlocks(source: string): ParsedBlock[] {
   const lines = source.replace(/\r\n/g, '\n').split('\n')
@@ -59,7 +106,7 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
       continue
     }
 
-    const headingMatch = line.match(/^(#{1,3})\s+(.+)$/)
+    const headingMatch = line.match(HEADING_RE)
     if (headingMatch) {
       blocks.push({
         kind: 'heading',
@@ -68,6 +115,47 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
         raw: line
       })
       i += 1
+      continue
+    }
+
+    if (HR_RE.test(line)) {
+      blocks.push({ kind: 'hr', raw: line })
+      i += 1
+      continue
+    }
+
+    if (isTableStart(lines, i)) {
+      const headers = splitTableRow(line)
+      const alignments = parseTableSeparator(lines[i + 1] ?? '') ?? []
+      const rows: string[][] = []
+      const rawLines = [line, lines[i + 1] ?? '']
+      i += 2
+      while (i < lines.length && (lines[i] ?? '').trim() && (lines[i] ?? '').includes('|')) {
+        const cells = splitTableRow(lines[i] ?? '')
+        rows.push(headers.map((_, index) => cells[index] ?? ''))
+        rawLines.push(lines[i] ?? '')
+        i += 1
+      }
+      blocks.push({
+        kind: 'table',
+        headers,
+        alignments,
+        rows,
+        raw: rawLines.join('\n')
+      })
+      continue
+    }
+
+    if (/^\s{0,3}>/.test(line)) {
+      const quoteLines: string[] = []
+      const rawLines: string[] = []
+      while (i < lines.length && /^\s{0,3}>/.test(lines[i] ?? '')) {
+        const current = lines[i] ?? ''
+        rawLines.push(current)
+        quoteLines.push(current.replace(/^\s{0,3}>\s?/, ''))
+        i += 1
+      }
+      blocks.push({ kind: 'quote', text: quoteLines.join('\n'), raw: rawLines.join('\n') })
       continue
     }
 
@@ -94,19 +182,29 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
     }
 
     const paraLines: string[] = []
-    while (
-      i < lines.length &&
-      (lines[i] ?? '').trim() !== '' &&
-      !/^```/.test(lines[i] ?? '') &&
-      !/^#{1,3}\s+/.test(lines[i] ?? '') &&
-      !/^[-*]\s+/.test(lines[i] ?? '') &&
-      !/^\d+\.\s+/.test(lines[i] ?? '')
-    ) {
-      paraLines.push(lines[i] ?? '')
+    while (i < lines.length) {
+      const current = lines[i] ?? ''
+      if (
+        current.trim() === '' ||
+        /^```/.test(current) ||
+        HEADING_RE.test(current) ||
+        HR_RE.test(current) ||
+        /^\s{0,3}>/.test(current) ||
+        /^[-*]\s+/.test(current) ||
+        /^\d+\.\s+/.test(current) ||
+        isTableStart(lines, i)
+      ) {
+        break
+      }
+      paraLines.push(current)
       i += 1
     }
     const text = paraLines.join('\n')
-    blocks.push({ kind: 'paragraph', text, raw: text })
+    if (text) {
+      blocks.push({ kind: 'paragraph', text, raw: text })
+    } else {
+      i += 1
+    }
   }
 
   return blocks
@@ -123,6 +221,7 @@ function LocalPathLink({
   const isDirectory = looksLikeDirectoryPath(path)
   const Icon = isDirectory ? FolderOpenIcon : FileTextIcon
   const openTitle = isDirectory ? `打开目录 ${path}` : `在本地文件查看器中打开 ${path}`
+  const displayPath = formatPathMiddleEllipsis(path)
 
   if (variant === 'code') {
     return (
@@ -134,7 +233,7 @@ function LocalPathLink({
           className="inline-flex min-w-0 items-center gap-1 text-left hover:underline"
         >
           <Icon size={11} className="shrink-0" />
-          <span className="break-all">{path}</span>
+          <span className="whitespace-nowrap">{displayPath}</span>
         </button>
         <button
           type="button"
@@ -161,7 +260,8 @@ function LocalPathLink({
         className="inline-flex min-w-0 items-center gap-1 text-left underline decoration-current/35 underline-offset-2 transition-colors hover:decoration-current"
       >
         <Icon size={11} className="shrink-0" />
-        <span className="break-all">{path}</span>
+        <span className="whitespace-nowrap">{displayPath}</span>
+        <span className="sr-only">{path}</span>
       </button>
       <button
         type="button"
@@ -179,33 +279,109 @@ function LocalPathLink({
   )
 }
 
-function renderPlainTextWithPaths(text: string, keyPrefix: string): ReactNode[] {
-  const ranges = findLocalPathRanges(text)
-  if (ranges.length === 0) return [text]
+function findUrlRanges(text: string): Array<{ start: number; end: number; url: string }> {
+  const ranges: Array<{ start: number; end: number; url: string }> = []
+  const matcher = /https?:\/\/[^\s<>"'`]+/gi
+  let match: RegExpExecArray | null
+  while ((match = matcher.exec(text)) !== null) {
+    let end = match.index + match[0].length
+    while (end > match.index && /[.,;:!?，。；：！？）】》]/.test(text[end - 1] ?? '')) {
+      end -= 1
+    }
+    if (end > match.index) {
+      ranges.push({
+        start: match.index,
+        end,
+        url: text.slice(match.index, end)
+      })
+    }
+  }
+  return ranges
+}
+
+function getPlainRanges(text: string): PlainRange[] {
+  const urlRanges = findUrlRanges(text)
+  const pathRanges = findLocalPathRanges(text).filter(
+    (pathRange) =>
+      !urlRanges.some(
+        (urlRange) => pathRange.start < urlRange.end && pathRange.end > urlRange.start
+      )
+  )
+  return [
+    ...urlRanges.map((range) => ({ ...range, kind: 'url' as const })),
+    ...pathRanges.map((range) => ({ ...range, kind: 'path' as const }))
+  ].sort((left, right) => left.start - right.start)
+}
+
+function renderPlainTextWithPaths(
+  text: string,
+  keyPrefix: string,
+  renderText?: PlainTextRenderer
+): ReactNode[] {
+  const ranges = getPlainRanges(text)
+  if (ranges.length === 0) {
+    if (renderText) {
+      return [
+        <Fragment key={`${keyPrefix}-plain`}>
+          {renderText(text, keyPrefix)}
+        </Fragment>
+      ]
+    }
+    return [text]
+  }
 
   const nodes: ReactNode[] = []
   let cursor = 0
+  const pushPlain = (segment: string, key: string) => {
+    if (!segment) return
+    if (renderText) {
+      nodes.push(<Fragment key={key}>{renderText(segment, key)}</Fragment>)
+    } else {
+      nodes.push(segment)
+    }
+  }
+
   ranges.forEach((range, index) => {
     if (range.start > cursor) {
-      nodes.push(text.slice(cursor, range.start))
+      pushPlain(text.slice(cursor, range.start), `${keyPrefix}-text-${index}`)
     }
-    nodes.push(
-      <LocalPathLink
-        key={`${keyPrefix}-path-${index}-${range.start}`}
-        path={range.path}
-        variant="plain"
-      />
-    )
+    if (range.kind === 'path') {
+      nodes.push(
+        <LocalPathLink
+          key={`${keyPrefix}-path-${index}-${range.start}`}
+          path={range.path}
+          variant="plain"
+        />
+      )
+    } else {
+      nodes.push(
+        <a
+          key={`${keyPrefix}-url-${index}-${range.start}`}
+          href={range.url}
+          target="_blank"
+          rel="noreferrer"
+          className="break-all text-[var(--accent-link)] underline decoration-current/35 underline-offset-2 transition-colors hover:text-[var(--accent-hover)] hover:decoration-current"
+        >
+          {range.url}
+        </a>
+      )
+    }
     cursor = range.end
   })
   if (cursor < text.length) {
-    nodes.push(text.slice(cursor))
+    pushPlain(text.slice(cursor), `${keyPrefix}-tail`)
   }
   return nodes
 }
 
-function renderInline(text: string, keyPrefix = 'inline'): ReactNode[] {
-  const tokens = text.split(/(`[^`]+`|\*\*[^*]+\*\*)/g)
+function renderInline(
+  text: string,
+  keyPrefix = 'inline',
+  renderText?: PlainTextRenderer
+): ReactNode[] {
+  const tokens = text.split(
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*)/g
+  )
   const nodes: ReactNode[] = []
   tokens.forEach((token, idx) => {
     if (token.startsWith('`') && token.endsWith('`') && token.length >= 2) {
@@ -233,12 +409,45 @@ function renderInline(text: string, keyPrefix = 'inline'): ReactNode[] {
     if (token.startsWith('**') && token.endsWith('**') && token.length >= 4) {
       nodes.push(
         <strong key={`${keyPrefix}-bold-${idx}`} className="font-semibold text-[var(--ink-primary)]">
-          {renderPlainTextWithPaths(token.slice(2, -2), `${keyPrefix}-bold-${idx}`)}
+          {renderInline(token.slice(2, -2), `${keyPrefix}-bold-${idx}`, renderText)}
         </strong>
       )
       return
     }
-    const plainNodes = renderPlainTextWithPaths(token, `${keyPrefix}-plain-${idx}`)
+    if (token.startsWith('~~') && token.endsWith('~~') && token.length >= 4) {
+      nodes.push(
+        <span key={`${keyPrefix}-strike-${idx}`} className="line-through opacity-75">
+          {renderInline(token.slice(2, -2), `${keyPrefix}-strike-${idx}`, renderText)}
+        </span>
+      )
+      return
+    }
+    if (token.startsWith('*') && token.endsWith('*') && token.length >= 2) {
+      nodes.push(
+        <em key={`${keyPrefix}-italic-${idx}`}>
+          {renderInline(token.slice(1, -1), `${keyPrefix}-italic-${idx}`, renderText)}
+        </em>
+      )
+      return
+    }
+    const linkMatch = token.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/)
+    if (linkMatch) {
+      const label = linkMatch[1] ?? ''
+      const url = linkMatch[2] ?? ''
+      nodes.push(
+        <a
+          key={`${keyPrefix}-link-${idx}`}
+          href={url}
+          target="_blank"
+          rel="noreferrer"
+          className="break-all text-[var(--accent-link)] underline decoration-current/35 underline-offset-2 transition-colors hover:text-[var(--accent-hover)] hover:decoration-current"
+        >
+          {renderInline(label, `${keyPrefix}-link-label-${idx}`, renderText)}
+        </a>
+      )
+      return
+    }
+    const plainNodes = renderPlainTextWithPaths(token, `${keyPrefix}-plain-${idx}`, renderText)
     for (const node of plainNodes) {
       nodes.push(node)
     }
@@ -249,18 +458,76 @@ function renderInline(text: string, keyPrefix = 'inline'): ReactNode[] {
 interface BlockViewProps {
   block: ParsedBlock
   deferCodeDecor: boolean
+  renderPlainText?: PlainTextRenderer
 }
 
 const MemoMarkdownBlock = memo(
-  function MarkdownBlockView({ block, deferCodeDecor }: BlockViewProps) {
+  function MarkdownBlockView({ block, deferCodeDecor, renderPlainText }: BlockViewProps) {
     const [copied, setCopied] = useState(false)
 
     if (block.kind === 'heading') {
       const cls =
         block.level === 1
-          ? 'text-[16px] font-semibold tracking-tight text-[var(--ink-primary)]'
-          : 'text-[14.5px] font-semibold text-[var(--ink-primary)]'
-      return <p className={cls}>{renderInline(block.text, 'heading')}</p>
+          ? 'text-[17px] font-semibold tracking-tight text-[var(--ink-primary)]'
+          : block.level === 2
+            ? 'text-[15.5px] font-semibold text-[var(--ink-primary)]'
+            : block.level >= 4
+              ? 'text-[13px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]'
+              : 'text-[14.5px] font-semibold text-[var(--ink-primary)]'
+      return <p className={cls}>{renderInline(block.text, 'heading', renderPlainText)}</p>
+    }
+
+    if (block.kind === 'hr') {
+      return <hr className="border-0 border-t border-[var(--border-hairline)]" />
+    }
+
+    if (block.kind === 'quote') {
+      return (
+        <blockquote className="whitespace-pre-wrap border-l-2 border-[var(--border-hairline)] pl-3 text-[14px] leading-[1.65] text-[var(--ink-secondary)]">
+          {renderInline(block.text, 'quote', renderPlainText)}
+        </blockquote>
+      )
+    }
+
+    if (block.kind === 'table') {
+      return (
+        <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)]">
+          <table className="w-full border-collapse text-left text-[13px]">
+            <thead className="bg-[var(--bg-subtle)]">
+              <tr>
+                {block.headers.map((header, index) => (
+                  <th
+                    key={`${index}-${header}`}
+                    className="border-b border-[var(--border-hairline)] px-3 py-2 font-medium text-[var(--ink-primary)]"
+                    style={{ textAlign: block.alignments[index] ?? 'left' }}
+                  >
+                    {renderInline(header, `table-head-${index}`, renderPlainText)}
+                  </th>
+                ))}
+              </tr>
+            </thead>
+            <tbody>
+              {block.rows.map((row, rowIndex) => (
+                <tr key={rowIndex} className="border-b border-[var(--border-hairline)] last:border-b-0">
+                  {block.headers.map((_, cellIndex) => (
+                    <td
+                      key={cellIndex}
+                      className="px-3 py-2 align-top leading-snug text-[var(--ink-primary)]"
+                      style={{ textAlign: block.alignments[cellIndex] ?? 'left' }}
+                    >
+                      {renderInline(
+                        row[cellIndex] ?? '',
+                        `table-${rowIndex}-${cellIndex}`,
+                        renderPlainText
+                      )}
+                    </td>
+                  ))}
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )
     }
 
     if (block.kind === 'list') {
@@ -273,7 +540,7 @@ const MemoMarkdownBlock = memo(
         >
           {block.items.map((item, idx) => (
             <li key={idx} className="marker:text-[var(--ink-secondary)]">
-              {renderInline(item, `list-${idx}`)}
+              {renderInline(item, `list-${idx}`, renderPlainText)}
             </li>
           ))}
         </Tag>
@@ -312,22 +579,26 @@ const MemoMarkdownBlock = memo(
 
     return (
       <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-[var(--ink-primary)]">
-        {renderInline(block.text, 'paragraph')}
+        {renderInline(block.text, 'paragraph', renderPlainText)}
       </p>
     )
   },
   (prev, next) =>
-    prev.block.raw === next.block.raw && prev.deferCodeDecor === next.deferCodeDecor
+    prev.block.raw === next.block.raw &&
+    prev.deferCodeDecor === next.deferCodeDecor &&
+    prev.renderPlainText === next.renderPlainText
 )
 
 export interface MarkdownBlocksProps {
   content: string
   isStreaming?: boolean
+  renderPlainText?: PlainTextRenderer
 }
 
 export const MarkdownBlocks = memo(function MarkdownBlocks({
   content,
-  isStreaming = false
+  isStreaming = false,
+  renderPlainText
 }: MarkdownBlocksProps) {
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content])
 
@@ -335,13 +606,13 @@ export const MarkdownBlocks = memo(function MarkdownBlocks({
     <div className="space-y-3">
       {blocks.map((block, index) => {
         const isLast = index === blocks.length - 1
-        // Defer code block highlighting/toolbar until an unclosed streaming fence finishes.
         const deferCodeDecor = isStreaming && isLast && block.kind === 'code' && !block.isClosed
         return (
           <MemoMarkdownBlock
             key={`${index}-${block.kind}`}
             block={block}
             deferCodeDecor={deferCodeDecor}
+            renderPlainText={renderPlainText}
           />
         )
       })}

@@ -5,6 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { ShellSessionBuffer } from '../shell/session-buffer'
 import type { ManagedShellSession, ShellSessionOutput } from '../shell/types'
+import type { CommandOutputListener } from '@shared/types'
 
 export type LocalShellKind = 'auto' | 'powershell' | 'cmd' | 'bash' | 'sh'
 
@@ -13,6 +14,7 @@ export interface LocalExecOptions {
   timeoutMs?: number
   shell?: LocalShellKind
   env?: NodeJS.ProcessEnv
+  onOutput?: CommandOutputListener
 }
 
 export interface LocalExecResult {
@@ -200,10 +202,14 @@ export class LocalShellManager {
       }, timeoutMs)
 
       child.stdout.on('data', (chunk: Buffer) => {
-        stdout = appendCapped(stdout, chunk)
+        const text = chunk.toString('utf8')
+        stdout = appendCapped(stdout, text)
+        options.onOutput?.('stdout', text)
       })
       child.stderr.on('data', (chunk: Buffer) => {
-        stderr = appendCapped(stderr, chunk)
+        const text = chunk.toString('utf8')
+        stderr = appendCapped(stderr, text)
+        options.onOutput?.('stderr', text)
       })
       child.on('error', (error) => {
         finish({
@@ -282,6 +288,7 @@ export class LocalShellManager {
       hostId: '',
       hostAlias: '本机',
       label: `本地 · ${cwd}`,
+      cwd,
       createdAt,
       ...(options.ownerThreadId ? { ownerThreadId: options.ownerThreadId } : {}),
       async write(data, waitMs = 300, maxChars = 12_000) {

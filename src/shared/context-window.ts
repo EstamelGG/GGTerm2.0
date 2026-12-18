@@ -1,6 +1,8 @@
 import type { ContextWindowSource, ModelPreset } from './types'
 
 export const DEFAULT_CONTEXT_WINDOW = 128_000
+export const AUTO_COMPACTION_TRIGGER_RATIO = 0.78
+export const AUTO_COMPACTION_WARNING_RATIO = 0.75
 
 export interface ResolvedContextWindow {
   contextWindow: number

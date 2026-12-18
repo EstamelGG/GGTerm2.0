@@ -1,5 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { CreateFolderInput, CreateHostInput, CreateProjectInput } from '@shared/ipc'
+import {
+  deriveThreadTitleFromPrompt,
+  parseComposerInput,
+  type ComposerMode
+} from '@shared/composer-directives'
 import { applyStreamDelta, applyStreamDone, applyStreamPartUpdate } from '@shared/streaming'
 import { mergeModelPresets } from '@shared/model-discovery'
 import { DEFAULT_CONTEXT_WINDOW, resolveModelContextWindow } from '@shared/context-window'
@@ -12,6 +17,7 @@ import type {
   HostFolder,
   HostMetricSnapshot,
   HostRecord,
+  ImageAttachmentInput,
   ModelPreset,
   ProjectRecord,
   ReasoningEffort,
@@ -119,6 +125,7 @@ export function App() {
   const sessionKey = activeThreadId ?? (activeProjectId ? `draft:${activeProjectId}` : 'draft:temp')
 
   const [selectedLocalDirs, setSelectedLocalDirs] = useState<string[]>([])
+  const [selectedLocalFiles, setSelectedLocalFiles] = useState<string[]>([])
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('readonly-auto')
   const [draftModelSelections, setDraftModelSelections] = useState<
@@ -162,12 +169,14 @@ export function App() {
     const contextKey = [
       activeThread ? `thread:${activeThread.id}` : `project:${activeProject?.id ?? ''}`,
       persisted.localDirs.join('\u0000'),
+      persisted.localFiles.join('\u0000'),
       persisted.hostIds.join('\u0000')
     ].join('\u0001')
     if (contextKey === appliedContextKeyRef.current) return
     if (pendingContextMutationRef.current > 0) return
     appliedContextKeyRef.current = contextKey
     setSelectedLocalDirs(persisted.localDirs)
+    setSelectedLocalFiles(persisted.localFiles)
     setSelectedHostIds(persisted.hostIds)
   }, [activeProject, activeThread, activeProjectId, activeThreadId])
 
@@ -201,14 +210,16 @@ export function App() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
   const [hostPickerOpen, setHostPickerOpen] = useState(false)
+  const hostPickerConfirmedRef = useRef<((pickedAliases: string[]) => void) | null>(null)
   const [hostPickerMode, setHostPickerMode] = useState<'session' | 'project'>('session')
   const [hostPickerSeedIds, setHostPickerSeedIds] = useState<string[]>([])
   const [projectModalOpen, setProjectModalOpen] = useState(false)
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null)
   const [projectModalSeed, setProjectModalSeed] = useState<{
     localDirs: string[]
+    localFiles: string[]
     hostIds: string[]
-  }>({ localDirs: [], hostIds: [] })
+  }>({ localDirs: [], localFiles: [], hostIds: [] })
   const [pendingProjectHostIds, setPendingProjectHostIds] = useState<string[] | null>(null)
   const [hostEditorOpen, setHostEditorOpen] = useState(false)
   const [editingHostId, setEditingHostId] = useState<string | null>(null)
@@ -236,6 +247,7 @@ export function App() {
     setDrawerFullscreen,
     tabs: activeDrawerTabs,
     activeTabId: activeDrawerTabId,
+    allBrowserTabs,
     openTabInStack,
     openDrawerTab,
     selectTab: handleSelectDrawerTab,
@@ -244,7 +256,8 @@ export function App() {
     closeOtherTabs: handleCloseOtherDrawerTabs,
     closeTabsToRight: handleCloseDrawerTabsToRight,
     closeAllTabs: handleCloseAllDrawerTabs,
-    updateTabUrl: handleUpdateTabUrl
+    updateTabUrl: handleUpdateTabUrl,
+    migrateSessionDrawer
   } = useDrawerTabs({
     activeNav,
     sessionKey,
@@ -626,6 +639,7 @@ export function App() {
         )
         if (activeThreadId && staleIds.has(activeThreadId)) {
           setSelectedLocalDirs([])
+          setSelectedLocalFiles([])
           setSelectedHostIds([])
           navigate({ nav: 'chat', projectId: null, threadId: null })
         }
@@ -640,6 +654,7 @@ export function App() {
     const created = await bridge.createProject(input)
     setProjects((prev) => [created, ...prev])
     setSelectedLocalDirs(created.localDirs)
+    setSelectedLocalFiles(created.localFiles)
     setSelectedHostIds(created.hostIds)
     navigate({ nav: 'chat', projectId: created.id, threadId: null })
   }
@@ -648,6 +663,7 @@ export function App() {
     setEditingProjectId(null)
     setProjectModalSeed({
       localDirs: [...selectedLocalDirs],
+      localFiles: [...selectedLocalFiles],
       hostIds: [...selectedHostIds]
     })
     setProjectModalOpen(true)
@@ -704,7 +720,8 @@ export function App() {
     }
   }
 
-  const openSessionHostPicker = () => {
+  const openSessionHostPicker = (onConfirmed?: (pickedAliases: string[]) => void) => {
+    hostPickerConfirmedRef.current = typeof onConfirmed === 'function' ? onConfirmed : null
     setHostPickerMode('session')
     setHostPickerSeedIds(selectedHostIds)
     setHostPickerOpen(true)
@@ -721,6 +738,7 @@ export function App() {
     patch: {
       name: string
       localDirs: string[]
+      localFiles: string[]
       hostIds: string[]
       hostAccountScope?: Record<string, string[]>
     }
@@ -734,6 +752,7 @@ export function App() {
           ? {
               ...t,
               localDirs: updated.localDirs,
+              localFiles: updated.localFiles,
               hostIds: updated.hostIds,
               hostAccountScope: updated.hostAccountScope
             }
@@ -742,6 +761,7 @@ export function App() {
     )
     if (activeProjectId === projectId) {
       setSelectedLocalDirs(updated.localDirs)
+      setSelectedLocalFiles(updated.localFiles)
       setSelectedHostIds(updated.hostIds)
     }
     if (updated.hostIds.length > 0) {
@@ -750,18 +770,26 @@ export function App() {
   }
 
   const syncContextToActiveSession = useCallback(
-    async (nextDirs: string[], nextHosts: string[]) => {
+    async (nextDirs: string[], nextHosts: string[], nextFiles: string[]) => {
       if (!activeThreadId && !activeProjectId) return
       pendingContextMutationRef.current += 1
       try {
         if (activeThreadId) {
           setThreads((prev) =>
             prev.map((t) =>
-              t.id === activeThreadId ? { ...t, localDirs: nextDirs, hostIds: nextHosts } : t
+              t.id === activeThreadId
+                ? {
+                    ...t,
+                    localDirs: nextDirs,
+                    localFiles: nextFiles,
+                    hostIds: nextHosts
+                  }
+                : t
             )
           )
           const updated = await bridge.updateThread(activeThreadId, {
             localDirs: nextDirs,
+            localFiles: nextFiles,
             hostIds: nextHosts
           })
           if (updated) {
@@ -774,6 +802,7 @@ export function App() {
         if (!activeProjectId) return
         const updated = await bridge.updateProject(activeProjectId, {
           localDirs: nextDirs,
+          localFiles: nextFiles,
           hostIds: nextHosts
         })
         if (updated) {
@@ -797,6 +826,7 @@ export function App() {
       return next
     })
     setSelectedLocalDirs(project.localDirs)
+    setSelectedLocalFiles(project.localFiles)
     setSelectedHostIds(project.hostIds)
     navigate({ nav: 'chat', projectId, threadId: null })
     setComposerFocusSignal((value) => value + 1)
@@ -810,6 +840,7 @@ export function App() {
       return next
     })
     setSelectedLocalDirs([])
+    setSelectedLocalFiles([])
     setSelectedHostIds([])
     navigate({ nav: 'chat', projectId: null, threadId: null })
     setComposerFocusSignal((value) => value + 1)
@@ -819,13 +850,32 @@ export function App() {
     if (selectedLocalDirs.includes(dirPath)) return
     const nextDirs = [...selectedLocalDirs, dirPath]
     setSelectedLocalDirs(nextDirs)
-    void syncContextToActiveSession(nextDirs, selectedHostIds)
+    void syncContextToActiveSession(nextDirs, selectedHostIds, selectedLocalFiles)
   }
 
   const handleRemoveLocalDir = (dirPath: string) => {
     const nextDirs = selectedLocalDirs.filter((d) => d !== dirPath)
     setSelectedLocalDirs(nextDirs)
-    void syncContextToActiveSession(nextDirs, selectedHostIds)
+    void syncContextToActiveSession(nextDirs, selectedHostIds, selectedLocalFiles)
+  }
+
+  const handleAddLocalFiles = (filePaths: string[]) => {
+    const additions = filePaths.filter(
+      (filePath, index) =>
+        filePath.trim().length > 0 &&
+        !selectedLocalFiles.includes(filePath) &&
+        filePaths.indexOf(filePath) === index
+    )
+    if (additions.length === 0) return
+    const nextFiles = [...selectedLocalFiles, ...additions]
+    setSelectedLocalFiles(nextFiles)
+    void syncContextToActiveSession(selectedLocalDirs, selectedHostIds, nextFiles)
+  }
+
+  const handleRemoveLocalFile = (filePath: string) => {
+    const nextFiles = selectedLocalFiles.filter((file) => file !== filePath)
+    setSelectedLocalFiles(nextFiles)
+    void syncContextToActiveSession(selectedLocalDirs, selectedHostIds, nextFiles)
   }
 
   const handleCreateHost = async (input: CreateHostInput) => {
@@ -925,12 +975,27 @@ export function App() {
       setHostPickerOpen(false)
       return
     }
+    const addedIds = nextHostIds.filter((id) => !selectedHostIds.includes(id))
+    const callbackIds = addedIds.length > 0 ? addedIds : nextHostIds
+    const onConfirmed = hostPickerConfirmedRef.current
+    hostPickerConfirmedRef.current = null
+
     setSelectedHostIds(nextHostIds)
-    void syncContextToActiveSession(selectedLocalDirs, nextHostIds)
+    void syncContextToActiveSession(selectedLocalDirs, nextHostIds, selectedLocalFiles)
     if (nextHostIds.length > 0) {
       void touchHosts(nextHostIds)
     }
     setHostPickerOpen(false)
+
+    if (onConfirmed && callbackIds.length > 0) {
+      const aliasById = new Map(hosts.map((h) => [h.id, h.alias]))
+      const pickedAliases = callbackIds
+        .map((id) => aliasById.get(id))
+        .filter((alias): alias is string => Boolean(alias))
+      if (pickedAliases.length > 0) {
+        onConfirmed(pickedAliases)
+      }
+    }
   }
 
   const handleOpenHostMetricsView = (hostId: string) => {
@@ -955,10 +1020,18 @@ export function App() {
     }
   }
 
+  const handleAddLocalFilesFromDrawer = async () => {
+    const picked = await bridge.pickLocalFiles()
+    if (picked.length > 0) {
+      handleAddLocalFiles(picked)
+    }
+  }
+
   const handleSelectThread = (threadId: string) => {
     const target = threads.find((t) => t.id === threadId)
     if (target) {
       setSelectedLocalDirs(target.localDirs)
+      setSelectedLocalFiles(target.localFiles)
       setSelectedHostIds(target.hostIds)
       if (target.isUnread) {
         setThreads((prev) =>
@@ -1048,6 +1121,7 @@ export function App() {
     setThreads((prev) => [forked.thread, ...prev])
     setMessagesByThread((prev) => ({ ...prev, [forked.thread.id]: forked.messages }))
     setSelectedLocalDirs(forked.thread.localDirs)
+    setSelectedLocalFiles(forked.thread.localFiles)
     setSelectedHostIds(forked.thread.hostIds)
     navigate({ nav: 'chat', projectId: forked.thread.projectId, threadId: forked.thread.id })
   }
@@ -1175,23 +1249,45 @@ export function App() {
     })
   }
 
-  const handleSendMessage = async () => {
-    const trimmed = composerDraft.trim()
-    if (!trimmed || isSending) return
+  const handleSendMessage = async (
+    contentOverride?: string,
+    activeModes?: ComposerMode[],
+    images?: ImageAttachmentInput[]
+  ) => {
+    const trimmed = (contentOverride ?? composerDraft).trim()
+    const messageImages = images ?? []
+    if ((!trimmed && messageImages.length === 0) || isSending) return
     setIsSending(true)
     setComposerDraft('')
 
     try {
-      if (selectedHostIds.length > 0) {
-        void touchHosts(selectedHostIds)
+      const parsed = parseComposerInput(
+        trimmed,
+        hosts,
+        selectedLocalDirs,
+        activeModes ?? [],
+        [],
+        selectedLocalFiles
+      )
+      const effectiveHostIds = Array.from(
+        new Set([...selectedHostIds, ...parsed.mentionedHostIds])
+      )
+      const effectiveLocalFiles = Array.from(
+        new Set([...selectedLocalFiles, ...parsed.mentionedLocalFiles])
+      )
+      if (effectiveHostIds.length > 0) {
+        void touchHosts(effectiveHostIds)
       }
       let threadId = activeThreadId
       if (!threadId) {
-        const title = trimmed.slice(0, 26)
+        const title = trimmed
+          ? deriveThreadTitleFromPrompt(trimmed, hosts, selectedLocalDirs)
+          : '图片分析'
         const created = await bridge.createThread({
           projectId: activeProjectId,
           localDirs: selectedLocalDirs,
-          hostIds: selectedHostIds,
+          localFiles: effectiveLocalFiles,
+          hostIds: effectiveHostIds,
           hostAccountScope: effectiveHostAccountScope,
           title,
           modelId: selectedModelId,
@@ -1206,6 +1302,7 @@ export function App() {
           return next
         })
         threadId = created.id
+        migrateSessionDrawer(sessionKey, `thread:${created.id}`)
         navigate({ nav: 'chat', projectId: activeProjectId, threadId })
       } else if (activeThread && (!activeThread.modelId || !activeThread.reasoningEffort)) {
         const selection = {
@@ -1224,12 +1321,15 @@ export function App() {
       const { userMessage, assistantMessage, shouldRun } = await bridge.sendMessage({
         threadId,
         content: trimmed,
+        images: messageImages.length > 0 ? messageImages : undefined,
         localDirs: selectedLocalDirs,
-        hostIds: selectedHostIds,
+        localFiles: effectiveLocalFiles,
+        hostIds: effectiveHostIds,
         hostAccountScope: effectiveHostAccountScope,
         approvalPolicy,
         modelId: selectedModelId,
-        reasoningEffort: selectedReasoningEffort
+        reasoningEffort: selectedReasoningEffort,
+        activeModes
       })
 
       setMessagesByThread((prev) => ({
@@ -1264,12 +1364,15 @@ export function App() {
             threadId: targetThreadId,
             assistantMessageId: assistantMessage.id,
             content: trimmed,
+            images: messageImages.length > 0 ? messageImages : undefined,
             localDirs: selectedLocalDirs,
-            hostIds: selectedHostIds,
+            localFiles: effectiveLocalFiles,
+            hostIds: effectiveHostIds,
             hostAccountScope: effectiveHostAccountScope,
             approvalPolicy,
             modelId: selectedModelId,
-            reasoningEffort: selectedReasoningEffort
+            reasoningEffort: selectedReasoningEffort,
+            activeModes
           })
           .then((result) => {
             if (result.started || !result.error) return
@@ -1299,6 +1402,18 @@ export function App() {
       decision
     })
     if (!result.accepted) return
+  }
+
+  const handleDecideApprovals = async (
+    items: Array<{ messageId: string; toolCallId: string }>,
+    decision: 'approve' | 'reject'
+  ) => {
+    if (!activeThreadId || items.length === 0) return
+    await Promise.all(
+      items.map((item) =>
+        handleDecideApproval(item.messageId, item.toolCallId, decision, activeThreadId)
+      )
+    )
   }
 
   const handleDecideAuditApproval = async (
@@ -1381,6 +1496,7 @@ export function App() {
       const targetThread = threads.find((t) => t.id === entry.threadId)
       if (targetThread) {
         setSelectedLocalDirs(targetThread.localDirs)
+        setSelectedLocalFiles(targetThread.localFiles)
         setSelectedHostIds(targetThread.hostIds)
         return
       }
@@ -1389,12 +1505,14 @@ export function App() {
       const targetProject = projects.find((p) => p.id === entry.projectId)
       if (targetProject) {
         setSelectedLocalDirs(targetProject.localDirs)
+        setSelectedLocalFiles(targetProject.localFiles)
         setSelectedHostIds(targetProject.hostIds)
         return
       }
     }
     if (entry.nav === 'chat') {
       setSelectedLocalDirs([])
+      setSelectedLocalFiles([])
       setSelectedHostIds([])
     }
   }
@@ -1432,7 +1550,7 @@ export function App() {
         onNewChat={handleStartTempChat}
         onNewProject={() => {
           setEditingProjectId(null)
-          setProjectModalSeed({ localDirs: [], hostIds: [] })
+          setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
           setProjectModalOpen(true)
         }}
         onOpenSettings={() => openSettings()}
@@ -1451,19 +1569,25 @@ export function App() {
         }}
       />
 
-      <div className="flex min-h-0 flex-1 overflow-hidden">
-      {settingsOpen ? (
-        <SettingsPage
-          settings={settings}
-          effectiveTheme={effectiveTheme}
-          models={modelPresets}
-          initialSection={settingsSection}
-          onClose={() => setSettingsOpen(false)}
-          onSave={handleSaveSettings}
-          onDiscoverModels={(input) => bridge.discoverModels(input)}
-        />
-      ) : (
-      <>
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+      {settingsOpen && (
+        <div className="absolute inset-0 z-30 flex min-h-0 flex-1 overflow-hidden bg-[var(--bg-canvas)]">
+          <SettingsPage
+            settings={settings}
+            effectiveTheme={effectiveTheme}
+            models={modelPresets}
+            initialSection={settingsSection}
+            onClose={() => setSettingsOpen(false)}
+            onSave={handleSaveSettings}
+            onDiscoverModels={(input) => bridge.discoverModels(input)}
+          />
+        </div>
+      )}
+      <div
+        aria-hidden={settingsOpen}
+        inert={settingsOpen}
+        className={`flex min-h-0 flex-1 overflow-hidden ${settingsOpen ? 'pointer-events-none invisible' : ''}`}
+      >
       <div
         aria-hidden={!leftVisible}
         inert={!leftVisible}
@@ -1501,12 +1625,12 @@ export function App() {
             onNewProjectThread={handleNewProjectThread}
             onEditProject={(projectId) => {
               setEditingProjectId(projectId)
-              setProjectModalSeed({ localDirs: [], hostIds: [] })
+              setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
               setProjectModalOpen(true)
             }}
             onOpenCreateProject={() => {
               setEditingProjectId(null)
-              setProjectModalSeed({ localDirs: [], hostIds: [] })
+              setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
               setProjectModalOpen(true)
             }}
             onToggleProjectPin={(id) => void handleToggleProjectPin(id)}
@@ -1559,12 +1683,14 @@ export function App() {
             activeThread={activeThread}
             messages={activeMessages}
             hosts={hosts}
+            sessionTabs={activeDrawerTabs}
             subAgents={scopedSubAgents}
             auditLogs={scopedAuditLogs}
             hasPendingApproval={
               activeThreadId ? pendingApprovalThreadIds.has(activeThreadId) : false
             }
             selectedLocalDirs={selectedLocalDirs}
+            selectedLocalFiles={selectedLocalFiles}
             selectedHostIds={selectedHostIds}
             approvalPolicy={approvalPolicy}
             models={models}
@@ -1583,17 +1709,24 @@ export function App() {
             onOpenSaveAsProject={handleOpenSaveAsProject}
             onComposerDraftChange={setComposerDraft}
             onAddLocalDir={handleAddLocalDir}
+            onAddLocalFiles={handleAddLocalFiles}
             onPickLocalDir={() => bridge.pickLocalDirectory()}
+            onPickLocalFiles={() => bridge.pickLocalFiles()}
             onOpenHostPicker={openSessionHostPicker}
+            onFetchUrlTitle={(url) => bridge.fetchUrlTitle(url)}
+            onOpenUrl={(url) => openDrawerTab('browser', { url })}
             onInspectHostMetrics={handleOpenHostMetricsView}
             onChangeApprovalPolicy={setApprovalPolicy}
             onChangeModel={handleChangeModel}
             onChangeReasoningEffort={handleChangeReasoningEffort}
-            onSendMessage={() => void handleSendMessage()}
+            onSendMessage={(contentOverride, activeModes, images) =>
+              void handleSendMessage(contentOverride, activeModes, images)
+            }
             onOpenSubAgentsDrawer={(subAgentId) => openDrawerTab('subagents', { subAgentId })}
             onOpenAuditDrawer={() => openDrawerTab('audit')}
             onOpenSettings={() => openSettings('models')}
-            onDecideApproval={(msgId, tcId, dec) => void handleDecideApproval(msgId, tcId, dec)}
+            onDecideApproval={handleDecideApproval}
+            onDecideApprovals={handleDecideApprovals}
           />
         ) : (
           <SecondaryViews
@@ -1686,8 +1819,10 @@ export function App() {
             sessionKey={isHostsView ? `asset:${selectedAssetHost?.id ?? 'none'}` : sessionKey}
             tabs={activeDrawerTabs}
             activeTabId={activeDrawerTabId}
+            allBrowserTabs={allBrowserTabs}
             isFullscreen={isDrawerFullscreen}
             sessionLocalDirs={selectedLocalDirs}
+            sessionLocalFiles={selectedLocalFiles}
             scopedHosts={isHostsView ? hosts : scopedSessionHosts}
             allHosts={hosts}
             hostAccountScope={effectiveHostAccountScope}
@@ -1710,14 +1845,15 @@ export function App() {
             }}
             onToggleSubAgentPause={(id) => void handleToggleSubAgentPause(id)}
             onAddLocalDir={() => void handleAddLocalDirFromDrawer()}
+            onAddLocalFiles={() => void handleAddLocalFilesFromDrawer()}
             onRemoveLocalDir={handleRemoveLocalDir}
+            onRemoveLocalFile={handleRemoveLocalFile}
             onOpenHostPicker={openSessionHostPicker}
             onDecideAuditApproval={(entry, dec) => void handleDecideAuditApproval(entry, dec)}
           />
         </div>
       </div>
-      </>
-      )}
+      </div>
       </div>
 
       {hostPickerOpen && (
@@ -1730,7 +1866,10 @@ export function App() {
             hostEditorOpen={hostEditorOpen}
             newlyCreatedHostId={newlyCreatedHostId}
             onConsumeNewlyCreatedHostId={() => setNewlyCreatedHostId(null)}
-            onClose={() => setHostPickerOpen(false)}
+            onClose={() => {
+              hostPickerConfirmedRef.current = null
+              setHostPickerOpen(false)
+            }}
             onConfirm={handleConfirmHostPicker}
             onOpenCreateHost={handleOpenCreateHost}
           />
@@ -1743,6 +1882,7 @@ export function App() {
             open={projectModalOpen}
             project={editingProjectId ? (projects.find((p) => p.id === editingProjectId) ?? null) : null}
             initialLocalDirs={projectModalSeed.localDirs}
+            initialLocalFiles={projectModalSeed.localFiles}
             initialHostIds={projectModalSeed.hostIds}
             hosts={hosts}
             hostPickerOpen={hostPickerOpen}
@@ -1751,9 +1891,10 @@ export function App() {
             onClose={() => {
               setProjectModalOpen(false)
               setEditingProjectId(null)
-              setProjectModalSeed({ localDirs: [], hostIds: [] })
+              setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
             }}
             onPickLocalDir={() => bridge.pickLocalDirectory()}
+            onPickLocalFiles={() => bridge.pickLocalFiles()}
             onOpenHostPickerForProject={openProjectHostPicker}
             onDelete={handleDeleteProject}
             onCreate={handleCreateProject}

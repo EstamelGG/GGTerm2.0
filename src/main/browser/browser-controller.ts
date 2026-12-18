@@ -3,6 +3,11 @@ import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import { app, clipboard, webContents, type BrowserWindow, type NativeImage, type WebContents } from 'electron'
 import { IPC_CHANNELS, type BrowserRegisterViewInput, type BrowserRegisterViewResult } from '@shared/ipc'
+import {
+  showAgentCursor,
+  type AgentCursorRect,
+  type AgentCursorUpdate
+} from './virtual-cursor'
 
 export interface BrowserPageInfo {
   ok: boolean
@@ -35,6 +40,16 @@ export interface BrowserActionResult extends BrowserPageInfo {
   matched?: string
 }
 
+export interface BrowserTargetMetadata {
+  tag: string
+  role?: string
+  type?: string
+  label: string
+  href?: string
+  ariaExpanded?: string
+  isBenignNavigation: boolean
+}
+
 export interface BrowserScreenshotResult extends BrowserPageInfo {
   path?: string
   width?: number
@@ -58,10 +73,22 @@ interface PendingOpen {
 }
 
 const OPEN_TAB_TIMEOUT_MS = 12_000
-const NAVIGATION_TIMEOUT_MS = 20_000
+const NAVIGATION_TIMEOUT_MS = 25_000
+const DOM_READY_SETTLE_MS = 350
 const MAX_INSPECT_TEXT_CHARS = 8_000
 const MAX_INSPECT_ELEMENTS = 120
 const MAX_SCREENSHOT_WIDTH = 1280
+
+function isBlankUrl(url: string | undefined): boolean {
+  const normalized = (url ?? '').trim().toLowerCase()
+  return !normalized || normalized === 'about:blank'
+}
+
+function urlsRoughlyMatch(left: string | undefined, right: string | undefined): boolean {
+  if (!left || !right) return false
+  const normalize = (value: string) => value.trim().replace(/\/+$/, '')
+  return normalize(left) === normalize(right)
+}
 
 const PAGE_HELPERS = String.raw`
 (() => {
@@ -151,22 +178,6 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
-function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
-  return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error(message)), timeoutMs)
-    promise.then(
-      (value) => {
-        clearTimeout(timer)
-        resolve(value)
-      },
-      (error) => {
-        clearTimeout(timer)
-        reject(error)
-      }
-    )
-  })
-}
-
 async function readClipboardText(): Promise<string> {
   try {
     return await clipboard.readText()
@@ -219,11 +230,26 @@ function mapKeyCode(key: string): string {
 
 export class BrowserController {
   private readonly views = new Map<string, ViewEntry>()
+  private readonly lastCursorPos = new Map<number, { x: number; y: number }>()
   private activeTabId: string | null = null
   private pendingOpen: PendingOpen | null = null
   private openViewPromise: Promise<WebContents> | null = null
 
   constructor(private readonly getWindow: () => BrowserWindow | null) {}
+
+  private async updateVirtualCursor(
+    contents: WebContents,
+    update: Omit<AgentCursorUpdate, 'fromX' | 'fromY'>
+  ): Promise<void> {
+    const prev = this.lastCursorPos.get(contents.id)
+    const nextPos = await showAgentCursor(contents, {
+      ...update,
+      ...(prev ? { fromX: prev.x, fromY: prev.y } : {})
+    })
+    if (nextPos) {
+      this.lastCursorPos.set(contents.id, nextPos)
+    }
+  }
 
   registerView(input: BrowserRegisterViewInput): BrowserRegisterViewResult {
     const contents = webContents.fromId(input.webContentsId)
@@ -245,6 +271,10 @@ export class BrowserController {
   }
 
   unregisterView(tabId: string): void {
+    const existing = this.views.get(tabId)
+    if (existing) {
+      this.lastCursorPos.delete(existing.webContentsId)
+    }
     this.views.delete(tabId)
     if (this.activeTabId === tabId) {
       const remaining = Array.from(this.views.keys())
@@ -331,19 +361,49 @@ export class BrowserController {
     }
   }
 
-  private async waitForNavigation(contents: WebContents, start: () => void): Promise<void> {
+  private async waitForNavigation(
+    contents: WebContents,
+    start: (fail: (error: Error) => void) => void,
+    options?: { expectNonBlank?: boolean; timeoutMs?: number }
+  ): Promise<void> {
+    const expectNonBlank = options?.expectNonBlank ?? false
+    const timeoutMs = options?.timeoutMs ?? NAVIGATION_TIMEOUT_MS
+
     await new Promise<void>((resolve, reject) => {
       let settled = false
+      let settleTimer: NodeJS.Timeout | null = null
+
       const finish = (error?: Error) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
+        if (settleTimer) clearTimeout(settleTimer)
+        contents.removeListener('dom-ready', onDomReady)
         contents.removeListener('did-finish-load', onFinish)
+        contents.removeListener('did-stop-loading', onFinish)
         contents.removeListener('did-fail-load', onFail)
+        contents.removeListener('destroyed', onDestroyed)
         if (error) reject(error)
         else resolve()
       }
-      const onFinish = () => finish()
+
+      const hasCommittedTarget = () => {
+        if (contents.isDestroyed()) return false
+        const currentUrl = contents.getURL()
+        return expectNonBlank ? !isBlankUrl(currentUrl) : true
+      }
+
+      const onDomReady = () => {
+        if (!hasCommittedTarget()) return
+        if (settleTimer) clearTimeout(settleTimer)
+        settleTimer = setTimeout(() => finish(), DOM_READY_SETTLE_MS)
+      }
+
+      const onFinish = () => {
+        if (!hasCommittedTarget()) return
+        finish()
+      }
+
       const onFail = (
         _event: Electron.Event,
         errorCode: number,
@@ -354,14 +414,28 @@ export class BrowserController {
         if (!isMainFrame || errorCode === -3) return
         finish(new Error(`页面加载失败：${errorDescription || `错误 ${errorCode}`} (${validatedURL})`))
       }
-      const timer = setTimeout(
-        () => finish(new Error('页面加载超时')),
-        NAVIGATION_TIMEOUT_MS
-      )
-      contents.once('did-finish-load', onFinish)
+
+      const onDestroyed = () => {
+        finish(new Error('内嵌网页视图已关闭'))
+      }
+
+      const timer = setTimeout(() => {
+        // If the page already committed a real URL and rendered DOM while background subresources keep loading, succeed instead of timing out.
+        if (!contents.isDestroyed() && !isBlankUrl(contents.getURL())) {
+          finish()
+          return
+        }
+        finish(new Error('页面加载超时'))
+      }, timeoutMs)
+
+      contents.on('dom-ready', onDomReady)
+      contents.on('did-finish-load', onFinish)
+      contents.on('did-stop-loading', onFinish)
       contents.on('did-fail-load', onFail)
+      contents.once('destroyed', onDestroyed)
+
       try {
-        start()
+        start((error) => finish(error))
       } catch (error) {
         finish(error instanceof Error ? error : new Error(String(error)))
       }
@@ -372,18 +446,33 @@ export class BrowserController {
     const url = normalizeBrowserUrl(rawUrl)
     if (!url) return { ok: false, error: `无效的网址：${rawUrl}` }
 
-    let contents = this.getActiveWebContents()
-    if (!contents) {
-      contents = await this.requestRendererOpenTab(url)
-      if (contents.getURL() !== url) {
+    try {
+      let contents = this.getActiveWebContents()
+      if (!contents) {
+        contents = await this.requestRendererOpenTab(url)
+        const currentUrl = contents.getURL()
+        if (urlsRoughlyMatch(currentUrl, url) && !contents.isLoadingMainFrame()) {
+          return { ok: true, ...(await this.getPageInfo(contents)) }
+        }
+        if (contents.isLoading() || contents.isLoadingMainFrame()) {
+          await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
+          if (isBlankUrl(contents.getURL()) && !isBlankUrl(url)) {
+            await this.loadUrlOn(contents, url)
+          }
+        } else if (!urlsRoughlyMatch(currentUrl, url)) {
+          await this.loadUrlOn(contents, url)
+        }
+      } else if (urlsRoughlyMatch(contents.getURL(), url)) {
+        if (contents.isLoadingMainFrame()) {
+          await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
+        }
+      } else {
         await this.loadUrlOn(contents, url)
-      } else if (contents.isLoading()) {
-        await this.waitForNavigation(contents, () => {}).catch(() => {})
       }
-    } else {
-      await this.loadUrlOn(contents, url)
+      return { ok: true, ...(await this.getPageInfo(contents)) }
+    } catch (error) {
+      return { ok: false, error: error instanceof Error ? error.message : String(error) }
     }
-    return { ok: true, ...(await this.getPageInfo(contents)) }
   }
 
   async navigate(rawUrl: string): Promise<BrowserPageInfo> {
@@ -399,12 +488,18 @@ export class BrowserController {
   }
 
   private async loadUrlOn(contents: WebContents, url: string): Promise<void> {
-    try {
-      await withTimeout(contents.loadURL(url), NAVIGATION_TIMEOUT_MS, '页面加载超时')
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      if (!/ERR_ABORTED|-3/.test(message)) throw error
-    }
+    await this.waitForNavigation(
+      contents,
+      (fail) => {
+        void contents.loadURL(url).catch((error) => {
+          const message = error instanceof Error ? error.message : String(error)
+          if (!/ERR_ABORTED|-3/.test(message)) {
+            fail(error instanceof Error ? error : new Error(message))
+          }
+        })
+      },
+      { expectNonBlank: !isBlankUrl(url) }
+    )
   }
 
   async history(action: 'back' | 'forward' | 'reload'): Promise<BrowserPageInfo> {
@@ -484,6 +579,11 @@ export class BrowserController {
         text: string
         elements: BrowserElementSummary[]
       }
+      await this.updateVirtualCursor(contents, {
+        kind: 'inspect',
+        label: '检查页面',
+        idleHideMs: 2200
+      })
       return {
         ok: true,
         ...(await this.getPageInfo(contents)),
@@ -495,6 +595,77 @@ export class BrowserController {
       }
     } catch (error) {
       return { ok: false, error: error instanceof Error ? error.message : String(error) }
+    }
+  }
+
+  async describeTarget(input: {
+    ref?: string
+    selector?: string
+    text?: string
+  }): Promise<BrowserTargetMetadata | null> {
+    try {
+      const contents = this.getActiveWebContents()
+      if (!contents) return null
+      const payload = JSON.stringify({
+        ref: input.ref,
+        selector: input.selector,
+        text: input.text
+      })
+      const script = String.raw`
+        (() => {
+          const helpers = ${PAGE_HELPERS};
+          const target = helpers.resolveTarget(${payload});
+          if (!target) return null;
+          const tag = target.tagName.toLowerCase();
+          const role = (target.getAttribute && target.getAttribute('role')) || '';
+          const type = (target.getAttribute && target.getAttribute('type')) || '';
+          const href = (target.getAttribute && target.getAttribute('href')) || '';
+          const ariaExpanded = target.getAttribute ? target.getAttribute('aria-expanded') : null;
+          const ariaControls = target.getAttribute ? target.getAttribute('aria-controls') : null;
+          const label = helpers.describe(target);
+          return { tag, role, type, href, ariaExpanded, ariaControls, label };
+        })()
+      `
+      const meta = (await contents.executeJavaScript(script, true)) as {
+        tag: string
+        role: string
+        type: string
+        href: string
+        ariaExpanded: string | null
+        ariaControls: string | null
+        label: string
+      } | null
+      if (!meta) return null
+
+      const destructivePattern =
+        /\b(delete|remove|drop|destroy|purge|cancel|stop|kill|re-?run|retry|deploy|publish|merge|approve|submit|save|create|edit|update|reset|revoke|pay|buy|checkout|log ?out|sign ?out)\b|删除|移除|销毁|清空|取消|停止|重跑|重试|部署|发布|合并|批准|提交|保存|创建|修改|更新|重置|支付|购买|退出|注销/i
+      const isDestructiveLabel = destructivePattern.test(meta.label)
+      const isSubmit = meta.type.toLowerCase() === 'submit'
+      const isDisclosure =
+        meta.tag === 'summary' ||
+        meta.tag === 'details' ||
+        meta.ariaExpanded !== null ||
+        Boolean(meta.ariaControls)
+      const isViewRole = ['tab', 'treeitem', 'option', 'menuitemradio'].includes(
+        meta.role.toLowerCase()
+      )
+      const isPlainLink =
+        meta.tag === 'a' && Boolean(meta.href) && !/^javascript:/i.test(meta.href.trim())
+
+      const isBenignNavigation =
+        !isSubmit && !isDestructiveLabel && (isDisclosure || isViewRole || isPlainLink)
+
+      return {
+        tag: meta.tag,
+        role: meta.role || undefined,
+        type: meta.type || undefined,
+        label: meta.label,
+        href: meta.href || undefined,
+        ariaExpanded: meta.ariaExpanded ?? undefined,
+        isBenignNavigation
+      }
+    } catch {
+      return null
     }
   }
 
@@ -548,6 +719,19 @@ export class BrowserController {
         }
       }
 
+      const x = Math.round(resolved.rect.x + resolved.rect.width / 2)
+      const y = Math.round(resolved.rect.y + resolved.rect.height / 2)
+      const shortLabel = resolved.label ? `点击 ${resolved.label.slice(0, 20)}` : '点击元素'
+
+      await this.updateVirtualCursor(contents, {
+        x,
+        y,
+        rect: resolved.rect,
+        kind: 'click',
+        label: shortLabel
+      })
+      await delay(170)
+
       if (resolved.href && resolved.anchorTarget === '_blank') {
         const nextUrl = normalizeBrowserUrl(resolved.href)
         if (nextUrl) {
@@ -562,8 +746,6 @@ export class BrowserController {
         }
       }
 
-      const x = Math.round(resolved.rect.x + resolved.rect.width / 2)
-      const y = Math.round(resolved.rect.y + resolved.rect.height / 2)
       const button = input.button ?? 'left'
       const clickCount = Math.max(1, Math.min(3, input.clickCount ?? 1))
       contents.sendInputEvent({ type: 'mouseMove', x, y })
@@ -621,18 +803,35 @@ export class BrowserController {
               }) selection.collapseToEnd();
             }
           }
-          return { ok: true, label: helpers.describe(target) };
+          const rect = target.getBoundingClientRect();
+          return {
+            ok: true,
+            label: helpers.describe(target),
+            rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
+          };
         })()
       `
       const resolved = (await contents.executeJavaScript(script, true)) as {
         ok: boolean
         label?: string
+        rect?: AgentCursorRect
       }
       if (!resolved.ok) {
         return {
           ok: false,
           error: '未找到可输入的页面元素，请先调用 browser_inspect 查看页面元素引用'
         }
+      }
+
+      if (resolved.rect) {
+        await this.updateVirtualCursor(contents, {
+          x: Math.round(resolved.rect.x + resolved.rect.width / 2),
+          y: Math.round(resolved.rect.y + resolved.rect.height / 2),
+          rect: resolved.rect,
+          kind: 'type',
+          label: resolved.label ? `输入 ${resolved.label.slice(0, 18)}` : '输入文本'
+        })
+        await delay(140)
       }
 
       if (input.clear) {
@@ -685,6 +884,10 @@ export class BrowserController {
       const modifiers = normalizeModifiers(input.modifiers)
       const keyCode = mapKeyCode(input.key)
       const repeat = Math.max(1, Math.min(50, input.repeat ?? 1))
+      await this.updateVirtualCursor(contents, {
+        kind: 'key',
+        label: `按键 ${modifiers.length ? `${modifiers.join('+')}+` : ''}${input.key}`
+      })
       for (let i = 0; i < repeat; i += 1) {
         contents.sendInputEvent({
           type: 'keyDown',
@@ -724,6 +927,11 @@ export class BrowserController {
         selected = ''
       }
       contents.copy()
+      await this.updateVirtualCursor(contents, {
+        kind: 'inspect',
+        label: '复制内容',
+        idleHideMs: 2200
+      })
       if (selected) {
         await delay(30)
       } else {
@@ -749,21 +957,36 @@ export class BrowserController {
   }): Promise<BrowserActionResult> {
     try {
       const contents = await this.ensureWebContents()
+      let targetRect: AgentCursorRect | undefined
       if (input.ref || input.selector) {
         const payload = JSON.stringify({ ref: input.ref, selector: input.selector })
-        await contents.executeJavaScript(
+        const rectResult = (await contents.executeJavaScript(
           String.raw`
             (() => {
               const helpers = ${PAGE_HELPERS};
               const target = helpers.resolveTarget(${payload});
-              if (!target) return false;
+              if (!target) return null;
+              target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
               if (typeof target.focus === 'function') target.focus();
-              return true;
+              const rect = target.getBoundingClientRect();
+              return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
             })()
           `,
           true
-        )
+        )) as AgentCursorRect | null
+        if (rectResult) targetRect = rectResult
       }
+      await this.updateVirtualCursor(contents, {
+        ...(targetRect
+          ? {
+              x: Math.round(targetRect.x + targetRect.width / 2),
+              y: Math.round(targetRect.y + targetRect.height / 2),
+              rect: targetRect
+            }
+          : {}),
+        kind: 'type',
+        label: '粘贴内容'
+      })
       if (input.text !== undefined) {
         await clipboard.writeText(input.text)
       }
@@ -793,8 +1016,20 @@ export class BrowserController {
       const amount = Math.max(20, Math.min(5000, input.amount ?? 600))
       const dx = input.direction === 'left' ? -amount : input.direction === 'right' ? amount : 0
       const dy = input.direction === 'up' ? -amount : input.direction === 'down' ? amount : 0
+      const dirLabel =
+        input.direction === 'up'
+          ? '向上滚动'
+          : input.direction === 'down'
+            ? '向下滚动'
+            : input.direction === 'left'
+              ? '向左滚动'
+              : '向右滚动'
+      await this.updateVirtualCursor(contents, {
+        kind: 'scroll',
+        label: dirLabel
+      })
       await contents.executeJavaScript(
-        `window.scrollBy({ left: ${dx}, top: ${dy}, behavior: 'instant' })`,
+        `window.scrollBy({ left: ${dx}, top: ${dy}, behavior: 'smooth' })`,
         true
       )
       await delay(80)

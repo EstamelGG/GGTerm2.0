@@ -12,6 +12,7 @@ import type {
   RunAgentInput,
   SendMessageInput,
   ShellLocalStartInput,
+  ShellResizeInput,
   ShellRemoteStartInput,
   ShellSessionInput,
   ShellWriteInput,
@@ -19,6 +20,7 @@ import type {
   TestHostConnectionResult,
   UpdateThreadPatch
 } from '@shared/ipc'
+import { formatFallbackUrlTitle, parseStandaloneUrl } from '@shared/composer-directives'
 import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
 import { createEmptyBootstrapPayload } from '@shared/bootstrap'
 import { discoverAvailableModels } from '@shared/model-discovery'
@@ -153,6 +155,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         id: `proj-${Math.random().toString(36).slice(2, 10)}`,
         name: input.name.trim(),
         localDirs: input.localDirs,
+        localFiles: input.localFiles ?? [],
         hostIds: input.hostIds,
         hostAccountScope: input.hostAccountScope,
         isPinned: false,
@@ -240,6 +243,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       }
       return null
     },
+    pickLocalFiles: async () => [],
     createHost: async (input: CreateHostInput) => {
       const now = Date.now()
       const host: HostRecord = {
@@ -380,6 +384,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         title: options.title?.trim() || '临时对话',
         projectId: options.projectId ?? null,
         localDirs: options.localDirs ?? [],
+        localFiles: options.localFiles ?? [],
         hostIds: options.hostIds ?? [],
         ...(options.hostAccountScope ? { hostAccountScope: options.hostAccountScope } : {}),
         modelId: storedModelId,
@@ -409,6 +414,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             ...(patch.title !== undefined ? { title: patch.title.trim() || t.title } : {}),
             ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
             ...(patch.localDirs !== undefined ? { localDirs: patch.localDirs } : {}),
+            ...(patch.localFiles !== undefined ? { localFiles: patch.localFiles } : {}),
             ...(patch.hostIds !== undefined ? { hostIds: patch.hostIds } : {}),
             ...(patch.hostAccountScope !== undefined
               ? {
@@ -479,7 +485,19 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         threadId: input.threadId,
         role: 'user',
         createdAt: now,
-        parts: [{ id: `p-${now}-u`, type: 'text', text: input.content }]
+        parts: [
+          { id: `p-${now}-u`, type: 'text', text: input.content },
+          ...(input.images ?? [])
+            .filter((image) => image.data.trim().length > 0 && image.mediaType.startsWith('image/'))
+            .slice(0, 6)
+            .map((image, index) => ({
+              id: `p-${now}-image-${index}`,
+              type: 'image' as const,
+              data: image.data,
+              mediaType: image.mediaType,
+              ...(image.name ? { name: image.name } : {})
+            }))
+        ]
       }
       const partId = `p-${now}-a`
       const hasModelConfig = Boolean(savedApiKey.trim() && state.settings.apiBaseURL.trim())
@@ -674,6 +692,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       error: '浏览器预览模式不使用 Electron webview'
     }),
     unregisterBrowserView: (_tabId: string) => {},
+    activateBrowserView: (_tabId: string) => {},
     onBrowserOpenRequest: (_listener: (event: BrowserOpenRequestEvent) => void) => () => {},
     onDataChanged: (_listener: (scope: DataChangedScope) => void) => () => {},
     onOpenLocalPathRequest: (_listener: (event: LocalOpenRequestEvent) => void) => () => {},
@@ -703,6 +722,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     closeShellSession: async (_sessionId: string) => ({
       ok: false,
       error: '浏览器预览模式无法关闭 Shell 会话'
+    }),
+    resizeShellSession: async (_input: ShellResizeInput) => ({
+      ok: false,
+      error: '浏览器预览模式无法调整 Shell 会话尺寸'
     }),
     windowMinimize: () => {},
     windowToggleMaximize: () => {},
@@ -743,6 +766,14 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       path,
       error: '浏览器预览模式无法打开文件管理器'
     }),
+    fetchUrlTitle: async (rawUrl) => {
+      const normalized = parseStandaloneUrl(rawUrl) ?? rawUrl
+      return {
+        ok: false,
+        url: normalized,
+        title: formatFallbackUrlTitle(normalized)
+      }
+    },
     getPlatform: () => 'web',
     setNativeTheme: (_mode: ThemeMode) => {}
   }

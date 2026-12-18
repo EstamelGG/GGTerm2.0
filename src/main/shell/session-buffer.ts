@@ -3,9 +3,22 @@ const ANSI_PATTERN =
   /[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*)?\u0007)|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g
 const OSC_PATTERN = /\u001B\][^\u0007]*(?:\u0007|\u001B\\)/g
 
+function collapseCarriageReturns(line: string): string {
+  if (!line.includes('\r')) return line
+  let rendered = ''
+  for (const segment of line.split('\r')) {
+    rendered = segment + rendered.slice(segment.length)
+  }
+  return rendered.replace(/[ \t]+$/, '')
+}
+
 export function sanitizeTerminalOutput(value: string): string {
   const withoutOsc = value.replace(OSC_PATTERN, '').replace(ANSI_PATTERN, '')
-  return withoutOsc.replace(/\r\n/g, '\n').replace(/\r/g, '\n')
+  return withoutOsc
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map(collapseCarriageReturns)
+    .join('\n')
 }
 
 export class ShellSessionBuffer {

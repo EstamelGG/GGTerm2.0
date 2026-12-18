@@ -96,6 +96,9 @@ export class GGTermDatabase {
 
     const projectCols = this.db.prepare('PRAGMA table_info(projects)').all() as Array<{ name: string }>
     const projectNames = new Set(projectCols.map((c) => c.name))
+    if (!projectNames.has('local_files_json')) {
+      this.db.exec("ALTER TABLE projects ADD COLUMN local_files_json TEXT NOT NULL DEFAULT '[]'")
+    }
     if (!projectNames.has('host_account_scope_json')) {
       this.db.exec("ALTER TABLE projects ADD COLUMN host_account_scope_json TEXT NOT NULL DEFAULT '{}'")
     }
@@ -110,6 +113,9 @@ export class GGTermDatabase {
     }
     if (!threadNames.has('local_dirs_json')) {
       this.db.exec("ALTER TABLE threads ADD COLUMN local_dirs_json TEXT NOT NULL DEFAULT '[]'")
+    }
+    if (!threadNames.has('local_files_json')) {
+      this.db.exec("ALTER TABLE threads ADD COLUMN local_files_json TEXT NOT NULL DEFAULT '[]'")
     }
     if (!threadNames.has('host_account_scope_json')) {
       this.db.exec("ALTER TABLE threads ADD COLUMN host_account_scope_json TEXT NOT NULL DEFAULT '{}'")
@@ -208,7 +214,7 @@ export class GGTermDatabase {
   listProjects(): ProjectRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, local_dirs_json, host_ids_json, host_account_scope_json, is_pinned, is_archived, is_sample, created_at, updated_at
+        `SELECT id, name, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, is_pinned, is_archived, is_sample, created_at, updated_at
          FROM projects
          ORDER BY is_pinned DESC, updated_at DESC`
       )
@@ -223,6 +229,7 @@ export class GGTermDatabase {
         id: String(row.id),
         name: String(row.name),
         localDirs: JSON.parse(String(row.local_dirs_json)) as string[],
+        localFiles: JSON.parse(String(row.local_files_json || '[]')) as string[],
         hostIds: JSON.parse(String(row.host_ids_json)) as string[],
         hostAccountScope: Object.keys(scope).length > 0 ? scope : undefined,
         isPinned: Boolean(row.is_pinned),
@@ -238,13 +245,14 @@ export class GGTermDatabase {
   insertProject(project: ProjectRecord): ProjectRecord {
     this.db
       .prepare(
-        `INSERT INTO projects (id, name, local_dirs_json, host_ids_json, host_account_scope_json, is_pinned, is_sample, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO projects (id, name, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, is_pinned, is_sample, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         project.id,
         project.name,
         JSON.stringify(project.localDirs),
+        JSON.stringify(project.localFiles ?? []),
         JSON.stringify(project.hostIds),
         JSON.stringify(project.hostAccountScope ?? {}),
         project.isPinned ? 1 : 0,
@@ -260,6 +268,7 @@ export class GGTermDatabase {
     patch: {
       name?: string
       localDirs?: string[]
+      localFiles?: string[]
       hostIds?: string[]
       hostAccountScope?: Record<string, string[]>
     }
@@ -270,6 +279,7 @@ export class GGTermDatabase {
       ...existing,
       name: patch.name !== undefined ? patch.name : existing.name,
       localDirs: patch.localDirs !== undefined ? patch.localDirs : existing.localDirs,
+      localFiles: patch.localFiles !== undefined ? patch.localFiles : existing.localFiles,
       hostIds: patch.hostIds !== undefined ? patch.hostIds : existing.hostIds,
       hostAccountScope:
         patch.hostAccountScope !== undefined ? patch.hostAccountScope : existing.hostAccountScope,
@@ -277,11 +287,12 @@ export class GGTermDatabase {
     }
     this.db
       .prepare(
-        `UPDATE projects SET name = ?, local_dirs_json = ?, host_ids_json = ?, host_account_scope_json = ?, updated_at = ? WHERE id = ?`
+        `UPDATE projects SET name = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, updated_at = ? WHERE id = ?`
       )
       .run(
         updated.name,
         JSON.stringify(updated.localDirs),
+        JSON.stringify(updated.localFiles),
         JSON.stringify(updated.hostIds),
         JSON.stringify(updated.hostAccountScope ?? {}),
         updated.updatedAt,
@@ -532,7 +543,7 @@ export class GGTermDatabase {
   listThreads(): ThreadRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, title, project_id, local_dirs_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at
+        `SELECT id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at
          FROM threads
          ORDER BY is_pinned DESC, updated_at DESC`
       )
@@ -548,6 +559,7 @@ export class GGTermDatabase {
         title: String(row.title),
         projectId: row.project_id ? String(row.project_id) : null,
         localDirs: JSON.parse(String(row.local_dirs_json || '[]')) as string[],
+        localFiles: JSON.parse(String(row.local_files_json || '[]')) as string[],
         hostIds: JSON.parse(String(row.host_ids_json)) as string[],
         hostAccountScope: Object.keys(scope).length > 0 ? scope : undefined,
         ...(row.model_id ? { modelId: String(row.model_id) } : {}),
@@ -568,14 +580,15 @@ export class GGTermDatabase {
   insertThread(thread: ThreadRecord): ThreadRecord {
     this.db
       .prepare(
-        `INSERT INTO threads (id, title, project_id, local_dirs_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO threads (id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         thread.id,
         thread.title,
         thread.projectId,
         JSON.stringify(thread.localDirs),
+        JSON.stringify(thread.localFiles ?? []),
         JSON.stringify(thread.hostIds),
         JSON.stringify(thread.hostAccountScope ?? {}),
         thread.modelId ?? null,
@@ -596,6 +609,7 @@ export class GGTermDatabase {
       title: string
       projectId: string | null
       localDirs: string[]
+      localFiles: string[]
       hostIds: string[]
       hostAccountScope: Record<string, string[]> | null
       modelId: string
@@ -610,6 +624,7 @@ export class GGTermDatabase {
     const nextTitle = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title
     const nextProjectId = patch.projectId !== undefined ? patch.projectId : existing.projectId
     const nextLocalDirs = patch.localDirs !== undefined ? patch.localDirs : existing.localDirs
+    const nextLocalFiles = patch.localFiles !== undefined ? patch.localFiles : existing.localFiles
     const nextHostIds = patch.hostIds !== undefined ? patch.hostIds : existing.hostIds
     const nextHostAccountScope =
       patch.hostAccountScope !== undefined
@@ -630,13 +645,14 @@ export class GGTermDatabase {
     this.db
       .prepare(
         `UPDATE threads
-         SET title = ?, project_id = ?, local_dirs_json = ?, host_ids_json = ?, host_account_scope_json = ?, model_id = ?, reasoning_effort = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
+         SET title = ?, project_id = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, model_id = ?, reasoning_effort = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
         nextTitle,
         nextProjectId,
         JSON.stringify(nextLocalDirs),
+        JSON.stringify(nextLocalFiles),
         JSON.stringify(nextHostIds),
         JSON.stringify(nextHostAccountScope ?? {}),
         nextModelId ?? null,

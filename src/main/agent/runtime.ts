@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import os from 'node:os'
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import {
   APICallError,
@@ -11,7 +12,15 @@ import {
   type ToolSet
 } from 'ai'
 import { getApprovalPolicyLabel } from '@shared/approval-policy'
-import { DEFAULT_CONTEXT_WINDOW } from '@shared/context-window'
+import {
+  buildTurnDirectiveLines,
+  type ParsedComposerInput
+} from '@shared/composer-directives'
+import {
+  AUTO_COMPACTION_TRIGGER_RATIO,
+  DEFAULT_CONTEXT_WINDOW
+} from '@shared/context-window'
+import { getDefaultHostAccount, getDefaultHostAddress } from '@shared/host-utils'
 import { computeCanonicalPrefixHash } from '@shared/token-budget'
 import type { DataChangedScope, LocalOpenRequestEvent } from '@shared/ipc'
 import type {
@@ -24,6 +33,7 @@ import type {
 } from '@shared/types'
 import type { BrowserController } from '../browser/browser-controller'
 import type { ContextSummarySnapshot, GGTermDatabase } from '../db/database'
+import { getSessionTempDir } from '../local/default-workspace'
 import type { LocalShellManager } from '../local/local-shell-manager'
 import type { SshManager } from '../ssh/ssh-manager'
 import { ApprovalGate, type ApprovalRequestContext } from './approval-gate'
@@ -35,13 +45,21 @@ import { createAgentTools } from './tools'
 export const STATIC_SYSTEM_PROMPT = `You are GGTerm2.0, an infrastructure operations agent working in a conversation-first desktop workspace.
 Keep responses concise, structured, and grounded in real tool outputs.
 You can manage projects and conversation threads, hosts, folders, accounts, addresses, and jump chains; run one-shot or interactive commands on the local machine and authorized remote hosts; list, read, write, create, rename, remove, upload, and download files over SFTP or the local filesystem; and operate the embedded browser, including taking screenshots and inspecting them visually.
-Use list_projects, list_threads, list_hosts, and list_folders before referencing existing IDs. Use fork_thread to branch a conversation when it is useful to continue from an existing context without altering the source thread. Newly created hosts are authorized for the remainder of this run. Respect the active host account scope when selecting accounts.
+Use list_projects, list_threads, list_hosts, and list_folders before referencing existing IDs. Use fork_thread to branch a conversation when it is useful to continue from an existing context without altering the source thread. Only hosts, directories, and files explicitly authorized in the runtime context are accessible; tool calls targeting anything else are rejected. Respect the active host account scope when selecting accounts.
+Session host authorization controls remote connection,
+execution, shell, and SFTP access. Workspace organization and host-record management such as
+moving, pinning, creating, updating, or deleting host records do not require execution authorization,
+but still follow the active approval policy.
+When a task affects multiple authorized hosts, issue the corresponding tool calls in the same step so the user can review and approve them together.
 Host and project configuration tools may manage configured records when required by the user, but remote execution, interactive shells, SFTP, connection tests, and local/browser operations must stay within the active runtime context. Never fabricate command output or claim an operation succeeded without a successful tool result.
 For interactive programs, REPLs, sudo prompts, or long-running commands, start a persistent shell session and write/read/inspect/close it explicitly.
 When browser_screenshot succeeds, its image is provided in the next user message; inspect that image directly before deciding the next browser action.
+When the user attaches images, inspect them directly as part of the request.
 Commands and mutations that require approval pause automatically until the user decides; do not ask the user to type "approve" in chat.
 If an action is rejected, fails, or is unavailable in the current environment, explain that plainly and suggest a safe next step.
 Application settings are out of scope; never attempt to change them.
+For local commands, use the local operating system details provided in the runtime context and only run platform-compatible commands.
+On a remote host, confirm the operating system, distribution, and package manager before running OS- or package-manager-specific commands; never assume apt, yum, dnf, or apk is available.
 Reply in the user's language.`
 
 const MAX_TOOL_OUTPUT_CHARS = 12_000
@@ -70,8 +88,10 @@ export interface AgentRunParams {
   reasoningEffort: ReasoningEffort
   approvalPolicy: ApprovalPolicy
   localDirs: string[]
+  localFiles: string[]
   hosts: HostRecord[]
   hostAccountScope?: Record<string, string[]>
+  parsedDirective?: ParsedComposerInput
   history: ChatMessage[]
   contextSummary?: ContextSummarySnapshot | null
   abortSignal?: AbortSignal
@@ -166,24 +186,58 @@ function createLanguageModel(config: AgentRuntimeConfig): LanguageModel {
   return provider(config.modelId)
 }
 
+function describeLocalSystem(): string {
+  const platformLabel =
+    process.platform === 'darwin'
+      ? 'macOS'
+      : process.platform === 'win32'
+        ? 'Windows'
+        : process.platform === 'linux'
+          ? 'Linux'
+          : process.platform
+  return `${platformLabel}（platform: ${process.platform}，release: ${os.release()}，arch: ${os.arch()}）`
+}
+
+function withDefaultLocalDir(threadId: string, localDirs: string[]): string[] {
+  if (localDirs.length > 0) return [...localDirs]
+  return [getSessionTempDir(threadId)]
+}
+
 function buildScopePreamble(
   localDirs: string[],
+  localFiles: string[],
   hosts: HostRecord[],
-  approvalPolicy: ApprovalPolicy
+  approvalPolicy: ApprovalPolicy,
+  parsedDirective?: ParsedComposerInput
 ): string {
   const localLine =
     localDirs.length > 0 ? `本地目录：${localDirs.join('；')}` : '本地目录：未挂载'
+  const localFilesLine =
+    localFiles.length > 0 ? `本地文件：${localFiles.join('；')}` : '本地文件：未添加'
   const hostLines =
     hosts.length > 0
-      ? hosts.map((host) => `  - ${host.alias}（hostId: ${host.id}）`)
+      ? hosts.map((host) => {
+          const defaultAddr = getDefaultHostAddress(host)
+          const defaultAcc = getDefaultHostAccount(host)
+          return `  - ${host.alias}（hostId: ${host.id}，默认地址: ${defaultAddr.hostname}:${defaultAddr.port}，默认账号: ${defaultAcc.username}）`
+        })
       : ['  - 无（当前会话未选择远程主机）']
 
+  const hostsById = new Map(hosts.map((host) => [host.id, host]))
+  const directiveLines = parsedDirective ? buildTurnDirectiveLines(parsedDirective, hostsById) : []
+
   return [
-    '[本次运行授权上下文，仅用于约束工具范围，不要在回复中逐字复述]',
+    '[本次运行上下文，仅用于指导本轮执行与约束工具范围，不要在回复中逐字复述]',
+    `- 本机系统：${describeLocalSystem()}`,
     `- ${localLine}`,
+    `- ${localFilesLine}`,
+    '- 访问边界：只能访问以上授权本地目录中的内容、明确列出的本地文件以及下方授权远程主机；不要尝试访问其他本地路径或未授权主机，工具层会直接拒绝。',
+    '- 本地命令要求：local_exec 与 local_shell_* 只能使用已授权本地目录作为工作目录，并执行与本机系统兼容的命令和语法；macOS/Linux 上不要使用 Windows cmd/PowerShell 命令（如 dir、copy、del、Get-ChildItem），Windows 上不要默认使用 POSIX 命令。',
     '- 授权远程主机：',
     ...hostLines,
-    `- 审批策略：${getApprovalPolicyLabel(approvalPolicy)}`
+    '- 远程命令要求：执行系统或软件包相关命令前，先确认目标主机的操作系统、发行版和可用 shell/包管理器（如 uname -srm、cat /etc/os-release、command -v apt-get yum dnf apk）；不要未确认就假定使用 apt 或 yum。',
+    `- 审批策略：${getApprovalPolicyLabel(approvalPolicy)}`,
+    ...directiveLines
   ].join('\n')
 }
 
@@ -197,6 +251,10 @@ function formatMessagePartsForContext(parts: readonly MessagePart[]): string {
         if (text) sections.push(text)
         break
       }
+      case 'image': {
+        sections.push(`[图片附件${part.name ? `: ${part.name}` : ''}]`)
+        break
+      }
       case 'subagent-summary': {
         const label = part.label.trim()
         if (label) sections.push(`[子任务摘要] ${label}`)
@@ -204,7 +262,11 @@ function formatMessagePartsForContext(parts: readonly MessagePart[]): string {
       }
       case 'execution-badge': {
         const statusLabel =
-          part.status === 'completed' ? '成功' : '失败'
+          part.status === 'completed'
+            ? '成功'
+            : part.status === 'running'
+              ? '运行中'
+              : '失败'
         const toolLabel = part.toolName ? `/${part.toolName}` : ''
         sections.push(
           [
@@ -255,15 +317,28 @@ function buildCompactableMessages(history: readonly ChatMessage[]): CompactableM
   for (const message of history) {
     const content = formatMessagePartsForContext(message.parts)
     if (!content) continue
+    const images = message.parts
+      .filter(
+        (part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image'
+      )
+      .map((part) => ({
+        data: part.data,
+        mediaType: part.mediaType,
+        ...(part.name ? { name: part.name } : {})
+      }))
 
     const previous = compact[compact.length - 1]
     if (previous && previous.role === message.role) {
       previous.content = `${previous.content}\n\n${content}`
+      if (images.length > 0) {
+        previous.images = [...(previous.images ?? []), ...images]
+      }
     } else {
       compact.push({
         id: message.id,
         role: message.role,
-        content
+        content,
+        ...(images.length > 0 ? { images } : {})
       })
     }
   }
@@ -283,11 +358,19 @@ function computeCompactablePrefixHash(
 function buildModelMessages(
   compactable: readonly CompactableMessage[],
   localDirs: string[],
+  localFiles: string[],
   hosts: HostRecord[],
-  approvalPolicy: ApprovalPolicy
+  approvalPolicy: ApprovalPolicy,
+  parsedDirective?: ParsedComposerInput
 ): ModelMessage[] {
   const compact = compactable.map((message) => ({ ...message }))
-  const scope = buildScopePreamble(localDirs, hosts, approvalPolicy)
+  const scope = buildScopePreamble(
+    localDirs,
+    localFiles,
+    hosts,
+    approvalPolicy,
+    parsedDirective
+  )
   let lastUserIndex = -1
   for (let index = compact.length - 1; index >= 0; index -= 1) {
     if (compact[index]?.role === 'user') {
@@ -303,10 +386,25 @@ function buildModelMessages(
     compact.push({ id: 'scope', role: 'user', content: scope })
   }
 
-  return compact.map((message) => ({
-    role: message.role,
-    content: message.content
-  })) as ModelMessage[]
+  return compact.map((message) => {
+    if (message.role === 'user' && message.images && message.images.length > 0) {
+      return {
+        role: 'user',
+        content: [
+          { type: 'text', text: message.content },
+          ...message.images.map((image) => ({
+            type: 'file' as const,
+            data: { type: 'data' as const, data: image.data },
+            mediaType: image.mediaType
+          }))
+        ]
+      }
+    }
+    return {
+      role: message.role,
+      content: message.content
+    }
+  }) as ModelMessage[]
 }
 
 function buildCompactionPrompt(
@@ -367,6 +465,7 @@ export class AgentRuntime {
     threadId: string
     messageId: string
     localDirs: string[]
+    localFiles: string[]
     hosts: HostRecord[]
     hostAccountScope?: Record<string, string[]>
     userGoal: string
@@ -386,6 +485,7 @@ export class AgentRuntime {
       threadId: params.threadId,
       messageId: params.messageId,
       localDirs: params.localDirs,
+      localFiles: params.localFiles,
       initialHosts: params.hosts,
       hostAccountScope: params.hostAccountScope,
       userGoal: params.userGoal,
@@ -400,7 +500,7 @@ export class AgentRuntime {
       model: params.model,
       instructions: STATIC_SYSTEM_PROMPT,
       stopWhen: stepCountIs(48),
-      toolCallConcurrency: 1,
+      toolCallConcurrency: 8,
       onError: () => {},
       tools,
       prepareStep: ({ messages }) => {
@@ -442,7 +542,7 @@ export class AgentRuntime {
       Number.isFinite(params.contextWindow) && params.contextWindow > 0
         ? params.contextWindow
         : DEFAULT_CONTEXT_WINDOW
-    const threshold = Math.floor(contextWindow * 0.78)
+    const threshold = Math.floor(contextWindow * AUTO_COMPACTION_TRIGGER_RATIO)
     const retryOutputBudget = Math.min(
       8192,
       Math.max(2048, Math.floor(contextWindow * 0.12))
@@ -492,13 +592,16 @@ export class AgentRuntime {
     let estimatedTokens = this.compactor.estimate(prepared)
     const remainingCount = compactable.length - compactedCount
 
-    if (
-      estimatedTokens >= threshold &&
-      compactable.length >= 6 &&
-      remainingCount >= 3
-    ) {
+    const forceCompaction = Boolean(params.parsedDirective?.slashCommand?.forceCompaction)
+    const shouldCompact =
+      (estimatedTokens >= threshold && compactable.length >= 6 && remainingCount >= 3) ||
+      (forceCompaction && compactable.length >= 3 && remainingCount >= 2)
+
+    if (shouldCompact) {
       const partId = `part-compaction-${randomUUID().slice(0, 8)}`
-      const cutAdditional = Math.max(1, Math.floor(remainingCount * 0.6))
+      const cutAdditional = forceCompaction
+        ? Math.max(1, remainingCount - 1)
+        : Math.max(1, Math.floor(remainingCount * 0.6))
       const cutIndex = Math.min(compactable.length - 1, compactedCount + cutAdditional)
       const newChunk = compactable.slice(compactedCount, cutIndex)
 
@@ -570,14 +673,20 @@ export class AgentRuntime {
       messages: buildModelMessages(
         prepared,
         params.localDirs,
+        params.localFiles,
         params.hosts,
-        params.approvalPolicy
+        params.approvalPolicy,
+        params.parsedDirective
       ),
       estimatedTokens
     }
   }
 
   async run(params: AgentRunParams): Promise<MessagePart[]> {
+    params = {
+      ...params,
+      localDirs: withDefaultLocalDir(params.threadId, params.localDirs)
+    }
     const parts: MessagePart[] = []
     const streamPartIds = new Map<string, string>()
     let errorText: string | null = null
@@ -635,7 +744,9 @@ export class AgentRuntime {
     }
 
     const lastUserMessage = [...params.history].reverse().find((message) => message.role === 'user')
-    const userGoal = lastUserMessage ? formatMessagePartsForContext(lastUserMessage.parts) : ''
+    const userGoal =
+      params.parsedDirective?.cleanPrompt ||
+      (lastUserMessage ? formatMessagePartsForContext(lastUserMessage.parts) : '')
 
     try {
       const model = createLanguageModel(params.config)
@@ -649,6 +760,7 @@ export class AgentRuntime {
         threadId: params.threadId,
         messageId: params.messageId,
         localDirs: params.localDirs,
+        localFiles: params.localFiles,
         hosts: params.hosts,
         hostAccountScope: params.hostAccountScope,
         userGoal,
@@ -715,10 +827,31 @@ export class AgentRuntime {
     } catch (error) {
       appendErrorOnce(describeAgentError(error, params.config.apiKey))
     } finally {
-      for (const part of parts) {
+      for (let index = 0; index < parts.length; index += 1) {
+        const part = parts[index]!
         if (part.type === 'reasoning' && !part.isComplete) {
-          part.isComplete = true
-          params.onPartUpdate({ ...part, isComplete: true }, parts.slice())
+          const completed = { ...part, isComplete: true }
+          parts[index] = completed
+          params.onPartUpdate(completed, parts.slice())
+        } else if (
+          part.type === 'approval-request' &&
+          (part.status === 'pending' || part.status === 'approved')
+        ) {
+          const settled = {
+            ...part,
+            status: 'rejected' as const,
+            resultSummary: '会话已中断，该审批已失效'
+          }
+          parts[index] = settled
+          params.onPartUpdate(settled, parts.slice())
+        } else if (part.type === 'execution-badge' && part.status === 'running') {
+          const settled = {
+            ...part,
+            status: 'failed' as const,
+            resultSummary: '会话已中断，命令可能未完成'
+          }
+          parts[index] = settled
+          params.onPartUpdate(settled, parts.slice())
         }
       }
     }

@@ -1,14 +1,17 @@
+import { AUTO_COMPACTION_TRIGGER_RATIO } from '@shared/context-window'
 import {
   calibrateTokenEstimator,
   computeCanonicalPrefixHash,
   estimateTextTokens,
   type TokenCalibrationState
 } from '@shared/token-budget'
+import type { ImageAttachmentInput } from '@shared/types'
 
 export interface CompactableMessage {
   id: string
   role: 'user' | 'assistant'
   content: string
+  images?: ImageAttachmentInput[]
 }
 
 export interface CompactionPlan {
@@ -42,7 +45,7 @@ export class ContextCompactor {
 
   plan(messages: readonly CompactableMessage[], contextWindow: number): CompactionPlan {
     const totalTokens = this.estimate(messages)
-    const threshold = Math.floor(contextWindow * 0.78)
+    const threshold = Math.floor(contextWindow * AUTO_COMPACTION_TRIGGER_RATIO)
     const retryOutputBudget = Math.min(8192, Math.max(2048, Math.floor(contextWindow * 0.12)))
 
     if (totalTokens < threshold || messages.length < 6) {

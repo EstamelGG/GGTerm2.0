@@ -43,6 +43,7 @@ export interface HostAccount {
   authMethod: 'key' | 'password'
   password?: string
   privateKeyPath?: string
+  privateKey?: string
   isDefault: boolean
 }
 
@@ -85,6 +86,7 @@ export interface ProjectRecord {
   id: string
   name: string
   localDirs: string[]
+  localFiles: string[]
   hostIds: string[]
   hostAccountScope?: Record<string, string[]>
   isPinned: boolean
@@ -100,6 +102,7 @@ export interface ThreadRecord {
   title: string
   projectId: string | null
   localDirs: string[]
+  localFiles: string[]
   hostIds: string[]
   hostAccountScope?: Record<string, string[]>
   modelId?: string
@@ -115,11 +118,28 @@ export interface ThreadRecord {
 
 export type ApprovalStatus = 'pending' | 'approved' | 'rejected' | 'executed' | 'failed'
 
+export type CommandOutputStream = 'stdout' | 'stderr'
+
+export type CommandOutputListener = (stream: CommandOutputStream, text: string) => void
+
+export interface ImageAttachmentInput {
+  data: string
+  mediaType: string
+  name?: string
+}
+
 export type MessagePart =
   | {
       id: string
       type: 'text'
       text: string
+    }
+  | {
+      id: string
+      type: 'image'
+      data: string
+      mediaType: string
+      name?: string
     }
   | {
       id: string
@@ -146,16 +166,21 @@ export type MessagePart =
       reason: string
       status: ApprovalStatus
       resultSummary?: string
+      startedAt?: number
+      liveOutput?: string
     }
   | {
       id: string
       type: 'execution-badge'
+      toolCallId?: string
       toolName?: string
       hostId?: string
       hostAlias: string
       command: string
-      status: 'completed' | 'failed'
+      status: 'running' | 'completed' | 'failed'
       resultSummary?: string
+      startedAt?: number
+      liveOutput?: string
     }
   | {
       id: string

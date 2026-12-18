@@ -1,4 +1,11 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ChangeEvent,
+  type FormEvent
+} from 'react'
 import {
   buildTestHopFromHost,
   getHostAccounts,
@@ -28,6 +35,7 @@ import {
   CloseIcon,
   FolderIcon,
   HostNodeIcon,
+  PaperclipIcon,
   PlusIcon,
   TrashIcon
 } from './Icons'
@@ -63,6 +71,25 @@ function buildFolderPath(folders: HostFolder[], folderId: string): string {
 
 function makeId(prefix: string): string {
   return `${prefix}-${Math.random().toString(36).slice(2, 9)}`
+}
+
+function normalizePrivateKeyText(raw: string): string {
+  let value = raw.replace(/\r\n?/g, '\n').trim()
+  if (!value.includes('\n') && value.includes('\\n')) {
+    value = value.replace(/\\n/g, '\n')
+  }
+  return value
+}
+
+function looksLikePrivateKey(value: string): boolean {
+  return /-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----/.test(value)
+}
+
+function summarizePrivateKey(value?: string): string {
+  const normalized = normalizePrivateKeyText(value ?? '')
+  if (!normalized) return ''
+  const type = normalized.match(/-----BEGIN ([A-Z0-9 ]+?)-----/)?.[1] ?? '私钥'
+  return `${type} · ${normalized.split('\n').length} 行`
 }
 
 function StepOutcome({ step }: { step?: TestConnectionStepResult }) {
@@ -110,8 +137,13 @@ export function HostEditorModal({
   const [addrTests, setAddrTests] = useState<Record<string, InlineTestState>>({})
   const [accTests, setAccTests] = useState<Record<string, InlineTestState>>({})
   const [chainTests, setChainTests] = useState<Record<string, InlineTestState>>({})
+  const [keyEditingIds, setKeyEditingIds] = useState<Set<string>>(() => new Set())
+  const [keyErrors, setKeyErrors] = useState<Record<string, string>>({})
+  const [keyImportAccountId, setKeyImportAccountId] = useState<string | null>(null)
+  const [draggingKeyAccountId, setDraggingKeyAccountId] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const formRef = useRef<HTMLFormElement>(null)
+  const keyFileInputRef = useRef<HTMLInputElement>(null)
   const shakeTimerRef = useRef<number | null>(null)
 
   const clearInvalid = (key: string) => {
@@ -162,6 +194,9 @@ export function HostEditorModal({
     setAddrTests({})
     setAccTests({})
     setChainTests({})
+    setKeyErrors({})
+    setKeyImportAccountId(null)
+    setDraggingKeyAccountId(null)
     if (host) {
       const nextAddrs = getHostAddresses(host).map((a) => ({ ...a }))
       const nextAccs = getHostAccounts(host).map((a) => ({ ...a }))
@@ -171,6 +206,13 @@ export function HostEditorModal({
       setFolderId(host.folderId ?? '')
       setAddresses(nextAddrs)
       setAccounts(nextAccs)
+      setKeyEditingIds(
+        new Set(
+          nextAccs
+            .filter((acc) => acc.authMethod === 'key' && !acc.privateKey?.trim())
+            .map((acc) => acc.id)
+        )
+      )
       setJumpChains(getHostJumpChains(host).map((c) => ({ ...c, hopHostIds: [...c.hopHostIds] })))
       setAccountTestRouteId(defAddr ? `direct:${defAddr.id}` : '')
       setJumpTestAccountId(defAcc?.id ?? '')
@@ -185,6 +227,7 @@ export function HostEditorModal({
       setAccounts([
         { id: initAccId, username: 'root', authMethod: 'password', password: '', isDefault: true }
       ])
+      setKeyEditingIds(new Set())
       setJumpChains([])
       setAccountTestRouteId(`direct:${initAddrId}`)
       setJumpTestAccountId(initAccId)
@@ -322,6 +365,129 @@ export function HostEditorModal({
 
   if (!open) return null
 
+  const clearAccountTest = (accountId: string) => {
+    setAccTests((prev) => {
+      if (!prev[accountId]) return prev
+      const next = { ...prev }
+      delete next[accountId]
+      return next
+    })
+  }
+
+  const clearKeyError = (accountId: string) => {
+    setKeyErrors((prev) => {
+      if (!prev[accountId]) return prev
+      const next = { ...prev }
+      delete next[accountId]
+      return next
+    })
+  }
+
+  const openKeyEditor = (accountId: string) => {
+    setKeyEditingIds((prev) => new Set(prev).add(accountId))
+  }
+
+  const updatePrivateKeyDraft = (accountId: string, value: string) => {
+    clearAccountTest(accountId)
+    clearKeyError(accountId)
+    setAccounts((prev) =>
+      prev.map((account) =>
+        account.id === accountId
+          ? {
+              ...account,
+              privateKey: value,
+              ...(value.trim() ? { privateKeyPath: undefined } : {})
+            }
+          : account
+      )
+    )
+  }
+
+  const applyPrivateKey = (accountId: string, raw: string) => {
+    const normalized = normalizePrivateKeyText(raw)
+    if (!normalized) {
+      setKeyErrors((prev) => ({ ...prev, [accountId]: '私钥内容为空' }))
+      return false
+    }
+    if (!looksLikePrivateKey(normalized)) {
+      setKeyErrors((prev) => ({
+        ...prev,
+        [accountId]: '未识别到 PEM / OpenSSH 私钥格式'
+      }))
+      return false
+    }
+    clearAccountTest(accountId)
+    clearKeyError(accountId)
+    setAccounts((prev) =>
+      prev.map((account) =>
+        account.id === accountId
+          ? { ...account, privateKey: normalized, privateKeyPath: undefined }
+          : account
+      )
+    )
+    setKeyEditingIds((prev) => {
+      const next = new Set(prev)
+      next.delete(accountId)
+      return next
+    })
+    return true
+  }
+
+  const importPrivateKeyFile = async (accountId: string, file: File) => {
+    if (file.size > 1024 * 1024) {
+      setKeyErrors((prev) => ({ ...prev, [accountId]: '密钥文件不能超过 1MB' }))
+      return
+    }
+    try {
+      applyPrivateKey(accountId, await file.text())
+    } catch {
+      setKeyErrors((prev) => ({ ...prev, [accountId]: '密钥文件读取失败' }))
+    }
+  }
+
+  const pastePrivateKey = async (accountId: string) => {
+    try {
+      const text = await navigator.clipboard.readText()
+      if (!applyPrivateKey(accountId, text)) {
+        openKeyEditor(accountId)
+      }
+    } catch {
+      setKeyErrors((prev) => ({
+        ...prev,
+        [accountId]: '无法读取剪贴板，请在编辑框中直接粘贴私钥'
+      }))
+      openKeyEditor(accountId)
+    }
+  }
+
+  const removePrivateKey = (accountId: string) => {
+    clearAccountTest(accountId)
+    clearKeyError(accountId)
+    setAccounts((prev) =>
+      prev.map((account) =>
+        account.id === accountId ? { ...account, privateKey: undefined } : account
+      )
+    )
+    openKeyEditor(accountId)
+  }
+
+  const openPrivateKeyPicker = (accountId: string) => {
+    setKeyImportAccountId(accountId)
+    keyFileInputRef.current?.click()
+  }
+
+  const handleKeyFileInputChange = async (
+    event: ChangeEvent<HTMLInputElement>
+  ) => {
+    const file = event.target.files?.[0]
+    const accountId = keyImportAccountId
+    event.target.value = ''
+    setKeyImportAccountId(null)
+    if (file && accountId) {
+      await importPrivateKeyFile(accountId, file)
+    }
+  }
+
   const buildHopsFromIds = (hopIds: string[]): TestConnectionHopInput[] =>
     hopIds
       .map((id) => hostById.get(id))
@@ -337,6 +503,7 @@ export function HostEditorModal({
     authMethod: acc.authMethod,
     password: acc.password,
     privateKeyPath: acc.privateKeyPath,
+    privateKey: acc.privateKey,
     isSample: host?.isSample ?? false
   })
 
@@ -546,7 +713,14 @@ export function HostEditorModal({
       ...a,
       label: a.label?.trim() || undefined,
       username: a.username.trim(),
-      privateKeyPath: a.authMethod === 'key' ? a.privateKeyPath?.trim() || undefined : undefined,
+      privateKeyPath:
+        a.authMethod === 'key' && !a.privateKey?.trim()
+          ? a.privateKeyPath?.trim() || undefined
+          : undefined,
+      privateKey:
+        a.authMethod === 'key' && a.privateKey?.trim()
+          ? normalizePrivateKeyText(a.privateKey)
+          : undefined,
       password: a.authMethod === 'password' ? a.password : undefined
     }))
 
@@ -910,9 +1084,16 @@ export function HostEditorModal({
                     </div>
                   )}
                 </div>
+                <input
+                  ref={keyFileInputRef}
+                  type="file"
+                  className="hidden"
+                  onChange={(event) => void handleKeyFileInputChange(event)}
+                />
                 <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
                   {accounts.map((acc) => (
-                    <div key={acc.id} className="flex items-start gap-2 px-2.5 py-1.5">
+                    <div key={acc.id} className="px-2.5 py-1.5">
+                      <div className="flex items-start gap-2">
                       <button
                         type="button"
                         onClick={() => setDefaultAccount(acc.id)}
@@ -980,6 +1161,9 @@ export function HostEditorModal({
                                   : a
                               )
                             )
+                            if (nextVal === 'key' && !acc.privateKey?.trim()) {
+                              openKeyEditor(acc.id)
+                            }
                           }}
                           size="sm"
                           variant="elevated"
@@ -1022,7 +1206,13 @@ export function HostEditorModal({
                               })
                               setAccounts((prev) =>
                                 prev.map((a) =>
-                                  a.id === acc.id ? { ...a, privateKeyPath: e.target.value } : a
+                                  a.id === acc.id
+                                    ? {
+                                        ...a,
+                                        privateKeyPath: e.target.value,
+                                        privateKey: undefined
+                                      }
+                                    : a
                                 )
                               )
                             }}
@@ -1045,6 +1235,117 @@ export function HostEditorModal({
                       >
                         <CloseIcon size={11} />
                       </button>
+                      </div>
+                      {acc.authMethod === 'key' && (
+                        <div
+                          className={`mt-2 rounded-xl border p-2.5 transition-colors ${
+                            draggingKeyAccountId === acc.id
+                              ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]'
+                              : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]'
+                          }`}
+                          onDragOver={(event) => {
+                            if (Array.from(event.dataTransfer.types).includes('Files')) {
+                              event.preventDefault()
+                              setDraggingKeyAccountId(acc.id)
+                            }
+                          }}
+                          onDragLeave={(event) => {
+                            if (!event.currentTarget.contains(event.relatedTarget as Node | null)) {
+                              setDraggingKeyAccountId(null)
+                            }
+                          }}
+                          onDrop={(event) => {
+                            const file = Array.from(event.dataTransfer.files)[0]
+                            if (!file) return
+                            event.preventDefault()
+                            setDraggingKeyAccountId(null)
+                            void importPrivateKeyFile(acc.id, file)
+                          }}
+                        >
+                          <div className="flex flex-wrap items-center justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <PaperclipIcon
+                                size={13}
+                                className="shrink-0 text-[var(--ink-secondary)]"
+                              />
+                              <div className="min-w-0">
+                                <div className="truncate text-[12px] font-medium text-[var(--ink-primary)]">
+                                  {acc.privateKey?.trim()
+                                    ? '私钥已保存在应用内'
+                                    : '拖入密钥文件，或粘贴 / 导入私钥'}
+                                </div>
+                                <div className="truncate text-[11px] text-[var(--ink-secondary)]">
+                                  {acc.privateKey?.trim()
+                                    ? summarizePrivateKey(acc.privateKey)
+                                    : '支持 PEM / OpenSSH 私钥，内容仅保存在本应用'}
+                                </div>
+                              </div>
+                            </div>
+                            <div className="flex shrink-0 flex-wrap items-center justify-end gap-1">
+                              <button
+                                type="button"
+                                onClick={() => void pastePrivateKey(acc.id)}
+                                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                              >
+                                粘贴
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => openPrivateKeyPicker(acc.id)}
+                                className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                              >
+                                导入文件
+                              </button>
+                              {acc.privateKey?.trim() && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      if (keyEditingIds.has(acc.id)) {
+                                        setKeyEditingIds((prev) => {
+                                          const next = new Set(prev)
+                                          next.delete(acc.id)
+                                          return next
+                                        })
+                                      } else {
+                                        openKeyEditor(acc.id)
+                                      }
+                                    }}
+                                    className="inline-flex h-6 items-center rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                                  >
+                                    {keyEditingIds.has(acc.id) ? '收起' : '编辑'}
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => removePrivateKey(acc.id)}
+                                    className="inline-flex h-6 items-center rounded-md px-1.5 text-[11.5px] text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
+                                  >
+                                    清除
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {keyEditingIds.has(acc.id) && (
+                            <textarea
+                              aria-label="私钥内容"
+                              value={acc.privateKey ?? ''}
+                              onChange={(event) =>
+                                updatePrivateKeyDraft(acc.id, event.target.value)
+                              }
+                              placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
+                              spellCheck={false}
+                              className="mt-2 h-24 w-full resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-2 font-mono text-[11.5px] leading-snug text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none"
+                            />
+                          )}
+                          {keyErrors[acc.id] && (
+                            <div className="mt-1.5 text-[11.5px] text-[var(--status-err-ink)]">
+                              {keyErrors[acc.id]}
+                            </div>
+                          )}
+                        </div>
+                      )}
                     </div>
                   ))}
                   <button

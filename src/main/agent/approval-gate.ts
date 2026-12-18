@@ -54,6 +54,19 @@ const SHELL_WRITE_OPERATORS = /[>|&;`]|\$\(|rm\s|mv\s|chmod\s|chown\s|kill\s|reb
 export class ApprovalGate {
   private readonly decisionCache = new Map<string, 'approved' | 'rejected'>()
   private readonly pending = new Map<string, PendingApproval>()
+  private readonly activeCalls = new Set<string>()
+
+  markActive(toolCallId: string): void {
+    this.activeCalls.add(toolCallId)
+  }
+
+  markInactive(toolCallId: string): void {
+    this.activeCalls.delete(toolCallId)
+  }
+
+  isActive(toolCallId: string): boolean {
+    return this.pending.has(toolCallId) || this.activeCalls.has(toolCallId)
+  }
 
   classifyCommand(command: string): 'readonly' | 'mutation' {
     const trimmed = command.trim()

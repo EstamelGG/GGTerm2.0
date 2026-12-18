@@ -5,6 +5,7 @@ import { getHostAccounts } from '@shared/host-utils'
 import type {
   ApprovalPolicy,
   AuditLogEntry,
+  CommandOutputListener,
   HostRecord,
   MessagePart
 } from '@shared/types'
@@ -12,10 +13,18 @@ import type { DataChangedScope, LocalOpenRequestEvent } from '@shared/ipc'
 import type { GGTermDatabase } from '../db/database'
 import type { BrowserController } from '../browser/browser-controller'
 import type { LocalShellManager } from '../local/local-shell-manager'
+import {
+  prepareLocalAccessScope,
+  resolveScopedLocalPath,
+  type PreparedLocalAccessScope,
+  type ScopedLocalPathOptions
+} from '../local/local-access'
 import type { SshManager } from '../ssh/ssh-manager'
 import type { ApprovalGate } from './approval-gate'
 
 const MAX_SUMMARY_CHARS = 800
+const MAX_LIVE_OUTPUT_CHARS = 12_000
+const LIVE_OUTPUT_FLUSH_MS = 180
 const MAX_AUDIT_PREVIEW_CHARS = 240
 
 export type ActionCategory = 'readonly' | 'mutation'
@@ -42,6 +51,7 @@ export interface AgentToolRuntimeDeps {
   threadId: string
   messageId: string
   localDirs: string[]
+  localFiles: string[]
   initialHosts: HostRecord[]
   hostAccountScope?: Record<string, string[]>
   userGoal: string
@@ -61,7 +71,7 @@ export interface GatedActionOptions<T extends { ok: boolean }> {
   hostId?: string
   hostAlias: string
   audit?: boolean
-  execute: () => Promise<T>
+  execute: (onOutput: CommandOutputListener) => Promise<T>
   summarize?: (result: T) => string
 }
 
@@ -73,6 +83,12 @@ type GatedActionMeta = Pick<
 export function truncateText(value: string, maxChars: number): string {
   if (value.length <= maxChars) return value
   return `${value.slice(0, maxChars)}\n...[已截断，共 ${value.length} 字符]`
+}
+
+function appendLiveOutput(current: string, chunk: string): string {
+  const next = current + chunk
+  if (next.length <= MAX_LIVE_OUTPUT_CHARS) return next
+  return `…\n${next.slice(next.length - MAX_LIVE_OUTPUT_CHARS)}`
 }
 
 function summarizeValue(value: unknown): string {
@@ -110,7 +126,7 @@ function summarizeValue(value: unknown): string {
 function parseJudgeResponse(
   text: string
 ): { needsApproval: boolean; reason: string } | null {
-  const trimmed = text.trim()
+  const trimmed = text.replace(/<think>[\s\S]*?<\/think>/gi, '').trim()
   const jsonMatch = trimmed.match(/\{[\s\S]*\}/)
   if (jsonMatch) {
     try {
@@ -152,17 +168,26 @@ function parseJudgeResponse(
 }
 
 export class AgentToolExecutor {
-  private readonly authorizedHostIds = new Set<string>()
+  private readonly authorizedHosts = new Map<string, HostRecord>()
   private readonly pendingModelImages: ModelImageAttachment[] = []
+  private readonly localAccessScope: PreparedLocalAccessScope
 
   constructor(readonly deps: AgentToolRuntimeDeps) {
+    this.localAccessScope = prepareLocalAccessScope({
+      dirs: deps.localDirs,
+      files: deps.localFiles
+    })
     for (const host of deps.initialHosts) {
-      this.authorizedHostIds.add(host.id)
+      this.authorizedHosts.set(host.id, host)
     }
   }
 
   get allLocalDirs(): string[] {
     return this.deps.localDirs
+  }
+
+  get allLocalFiles(): string[] {
+    return this.deps.localFiles
   }
 
   get hostAccountScope(): Record<string, string[]> | undefined {
@@ -173,16 +198,23 @@ export class AgentToolExecutor {
     return this.deps.localDirs[0]
   }
 
-  addAuthorizedHost(hostId: string): void {
-    this.authorizedHostIds.add(hostId)
+  resolveLocalPath(rawPath: string, options: ScopedLocalPathOptions = {}): string {
+    return resolveScopedLocalPath(this.localAccessScope, rawPath, options)
+  }
+
+  resolveLocalWorkingDirectory(rawCwd?: string): string {
+    return this.resolveLocalPath(rawCwd?.trim() || this.defaultLocalDir || '.', {
+      kind: 'directory',
+      mustExist: true
+    })
   }
 
   removeAuthorizedHost(hostId: string): void {
-    this.authorizedHostIds.delete(hostId)
+    this.authorizedHosts.delete(hostId)
   }
 
   isHostAuthorized(hostId: string): boolean {
-    return this.authorizedHostIds.has(hostId)
+    return this.authorizedHosts.has(hostId)
   }
 
   listAllHosts(): HostRecord[] {
@@ -222,15 +254,14 @@ export class AgentToolExecutor {
   }
 
   listHostsForExecution(): HostRecord[] {
-    return this.listAllHosts().map((host) => {
+    return Array.from(this.authorizedHosts.values()).map((host) => {
       const resolved = this.resolveHostForExecution(host)
       return 'error' in resolved ? host : resolved
     })
   }
 
   getAuthorizedHost(hostId: string): HostRecord | null {
-    if (!this.authorizedHostIds.has(hostId)) return null
-    return this.listAllHosts().find((host) => host.id === hostId) ?? null
+    return this.authorizedHosts.get(hostId) ?? null
   }
 
   getHostAny(hostId: string): HostRecord | null {
@@ -258,10 +289,10 @@ export class AgentToolExecutor {
   ): Promise<{ needsApproval: boolean; reason: string }> {
     const prompt = [
       '你是一个基础设施桌面 Agent 的安全审批器。请判断下面的操作是否必须先经过用户人工确认。',
-      '规则：只读查询、无副作用的页面检查、列目录、读取文件通常可以放行；',
-      '修改主机/账号/跳板配置、执行变更命令、写入或删除文件、上传下载、安装软件、重启服务、',
-      '修改网页表单或点击有副作用的控件、发送消息、访问凭据或敏感信息时必须要求审批。',
-      '如果无法判断风险，选择需要审批。',
+      '放行（needsApproval: false）：只读查询、查看/展开/折叠日志或详情、切换标签页、筛选搜索、点击普通浏览链接、在搜索框输入检索词等无副作用浏览操作。',
+      '需要审批（needsApproval: true）：修改主机/账号/跳板配置、执行有副作用的变更命令、写入/覆盖/删除文件、上传下载、安装软件、重启或停止服务、',
+      '在网页上点击提交/保存/删除/发布/重跑任务/合并/支付/登出等会改变外部状态的按钮、发送消息、或访问敏感凭据。',
+      '仅在确实存在状态变更或安全风险时要求审批，不要拦截无害的页面查看动作。',
       '',
       `用户当前目标：${this.deps.userGoal || '（未提供）'}`,
       `工具：${options.toolName}`,
@@ -278,10 +309,10 @@ export class AgentToolExecutor {
       const result = await generateText({
         model: this.deps.model,
         instructions:
-          'You are a conservative security reviewer for an infrastructure operations agent. Reply only with compact JSON.',
+          'You are a pragmatic security reviewer for an infrastructure operations agent. Allow harmless read/view UI interactions; require approval for state mutations or risky actions. Reply only with compact JSON.',
         prompt,
         temperature: 0,
-        maxOutputTokens: 180,
+        maxOutputTokens: 1024,
         abortSignal: options.abortSignal
       })
       const parsed = parseJudgeResponse(result.text)
@@ -337,7 +368,18 @@ export class AgentToolExecutor {
     if (cached === 'rejected') {
       return { ok: false, status: 'rejected', error: '用户已拒绝执行该操作' }
     }
+    this.deps.approvalGate.markActive(options.toolCallId)
+    try {
+      return await this.runGatedActive(options)
+    } finally {
+      this.deps.approvalGate.markInactive(options.toolCallId)
+    }
+  }
 
+  private async runGatedActive<T extends { ok: boolean }>(
+    options: GatedActionOptions<T>
+  ): Promise<T | ToolFailure> {
+    const cached = this.deps.approvalGate.getCachedDecision(options.toolCallId)
     const auditId = randomUUID().slice(0, 8)
     const shouldAudit = options.audit ?? true
     const policyLabel = getApprovalPolicyLabel(this.deps.approvalPolicy)
@@ -349,6 +391,8 @@ export class AgentToolExecutor {
         needsApproval = false
       } else if (this.deps.approvalPolicy === 'confirm-all') {
         needsApproval = true
+      } else if (options.category === 'readonly') {
+        needsApproval = false
       } else {
         const judged = await this.judgeAction(options)
         needsApproval = judged.needsApproval
@@ -416,29 +460,84 @@ export class AgentToolExecutor {
         return { ok: false, status: 'rejected', error: '用户已拒绝执行该操作' }
       }
 
+    }
+
+    const startedAt = Date.now()
+    let executionPart:
+      | (MessagePart & { type: 'execution-badge' })
+      | null = null
+    let activePart:
+      | (MessagePart & { type: 'execution-badge' })
+      | (MessagePart & { type: 'approval-request' })
+      | null = null
+    let liveOutput = ''
+    let liveDirty = false
+    let liveStopped = false
+    let liveTimer: ReturnType<typeof setInterval> | null = null
+    const flushLiveOutput = (): void => {
+      if (!activePart || !liveDirty) return
+      liveDirty = false
+      activePart = { ...activePart, liveOutput }
+      this.deps.upsertPart(activePart)
+    }
+    const stopLiveOutput = (): void => {
+      liveStopped = true
+      if (liveTimer !== null) {
+        clearInterval(liveTimer)
+        liveTimer = null
+      }
+      flushLiveOutput()
+      activePart = null
+    }
+    const onOutput: CommandOutputListener = (_stream, text) => {
+      if (liveStopped || !text) return
+      liveOutput = appendLiveOutput(liveOutput, text)
+      liveDirty = true
+      if (liveTimer === null) {
+        liveTimer = setInterval(flushLiveOutput, LIVE_OUTPUT_FLUSH_MS)
+      }
+    }
+    if (approvalPart) {
       approvalPart = {
         ...approvalPart,
         status: 'approved',
-        resultSummary: '已批准，正在执行'
+        resultSummary: '已批准，正在执行',
+        startedAt
       }
+      activePart = approvalPart
       this.deps.upsertPart(approvalPart)
       if (shouldAudit) {
         this.deps.onAuditUpdate?.(
           this.buildAuditEntry(options, auditId, 'pending', '已批准，正在执行')
         )
       }
-    } else if (shouldAudit) {
-      this.deps.onAuditUpdate?.(this.buildAuditEntry(options, auditId, 'pending', '正在执行'))
+    } else {
+      executionPart = {
+        id: `part-exec-${randomUUID().slice(0, 8)}`,
+        type: 'execution-badge',
+        toolCallId: options.toolCallId,
+        toolName: options.toolName,
+        hostId: options.hostId ?? '',
+        hostAlias: options.hostAlias,
+        command: options.action,
+        status: 'running',
+        startedAt
+      }
+      activePart = executionPart
+      this.deps.upsertPart(executionPart)
+      if (shouldAudit) {
+        this.deps.onAuditUpdate?.(this.buildAuditEntry(options, auditId, 'pending', '正在执行'))
+      }
     }
 
-    const startedAt = Date.now()
     let result: T | ToolFailure
     try {
-      result = await options.execute()
+      result = await options.execute(onOutput)
     } catch (error) {
       const message = error instanceof Error ? error.message : String(error)
       result = { ok: false, error: message }
     }
+    stopLiveOutput()
     const durationMs = Date.now() - startedAt
     const success = Boolean(result.ok)
     const summary = options.summarize
@@ -464,18 +563,15 @@ export class AgentToolExecutor {
       this.deps.upsertPart({
         ...approvalPart,
         status: success ? 'executed' : 'failed',
-        resultSummary: summaryForUi
+        resultSummary: summaryForUi,
+        ...(liveOutput ? { liveOutput } : {})
       })
-    } else {
+    } else if (executionPart) {
       this.deps.upsertPart({
-        id: `part-exec-${randomUUID().slice(0, 8)}`,
-        type: 'execution-badge',
-        toolName: options.toolName,
-        hostId: options.hostId ?? '',
-        hostAlias: options.hostAlias,
-        command: options.action,
+        ...executionPart,
         status: success ? 'completed' : 'failed',
-        resultSummary: summaryForUi
+        resultSummary: summaryForUi,
+        ...(liveOutput ? { liveOutput } : {})
       })
     }
 

@@ -37,8 +37,10 @@ import {
 } from './DrawerTabContextMenu'
 import { formatBrowserTabTitle, normalizeBrowserUrl } from '../utils/browser-url'
 import { Select } from './Select'
+import type { PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
 import { isReducedMotion } from '../utils/motion'
 import { LocalFileTree } from './LocalFileTree'
+import { closeShellPane } from '../state/shell-sessions'
 
 const BrowserPane = lazy(() =>
   import('./BrowserPane').then((m) => ({ default: m.BrowserPane }))
@@ -52,8 +54,10 @@ interface RightDrawerProps {
   sessionKey: string
   tabs: DrawerTab[]
   activeTabId: string
+  allBrowserTabs: PersistedBrowserTabEntry[]
   isFullscreen: boolean
   sessionLocalDirs: string[]
+  sessionLocalFiles: string[]
   scopedHosts: HostRecord[]
   allHosts: HostRecord[]
   hostAccountScope?: Record<string, string[]>
@@ -71,12 +75,14 @@ interface RightDrawerProps {
     kind: Exclude<DrawerTabKind, 'new-tab'>,
     options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
   ) => void
-  onUpdateTabUrl: (tabId: string, url: string, title: string) => void
+  onUpdateTabUrl: (tabId: string, url: string, title: string, ownerSessionKey?: string) => void
   onToggleFullscreen: () => void
   onCollapseDrawer: () => void
   onToggleSubAgentPause: (runId: string) => void
   onAddLocalDir: () => void
+  onAddLocalFiles: () => void
   onRemoveLocalDir: (dirPath: string) => void
+  onRemoveLocalFile: (filePath: string) => void
   onOpenHostPicker: () => void
   onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject') => void
 }
@@ -142,8 +148,10 @@ export function RightDrawer({
   sessionKey,
   tabs,
   activeTabId,
+  allBrowserTabs,
   isFullscreen,
   sessionLocalDirs,
+  sessionLocalFiles,
   scopedHosts,
   allHosts,
   hostAccountScope,
@@ -163,7 +171,9 @@ export function RightDrawer({
   onCollapseDrawer,
   onToggleSubAgentPause,
   onAddLocalDir,
+  onAddLocalFiles,
   onRemoveLocalDir,
+  onRemoveLocalFile,
   onOpenHostPicker,
   onDecideAuditApproval
 }: RightDrawerProps) {
@@ -186,6 +196,8 @@ export function RightDrawer({
   const previousContextKeyRef = useRef(`${contextMode}:${sessionKey}`)
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
+  const shellPaneKeyForTab = (tab: DrawerTab) =>
+    `${contextMode}:${sessionKey}:${tab.id}:${tab.kind}`
 
   useEffect(() => {
     setSearchQuery('')
@@ -327,6 +339,10 @@ export function RightDrawer({
     if (!q) return null
     return {
       dirs: contextMode === 'session' ? sessionLocalDirs.filter((d) => d.toLowerCase().includes(q)) : [],
+      files:
+        contextMode === 'session'
+          ? sessionLocalFiles.filter((file) => file.toLowerCase().includes(q))
+          : [],
       hosts: scopedHosts.filter(
         (h) => h.alias.toLowerCase().includes(q) || h.hostname.toLowerCase().includes(q)
       ),
@@ -340,7 +356,15 @@ export function RightDrawer({
           a.hostAlias.toLowerCase().includes(q)
       )
     }
-  }, [searchQuery, contextMode, sessionLocalDirs, scopedHosts, subAgents, auditLogs])
+  }, [
+    searchQuery,
+    contextMode,
+    sessionLocalDirs,
+    sessionLocalFiles,
+    scopedHosts,
+    subAgents,
+    auditLogs
+  ])
 
   const launcherTiles =
     contextMode === 'asset'
@@ -358,7 +382,7 @@ export function RightDrawer({
         : SESSION_TILES
 
   const tileCounts: Partial<Record<Exclude<DrawerTabKind, 'new-tab'>, number>> = {
-    files: sessionLocalDirs.length,
+    files: sessionLocalDirs.length + sessionLocalFiles.length,
     audit: auditLogs.length,
     subagents: subAgents.length,
     metrics: metricHosts.length
@@ -383,7 +407,16 @@ export function RightDrawer({
   const requestCloseTabs = (tabIds: string[], commit: () => void) => {
     const uniqueIds = Array.from(new Set(tabIds)).filter((id) => !closingTabIds.has(id))
     if (uniqueIds.length === 0) return
+    const closeShellSessions = () => {
+      for (const tabId of uniqueIds) {
+        const tab = tabs.find((item) => item.id === tabId)
+        if (tab && (tab.kind === 'remote-shell' || tab.kind === 'local-shell')) {
+          void closeShellPane(shellPaneKeyForTab(tab))
+        }
+      }
+    }
     if (isReducedMotion()) {
+      closeShellSessions()
       commit()
       return
     }
@@ -396,6 +429,7 @@ export function RightDrawer({
 
     const timer = window.setTimeout(() => {
       closeTimersRef.current = closeTimersRef.current.filter((item) => item !== timer)
+      closeShellSessions()
       commit()
       setClosingTabIds((prev) => {
         const next = new Set(prev)
@@ -529,7 +563,42 @@ export function RightDrawer({
         </div>
       </div>
 
-      <div className="min-h-0 flex-1 overflow-y-auto">
+      <div className="relative min-h-0 flex-1 overflow-hidden">
+        {allBrowserTabs.length > 0 && (
+          <Suspense fallback={<div className="h-full bg-[var(--bg-canvas)]" />}>
+            {allBrowserTabs.map((entry) => {
+              const isVisibleBrowser =
+                contextMode === 'session' &&
+                entry.sessionKey === sessionKey &&
+                activeTab?.kind === 'browser' &&
+                activeTab.id === entry.tab.id
+              return (
+                <div
+                  key={entry.tab.id}
+                  aria-hidden={!isVisibleBrowser}
+                  className={
+                    isVisibleBrowser
+                      ? 'absolute inset-0 z-10 h-full w-full'
+                      : 'pointer-events-none invisible absolute inset-0 z-0 h-full w-full'
+                  }
+                >
+                  <BrowserPane
+                    tabId={entry.tab.id}
+                    url={entry.tab.url}
+                    isActive={isVisibleBrowser}
+                    sessionHosts={scopedHosts}
+                    onNavigate={(nextUrl, nextTitle) =>
+                      onUpdateTabUrl(entry.tab.id, nextUrl, nextTitle, entry.sessionKey)
+                    }
+                  />
+                </div>
+              )
+            })}
+          </Suspense>
+        )}
+
+        {activeTab?.kind !== 'browser' && (
+          <div className="relative z-10 h-full min-h-0 overflow-y-auto bg-[var(--bg-canvas)]">
         {activeTab?.kind === 'new-tab' && (
           <div className="mx-auto flex h-full max-w-[380px] flex-col justify-center px-5 pb-12">
             <form
@@ -567,6 +636,7 @@ export function RightDrawer({
             {searchResults ? (
               <div className="mt-4 divide-y divide-[var(--border-hairline)]">
                 {searchResults.dirs.length === 0 &&
+                searchResults.files.length === 0 &&
                 searchResults.hosts.length === 0 &&
                 searchResults.subAgents.length === 0 &&
                 searchResults.audits.length === 0 ? (
@@ -584,6 +654,17 @@ export function RightDrawer({
                       >
                         <span className="truncate font-mono text-[var(--ink-primary)]">{dir}</span>
                         <span className="shrink-0 text-[var(--ink-secondary)]">目录</span>
+                      </button>
+                    ))}
+                    {searchResults.files.map((file) => (
+                      <button
+                        key={file}
+                        type="button"
+                        onClick={() => onOpenToolInTab('files')}
+                        className="flex w-full items-center justify-between py-2 text-left text-[13.5px]"
+                      >
+                        <span className="truncate font-mono text-[var(--ink-primary)]">{file}</span>
+                        <span className="shrink-0 text-[var(--ink-secondary)]">文件</span>
                       </button>
                     ))}
                     {searchResults.hosts.map((host) => (
@@ -686,20 +767,11 @@ export function RightDrawer({
           </div>
         )}
 
-        {activeTab?.kind === 'browser' && (
-          <Suspense fallback={<div className="h-full bg-[var(--bg-canvas)]" />}>
-            <BrowserPane
-              tabId={activeTab.id}
-              url={activeTab.url}
-              sessionHosts={scopedHosts}
-              onNavigate={(nextUrl, nextTitle) => onUpdateTabUrl(activeTab.id, nextUrl, nextTitle)}
-            />
-          </Suspense>
-        )}
-
         {activeTab?.kind === 'remote-shell' && (
           <Suspense fallback={<div className="h-full bg-[var(--term-bg)]" />}>
             <ShellPane
+              key={shellPaneKeyForTab(activeTab)}
+              paneKey={shellPaneKeyForTab(activeTab)}
               mode="remote"
               hosts={contextMode === 'asset' && selectedAssetHost ? [selectedAssetHost] : scopedHosts}
               allHosts={allHosts}
@@ -715,15 +787,23 @@ export function RightDrawer({
 
         {activeTab?.kind === 'local-shell' && (
           <Suspense fallback={<div className="h-full bg-[var(--term-bg)]" />}>
-            <ShellPane mode="local" localDirs={sessionLocalDirs} />
+            <ShellPane
+              key={shellPaneKeyForTab(activeTab)}
+              paneKey={shellPaneKeyForTab(activeTab)}
+              mode="local"
+              localDirs={sessionLocalDirs}
+            />
           </Suspense>
         )}
 
         {activeTab?.kind === 'files' && (
           <LocalFileTree
             dirs={sessionLocalDirs}
+            files={sessionLocalFiles}
             onAddDir={onAddLocalDir}
+            onAddFiles={onAddLocalFiles}
             onRemoveDir={onRemoveLocalDir}
+            onRemoveFile={onRemoveLocalFile}
           />
         )}
 
@@ -1255,6 +1335,8 @@ export function RightDrawer({
                 })}
               </div>
             )}
+          </div>
+        )}
           </div>
         )}
       </div>

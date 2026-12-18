@@ -1,5 +1,10 @@
-import { useCallback, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import type { DrawerTab, DrawerTabKind, PrimaryNavKey } from '@shared/types'
+
+export interface PersistedBrowserTabEntry {
+  sessionKey: string
+  tab: DrawerTab
+}
 
 const TAB_TITLES: Record<DrawerTabKind, string> = {
   'new-tab': '新标签页',
@@ -103,12 +108,16 @@ export function useDrawerTabs({
 
         const activeIsNewTab = prev.tabs.find((t) => t.id === prev.activeTabId)?.kind === 'new-tab'
         if (activeIsNewTab) {
+          const nextId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${kind}${
+            options?.hostId ? `-${options.hostId}` : ''
+          }`
           return {
-            activeTabId: prev.activeTabId,
+            activeTabId: nextId,
             tabs: prev.tabs.map((t) =>
               t.id === prev.activeTabId
                 ? {
                     ...t,
+                    id: nextId,
                     kind,
                     title: options?.title ?? TAB_TITLES[kind],
                     hostId: options?.hostId,
@@ -121,7 +130,9 @@ export function useDrawerTabs({
         }
 
         const newTab: DrawerTab = {
-          id: `tab-${Date.now()}-${kind}${options?.hostId ? `-${options.hostId}` : ''}`,
+          id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${kind}${
+            options?.hostId ? `-${options.hostId}` : ''
+          }`,
           kind,
           title: options?.title ?? TAB_TITLES[kind],
           hostId: options?.hostId,
@@ -295,14 +306,65 @@ export function useDrawerTabs({
   }, [activeNav, updateSessionDrawer])
 
   const updateTabUrl = useCallback(
-    (tabId: string, url: string, title: string) => {
-      updateSessionDrawer((prev) => ({
-        ...prev,
-        tabs: prev.tabs.map((t) => (t.id === tabId ? { ...t, url, title } : t))
-      }))
+    (tabId: string, url: string, title: string, ownerSessionKey?: string) => {
+      setSessionDrawerByKey((prevMap) => {
+        const targetKey =
+          ownerSessionKey && prevMap[ownerSessionKey]?.tabs.some((t) => t.id === tabId)
+            ? ownerSessionKey
+            : Object.keys(prevMap).find((key) =>
+                prevMap[key]?.tabs.some((t) => t.id === tabId)
+              )
+        if (!targetKey) {
+          const current = prevMap[sessionKey] ?? DEFAULT_SESSION_DRAWER
+          if (!current.tabs.some((t) => t.id === tabId)) return prevMap
+          return {
+            ...prevMap,
+            [sessionKey]: {
+              ...current,
+              tabs: current.tabs.map((t) => (t.id === tabId ? { ...t, url, title } : t))
+            }
+          }
+        }
+        const state = prevMap[targetKey]!
+        const existing = state.tabs.find((t) => t.id === tabId)
+        if (existing && existing.url === url && existing.title === title) return prevMap
+        return {
+          ...prevMap,
+          [targetKey]: {
+            ...state,
+            tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, url, title } : t))
+          }
+        }
+      })
     },
-    [updateSessionDrawer]
+    [sessionKey]
   )
+
+  const migrateSessionDrawer = useCallback((fromKey: string, toKey: string) => {
+    if (!fromKey || !toKey || fromKey === toKey) return
+    setSessionDrawerByKey((prevMap) => {
+      const source = prevMap[fromKey]
+      if (!source || prevMap[toKey]) return prevMap
+      const next = { ...prevMap }
+      next[toKey] = source
+      delete next[fromKey]
+      return next
+    })
+  }, [])
+
+  const allBrowserTabs = useMemo<PersistedBrowserTabEntry[]>(() => {
+    const entries: PersistedBrowserTabEntry[] = []
+    const seen = new Set<string>()
+    for (const [key, drawerState] of Object.entries(sessionDrawerByKey)) {
+      for (const tab of drawerState.tabs) {
+        if (tab.kind === 'browser' && !seen.has(tab.id)) {
+          seen.add(tab.id)
+          entries.push({ sessionKey: key, tab })
+        }
+      }
+    }
+    return entries
+  }, [sessionDrawerByKey])
 
   const isHostsView = activeNav === 'hosts'
 
@@ -313,6 +375,7 @@ export function useDrawerTabs({
     setDrawerFullscreen,
     tabs: isHostsView ? assetDrawerTabs : currentSessionDrawer.tabs,
     activeTabId: isHostsView ? activeAssetTabId : currentSessionDrawer.activeTabId,
+    allBrowserTabs,
     openTabInStack,
     openDrawerTab,
     selectTab,
@@ -321,6 +384,7 @@ export function useDrawerTabs({
     closeOtherTabs,
     closeTabsToRight,
     closeAllTabs,
-    updateTabUrl
+    updateTabUrl,
+    migrateSessionDrawer
   }
 }

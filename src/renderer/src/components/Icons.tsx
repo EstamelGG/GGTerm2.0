@@ -395,11 +395,9 @@ export function TerminalPromptIcon(props: IconProps) {
 export function CommandTraceIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
-      <path d="M5.5 4.25V13.75" />
-      <circle cx="5.5" cy="4.25" r="1.5" />
-      <circle cx="5.5" cy="13.75" r="1.5" />
-      <circle cx="12.5" cy="6.5" r="1.5" />
-      <path d="M12.5 8V10.25A2.25 2.25 0 0 1 10.25 12.5H7" />
+      <rect x="2.5" y="3.25" width="13" height="11.5" rx="2" />
+      <path d="M5.75 7.25L8 9.25L5.75 11.25" />
+      <line x1="9.75" y1="11.25" x2="12.25" y2="11.25" />
     </BaseIcon>
   )
 }

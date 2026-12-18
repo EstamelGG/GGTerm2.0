@@ -30,10 +30,15 @@
   --btn-solid-hover: #333333;
   --btn-solid-ink: #ffffff;
 
-  --status-warn-dot: #d97706;
-  --status-warn-bg: #fef3c7;
-  --status-warn-ink: #92400e;
-  --status-warn-text: #b45309;
+  --warning: #b45309;
+  --warning-bg: #fef3c7;
+  --warning-ink: #92400e;
+  --warning-border: #d97706;
+
+  --status-warn-dot: var(--warning-border);
+  --status-warn-bg: var(--warning-bg);
+  --status-warn-ink: var(--warning-ink);
+  --status-warn-text: var(--warning);
 
   --status-ok-dot: #16a34a;
   --status-ok-bg: #dcfce7;
@@ -87,10 +92,15 @@
   --btn-solid-hover: #e4e4e7;
   --btn-solid-ink: #18181b;
 
-  --status-warn-dot: #f59e0b;
-  --status-warn-bg: #3b2809;
-  --status-warn-ink: #fcd34d;
-  --status-warn-text: #fbbf24;
+  --warning: #fbbf24;
+  --warning-bg: #3b2809;
+  --warning-ink: #fcd34d;
+  --warning-border: #f59e0b;
+
+  --status-warn-dot: var(--warning-border);
+  --status-warn-bg: var(--warning-bg);
+  --status-warn-ink: var(--warning-ink);
+  --status-warn-text: var(--warning);
 
   --status-ok-dot: #22c55e;
   --status-ok-bg: #0f2e1b;
@@ -493,6 +503,25 @@
   animation: ggterm-item-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
+@keyframes ggterm-card-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(10px) scale(0.985);
+  }
+  60% {
+    opacity: 1;
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+.conversation-card-enter {
+  transform-origin: center top;
+  animation: ggterm-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 @keyframes ggterm-setting-flash {
   0%,
   24%,
@@ -528,6 +557,7 @@
   .activity-ring,
   .field-shake,
   .item-enter,
+  .conversation-card-enter,
   .setting-flash,
   .reasoning-effort-label {
     animation: none;
@@ -542,6 +572,7 @@
 :root[data-reduce-motion='true'] .activity-ring,
 :root[data-reduce-motion='true'] .field-shake,
 :root[data-reduce-motion='true'] .item-enter,
+:root[data-reduce-motion='true'] .conversation-card-enter,
 :root[data-reduce-motion='true'] .setting-flash,
 :root[data-reduce-motion='true'] .reasoning-effort-label {
   animation: none !important;

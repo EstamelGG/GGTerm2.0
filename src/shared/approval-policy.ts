@@ -15,7 +15,7 @@ export const APPROVAL_POLICY_OPTIONS: ApprovalPolicyOption[] = [
   {
     value: 'readonly-auto',
     label: '自动模式',
-    hint: '每次操作都会交给模型审批，让模型判断是否需要审批'
+    hint: '只读与无副作用浏览自动放行，变更操作由模型评估是否需确认'
   },
   {
     value: 'full-auto',

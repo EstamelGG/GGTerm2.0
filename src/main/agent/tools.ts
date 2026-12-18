@@ -33,11 +33,11 @@ import {
   readLocalFileForAgent,
   removeLocalPath,
   renameLocalPath,
-  resolveLocalPath,
   revealLocalPath,
   writeLocalFileContent
 } from '../local/local-files'
 import type { LocalExecResult, LocalShellKind } from '../local/local-shell-manager'
+import { removeSessionTempDir } from '../local/default-workspace'
 import type { ManagedShellSession } from '../shell/types'
 import type { SshExecResult } from '../ssh/ssh-manager'
 import {
@@ -56,6 +56,7 @@ const hostAccountSchema = z.object({
   authMethod: z.enum(['key', 'password']),
   password: z.string().optional().describe('SSH password; stored only in local app database'),
   privateKeyPath: z.string().optional().describe('Local private key path, supports ~/'),
+  privateKey: z.string().optional().describe('Inline private key stored in the app database'),
   isDefault: z.boolean().optional()
 })
 
@@ -113,6 +114,8 @@ function normalizeAccounts(
       account.privateKeyPath !== undefined
         ? account.privateKeyPath.trim()
         : inherited?.privateKeyPath
+    const privateKey =
+      account.privateKey !== undefined ? account.privateKey : inherited?.privateKey
     return {
       id,
       ...(label ? { label } : {}),
@@ -120,6 +123,7 @@ function normalizeAccounts(
       authMethod: account.authMethod === 'password' ? 'password' : 'key',
       ...(password !== undefined ? { password } : {}),
       ...(privateKeyPath ? { privateKeyPath } : {}),
+      ...(privateKey?.trim() ? { privateKey } : {}),
       _index: index
     }
   }
@@ -214,6 +218,7 @@ function summarizeThread(thread: ThreadRecord) {
     title: thread.title,
     projectId: thread.projectId,
     localDirs: thread.localDirs,
+    localFiles: thread.localFiles,
     hostIds: thread.hostIds,
     ...(thread.hostAccountScope ? { hostAccountScope: thread.hostAccountScope } : {}),
     modelId: thread.modelId,
@@ -337,10 +342,81 @@ function truncateExecResult<T extends { stdout: string; stderr: string }>(result
   }
 }
 
-function resolveLocalCwd(executor: AgentToolExecutor, raw?: string): string | undefined {
-  const cleaned = raw?.trim()
-  if (!cleaned) return executor.defaultLocalDir
-  return resolveLocalPath(cleaned, executor.defaultLocalDir)
+function toToolError(error: unknown): ToolFailure {
+  return {
+    ok: false,
+    error: error instanceof Error ? error.message : String(error)
+  }
+}
+
+function resolveScopedLocalPath(
+  executor: AgentToolExecutor,
+  rawPath: string,
+  options: {
+    baseDir?: string
+    kind?: 'any' | 'file' | 'directory'
+    mustExist?: boolean
+  } = {}
+): string | ToolFailure {
+  try {
+    return executor.resolveLocalPath(rawPath, options)
+  } catch (error) {
+    return toToolError(error)
+  }
+}
+
+function resolveLocalCwd(
+  executor: AgentToolExecutor,
+  raw?: string
+): string | ToolFailure {
+  try {
+    return executor.resolveLocalWorkingDirectory(raw)
+  } catch (error) {
+    return toToolError(error)
+  }
+}
+
+function validateAuthorizedHostIds(
+  executor: AgentToolExecutor,
+  hostIds: readonly string[]
+): ToolFailure | null {
+  const existing = validateHostIds(executor, hostIds)
+  if (existing) return existing
+  const unauthorized = hostIds.filter((hostId) => !executor.isHostAuthorized(hostId))
+  return unauthorized.length > 0
+    ? {
+        ok: false,
+        error: `主机未在当前会话中授权：${unauthorized.join('、')}`
+      }
+    : null
+}
+
+function validateAuthorizedLocalDirs(
+  executor: AgentToolExecutor,
+  localDirs: readonly string[]
+): ToolFailure | null {
+  const allowed = new Set(executor.allLocalDirs)
+  const unauthorized = localDirs.filter((dir) => !allowed.has(dir))
+  return unauthorized.length > 0
+    ? {
+        ok: false,
+        error: `本地目录未在当前会话中授权：${unauthorized.join('、')}`
+      }
+    : null
+}
+
+function validateAuthorizedLocalFiles(
+  executor: AgentToolExecutor,
+  localFiles: readonly string[]
+): ToolFailure | null {
+  const allowed = new Set(executor.allLocalFiles)
+  const unauthorized = localFiles.filter((file) => !allowed.has(file))
+  return unauthorized.length > 0
+    ? {
+        ok: false,
+        error: `本地文件未在当前会话中授权：${unauthorized.join('、')}`
+      }
+    : null
 }
 
 function quotePosixShell(value: string): string {
@@ -364,10 +440,9 @@ function clampNumber(value: number | undefined, min: number, max: number, fallba
   return Math.max(min, Math.min(max, value))
 }
 
-function requireAuthorizedHost(
+function requireAuthorizedHostRecord(
   executor: AgentToolExecutor,
-  hostId: string,
-  accountId?: string
+  hostId: string
 ): HostRecord | ToolFailure {
   const host = executor.getAuthorizedHost(hostId)
   if (!host) {
@@ -379,6 +454,16 @@ function requireAuthorizedHost(
         : `未找到主机 ${hostId}。请先调用 list_hosts 查看可用主机。`
     }
   }
+  return host
+}
+
+function requireAuthorizedHost(
+  executor: AgentToolExecutor,
+  hostId: string,
+  accountId?: string
+): HostRecord | ToolFailure {
+  const host = requireAuthorizedHostRecord(executor, hostId)
+  if (isFailure(host)) return host
   return executor.resolveHostForExecution(host, accountId)
 }
 
@@ -422,6 +507,16 @@ function requireOwnedLocalShellSession(
   }
   if (session.ownerThreadId !== executor.deps.threadId) {
     return { ok: false, error: '该本地 Shell 会话不属于当前会话，无法访问' }
+  }
+  if (session.cwd) {
+    try {
+      executor.resolveLocalPath(session.cwd, { kind: 'directory', mustExist: true })
+    } catch {
+      return {
+        ok: false,
+        error: `本地 Shell 会话的工作目录未在当前会话中授权：${session.cwd}`
+      }
+    }
   }
   return session
 }
@@ -484,7 +579,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     }),
     create_host: tool({
       description:
-        'Create a new SSH host, including addresses, login accounts, and optional jump chains. The new host is authorized for the remainder of this agent run.',
+        'Create a new SSH host record, including addresses, login accounts, and optional jump chains. The new host is not authorized for execution until the user selects it in the session.',
       inputSchema: z.object({
         alias: z.string().min(1),
         hostname: z.string().min(1),
@@ -557,13 +652,12 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
               updatedAt: now
             }
             const created = executor.deps.db.insertHost(host)
-            executor.addAuthorizedHost(created.id)
             executor.notifyDataChanged('hosts')
             const allHosts = executor.listAllHosts()
             return {
               ok: true,
-              host: summarizeHost(created, allHosts, true),
-              message: `主机已创建并已加入当前会话授权范围。注意：若该主机的跳板链依赖具体主机账号，请确认 hopHostIds 对应主机配置完整。`
+              host: summarizeHost(created, allHosts, false),
+              message: `主机已创建，但尚未加入当前会话授权范围；需要用户选择后才能访问。注意：若该主机的跳板链依赖具体主机账号，请确认 hopHostIds 对应主机配置完整。`
             }
           },
           summarize: (value) =>
@@ -573,7 +667,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     }),
     update_host: tool({
       description:
-        'Update an existing host, including its alias, address, login accounts, addresses, and jump chains. Only fields provided are changed.',
+        'Update an existing host record, including its alias, address, login accounts, addresses, and jump chains. Only fields provided are changed. This is local workspace management and does not require the host to be authorized for execution.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         alias: z.string().min(1).optional(),
@@ -684,7 +778,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     delete_host: tool({
-      description: 'Delete a host from the local workspace. This cannot be undone.',
+      description: 'Delete a host from the local workspace. This is local workspace management and does not require the host to be authorized for execution. This cannot be undone.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         reason: z.string().min(1)
@@ -720,7 +814,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     move_host_folder: tool({
-      description: 'Move a host into a folder, or pass folderId=null to move it to the root.',
+      description: 'Move a host into a folder, or pass folderId=null to move it to the root. This only organizes workspace assets and does not require the host to be authorized for execution.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         folderId: z.string().nullable(),
@@ -760,7 +854,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     toggle_host_pin: tool({
-      description: 'Pin or unpin a host in the local workspace.',
+      description: 'Pin or unpin a host in the local workspace. This only organizes workspace assets and does not require the host to be authorized for execution.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         reason: z.string().min(1)
@@ -1045,10 +1139,11 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     }),
     create_project: tool({
       description:
-        'Create a workspace project with optional local directories, authorized hosts, and a per-host account scope.',
+        'Create a workspace project with optional local directories/files, authorized hosts, and a per-host account scope. Only resources already authorized in this session may be attached.',
       inputSchema: z.object({
         name: z.string().min(1),
         localDirs: z.array(z.string()).optional(),
+        localFiles: z.array(z.string()).optional(),
         hostIds: z.array(z.string()).optional(),
         hostAccountScope: accountScopeSchema.optional(),
         reason: z.string().min(1)
@@ -1068,8 +1163,13 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           hostAlias: '工作区',
           execute: async () => {
             const localDirs = normalizeStringArray(input.localDirs) ?? []
+            const localFiles = normalizeStringArray(input.localFiles) ?? []
             const hostIds = normalizeStringArray(input.hostIds) ?? []
-            const invalidHosts = validateHostIds(executor, hostIds)
+            const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
+            if (invalidDirs) return invalidDirs
+            const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
+            if (invalidFiles) return invalidFiles
+            const invalidHosts = validateAuthorizedHostIds(executor, hostIds)
             if (invalidHosts) return invalidHosts
             const normalizedScope = normalizeAccountScope(
               executor,
@@ -1083,6 +1183,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
               id: `proj-${randomUUID().slice(0, 8)}`,
               name,
               localDirs,
+              localFiles,
               hostIds,
               ...(scope ? { hostAccountScope: scope } : {}),
               isPinned: false,
@@ -1113,6 +1214,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
         projectId: z.string().min(1),
         name: z.string().min(1).optional(),
         localDirs: z.array(z.string()).optional(),
+        localFiles: z.array(z.string()).optional(),
         hostIds: z.array(z.string()).optional(),
         hostAccountScope: accountScopeSchema.nullable().optional(),
         reason: z.string().min(1)
@@ -1140,12 +1242,28 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
               input.localDirs !== undefined
                 ? normalizeStringArray(input.localDirs) ?? []
                 : existing.localDirs
+            const localFiles =
+              input.localFiles !== undefined
+                ? normalizeStringArray(input.localFiles) ?? []
+                : existing.localFiles
             const hostIds =
               input.hostIds !== undefined
                 ? normalizeStringArray(input.hostIds) ?? []
                 : existing.hostIds
+            if (input.localDirs !== undefined) {
+              const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
+              if (invalidDirs) return invalidDirs
+            }
+            if (input.localFiles !== undefined) {
+              const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
+              if (invalidFiles) return invalidFiles
+            }
             const invalidHosts = validateHostIds(executor, hostIds)
             if (invalidHosts) return invalidHosts
+            if (input.hostIds !== undefined) {
+              const invalidAuthorizedHosts = validateAuthorizedHostIds(executor, hostIds)
+              if (invalidAuthorizedHosts) return invalidAuthorizedHosts
+            }
 
             let nextScope: Record<string, string[]> | undefined
             if (input.hostAccountScope === null) {
@@ -1167,6 +1285,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
             const updated = executor.deps.db.updateProject(existing.id, {
               name,
               localDirs,
+              localFiles,
               hostIds,
               hostAccountScope: nextScope ?? {}
             })
@@ -1344,11 +1463,12 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     }),
     create_thread: tool({
       description:
-        'Create a conversation thread. If a project is specified, omitted localDirs, hostIds, and hostAccountScope are inherited from the project.',
+        'Create a conversation thread. If a project is specified, omitted localDirs, localFiles, hostIds, and hostAccountScope are inherited from the project. Explicitly attached resources must already be authorized in this session.',
       inputSchema: z.object({
         title: z.string().optional(),
         projectId: z.string().nullable().optional(),
         localDirs: z.array(z.string()).optional(),
+        localFiles: z.array(z.string()).optional(),
         hostIds: z.array(z.string()).optional(),
         hostAccountScope: accountScopeSchema.nullable().optional(),
         modelId: z.string().optional(),
@@ -1377,12 +1497,28 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
               input.localDirs !== undefined
                 ? normalizeStringArray(input.localDirs) ?? []
                 : project?.localDirs ?? []
+            const localFiles =
+              input.localFiles !== undefined
+                ? normalizeStringArray(input.localFiles) ?? []
+                : project?.localFiles ?? []
             const hostIds =
               input.hostIds !== undefined
                 ? normalizeStringArray(input.hostIds) ?? []
                 : project?.hostIds ?? []
+            if (input.localDirs !== undefined) {
+              const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
+              if (invalidDirs) return invalidDirs
+            }
+            if (input.localFiles !== undefined) {
+              const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
+              if (invalidFiles) return invalidFiles
+            }
             const invalidHosts = validateHostIds(executor, hostIds)
             if (invalidHosts) return invalidHosts
+            if (input.hostIds !== undefined) {
+              const invalidAuthorizedHosts = validateAuthorizedHostIds(executor, hostIds)
+              if (invalidAuthorizedHosts) return invalidAuthorizedHosts
+            }
 
             const rawScope =
               input.hostAccountScope === null
@@ -1403,6 +1539,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
               title,
               projectId,
               localDirs,
+              localFiles,
               hostIds,
               ...(scope ? { hostAccountScope: scope } : {}),
               modelId: selection.modelId,
@@ -1428,12 +1565,13 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     }),
     update_thread: tool({
       description:
-        'Update a thread: rename, move to/unassign from a project, change local dirs, hosts, account scope, model, reasoning effort, pin, unread, or archive state.',
+        'Update a thread: rename, move to/unassign from a project, change local dirs/files, hosts, account scope, model, reasoning effort, pin, unread, or archive state. Explicitly attached resources must already be authorized in this session.',
       inputSchema: z.object({
         threadId: z.string().min(1),
         title: z.string().min(1).optional(),
         projectId: z.string().nullable().optional(),
         localDirs: z.array(z.string()).optional(),
+        localFiles: z.array(z.string()).optional(),
         hostIds: z.array(z.string()).optional(),
         hostAccountScope: accountScopeSchema.nullable().optional(),
         modelId: z.string().optional(),
@@ -1478,12 +1616,28 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
               input.localDirs !== undefined
                 ? normalizeStringArray(input.localDirs) ?? []
                 : existing.localDirs
+            const localFiles =
+              input.localFiles !== undefined
+                ? normalizeStringArray(input.localFiles) ?? []
+                : existing.localFiles
             const hostIds =
               input.hostIds !== undefined
                 ? normalizeStringArray(input.hostIds) ?? []
                 : existing.hostIds
+            if (input.localDirs !== undefined) {
+              const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
+              if (invalidDirs) return invalidDirs
+            }
+            if (input.localFiles !== undefined) {
+              const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
+              if (invalidFiles) return invalidFiles
+            }
             const invalidHosts = validateHostIds(executor, hostIds)
             if (invalidHosts) return invalidHosts
+            if (input.hostIds !== undefined) {
+              const invalidAuthorizedHosts = validateAuthorizedHostIds(executor, hostIds)
+              if (invalidAuthorizedHosts) return invalidAuthorizedHosts
+            }
 
             let nextScope: Record<string, string[]> | undefined
             if (input.hostAccountScope === null) {
@@ -1517,6 +1671,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
               ...(nextTitle !== undefined ? { title: nextTitle } : {}),
               projectId,
               localDirs,
+              localFiles,
               hostIds,
               hostAccountScope: nextScope ?? {},
               ...(selection
@@ -1621,6 +1776,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
             if (deleted) {
               sshManager.closeShellSessionsForThread(existing.id)
               localShellManager.closeShellSessionsForThread(existing.id)
+              removeSessionTempDir(existing.id)
               executor.notifyDataChanged('threads')
               return { ok: true, threadId: existing.id, title: existing.title }
             }
@@ -1636,7 +1792,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
   const remoteShellTools: ToolSet = {
     ssh_exec: tool({
       description:
-        'Execute a one-shot shell command on an authorized SSH host. For REPLs, sudo prompts, or long-running interactive commands, use ssh_shell_start instead.',
+        'Execute a one-shot shell command on an authorized SSH host. Before running OS- or package-manager-specific commands on a host, confirm its operating system, distribution, and package manager instead of assuming apt, yum, dnf, or apk. For REPLs, sudo prompts, or long-running interactive commands, use ssh_shell_start instead.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         command: z.string().min(1),
@@ -1657,11 +1813,12 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           category,
           hostId: host.id,
           hostAlias: host.alias,
-          execute: async () =>
+          execute: async (onOutput) =>
             truncateExecResult(
               await sshManager.execCommand(host, input.command, {
                 ...remoteOptions(executor, input),
-                timeoutMs: input.timeoutMs
+                timeoutMs: input.timeoutMs,
+                onOutput
               })
             ),
           summarize: summarizeExecResult
@@ -1670,7 +1827,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     }),
     ssh_shell_start: tool({
       description:
-        'Start an interactive remote SSH shell session with a PTY. Use ssh_shell_write to send commands or input, ssh_shell_read to poll output, ssh_shell_interrupt to send Ctrl+C, and ssh_shell_close when done.',
+        'Start an interactive remote SSH shell session with a PTY. Confirm the remote operating system, distribution, and package manager before sending OS- or package-manager-specific commands. Use ssh_shell_write to send commands or input, ssh_shell_read to poll output, ssh_shell_interrupt to send Ctrl+C, and ssh_shell_close when done.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         cwd: z.string().optional().describe('Optional starting directory; use cd inside the shell if unsupported'),
@@ -1921,16 +2078,17 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
   const localShellTools: ToolSet = {
     local_exec: tool({
       description:
-        'Execute a one-shot command on the local machine. For interactive REPLs or commands needing prompts, use local_shell_start instead.',
+        'Execute a one-shot command on the local machine inside an authorized local directory. Only use commands and syntax compatible with the local operating system described in the runtime context; do not use Windows cmd/PowerShell commands on macOS or Linux. For interactive REPLs or commands needing prompts, use local_shell_start instead.',
       inputSchema: z.object({
         command: z.string().min(1),
-        cwd: z.string().optional().describe('Working directory; defaults to first local directory or home'),
+        cwd: z.string().optional().describe('Working directory; must be inside an authorized local directory and defaults to the first authorized local directory'),
         timeoutMs: z.number().int().min(500).max(1_800_000).optional(),
         shell: z.enum(['auto', 'powershell', 'cmd', 'bash', 'sh']).optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
         const cwd = resolveLocalCwd(executor, input.cwd)
+        if (isFailure(cwd)) return cwd
         const category = executor.deps.approvalGate.classifyCommand(input.command)
         return executor.runGated({
           toolName: 'local_exec',
@@ -1940,12 +2098,13 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           reason: input.reason,
           category,
           hostAlias: '本机',
-          execute: async () =>
+          execute: async (onOutput) =>
             truncateExecResult(
               await localShellManager.execCommand(input.command, {
                 cwd,
                 timeoutMs: input.timeoutMs,
-                shell: input.shell as LocalShellKind | undefined
+                shell: input.shell as LocalShellKind | undefined,
+                onOutput
               })
             ),
           summarize: summarizeExecResult
@@ -1954,7 +2113,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     }),
     local_shell_start: tool({
       description:
-        'Start an interactive local shell session. Use local_shell_write to send commands, local_shell_read to poll, local_shell_interrupt to interrupt, and local_shell_close to end it.',
+        'Start an interactive local shell session inside an authorized local directory. Use local_shell_write to send commands, local_shell_read to poll, local_shell_interrupt to interrupt, and local_shell_close to end it.',
       inputSchema: z.object({
         cwd: z.string().optional(),
         shell: z.enum(['auto', 'powershell', 'cmd', 'bash', 'sh']).optional(),
@@ -1962,6 +2121,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
         const cwd = resolveLocalCwd(executor, input.cwd)
+        if (isFailure(cwd)) return cwd
         return executor.runGated({
           toolName: 'local_shell_start',
           toolCallId,
@@ -2155,7 +2315,19 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
             ok: true,
             sessions: localShellManager
               .listShellSessions()
-              .filter((session) => session.ownerThreadId === executor.deps.threadId)
+              .filter((session) => {
+                if (session.ownerThreadId !== executor.deps.threadId) return false
+                if (!session.cwd) return true
+                try {
+                  executor.resolveLocalPath(session.cwd, {
+                    kind: 'directory',
+                    mustExist: true
+                  })
+                  return true
+                } catch {
+                  return false
+                }
+              })
               .map((session) => ({
                 id: session.id,
                 label: session.label,
@@ -2289,7 +2461,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     sftp_upload: tool({
-      description: 'Upload a local file to a remote host over SFTP.',
+      description: 'Upload an authorized local file to an authorized remote host over SFTP.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         localPath: z.string().min(1),
@@ -2300,15 +2472,11 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
-        let localPath = input.localPath
-        try {
-          localPath = resolveLocalPath(input.localPath, executor.defaultLocalDir)
-        } catch (error) {
-          return {
-            ok: false,
-            error: error instanceof Error ? error.message : String(error)
-          } satisfies ToolFailure
-        }
+        const localPath = resolveScopedLocalPath(executor, input.localPath, {
+          kind: 'file',
+          mustExist: true
+        })
+        if (isFailure(localPath)) return localPath
         return executor.runGated({
           toolName: 'sftp_upload',
           toolCallId,
@@ -2326,7 +2494,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     sftp_download: tool({
-      description: 'Download a remote file to a local path over SFTP. Missing local parent directories are created.',
+      description: 'Download a remote file from an authorized host to an authorized local path over SFTP. Missing local parent directories are created.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         remotePath: z.string().min(1),
@@ -2337,15 +2505,10 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
-        let localPath = input.localPath
-        try {
-          localPath = resolveLocalPath(input.localPath, executor.defaultLocalDir)
-        } catch (error) {
-          return {
-            ok: false,
-            error: error instanceof Error ? error.message : String(error)
-          } satisfies ToolFailure
-        }
+        const localPath = resolveScopedLocalPath(executor, input.localPath, {
+          kind: 'any'
+        })
+        if (isFailure(localPath)) return localPath
         return executor.runGated({
           toolName: 'sftp_download',
           toolCallId,
@@ -2461,14 +2624,18 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
   const localFileTools: ToolSet = {
     local_list_directory: tool({
       description:
-        'List a local directory. Relative paths resolve against baseDir or the first local directory mounted in this conversation.',
+        'List a local directory inside the directories authorized for this conversation. Relative paths resolve against an authorized baseDir or the first authorized local directory.',
       inputSchema: z.object({
         path: z.string().min(1).default('.'),
         baseDir: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        const resolvedPath = resolveScopedLocalPath(executor, input.path, {
+          baseDir: input.baseDir,
+          kind: 'directory'
+        })
+        if (isFailure(resolvedPath)) return resolvedPath
         return executor.runGated({
           toolName: 'local_list_directory',
           toolCallId,
@@ -2478,7 +2645,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           category: 'readonly',
           hostAlias: '本机',
           audit: false,
-          execute: async () => listLocalDirectory(input.path, baseDir),
+          execute: async () => listLocalDirectory(resolvedPath),
           summarize: (value) =>
             value.ok && 'entries' in value
               ? `目录 ${value.path ?? input.path} 共 ${value.total ?? value.entries?.length ?? 0} 项`
@@ -2487,7 +2654,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     local_read_file: tool({
-      description: 'Read a local file. Text files return content; binary files return base64 when encoding is auto.',
+      description: 'Read an authorized local file. Text files return content; binary files return base64 when encoding is auto. Paths outside authorized directories/files are rejected.',
       inputSchema: z.object({
         path: z.string().min(1),
         baseDir: z.string().optional(),
@@ -2497,7 +2664,12 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        const resolvedPath = resolveScopedLocalPath(executor, input.path, {
+          baseDir: input.baseDir,
+          kind: 'file',
+          mustExist: true
+        })
+        if (isFailure(resolvedPath)) return resolvedPath
         return executor.runGated({
           toolName: 'local_read_file',
           toolCallId,
@@ -2508,8 +2680,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           hostAlias: '本机',
           audit: false,
           execute: async () =>
-            readLocalFileForAgent(input.path, {
-              baseDir,
+            readLocalFileForAgent(resolvedPath, {
               encoding: input.encoding,
               maxBytes: input.maxBytes,
               maxChars: input.maxChars
@@ -2520,7 +2691,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     local_write_file: tool({
-      description: 'Write text or base64-decoded content to a local file.',
+      description: 'Write text or base64-decoded content to a local file inside an authorized directory or to an explicitly authorized local file.',
       inputSchema: z.object({
         path: z.string().min(1),
         content: z.string(),
@@ -2530,7 +2701,11 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        const resolvedPath = resolveScopedLocalPath(executor, input.path, {
+          baseDir: input.baseDir,
+          kind: 'file'
+        })
+        if (isFailure(resolvedPath)) return resolvedPath
         const bytes = Buffer.byteLength(
           input.content,
           input.encoding === 'base64' ? 'base64' : 'utf8'
@@ -2544,8 +2719,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           category: 'mutation',
           hostAlias: '本机',
           execute: async () =>
-            writeLocalFileContent(input.path, input.content, {
-              baseDir,
+            writeLocalFileContent(resolvedPath, input.content, {
               encoding: input.encoding,
               createParents: input.createParents
             }),
@@ -2555,7 +2729,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     local_mkdir: tool({
-      description: 'Create a local directory, recursively by default.',
+      description: 'Create a local directory inside an authorized local directory, recursively by default.',
       inputSchema: z.object({
         path: z.string().min(1),
         baseDir: z.string().optional(),
@@ -2563,7 +2737,11 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        const resolvedPath = resolveScopedLocalPath(executor, input.path, {
+          baseDir: input.baseDir,
+          kind: 'directory'
+        })
+        if (isFailure(resolvedPath)) return resolvedPath
         return executor.runGated({
           toolName: 'local_mkdir',
           toolCallId,
@@ -2573,8 +2751,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           category: 'mutation',
           hostAlias: '本机',
           execute: async () =>
-            createLocalDirectory(input.path, {
-              baseDir,
+            createLocalDirectory(resolvedPath, {
               recursive: input.recursive ?? true
             }),
           summarize: (value) =>
@@ -2584,7 +2761,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     }),
     local_remove: tool({
       description:
-        'Delete a local file or directory. Set recursive=true to remove a non-empty directory.',
+        'Delete an authorized local file or directory. Set recursive=true to remove a non-empty directory.',
       inputSchema: z.object({
         path: z.string().min(1),
         baseDir: z.string().optional(),
@@ -2592,7 +2769,12 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        const resolvedPath = resolveScopedLocalPath(executor, input.path, {
+          baseDir: input.baseDir,
+          kind: 'any',
+          mustExist: true
+        })
+        if (isFailure(resolvedPath)) return resolvedPath
         return executor.runGated({
           toolName: 'local_remove',
           toolCallId,
@@ -2602,8 +2784,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           category: 'mutation',
           hostAlias: '本机',
           execute: async () =>
-            removeLocalPath(input.path, {
-              baseDir,
+            removeLocalPath(resolvedPath, {
               recursive: input.recursive ?? false
             }),
           summarize: (value) =>
@@ -2612,7 +2793,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     local_rename: tool({
-      description: 'Rename or move a local file or directory.',
+      description: 'Rename or move an authorized local file or directory. Both source and destination must stay inside the authorized scope.',
       inputSchema: z.object({
         path: z.string().min(1),
         newPath: z.string().min(1),
@@ -2620,7 +2801,17 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        const resolvedFrom = resolveScopedLocalPath(executor, input.path, {
+          baseDir: input.baseDir,
+          kind: 'any',
+          mustExist: true
+        })
+        if (isFailure(resolvedFrom)) return resolvedFrom
+        const resolvedTo = resolveScopedLocalPath(executor, input.newPath, {
+          baseDir: input.baseDir,
+          kind: 'any'
+        })
+        if (isFailure(resolvedTo)) return resolvedTo
         return executor.runGated({
           toolName: 'local_rename',
           toolCallId,
@@ -2629,10 +2820,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           reason: input.reason,
           category: 'mutation',
           hostAlias: '本机',
-          execute: async () =>
-            renameLocalPath(input.path, input.newPath, {
-              baseDir
-            }),
+          execute: async () => renameLocalPath(resolvedFrom, resolvedTo),
           summarize: (value) =>
             value.ok && 'toPath' in value ? `已重命名为 ${value.toPath}` : '重命名本地路径失败'
         })
@@ -2640,7 +2828,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     }),
     local_open_path: tool({
       description:
-        'Open a local file or directory in the built-in editor (for text files) or with the system application. You can request mode external to always use the OS.',
+        'Open an authorized local file or directory in the built-in editor (for text files) or with the system application. You can request mode external to always use the OS.',
       inputSchema: z.object({
         path: z.string().min(1),
         baseDir: z.string().optional(),
@@ -2648,16 +2836,12 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
-        let resolved = ''
-        try {
-          resolved = resolveLocalPath(input.path, baseDir)
-        } catch (error) {
-          return {
-            ok: false,
-            error: error instanceof Error ? error.message : String(error)
-          } satisfies ToolFailure
-        }
+        const resolved = resolveScopedLocalPath(executor, input.path, {
+          baseDir: input.baseDir,
+          kind: 'any',
+          mustExist: true
+        })
+        if (isFailure(resolved)) return resolved
         const mode = input.mode ?? 'auto'
         return executor.runGated({
           toolName: 'local_open_path',
@@ -2682,14 +2866,19 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
       }
     }),
     local_reveal_path: tool({
-      description: 'Reveal a local file or directory in the system file manager.',
+      description: 'Reveal an authorized local file or directory in the system file manager.',
       inputSchema: z.object({
         path: z.string().min(1),
         baseDir: z.string().optional(),
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const baseDir = input.baseDir?.trim() || executor.defaultLocalDir
+        const resolvedPath = resolveScopedLocalPath(executor, input.path, {
+          baseDir: input.baseDir,
+          kind: 'any',
+          mustExist: true
+        })
+        if (isFailure(resolvedPath)) return resolvedPath
         return executor.runGated({
           toolName: 'local_reveal_path',
           toolCallId,
@@ -2698,7 +2887,7 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
           reason: input.reason,
           category: 'readonly',
           hostAlias: '本机',
-          execute: async () => revealLocalPath(input.path, baseDir),
+          execute: async () => revealLocalPath(resolvedPath),
           summarize: (value) =>
             value.ok && 'path' in value ? `已定位 ${value.path}` : '定位本地路径失败'
         })
@@ -2816,8 +3005,12 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
             })
           },
           summarize: (value) =>
-            value.ok && 'title' in value && value.title
-              ? `已检查页面：${value.title}`
+            value.ok
+              ? 'title' in value && value.title
+                ? `已检查页面：${value.title}`
+                : 'url' in value && value.url
+                  ? `已检查页面：${value.url}`
+                  : '页面检查完成'
               : '检查网页失败'
         })
       }
@@ -2834,13 +3027,23 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
+        const targetMeta = browserController
+          ? await browserController.describeTarget({
+              ref: input.ref,
+              selector: input.selector,
+              text: input.text
+            })
+          : null
+        const targetDisplay = targetMeta?.label
+          ? `「${targetMeta.label.slice(0, 48)}」${targetMeta.ariaExpanded !== undefined ? '（展开/折叠）' : targetMeta.tag === 'a' ? '（链接）' : ''}`
+          : input.ref || input.selector || input.text || ''
         return executor.runGated({
           toolName: 'browser_click',
           toolCallId,
           abortSignal,
-          action: `点击网页元素 ${input.ref || input.selector || input.text || ''}`.trim(),
+          action: `点击网页元素 ${targetDisplay}`.trim(),
           reason: input.reason,
-          category: 'mutation',
+          category: targetMeta?.isBenignNavigation ? 'readonly' : 'mutation',
           hostAlias: '内嵌浏览器',
           execute: async () => {
             if (!browserController) {

@@ -1,0 +1,1138 @@
+import {
+  getDefaultHostAccount,
+  getDefaultHostAddress,
+  getHostAccounts,
+  getHostAddresses
+} from './host-utils'
+import type { HostAddress, HostRecord } from './types'
+
+export type SlashCommandId =
+  | 'host'
+  | 'inspect'
+  | 'deploy'
+  | 'files'
+  | 'web'
+  | 'plan'
+  | 'goal'
+  | 'compact'
+
+export type ComposerMode = 'plan' | 'goal'
+
+export interface SlashCommandDef {
+  id: SlashCommandId
+  /** Command token without leading slash. */
+  command: string
+  /** Concise Chinese title shown in autocomplete & home cards. */
+  title: string
+  /** One-line description of what the command instructs the Agent to do. */
+  description: string
+  /** Optional short usage hint shown after /command in autocomplete. */
+  argHint?: string
+  aliases?: string[]
+  /** Operational workflow guidance injected into the Agent's per-turn context. */
+  promptDirective: string
+  /** If true, forces context compaction before generating a reply. */
+  forceCompaction?: boolean
+  /** If true, restricts the turn to read-only exploration before proposing changes. */
+  readonlyOnly?: boolean
+}
+
+export const SLASH_COMMANDS: SlashCommandDef[] = [
+  {
+    id: 'host',
+    command: 'host',
+    title: '主机运维',
+    description: '登录远程主机排障、查日志或执行操作，配合 @主机 / @IP',
+    argHint: '@主机 任务描述',
+    aliases: ['ssh', 'server'],
+    promptDirective:
+      '聚焦远程主机运维与排障：优先核对目标主机并调用 ssh_exec / ssh_shell_start 获取真实输出；若引用了未保存的主机且缺少账号凭据，先向用户确认登录信息，不要编造命令结果。'
+  },
+  {
+    id: 'inspect',
+    command: 'inspect',
+    title: '资源巡检',
+    description: '只读检查 CPU、内存、磁盘、关键服务与异常日志',
+    argHint: '@主机 可选关注点',
+    aliases: ['audit', 'check', 'health'],
+    readonlyOnly: true,
+    promptDirective:
+      '执行只读健康巡检：依次采样负载/CPU、内存、磁盘、关键服务状态与近期错误日志，不执行任何写入或重启变更，最后输出结构化结论与建议。'
+  },
+  {
+    id: 'deploy',
+    command: 'deploy',
+    title: '部署发布',
+    description: '结合本地 @目录 与远程 @主机 核对差异并发布',
+    argHint: '@本地目录 @目标主机 发布说明',
+    aliases: ['release'],
+    promptDirective:
+      '按安全发布流程推进：先核对本地目录产物与目标主机现状，明确变更差异和回滚点；上传、改配置与重载服务严格遵守审批策略，变更后执行健康验证。'
+  },
+  {
+    id: 'files',
+    command: 'files',
+    title: '文件管理',
+    description: '浏览、读取或通过 SFTP 上传下载本地与远程文件',
+    argHint: '@主机或目录 文件操作',
+    aliases: ['sftp', 'file'],
+    promptDirective:
+      '聚焦文件与配置管理：优先使用 sftp_* 与 local_* 工具列出目录、读取/对比配置或传输文件；执行写入、覆盖或删除前确认目标路径并说明影响。'
+  },
+  {
+    id: 'web',
+    command: 'web',
+    title: '网页操作',
+    description: '用内置浏览器打开页面、检查状态、交互并截图验证',
+    argHint: '网址或验证目标',
+    aliases: ['browser'],
+    promptDirective:
+      '使用内置浏览器工具（browser_open / browser_navigate / browser_inspect / browser_click / browser_screenshot）访问并操作目标页面，依据真实页面状态与截图汇报结果。'
+  },
+  {
+    id: 'plan',
+    command: 'plan',
+    title: '计划模式',
+    description: '先只读勘察并输出分步方案与风险点，暂不执行变更',
+    argHint: '任务目标',
+    readonlyOnly: true,
+    promptDirective:
+      '计划模式（只读勘察）：本轮仅执行只读探测，禁止执行任何修改、写入、重启或删除操作；请输出清晰的分步执行计划、风险点与回滚方案，等待用户确认后再执行。'
+  },
+  {
+    id: 'goal',
+    command: 'goal',
+    title: '持续目标',
+    description: '拆解目标并自主多步推进，直到验证达成或遇审批阻塞',
+    argHint: '最终目标与验收条件',
+    promptDirective:
+      '目标驱动模式：将任务拆解为可验证步骤，持续调用工具探测、推进并验证结果，直到目标完全达成或遇到需要用户审批/决策的阻塞点，每阶段给出关键证据。'
+  },
+  {
+    id: 'compact',
+    command: 'compact',
+    title: '压缩上下文',
+    description: '立即压缩较早的会话历史以释放上下文窗口',
+    argHint: '可选保留重点',
+    forceCompaction: true,
+    promptDirective:
+      '已请求压缩当前会话历史。若用户仅发送了 /compact 而无额外任务，请简短确认上下文已整理并列出当前保留的关键目标与主机状态；若附带了新任务，请直接继续执行。'
+  }
+]
+
+/** Commands surfaced on the empty conversation home screen. */
+export const HOME_SLASH_COMMAND_IDS: SlashCommandId[] = [
+  'host',
+  'inspect',
+  'deploy',
+  'files',
+  'web',
+  'plan'
+]
+
+export interface AutocompleteTrigger {
+  start: number
+  end: number
+  query: string
+}
+
+export interface MentionHostCandidate {
+  kind: 'host'
+  id: string
+  insertToken: string
+  label: string
+  detail: string
+  meta?: string
+  isSelected: boolean
+  host: HostRecord
+}
+
+export interface MentionLocalDirCandidate {
+  kind: 'local-dir'
+  id: string
+  insertToken: string
+  label: string
+  detail: string
+}
+
+export interface MentionLocalFileCandidate {
+  kind: 'local-file'
+  id: string
+  insertToken: string
+  label: string
+  detail: string
+}
+
+export interface MentionAdhocHostCandidate {
+  kind: 'adhoc-host'
+  id: string
+  insertToken: string
+  label: string
+  detail: string
+}
+
+export interface MentionActionCandidate {
+  kind: 'action'
+  id: 'action:add-host' | 'action:add-folder' | 'action:add-file'
+  action: 'add-host' | 'add-folder' | 'add-file'
+  label: string
+  detail: string
+}
+
+export type MentionCandidate =
+  | MentionHostCandidate
+  | MentionLocalDirCandidate
+  | MentionLocalFileCandidate
+  | MentionAdhocHostCandidate
+  | MentionActionCandidate
+
+export interface DraftUrlMention {
+  title: string
+  url: string
+}
+
+export interface ResolvedHostMention {
+  kind: 'host'
+  raw: string
+  token: string
+  start: number
+  end: number
+  hostId: string
+  alias: string
+  hostname: string
+  port: number
+  matchedAddressId?: string
+  requestedUsername?: string
+  requestedPort?: number
+}
+
+export interface ResolvedAdhocHostMention {
+  kind: 'adhoc-host'
+  raw: string
+  token: string
+  start: number
+  end: number
+  hostname: string
+  port?: number
+  username?: string
+}
+
+export interface ResolvedLocalDirMention {
+  kind: 'local-dir'
+  raw: string
+  token: string
+  start: number
+  end: number
+  path: string
+  isMounted: boolean
+}
+
+export interface ResolvedLocalFileMention {
+  kind: 'local-file'
+  raw: string
+  token: string
+  start: number
+  end: number
+  path: string
+  isAttached: boolean
+}
+
+export interface ResolvedUrlMention {
+  kind: 'url'
+  raw: string
+  token: string
+  start: number
+  end: number
+  title: string
+  url: string
+}
+
+export type ResolvedMention =
+  | ResolvedHostMention
+  | ResolvedAdhocHostMention
+  | ResolvedLocalDirMention
+  | ResolvedLocalFileMention
+  | ResolvedUrlMention
+
+export interface ParsedComposerInput {
+  raw: string
+  slashCommand: SlashCommandDef | null
+  commandSpan: { start: number; end: number } | null
+  /** Prompt text with the leading /command removed (or full text if none). */
+  cleanPrompt: string
+  /** Effective active modes combining leading /plan|/goal and explicit UI mode toggles. */
+  activeModes: ComposerMode[]
+  /** All inline @mention occurrences in source order (for bubble highlighting). */
+  mentions: ResolvedMention[]
+  /** Deduplicated saved host IDs referenced via @mentions. */
+  mentionedHostIds: string[]
+  /** Deduplicated local directory paths referenced via @mentions. */
+  mentionedLocalDirs: string[]
+  /** Deduplicated attached local file paths referenced via @mentions. */
+  mentionedLocalFiles: string[]
+}
+
+const ASCII_WORD_BEFORE_AT = /[A-Za-z0-9._%+-]/
+const ASCII_TOKEN_CHAR = /[A-Za-z0-9._~:/@-]/
+const TRAILING_PUNCT_RE = /[.,;:!?)\]}'"`]+$/
+const IPV4_RE = /^(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)$/
+const DOMAIN_RE = /^(?=.{1,253}$)(?:[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?\.)+[a-zA-Z]{2,63}$/
+
+function isAsciiWordChar(ch: string | undefined): boolean {
+  return Boolean(ch && ASCII_WORD_BEFORE_AT.test(ch))
+}
+
+function isAsciiIdentifierChar(ch: string | undefined): boolean {
+  return Boolean(ch && /[A-Za-z0-9_-]/.test(ch))
+}
+
+export function getSlashCommandById(id: SlashCommandId): SlashCommandDef | undefined {
+  return SLASH_COMMANDS.find((item) => item.id === id)
+}
+
+export function filterSlashCommands(query: string): SlashCommandDef[] {
+  const q = query.trim().toLowerCase()
+  if (!q) return SLASH_COMMANDS
+  return SLASH_COMMANDS.filter((def) => {
+    if (def.command.startsWith(q) || def.title.toLowerCase().includes(q)) return true
+    if (def.description.toLowerCase().includes(q)) return true
+    return def.aliases?.some((alias) => alias.startsWith(q)) ?? false
+  })
+}
+
+/**
+ * Detects an active `/command` token at the start of the input when the caret is inside it.
+ */
+export function getSlashTrigger(input: string, caret: number): AutocompleteTrigger | null {
+  const safeCaret = Math.max(0, Math.min(caret, input.length))
+  const beforeCaret = input.slice(0, safeCaret)
+  const match = beforeCaret.match(/^(\s*)\/([a-zA-Z0-9-]*)$/)
+  if (!match) return null
+  // Ensure there isn't already another non-whitespace character right after caret without space
+  const start = match[1]!.length
+  let end = safeCaret
+  while (end < input.length && !/\s/.test(input[end]!)) {
+    end += 1
+  }
+  return {
+    start,
+    end,
+    query: (match[2] ?? '').toLowerCase()
+  }
+}
+
+/**
+ * Detects an active `@mention` trigger at the current caret position.
+ * Works both after whitespace and immediately after CJK text (e.g. `请登陆主机@1.2.3.4`).
+ */
+export function getMentionTrigger(input: string, caret: number): AutocompleteTrigger | null {
+  const safeCaret = Math.max(0, Math.min(caret, input.length))
+  if (safeCaret === 0) return null
+  // Do not conflict with leading `/command` completion
+  if (getSlashTrigger(input, safeCaret)) return null
+
+  // Walk backwards from caret until whitespace or newline, recording the earliest valid `@`
+  let atIndex = -1
+  for (let i = safeCaret - 1; i >= 0; i -= 1) {
+    const ch = input[i]!
+    if (/\s/.test(ch)) break
+    if (ch === '@') {
+      const prev = i > 0 ? input[i - 1] : undefined
+      if (!isAsciiWordChar(prev)) {
+        atIndex = i
+        break
+      }
+    }
+  }
+
+  if (atIndex === -1) return null
+  const query = input.slice(atIndex + 1, safeCaret)
+  if (query.includes('\n')) return null
+
+  return {
+    start: atIndex,
+    end: safeCaret,
+    query
+  }
+}
+
+function parseUserHostPort(token: string): {
+  username?: string
+  hostname: string
+  port?: number
+} | null {
+  let rest = token.trim()
+  if (!rest) return null
+  let username: string | undefined
+  const atIdx = rest.indexOf('@')
+  if (atIdx > 0 && atIdx < rest.length - 1) {
+    const maybeUser = rest.slice(0, atIdx)
+    if (/^[A-Za-z0-9._-]+$/.test(maybeUser)) {
+      username = maybeUser
+      rest = rest.slice(atIdx + 1)
+    }
+  }
+
+  let port: number | undefined
+  const colonIdx = rest.lastIndexOf(':')
+  if (colonIdx > 0 && colonIdx < rest.length - 1) {
+    const maybePort = rest.slice(colonIdx + 1)
+    if (/^\d{1,5}$/.test(maybePort)) {
+      const num = Number(maybePort)
+      if (num >= 1 && num <= 65535) {
+        port = num
+        rest = rest.slice(0, colonIdx)
+      }
+    }
+  }
+
+  const hostname = rest.trim()
+  if (!hostname) return null
+  return { username, hostname, port }
+}
+
+function isLikelyHostTarget(token: string): boolean {
+  const parsed = parseUserHostPort(token)
+  if (!parsed) return false
+  const { hostname, username, port } = parsed
+  if (IPV4_RE.test(hostname)) return true
+  if (hostname.toLowerCase() === 'localhost') return true
+  if (DOMAIN_RE.test(hostname)) return true
+  if ((username || port !== undefined) && /^[A-Za-z0-9][A-Za-z0-9.-]*$/.test(hostname)) {
+    return true
+  }
+  return false
+}
+
+function isLikelyLocalPath(token: string): boolean {
+  if (!token) return false
+  return (
+    token === '~' ||
+    token.startsWith('~/') ||
+    token.startsWith('/') ||
+    token.startsWith('./') ||
+    token.startsWith('../') ||
+    /^[A-Za-z]:[\\/]/.test(token)
+  )
+}
+
+function getPathBasename(dirPath: string): string {
+  const normalized = dirPath.replace(/[\\/]+$/, '')
+  if (!normalized || normalized === '~' || normalized === '/') return normalized || dirPath
+  const parts = normalized.split(/[\\/]/)
+  return parts[parts.length - 1] || dirPath
+}
+
+/**
+ * Returns the normalized HTTP(S) URL if the entire trimmed clipboard text is a standalone URL.
+ */
+export function parseStandaloneUrl(raw: string): string | null {
+  const trimmed = raw.trim()
+  if (!trimmed || /\s/.test(trimmed)) return null
+  if (!/^https?:\/\//i.test(trimmed)) return null
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return null
+    if (!parsed.hostname) return null
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Builds a concise fallback display title from a URL before/when remote HTML title fetching fails.
+ */
+export function formatFallbackUrlTitle(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl)
+    const host = parsed.host.replace(/^www\./i, '')
+    const cleanPath = parsed.pathname.replace(/\/+$/, '')
+    const combined = cleanPath && cleanPath !== '/' ? `${host}${cleanPath}` : host
+    return combined.length > 44 ? `${combined.slice(0, 43)}…` : combined
+  } catch {
+    const stripped = rawUrl.replace(/^https?:\/\//i, '').replace(/\/+$/, '')
+    return stripped.length > 44 ? `${stripped.slice(0, 43)}…` : stripped || rawUrl
+  }
+}
+
+/**
+ * Cleans a fetched page title so it stays single-line, compact, and safe inside `@[Title](url)`.
+ */
+export function sanitizeUrlMentionTitle(rawTitle: string | undefined, fallbackUrl: string): string {
+  const cleaned = (rawTitle ?? '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\[\]()]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+  if (!cleaned) return formatFallbackUrlTitle(fallbackUrl)
+  return cleaned.length > 44 ? `${cleaned.slice(0, 43).trimEnd()}…` : cleaned
+}
+
+function matchHostByToken(
+  token: string,
+  hosts: readonly HostRecord[]
+): {
+  host: HostRecord
+  matchedAddress?: HostAddress
+  requestedUsername?: string
+  requestedPort?: number
+} | null {
+  const normalized = token.trim().toLowerCase()
+  if (!normalized) return null
+
+  // 1. Exact alias or id match
+  for (const host of hosts) {
+    if (host.alias.toLowerCase() === normalized || host.id.toLowerCase() === normalized) {
+      return { host }
+    }
+  }
+
+  // 2. Match by hostname / address (with optional user@ and :port)
+  const parsed = parseUserHostPort(token)
+  if (parsed) {
+    const targetHost = parsed.hostname.toLowerCase()
+    for (const host of hosts) {
+      const addresses = getHostAddresses(host)
+      const exactAddr = addresses.find((addr) => {
+        if (addr.hostname.toLowerCase() !== targetHost) return false
+        if (parsed.port !== undefined && addr.port !== parsed.port) return false
+        return true
+      })
+      if (exactAddr) {
+        return {
+          host,
+          matchedAddress: exactAddr,
+          requestedUsername: parsed.username,
+          requestedPort: parsed.port
+        }
+      }
+      const fallbackAddr = addresses.find((addr) => addr.hostname.toLowerCase() === targetHost)
+      if (fallbackAddr) {
+        return {
+          host,
+          matchedAddress: fallbackAddr,
+          requestedUsername: parsed.username,
+          requestedPort: parsed.port
+        }
+      }
+    }
+  }
+
+  return null
+}
+
+/**
+ * Returns grouped `@` autocomplete candidates (hosts, local dirs/files, and optional ad-hoc IP/host).
+ */
+export function getMentionCandidates(
+  query: string,
+  hosts: readonly HostRecord[],
+  localDirs: readonly string[],
+  selectedHostIds: readonly string[] = [],
+  localFiles: readonly string[] = []
+): MentionCandidate[] {
+  const q = query.trim().toLowerCase()
+  const selectedSet = new Set(selectedHostIds)
+
+  const scoredHosts: Array<{ score: number; item: MentionHostCandidate }> = []
+  for (const host of hosts) {
+    const addresses = getHostAddresses(host)
+    const accounts = getHostAccounts(host)
+    const defaultAddr = getDefaultHostAddress(host)
+    const aliasLower = host.alias.toLowerCase()
+    const groupLower = host.groupName.toLowerCase()
+
+    const matchedAddr = q
+      ? addresses.find(
+          (addr) =>
+            addr.hostname.toLowerCase().includes(q) ||
+            `${addr.hostname}:${addr.port}`.toLowerCase().includes(q)
+        )
+      : undefined
+    const matchedAccount = q
+      ? accounts.find((acc) => acc.username.toLowerCase().includes(q))
+      : undefined
+
+    const matches =
+      !q ||
+      aliasLower.includes(q) ||
+      Boolean(matchedAddr) ||
+      groupLower.includes(q) ||
+      Boolean(matchedAccount)
+
+    if (!matches) continue
+
+    let score = 0
+    if (q && (aliasLower === q || matchedAddr?.hostname.toLowerCase() === q)) score += 100
+    else if (q && (aliasLower.startsWith(q) || matchedAddr?.hostname.toLowerCase().startsWith(q)))
+      score += 60
+    if (selectedSet.has(host.id)) score += 30
+    if (host.isPinned) score += 15
+
+    const shownAddr = matchedAddr ?? defaultAddr
+    scoredHosts.push({
+      score,
+      item: {
+        kind: 'host',
+        id: host.id,
+        insertToken: host.alias,
+        label: host.alias,
+        detail: `${shownAddr.hostname}:${shownAddr.port}`,
+        meta: host.groupName || undefined,
+        isSelected: selectedSet.has(host.id),
+        host
+      }
+    })
+  }
+
+  scoredHosts.sort((a, b) => {
+    if (b.score !== a.score) return b.score - a.score
+    return (b.item.host.lastUsedAt ?? 0) - (a.item.host.lastUsedAt ?? 0)
+  })
+
+  const hostCandidates = scoredHosts.slice(0, 8).map((entry) => entry.item)
+
+  const dirCandidates: MentionLocalDirCandidate[] = localDirs
+    .filter((dir) => !q || dir.toLowerCase().includes(q) || getPathBasename(dir).toLowerCase().includes(q))
+    .slice(0, 5)
+    .map((dir) => ({
+      kind: 'local-dir',
+      id: dir,
+      insertToken: dir,
+      label: getPathBasename(dir),
+      detail: dir
+    }))
+
+  const fileCandidates: MentionLocalFileCandidate[] = localFiles
+    .filter(
+      (file) =>
+        !q ||
+        file.toLowerCase().includes(q) ||
+        getPathBasename(file).toLowerCase().includes(q)
+    )
+    .slice(0, 5)
+    .map((file) => ({
+      kind: 'local-file',
+      id: file,
+      insertToken: file,
+      label: getPathBasename(file),
+      detail: file
+    }))
+
+  const result: MentionCandidate[] = [...hostCandidates, ...dirCandidates, ...fileCandidates]
+
+  // If the user typed an IP / hostname / user@host not already matched verbatim, offer ad-hoc reference
+  const cleanedQuery = query.trim().replace(TRAILING_PUNCT_RE, '')
+  if (cleanedQuery && isLikelyHostTarget(cleanedQuery) && !matchHostByToken(cleanedQuery, hosts)) {
+    result.push({
+      kind: 'adhoc-host',
+      id: `adhoc:${cleanedQuery}`,
+      insertToken: cleanedQuery,
+      label: cleanedQuery,
+      detail: '未保存主机 · 发送后由 Agent 核对并引导连接'
+    })
+  }
+
+  const showAddHostAction =
+    !q ||
+    result.length === 0 ||
+    '添加远程主机 host ssh server'.includes(q) ||
+    q.includes('主机') ||
+    q.includes('添加')
+  const showAddFolderAction =
+    !q ||
+    result.length === 0 ||
+    '添加本地文件夹 目录 folder dir'.includes(q) ||
+    q.includes('目录') ||
+    q.includes('添加')
+  const showAddFileAction =
+    !q ||
+    result.length === 0 ||
+    '添加本地文件 file attach'.includes(q) ||
+    q.includes('文件') ||
+    q.includes('添加')
+
+  if (showAddHostAction) {
+    result.push({
+      kind: 'action',
+      id: 'action:add-host',
+      action: 'add-host',
+      label: '添加远程主机',
+      detail: '选择或新建 SSH 主机并引用'
+    })
+  }
+  if (showAddFolderAction) {
+    result.push({
+      kind: 'action',
+      id: 'action:add-folder',
+      action: 'add-folder',
+      label: '添加本地文件夹',
+      detail: '选择本地目录挂载并引用'
+    })
+  }
+  if (showAddFileAction) {
+    result.push({
+      kind: 'action',
+      id: 'action:add-file',
+      action: 'add-file',
+      label: '添加本地文件',
+      detail: '选择单个或多个本地文件并引用'
+    })
+  }
+
+  return result
+}
+
+/**
+ * Replaces the active trigger range `[start, end)` with the chosen token and ensures clean spacing.
+ */
+export function applyAutocompleteInsertion(
+  text: string,
+  trigger: AutocompleteTrigger,
+  inserted: string
+): { nextText: string; nextCaret: number } {
+  const before = text.slice(0, trigger.start)
+  const after = text.slice(trigger.end)
+  const needsTrailingSpace = after.length === 0 || !/^\s/.test(after)
+  const suffix = needsTrailingSpace ? ' ' : ''
+  const nextText = `${before}${inserted}${suffix}${after}`
+  const nextCaret = before.length + inserted.length + suffix.length
+  return { nextText, nextCaret }
+}
+
+/**
+ * Parses a composer message into optional leading `/command`, inline `@mentions`, and clean prompt.
+ * Handles CJK-adjacent mentions like `/host 请登陆主机@1.2.3.4查看系统登陆日志` and URL mentions `@[Title](url)`.
+ */
+export function parseComposerInput(
+  raw: string,
+  hosts: readonly HostRecord[] = [],
+  localDirs: readonly string[] = [],
+  explicitModes: readonly ComposerMode[] = [],
+  draftUrlMentions: readonly DraftUrlMention[] = [],
+  localFiles: readonly string[] = []
+): ParsedComposerInput {
+  let slashCommand: SlashCommandDef | null = null
+  let commandSpan: { start: number; end: number } | null = null
+  let cleanPrompt = raw.trim()
+  let scanOffset = 0
+
+  const leadingMatch = raw.match(/^(\s*)(\/([a-zA-Z][a-zA-Z0-9-]*))(?=\s|$)/)
+  if (leadingMatch) {
+    const token = leadingMatch[3]!.toLowerCase()
+    const def = SLASH_COMMANDS.find(
+      (item) => item.command === token || item.aliases?.includes(token)
+    )
+    if (def) {
+      slashCommand = def
+      const start = leadingMatch[1]!.length
+      const end = start + leadingMatch[2]!.length
+      commandSpan = { start, end }
+      cleanPrompt = raw.slice(end).trim()
+      scanOffset = end
+    }
+  }
+
+  const modeSet = new Set<ComposerMode>(explicitModes)
+  if (slashCommand?.id === 'plan') modeSet.add('plan')
+  if (slashCommand?.id === 'goal') modeSet.add('goal')
+
+  // Prepare longest-first exact match tables for URL titles, aliases & mounted localDirs
+  const sortedUrlMentions = [...draftUrlMentions]
+    .filter((u) => u.title.trim().length > 0 && u.url.trim().length > 0)
+    .sort((a, b) => b.title.length - a.title.length)
+  const sortedDirs = [...localDirs]
+    .filter((d) => d.trim().length > 0)
+    .sort((a, b) => b.length - a.length)
+  const sortedFiles = [...localFiles]
+    .filter((file) => file.trim().length > 0)
+    .sort((a, b) => b.length - a.length)
+  const sortedHostsByAlias = [...hosts]
+    .filter((h) => h.alias.trim().length > 0)
+    .sort((a, b) => b.alias.length - a.alias.length)
+
+  const mentions: ResolvedMention[] = []
+  let i = scanOffset
+
+  while (i < raw.length) {
+    if (raw[i] !== '@') {
+      i += 1
+      continue
+    }
+
+    const prev = i > 0 ? raw[i - 1] : undefined
+    if (isAsciiWordChar(prev)) {
+      i += 1
+      continue
+    }
+
+    const afterAt = raw.slice(i + 1)
+    if (!afterAt || /^\s/.test(afterAt)) {
+      i += 1
+      continue
+    }
+
+    let matchedMention: ResolvedMention | null = null
+
+    // 0a. Persisted URL mention syntax `@[Title](https://...)`
+    const markdownUrlMatch = afterAt.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/i)
+    if (markdownUrlMatch) {
+      const fullLen = markdownUrlMatch[0]!.length
+      const end = i + 1 + fullLen
+      matchedMention = {
+        kind: 'url',
+        raw: raw.slice(i, end),
+        token: markdownUrlMatch[1]!,
+        start: i,
+        end,
+        title: markdownUrlMatch[1]!,
+        url: markdownUrlMatch[2]!
+      }
+    }
+
+    // 0b. Active draft URL mentions `@Title` (resolved while editing in composer)
+    if (!matchedMention && sortedUrlMentions.length > 0) {
+      for (const entry of sortedUrlMentions) {
+        if (afterAt.startsWith(entry.title)) {
+          const nextChar = afterAt[entry.title.length]
+          if (!nextChar || !isAsciiIdentifierChar(nextChar)) {
+            const end = i + 1 + entry.title.length
+            matchedMention = {
+              kind: 'url',
+              raw: raw.slice(i, end),
+              token: entry.title,
+              start: i,
+              end,
+              title: entry.title,
+              url: entry.url
+            }
+            break
+          }
+        }
+      }
+    }
+
+    // 0c. Raw `@https://...` URL mention
+    if (!matchedMention && /^https?:\/\//i.test(afterAt)) {
+      const rawUrlMatch = afterAt.match(/^https?:\/\/[^\s<>"'\u4e00-\u9fff]+/i)
+      if (rawUrlMatch) {
+        const cleanedUrl = rawUrlMatch[0]!.replace(TRAILING_PUNCT_RE, '')
+        const parsedUrl = parseStandaloneUrl(cleanedUrl)
+        if (parsedUrl) {
+          const end = i + 1 + cleanedUrl.length
+          matchedMention = {
+            kind: 'url',
+            raw: raw.slice(i, end),
+            token: cleanedUrl,
+            start: i,
+            end,
+            title: formatFallbackUrlTitle(parsedUrl),
+            url: parsedUrl
+          }
+        }
+      }
+    }
+
+    // 1. Try attached localFiles (longest prefix match)
+    if (!matchedMention) {
+      for (const file of sortedFiles) {
+        if (afterAt.startsWith(file)) {
+          const nextChar = afterAt[file.length]
+          if (!nextChar || !isAsciiIdentifierChar(nextChar)) {
+            const end = i + 1 + file.length
+            matchedMention = {
+              kind: 'local-file',
+              raw: raw.slice(i, end),
+              token: file,
+              start: i,
+              end,
+              path: file,
+              isAttached: true
+            }
+            break
+          }
+        }
+      }
+    }
+
+    // 2. Try mounted localDirs (longest prefix match)
+    if (!matchedMention) {
+      for (const dir of sortedDirs) {
+        if (afterAt.startsWith(dir)) {
+          const nextChar = afterAt[dir.length]
+          if (!isAsciiIdentifierChar(nextChar)) {
+            const end = i + 1 + dir.length
+            matchedMention = {
+              kind: 'local-dir',
+              raw: raw.slice(i, end),
+              token: dir,
+              start: i,
+              end,
+              path: dir,
+              isMounted: true
+            }
+            break
+          }
+        }
+      }
+    }
+
+    // 3. Try saved host aliases (longest prefix match, supports CJK aliases)
+    if (!matchedMention) {
+      const afterAtLower = afterAt.toLowerCase()
+      for (const host of sortedHostsByAlias) {
+        const aliasLower = host.alias.toLowerCase()
+        if (afterAtLower.startsWith(aliasLower)) {
+          const nextChar = afterAt[host.alias.length]
+          // Don't match `@prod` inside `@prod-api-01` or `@prod.example.com`
+          if (!nextChar || !/[A-Za-z0-9._:-]/.test(nextChar)) {
+            const defaultAddr = getDefaultHostAddress(host)
+            const end = i + 1 + host.alias.length
+            matchedMention = {
+              kind: 'host',
+              raw: raw.slice(i, end),
+              token: raw.slice(i + 1, end),
+              start: i,
+              end,
+              hostId: host.id,
+              alias: host.alias,
+              hostname: defaultAddr.hostname,
+              port: defaultAddr.port
+            }
+            break
+          }
+        }
+      }
+    }
+
+    // 4. Generic ASCII target scan (handles `@1.2.3.4`, `@1.2.3.4:2222`, `@root@1.2.3.4`, `@~/deploy`)
+    if (!matchedMention) {
+      let j = i + 1
+      while (j < raw.length && ASCII_TOKEN_CHAR.test(raw[j]!)) {
+        j += 1
+      }
+      const rawToken = raw.slice(i + 1, j).replace(TRAILING_PUNCT_RE, '')
+      if (rawToken.length > 0) {
+        const end = i + 1 + rawToken.length
+        const hostMatch = matchHostByToken(rawToken, hosts)
+        if (hostMatch) {
+          const addr = hostMatch.matchedAddress ?? getDefaultHostAddress(hostMatch.host)
+          matchedMention = {
+            kind: 'host',
+            raw: raw.slice(i, end),
+            token: rawToken,
+            start: i,
+            end,
+            hostId: hostMatch.host.id,
+            alias: hostMatch.host.alias,
+            hostname: addr.hostname,
+            port: addr.port,
+            matchedAddressId: hostMatch.matchedAddress?.id,
+            requestedUsername: hostMatch.requestedUsername,
+            requestedPort: hostMatch.requestedPort
+          }
+        } else if (isLikelyLocalPath(rawToken)) {
+          const isMounted = localDirs.some((dir) => dir === rawToken)
+          matchedMention = {
+            kind: 'local-dir',
+            raw: raw.slice(i, end),
+            token: rawToken,
+            start: i,
+            end,
+            path: rawToken,
+            isMounted
+          }
+        } else if (isLikelyHostTarget(rawToken)) {
+          const parsedHost = parseUserHostPort(rawToken)!
+          matchedMention = {
+            kind: 'adhoc-host',
+            raw: raw.slice(i, end),
+            token: rawToken,
+            start: i,
+            end,
+            hostname: parsedHost.hostname,
+            port: parsedHost.port,
+            username: parsedHost.username
+          }
+        }
+      }
+    }
+
+    if (matchedMention) {
+      mentions.push(matchedMention)
+      i = matchedMention.end
+    } else {
+      i += 1
+    }
+  }
+
+  const mentionedHostIds = Array.from(
+    new Set(
+      mentions
+        .filter((m): m is ResolvedHostMention => m.kind === 'host')
+        .map((m) => m.hostId)
+    )
+  )
+  const mentionedLocalDirs = Array.from(
+    new Set(
+      mentions
+        .filter((m): m is ResolvedLocalDirMention => m.kind === 'local-dir' && m.isMounted)
+        .map((m) => m.path)
+    )
+  )
+  const mentionedLocalFiles = Array.from(
+    new Set(
+      mentions
+        .filter(
+          (m): m is ResolvedLocalFileMention =>
+            m.kind === 'local-file' && m.isAttached
+        )
+        .map((m) => m.path)
+    )
+  )
+
+  return {
+    raw,
+    slashCommand,
+    commandSpan,
+    cleanPrompt,
+    activeModes: Array.from(modeSet),
+    mentions,
+    mentionedHostIds,
+    mentionedLocalDirs,
+    mentionedLocalFiles
+  }
+}
+
+/**
+ * Formats parsed `/command`, active modes, and `@mentions` into structured lines
+ * injected into the Agent's per-turn context preamble (keeps static system prompt cache-warm).
+ */
+export function buildTurnDirectiveLines(
+  parsed: ParsedComposerInput,
+  hostsById: ReadonlyMap<string, HostRecord>
+): string[] {
+  const lines: string[] = []
+
+  if (parsed.slashCommand) {
+    lines.push(
+      `- 生效指令：/${parsed.slashCommand.command}（${parsed.slashCommand.title}）`,
+      `  执行要求：${parsed.slashCommand.promptDirective}`
+    )
+  }
+
+  // Append active mode directives if toggled via UI without matching slash command
+  for (const mode of parsed.activeModes) {
+    if (parsed.slashCommand?.id === mode) continue
+    const modeDef = getSlashCommandById(mode)
+    if (modeDef) {
+      lines.push(
+        `- 生效模式：${modeDef.title}（/${modeDef.command}）`,
+        `  执行要求：${modeDef.promptDirective}`
+      )
+    }
+  }
+
+  if (parsed.mentions.length > 0) {
+    const seen = new Set<string>()
+    const mentionLines: string[] = []
+    for (const mention of parsed.mentions) {
+      const dedupeKey =
+        mention.kind === 'host'
+          ? `host:${mention.hostId}:${mention.matchedAddressId ?? ''}:${mention.requestedUsername ?? ''}`
+          : mention.kind === 'adhoc-host'
+            ? `adhoc:${mention.username ?? ''}@${mention.hostname}:${mention.port ?? ''}`
+            : mention.kind === 'url'
+              ? `url:${mention.url}`
+              : mention.kind === 'local-file'
+                ? `file:${mention.path}`
+                : `dir:${mention.path}`
+      if (seen.has(dedupeKey)) continue
+      seen.add(dedupeKey)
+
+      if (mention.kind === 'host') {
+        const host = hostsById.get(mention.hostId)
+        const defaultAcc = host ? getDefaultHostAccount(host) : undefined
+        const extras: string[] = [
+          `hostId: ${mention.hostId}`,
+          `地址: ${mention.hostname}:${mention.port}`
+        ]
+        if (mention.matchedAddressId) extras.push(`addressId: ${mention.matchedAddressId}`)
+        if (mention.requestedUsername) extras.push(`指定账号: ${mention.requestedUsername}`)
+        else if (defaultAcc) extras.push(`默认账号: ${defaultAcc.username}`)
+        mentionLines.push(`  - ${mention.raw} -> 已保存主机 ${mention.alias}（${extras.join('，')}）`)
+      } else if (mention.kind === 'adhoc-host') {
+        const targetDesc = [
+          mention.username ? `账号: ${mention.username}` : null,
+          `地址: ${mention.hostname}${mention.port ? `:${mention.port}` : ''}`
+        ]
+          .filter(Boolean)
+          .join('，')
+        mentionLines.push(
+          `  - ${mention.raw} -> 未保存的远程主机（${targetDesc}）。当前资产库未匹配到该地址；如需登录，请先确认是否已有相近主机，若确实未建档且消息中未提供登录凭据，请直接询问用户提供账号与认证方式（若已提供完整凭据，可调用 create_host 建档，但需要用户将该主机加入当前会话授权后才能连接），不要编造输出。`
+        )
+      } else if (mention.kind === 'url') {
+        mentionLines.push(
+          `  - @${mention.title} -> 网页链接：${mention.url}（可使用 browser_open / browser_navigate 访问查看页面内容）`
+        )
+      } else if (mention.kind === 'local-file') {
+        mentionLines.push(
+          `  - ${mention.raw} -> 已授权本地文件 ${mention.path}（可使用 local_read_file 读取）`
+        )
+      } else {
+        mentionLines.push(
+          `  - ${mention.raw} -> 本地路径 ${mention.path}${mention.isMounted ? '（已挂载目录）' : '（未挂载路径，请先确认权限或目录）'}`
+        )
+      }
+    }
+
+    if (mentionLines.length > 0) {
+      lines.push('- 本轮显式引用（@）：', ...mentionLines)
+    }
+  }
+
+  return lines
+}
+
+/**
+ * Expands composer draft `@Title` URL mentions into self-contained `@[Title](url)` markers before send/persist.
+ */
+export function expandDraftUrlMentions(
+  raw: string,
+  draftUrlMentions: readonly DraftUrlMention[]
+): string {
+  if (!raw || draftUrlMentions.length === 0) return raw
+  const parsed = parseComposerInput(raw, [], [], [], draftUrlMentions)
+  const urlSpans = parsed.mentions.filter(
+    (m): m is ResolvedUrlMention => m.kind === 'url' && !m.raw.startsWith('@[')
+  )
+  if (urlSpans.length === 0) return raw
+
+  let output = ''
+  let cursor = 0
+  for (const span of urlSpans) {
+    if (span.start < cursor) continue
+    output += raw.slice(cursor, span.start)
+    output += `@[${span.title}](${span.url})`
+    cursor = span.end
+  }
+  output += raw.slice(cursor)
+  return output
+}
+
+/**
+ * Generates a concise thread title from user composer text (stripping leading `/cmd` when args exist).
+ */
+export function deriveThreadTitleFromPrompt(
+  raw: string,
+  hosts: readonly HostRecord[] = [],
+  localDirs: readonly string[] = []
+): string {
+  const parsed = parseComposerInput(raw, hosts, localDirs)
+  const base = (parsed.cleanPrompt || raw.trim()).replace(
+    /@\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi,
+    '@$1'
+  )
+  return base.slice(0, 26)
+}

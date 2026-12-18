@@ -1,13 +1,22 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { getHostAccounts } from '@shared/host-utils'
 import type { HostRecord, ProjectRecord } from '@shared/types'
-import { CheckIcon, CloseIcon, FolderIcon, FolderPlusIcon, HostNodeIcon, PlusIcon } from './Icons'
+import {
+  CheckIcon,
+  CloseIcon,
+  FileTextIcon,
+  FolderIcon,
+  FolderPlusIcon,
+  HostNodeIcon,
+  PlusIcon
+} from './Icons'
 import { useDismissable } from '../hooks/useDismissable'
 
 interface ProjectSettingsModalProps {
   open: boolean
   project: ProjectRecord | null
   initialLocalDirs?: string[]
+  initialLocalFiles?: string[]
   initialHostIds?: string[]
   hosts: HostRecord[]
   hostPickerOpen: boolean
@@ -15,11 +24,13 @@ interface ProjectSettingsModalProps {
   onConsumePendingHostIds: () => void
   onClose: () => void
   onPickLocalDir: () => Promise<string | null>
+  onPickLocalFiles: () => Promise<string[]>
   onOpenHostPickerForProject: (currentHostIds: string[]) => void
   onDelete: (projectId: string) => Promise<void>
   onCreate: (input: {
     name: string
     localDirs: string[]
+    localFiles: string[]
     hostIds: string[]
     hostAccountScope?: Record<string, string[]>
   }) => Promise<void>
@@ -28,6 +39,7 @@ interface ProjectSettingsModalProps {
     patch: {
       name: string
       localDirs: string[]
+      localFiles: string[]
       hostIds: string[]
       hostAccountScope?: Record<string, string[]>
     }
@@ -40,6 +52,7 @@ export function ProjectSettingsModal({
   open,
   project,
   initialLocalDirs = [],
+  initialLocalFiles = [],
   initialHostIds = [],
   hosts,
   hostPickerOpen,
@@ -47,6 +60,7 @@ export function ProjectSettingsModal({
   onConsumePendingHostIds,
   onClose,
   onPickLocalDir,
+  onPickLocalFiles,
   onOpenHostPickerForProject,
   onDelete,
   onCreate,
@@ -54,6 +68,7 @@ export function ProjectSettingsModal({
 }: ProjectSettingsModalProps) {
   const [name, setName] = useState('')
   const [localDirs, setLocalDirs] = useState<string[]>([])
+  const [localFiles, setLocalFiles] = useState<string[]>([])
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
   const [accountScope, setAccountScope] = useState<Record<string, string[]>>({})
   const [activeTab, setActiveTab] = useState<ProjectSettingsTab>('folders')
@@ -95,15 +110,17 @@ export function ProjectSettingsModal({
     if (project) {
       setName(project.name)
       setLocalDirs(project.localDirs)
+      setLocalFiles(project.localFiles ?? [])
       setSelectedHostIds(project.hostIds)
       setAccountScope(project.hostAccountScope ? { ...project.hostAccountScope } : {})
     } else {
       setName('')
       setLocalDirs(initialLocalDirs)
+      setLocalFiles(initialLocalFiles)
       setSelectedHostIds(initialHostIds)
       setAccountScope({})
     }
-  }, [open, project, initialLocalDirs, initialHostIds])
+  }, [open, project, initialLocalDirs, initialLocalFiles, initialHostIds])
 
   useEffect(() => {
     if (pendingHostIds !== null) {
@@ -157,6 +174,18 @@ export function ProjectSettingsModal({
     }
   }
 
+  const handleBrowseFiles = async () => {
+    const picked = await onPickLocalFiles()
+    if (picked.length === 0) return
+    setLocalFiles((prev) => {
+      const next = [...prev]
+      for (const file of picked) {
+        if (file.trim() && !next.includes(file)) next.push(file)
+      }
+      return next
+    })
+  }
+
   const handleSubmit = async () => {
     const trimmedName = name.trim()
     if (!trimmedName) {
@@ -173,6 +202,7 @@ export function ProjectSettingsModal({
     const payload = {
       name: trimmedName,
       localDirs,
+      localFiles,
       hostIds: selectedHostIds,
       hostAccountScope: Object.keys(cleanScope).length > 0 ? cleanScope : undefined
     }
@@ -313,7 +343,7 @@ export function ProjectSettingsModal({
                     : 'text-[var(--ink-secondary)]'
                 }`}
               />
-              <span className="truncate">源文件夹</span>
+              <span className="truncate">本地资源</span>
               <span
                 className={`inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[11.5px] leading-none tabular-nums ${
                   activeTab === 'folders'
@@ -321,7 +351,7 @@ export function ProjectSettingsModal({
                     : 'bg-[var(--bg-active)] text-[var(--ink-secondary)]'
                 }`}
               >
-                {localDirs.length}
+                {localDirs.length + localFiles.length}
               </span>
             </button>
 
@@ -368,17 +398,17 @@ export function ProjectSettingsModal({
               className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
             >
               <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-                {localDirs.length === 0 ? (
+                {localDirs.length === 0 && localFiles.length === 0 ? (
                   <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2.5 px-6 text-center">
                     <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
                       <FolderIcon size={18} />
                     </span>
                     <div>
                       <div className="text-[14px] font-medium text-[var(--ink-primary)]">
-                        暂无源文件夹
+                        暂无本地资源
                       </div>
                       <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-                        添加项目关联的本地目录，便于 Agent 读取和编辑文件。
+                        添加项目关联的本地目录或文件，Agent 只能访问这些已授权资源。
                       </div>
                     </div>
                   </div>
@@ -408,18 +438,52 @@ export function ProjectSettingsModal({
                         </button>
                       </div>
                     ))}
+                    {localFiles.map((file) => (
+                      <div
+                        key={file}
+                        className="flex h-11 items-center justify-between gap-2 px-3 text-[14px]"
+                      >
+                        <span className="inline-flex min-w-0 items-center gap-2.5 text-[var(--ink-primary)]">
+                          <FileTextIcon
+                            size={15}
+                            className="shrink-0 text-[var(--ink-secondary)]"
+                          />
+                          <span className="truncate font-mono text-[13.5px]" title={file}>
+                            {file}
+                          </span>
+                        </span>
+                        <button
+                          type="button"
+                          onClick={() => setLocalFiles((prev) => prev.filter((f) => f !== file))}
+                          aria-label={`移除 ${file}`}
+                          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          <CloseIcon size={11} />
+                        </button>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
 
-              <button
-                type="button"
-                onClick={() => void handleBrowseDir()}
-                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
-              >
-                <FolderPlusIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                <span>添加文件夹</span>
-              </button>
+              <div className="flex h-10 w-full shrink-0 divide-x divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseDir()}
+                  className="flex min-w-0 flex-1 items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                >
+                  <FolderPlusIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
+                  <span className="truncate">添加文件夹</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleBrowseFiles()}
+                  className="flex min-w-0 flex-1 items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                >
+                  <FileTextIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
+                  <span className="truncate">添加本地文件</span>
+                </button>
+              </div>
             </section>
           ) : (
             <section
