@@ -23,6 +23,13 @@ export interface BrowserPageInfo {
   error?: string
 }
 
+export interface BrowserPageSnapshot {
+  tabId: string
+  url: string
+  title: string
+  active: boolean
+}
+
 export interface BrowserElementSummary {
   ref: string
   tag: string
@@ -92,7 +99,15 @@ function isBlankUrl(url: string | undefined): boolean {
 
 function urlsRoughlyMatch(left: string | undefined, right: string | undefined): boolean {
   if (!left || !right) return false
-  const normalize = (value: string) => value.trim().replace(/\/+$/, '')
+  const normalize = (value: string) => {
+    try {
+      const url = new URL(value.trim())
+      url.hash = ''
+      return url.href.replace(/\/+$/, '')
+    } catch {
+      return value.trim().replace(/\/+$/, '')
+    }
+  }
   return normalize(left) === normalize(right)
 }
 
@@ -223,6 +238,7 @@ export class BrowserController {
   private readonly trustedCertificateOrigins = new Map<number, Set<string>>()
   private readonly lastCursorPos = new Map<number, { x: number; y: number }>()
   private readonly agentControlByTab = new Map<string, BrowserAgentControlState>()
+  private readonly blockedControlThreads = new Set<string>()
   private pendingAgentControl: BrowserAgentControlState | null = null
   private activeTabId: string | null = null
   private pendingOpen: PendingOpen | null = null
@@ -287,6 +303,40 @@ export class BrowserController {
     if (tabId) this.lockAgentControl(tabId, next)
   }
 
+  listOpenPages(): BrowserPageSnapshot[] {
+    const pages: BrowserPageSnapshot[] = []
+    for (const [tabId, entry] of this.views) {
+      const contents = webContents.fromId(entry.webContentsId)
+      if (!contents || contents.isDestroyed()) continue
+      const url = contents.getURL()
+      if (isBlankUrl(url)) continue
+      pages.push({
+        tabId,
+        url,
+        title: contents.getTitle() || '未命名页面',
+        active: tabId === this.activeTabId
+      })
+    }
+    return pages.sort((left, right) => Number(right.active) - Number(left.active))
+  }
+
+  isThreadControlBlocked(threadId: string): boolean {
+    return this.blockedControlThreads.has(threadId)
+  }
+
+  releaseAgentControlForTab(tabId: string): boolean {
+    const control = this.agentControlByTab.get(tabId)
+    const pending = this.pendingAgentControl
+    const threadId = control?.threadId ?? pending?.threadId
+    if (threadId) this.blockedControlThreads.add(threadId)
+    this.agentControlByTab.delete(tabId)
+    if (pending && (!control || pending.threadId === control.threadId)) {
+      this.pendingAgentControl = null
+    }
+    this.broadcastAgentControl(tabId, { locked: false })
+    return Boolean(control || pending)
+  }
+
   private lockAgentControl(tabId: string, control: BrowserAgentControlState): void {
     const existing = this.agentControlByTab.get(tabId)
     const next: BrowserAgentControlState = {
@@ -307,6 +357,7 @@ export class BrowserController {
   }
 
   releaseAgentControlForThread(threadId: string): void {
+    this.blockedControlThreads.delete(threadId)
     if (this.pendingAgentControl?.threadId === threadId) {
       this.pendingAgentControl = null
     }
@@ -318,6 +369,7 @@ export class BrowserController {
   }
 
   releaseAllAgentControl(): void {
+    this.blockedControlThreads.clear()
     this.pendingAgentControl = null
     for (const tabId of Array.from(this.agentControlByTab.keys())) {
       this.agentControlByTab.delete(tabId)
@@ -574,6 +626,12 @@ export class BrowserController {
     if (!url) return { ok: false, error: `无效的网址：${rawUrl}` }
     try {
       const contents = await this.ensureWebContents(url)
+      if (urlsRoughlyMatch(contents.getURL(), url)) {
+        if (contents.isLoadingMainFrame()) {
+          await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
+        }
+        return { ok: true, ...(await this.getPageInfo(contents)) }
+      }
       await this.loadUrlOn(contents, url)
       return { ok: true, ...(await this.getPageInfo(contents)) }
     } catch (error) {

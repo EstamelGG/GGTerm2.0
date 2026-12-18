@@ -60,6 +60,7 @@ export function useLocalFileActions(): LocalFileActionsValue {
 interface LocalFileActionsProviderProps {
   localDirs: string[]
   sessionTempDir?: string | null
+  onBeforeSideEffect?: () => Promise<unknown> | unknown
   children: ReactNode
 }
 
@@ -91,9 +92,12 @@ function comparablePath(value: string): string {
 export function LocalFileActionsProvider({
   localDirs,
   sessionTempDir,
+  onBeforeSideEffect,
   children
 }: LocalFileActionsProviderProps) {
   const bridge = useMemo(() => getBridge(), [])
+  const onBeforeSideEffectRef = useRef(onBeforeSideEffect)
+  onBeforeSideEffectRef.current = onBeforeSideEffect
   const effectiveLocalDirs = useMemo(
     () => (localDirs.length > 0 ? localDirs : sessionTempDir ? [sessionTempDir] : []),
     [localDirs, sessionTempDir]
@@ -299,6 +303,7 @@ export function LocalFileActionsProvider({
       baseDir?: string
     ): Promise<WriteLocalFileResult> => {
       try {
+        await Promise.resolve(onBeforeSideEffectRef.current?.())
         return await bridge.writeLocalFile(
           targetPath,
           content,

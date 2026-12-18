@@ -89,7 +89,7 @@ export function formatAuthorizedHostLines(
   return hosts.map((host) => {
     const addr = getDefaultHostAddress(host)
     const acc = getDefaultHostAccount(host)
-    return `  - ${host.alias}（hostId: ${host.id}，默认地址: ${addr.hostname}:${addr.port}，默认账号: ${acc.username}）`
+    return `  - hostId: ${host.id}，默认地址: ${addr.hostname}:${addr.port}，默认账号: ${acc.username}`
   })
 }
 

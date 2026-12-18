@@ -90,6 +90,7 @@ import {
   TerminalPromptIcon
 } from './Icons'
 import { ContextCompactionNotice } from './ContextCompactionNotice'
+import { ImageLightbox, type ImageLightboxSource } from './ImageLightbox'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprovalPanel'
 import { ProcessTrace, type ProcessTraceEntry } from './ProcessTrace'
@@ -507,6 +508,7 @@ export function CenterStage({
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [draftUrlMentions, setDraftUrlMentions] = useState<DraftUrlMention[]>([])
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [imagePreview, setImagePreview] = useState<ImageLightboxSource | null>(null)
   const [decidingToolCalls, setDecidingToolCalls] = useState<Set<string>>(() => new Set())
   const [pendingImages, setPendingImages] = useState<ImageAttachmentInput[]>([])
   const [imageError, setImageError] = useState<string | null>(null)
@@ -1423,52 +1425,66 @@ export function CenterStage({
                   return (
                     <div
                       key={msg.id}
-                      className="history-item group flex items-end justify-end gap-1.5 pb-4 @[480px]:pb-5"
+                      className="history-item group flex flex-col items-end gap-1.5 pb-4 @[480px]:pb-5"
                     >
-                      {text.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCommand(msg.id, text)}
-                          aria-label={isCopied ? '已复制消息' : '复制消息'}
-                          title={isCopied ? '已复制' : '复制'}
-                          className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
-                            isCopied ? 'opacity-100 text-[var(--accent-link)]' : 'opacity-0 group-hover:opacity-100'
-                          }`}
-                        >
-                          {isCopied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                        </button>
-                      )}
-                      <div className="max-w-[82%] select-text break-words rounded-2xl bg-[var(--bg-bubble)] px-4 py-2 text-[14px] leading-[1.6] text-[var(--ink-primary)]">
-                        {text.length > 0 && (
-                          <MarkdownBlocks
-                            content={text}
-                            renderPlainText={(segment, keyPrefix) =>
-                              renderHighlightedUserMessage(
-                                segment,
-                                hosts,
-                                selectedLocalDirs,
-                                selectedLocalFiles,
-                                onOpenHostShell,
-                                onOpenUrl,
-                                keyPrefix
-                              )
-                            }
-                          />
-                        )}
-                        {userImages.length > 0 && (
-                          <div className={`flex flex-wrap gap-2 ${text.length > 0 ? 'mt-2' : ''}`}>
-                            {userImages.map((image) => (
-                              <img
+                      {userImages.length > 0 && (
+                        <div className="flex w-full max-w-[82%] flex-nowrap items-center justify-end gap-2 overflow-x-auto pb-0.5">
+                          {userImages.map((image) => {
+                            const src = `data:${image.mediaType};base64,${image.data}`
+                            const alt = image.name ?? '图片附件'
+                            return (
+                              <button
                                 key={image.id}
-                                src={`data:${image.mediaType};base64,${image.data}`}
-                                alt={image.name ?? '图片附件'}
-                                title={image.name ?? '图片附件'}
-                                className="max-h-56 max-w-[min(100%,320px)] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] object-contain"
-                              />
-                            ))}
+                                type="button"
+                                onClick={() => setImagePreview({ src, alt })}
+                                title="点击查看大图"
+                                aria-label={`查看大图：${alt}`}
+                                className="shrink-0 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                              >
+                                <img
+                                  src={src}
+                                  alt={alt}
+                                  draggable={false}
+                                  className="h-20 w-28 object-contain"
+                                />
+                              </button>
+                            )
+                          })}
+                        </div>
+                      )}
+                      {text.length > 0 && (
+                        <div className="flex w-full items-end justify-end gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => handleCopyCommand(msg.id, text)}
+                            aria-label={isCopied ? '已复制消息' : '复制消息'}
+                            title={isCopied ? '已复制' : '复制'}
+                            className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
+                              isCopied
+                                ? 'opacity-100 text-[var(--accent-link)]'
+                                : 'opacity-0 group-hover:opacity-100'
+                            }`}
+                          >
+                            {isCopied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+                          </button>
+                          <div className="max-w-[82%] select-text break-words rounded-2xl bg-[var(--bg-bubble)] px-4 py-2 text-[14px] leading-[1.6] text-[var(--ink-primary)]">
+                            <MarkdownBlocks
+                              content={text}
+                              renderPlainText={(segment, keyPrefix) =>
+                                renderHighlightedUserMessage(
+                                  segment,
+                                  hosts,
+                                  selectedLocalDirs,
+                                  selectedLocalFiles,
+                                  onOpenHostShell,
+                                  onOpenUrl,
+                                  keyPrefix
+                                )
+                              }
+                            />
                           </div>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   )
                 }
@@ -2666,6 +2682,7 @@ export function CenterStage({
           </div>
         </div>
       </div>
+      <ImageLightbox image={imagePreview} onClose={() => setImagePreview(null)} />
     </main>
   )
 }

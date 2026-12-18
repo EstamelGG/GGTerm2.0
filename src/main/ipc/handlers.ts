@@ -73,6 +73,7 @@ import { predictNextUserMessage } from '../agent/composer-prediction'
 import { summarizeThreadTitle } from '../agent/thread-title'
 import type { SubAgentManager, SubAgentParentContext } from '../agent/subagent-manager'
 import type { BrowserController } from '../browser/browser-controller'
+import type { BrowserDownloadTracker } from '../browser/browser-session'
 import type { GGTermDatabase } from '../db/database'
 import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
 import { sanitizeTerminalOutput } from '../shell/session-buffer'
@@ -231,6 +232,7 @@ export function registerIpcHandlers(
   sshManager: SshManager,
   localShellManager: LocalShellManager,
   browserController: BrowserController,
+  browserDownloads: BrowserDownloadTracker,
   getWindow: () => BrowserWindow | null
 ): void {
   const API_KEY_SECRET = 'model_api_key'
@@ -730,11 +732,11 @@ export function registerIpcHandlers(
     IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET,
     (_event, entryId: string): AuditLogOutputResult => {
       if (typeof entryId !== 'string' || !entryId) {
-        return { ok: false, error: '无效的命令记录 ID' }
+        return { ok: false, error: '无效的 Agent 命令记录 ID' }
       }
       const output = db.getAuditLogOutput(entryId)
       if (output === null) {
-        return { ok: false, error: '该命令记录没有可读取的输出' }
+        return { ok: false, error: '该 Agent 命令记录没有可读取的输出' }
       }
       return { ok: true, output: sanitizeTerminalOutput(output) }
     }
@@ -900,9 +902,26 @@ export function registerIpcHandlers(
   })
 
   ipcMain.handle(
+    IPC_CHANNELS.BROWSER_RELEASE_AGENT_CONTROL,
+    (_event, tabId: string): boolean => {
+      if (typeof tabId !== 'string' || !tabId) return false
+      return browserController.releaseAgentControlForTab(tabId)
+    }
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.BROWSER_ALLOW_CERTIFICATE,
     (_event, tabId: string, url: string) => browserController.allowCertificate(tabId, url)
   )
+
+  ipcMain.handle(IPC_CHANNELS.BROWSER_DOWNLOADS_LIST, () => browserDownloads.list())
+
+  browserDownloads.onUpdate((entry) => {
+    const win = getWindow()
+    if (win && !win.isDestroyed()) {
+      win.webContents.send(IPC_CHANNELS.BROWSER_DOWNLOAD_UPDATE, entry)
+    }
+  })
 
   ipcMain.handle(
     IPC_CHANNELS.SHELL_REMOTE_START,
@@ -1502,6 +1521,7 @@ export function registerIpcHandlers(
               localFiles: effectiveLocalFiles,
               hosts: scopedHosts,
               scopeHosts: contextHosts,
+              browserPages: browserController.listOpenPages(),
               hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
               parsedDirective,
               history,

@@ -66,6 +66,9 @@ export const IPC_CHANNELS = {
   BROWSER_ACTIVATE_VIEW: 'ggterm:browser:activate-view',
   BROWSER_OPEN_REQUEST: 'ggterm:browser:open-request',
   BROWSER_AGENT_CONTROL: 'ggterm:browser:agent-control',
+  BROWSER_RELEASE_AGENT_CONTROL: 'ggterm:browser:release-agent-control',
+  BROWSER_DOWNLOADS_LIST: 'ggterm:browser:downloads-list',
+  BROWSER_DOWNLOAD_UPDATE: 'ggterm:browser:download-update',
   BROWSER_ALLOW_CERTIFICATE: 'ggterm:browser:allow-certificate',
   LOCAL_OPEN_REQUEST: 'ggterm:local:open-request',
   SHELL_REMOTE_START: 'ggterm:shell:remote-start',
@@ -116,6 +119,20 @@ export interface BrowserAgentControlState {
 
 export interface BrowserAgentControlEvent extends BrowserAgentControlState {
   tabId: string
+}
+
+export type BrowserDownloadState = 'progressing' | 'completed' | 'cancelled' | 'interrupted'
+
+export interface BrowserDownloadEntry {
+  id: string
+  filename: string
+  path: string
+  url: string
+  state: BrowserDownloadState
+  receivedBytes: number
+  totalBytes: number
+  createdAt: number
+  updatedAt: number
 }
 
 export interface BrowserOpenRequestEvent {
@@ -439,6 +456,9 @@ export interface GGTermBridgeAPI {
   activateBrowserView: (tabId: string) => void
   onBrowserOpenRequest: (listener: (event: BrowserOpenRequestEvent) => void) => () => void
   onBrowserAgentControl: (listener: (event: BrowserAgentControlEvent) => void) => () => void
+  releaseBrowserAgentControl: (tabId: string) => Promise<boolean>
+  listBrowserDownloads: () => Promise<BrowserDownloadEntry[]>
+  onBrowserDownloadUpdate: (listener: (entry: BrowserDownloadEntry) => void) => () => void
   allowBrowserCertificate: (tabId: string, url: string) => Promise<boolean>
   onDataChanged: (listener: (scope: DataChangedScope) => void) => () => void
   onThreadTitleUpdated: (listener: (thread: ThreadRecord) => void) => () => void

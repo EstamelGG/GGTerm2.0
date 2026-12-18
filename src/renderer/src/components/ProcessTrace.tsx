@@ -258,7 +258,7 @@ function ProcessEntryRow({
                 <button
                   type="button"
                   onClick={() => onOpenAuditDrawer(part.hostId || undefined)}
-                  title="查看命令记录"
+                  title="查看 Agent 命令记录"
                   className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   {status === 'completed' ? (

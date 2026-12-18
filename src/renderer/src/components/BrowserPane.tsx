@@ -1,18 +1,26 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
-import { ShieldAlert } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import { FolderOpen, History, ShieldAlert, Star } from 'lucide-react'
+import type { BrowserDownloadEntry } from '@shared/ipc'
 import type { HostRecord } from '@shared/types'
 import { getBridge } from '../state/bridge'
+import { useDismissable } from '../hooks/useDismissable'
 import {
   BROWSER_SESSION_PARTITION,
   formatBrowserTabTitle,
   normalizeBrowserUrl
 } from '../utils/browser-url'
 import {
+  normalizeStoredBrowserUrl,
+  type BrowserFavorite,
+  type BrowserHistoryEntry
+} from '../utils/browser-library'
+import {
   ActivityRingIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
   ExternalLinkIcon,
+  FileTextIcon,
   GlobeIcon,
   RefreshIcon
 } from './Icons'
@@ -22,6 +30,13 @@ interface BrowserPaneProps {
   url?: string
   isActive?: boolean
   sessionHosts: HostRecord[]
+  recentUrls: BrowserHistoryEntry[]
+  browserHistory: BrowserHistoryEntry[]
+  browserFavorites: BrowserFavorite[]
+  browserDownloads: BrowserDownloadEntry[]
+  onToggleFavorite: (url: string, title?: string) => void
+  onClearHistory: () => void
+  onBeforeSideEffect?: () => Promise<unknown> | unknown
   onNavigate: (url: string, title: string) => void
 }
 
@@ -55,11 +70,70 @@ function isCertificateErrorMessage(message: string): boolean {
   return message.includes('ERR_CERT_') || /\(-2(?:0\d|1[0-7])\)/.test(message)
 }
 
+type BrowserLibraryTab = 'history' | 'favorites' | 'downloads'
+
+function formatByteSize(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = bytes
+  let unitIndex = 0
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+  return `${value >= 100 || unitIndex === 0 ? Math.round(value) : value.toFixed(1)} ${
+    units[unitIndex]
+  }`
+}
+
+function formatVisitTime(timestamp: number): string {
+  const date = new Date(timestamp)
+  const now = new Date()
+  if (date.toDateString() === now.toDateString()) {
+    return date.toLocaleTimeString('zh-CN', {
+      hour: '2-digit',
+      minute: '2-digit',
+      hour12: false
+    })
+  }
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}/${date.getDate()}`
+  }
+  return `${date.getFullYear()}/${date.getMonth() + 1}/${date.getDate()}`
+}
+
+function getDownloadStatus(entry: BrowserDownloadEntry): { label: string; className: string } {
+  if (entry.state === 'progressing') {
+    const percent =
+      entry.totalBytes > 0
+        ? Math.min(100, Math.round((entry.receivedBytes / entry.totalBytes) * 100))
+        : null
+    return {
+      label: percent !== null ? `下载中 ${percent}%` : `下载中 ${formatByteSize(entry.receivedBytes)}`,
+      className: 'text-[var(--accent-link)]'
+    }
+  }
+  if (entry.state === 'completed') {
+    return { label: '已完成', className: 'text-[var(--ink-secondary)]' }
+  }
+  if (entry.state === 'interrupted') {
+    return { label: '已中断', className: 'text-[var(--status-err-ink)]' }
+  }
+  return { label: '已取消', className: 'text-[var(--ink-secondary)]' }
+}
+
 export function BrowserPane({
   tabId,
   url,
   isActive = true,
   sessionHosts,
+  recentUrls,
+  browserHistory,
+  browserFavorites,
+  browserDownloads,
+  onToggleFavorite,
+  onClearHistory,
+  onBeforeSideEffect,
   onNavigate
 }: BrowserPaneProps) {
   const bridge = useMemo(() => getBridge(), [])
@@ -84,19 +158,47 @@ export function BrowserPane({
   } | null>(null)
   const [reloadNonce, setReloadNonce] = useState(0)
   const [agentControl, setAgentControl] = useState<{ label?: string } | null>(null)
+  const [libraryOpen, setLibraryOpen] = useState(false)
+  const [libraryTab, setLibraryTab] = useState<BrowserLibraryTab>('history')
+  const [confirmClearHistory, setConfirmClearHistory] = useState(false)
+  const [libraryNotice, setLibraryNotice] = useState<string | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const lockOverlayRef = useRef<HTMLDivElement>(null)
   const webviewRef = useRef<WebviewElement | null>(null)
+  const libraryButtonRef = useRef<HTMLButtonElement>(null)
+  const libraryPanelRef = useRef<HTMLDivElement>(null)
   const desiredUrlRef = useRef(normalizedUrl ?? '')
   const currentUrlRef = useRef(normalizedUrl ?? '')
   const onNavigateRef = useRef(onNavigate)
+  const onBeforeSideEffectRef = useRef(onBeforeSideEffect)
   const registeredRef = useRef(false)
   const isActiveRef = useRef(isActive)
   desiredUrlRef.current = normalizedUrl ?? ''
   onNavigateRef.current = onNavigate
+  onBeforeSideEffectRef.current = onBeforeSideEffect
   isActiveRef.current = isActive
   const agentLocked = agentControl !== null
+
+  const triggerSideEffect = () => {
+    void Promise.resolve(onBeforeSideEffectRef.current?.()).catch(() => {})
+  }
+
+  const closeLibrary = useCallback(() => {
+    setLibraryOpen(false)
+    setConfirmClearHistory(false)
+    setLibraryNotice(null)
+  }, [])
+
+  useDismissable({
+    open: libraryOpen,
+    onDismiss: closeLibrary,
+    ignoreRefs: [libraryButtonRef, libraryPanelRef]
+  })
+
+  useEffect(() => {
+    if (!isActive && libraryOpen) closeLibrary()
+  }, [closeLibrary, isActive, libraryOpen])
 
   useEffect(() => {
     return bridge.onBrowserAgentControl((event) => {
@@ -144,6 +246,7 @@ export function BrowserPane({
     let disposed = false
     let registered = false
     let registering = false
+    let navigationSeen = false
     const initialUrl = normalizeBrowserUrl(desiredUrlRef.current) ?? desiredUrlRef.current
     if (!initialUrl) return
 
@@ -235,13 +338,26 @@ export function BrowserPane({
 
     const handleNavigate = (event: Event) => {
       setLoadError(null)
-      updateFromNavigation((event as WebviewEvent).url)
+      const nextUrl = (event as WebviewEvent).url
+      const shouldTrigger =
+        navigationSeen &&
+        Boolean(nextUrl) &&
+        nextUrl !== currentUrlRef.current &&
+        nextUrl !== 'about:blank'
+      navigationSeen = true
+      updateFromNavigation(nextUrl)
+      if (shouldTrigger) triggerSideEffect()
     }
 
     const handleNavigateInPage = (event: Event) => {
       const detail = event as WebviewEvent
       if (detail.isMainFrame === false) return
+      const shouldTrigger =
+        navigationSeen &&
+        Boolean(detail.url) &&
+        detail.url !== currentUrlRef.current
       updateFromNavigation(detail.url)
+      if (shouldTrigger) triggerSideEffect()
     }
 
     const handleTitleUpdated = (event: Event) => {
@@ -372,6 +488,46 @@ export function BrowserPane({
   }, [isElectronRuntime, normalizedUrl])
 
   const activeUrl = currentUrl || normalizedUrl || ''
+  const favoriteUrlSet = useMemo(
+    () => new Set(browserFavorites.map((favorite) => favorite.url)),
+    [browserFavorites]
+  )
+  const normalizedActivePageUrl = useMemo(
+    () => (activeUrl ? normalizeStoredBrowserUrl(activeUrl) : null),
+    [activeUrl]
+  )
+  const isCurrentFavorite = Boolean(
+    normalizedActivePageUrl && favoriteUrlSet.has(normalizedActivePageUrl)
+  )
+  const currentPageTitle = useMemo(() => {
+    if (!normalizedActivePageUrl) return ''
+    return (
+      browserHistory.find((entry) => entry.url === normalizedActivePageUrl)?.title ??
+      formatBrowserTabTitle(normalizedActivePageUrl)
+    )
+  }, [browserHistory, normalizedActivePageUrl])
+
+  const handleToggleFavorite = () => {
+    if (agentLocked || !normalizedActivePageUrl) return
+    onToggleFavorite(normalizedActivePageUrl, currentPageTitle)
+  }
+
+  const handleToggleLibrary = () => {
+    if (libraryOpen) {
+      closeLibrary()
+      return
+    }
+    setLibraryTab('history')
+    setConfirmClearHistory(false)
+    setLibraryNotice(null)
+    setLibraryOpen(true)
+  }
+
+  const switchLibraryTab = (tab: BrowserLibraryTab) => {
+    setLibraryTab(tab)
+    setConfirmClearHistory(false)
+    setLibraryNotice(null)
+  }
 
   const quickTargets = useMemo(
     () => [
@@ -395,6 +551,7 @@ export function BrowserPane({
     setCertificateError(null)
     setAddressInput(normalized)
     setCurrentUrl(normalized)
+    triggerSideEffect()
     onNavigateRef.current(normalized, formatBrowserTabTitle(normalized))
 
     if (isElectronRuntime) {
@@ -411,6 +568,32 @@ export function BrowserPane({
     }
   }
 
+  const navigateFromLibrary = (targetUrl: string) => {
+    if (agentLocked) return
+    closeLibrary()
+    commitUrl(targetUrl)
+  }
+
+  const handleOpenDownload = async (entry: BrowserDownloadEntry) => {
+    if (!entry.path) return
+    try {
+      const result = await bridge.openLocalPathExternal(entry.path)
+      if (!result.ok) setLibraryNotice(result.error ?? '无法打开下载文件')
+    } catch (error) {
+      setLibraryNotice(error instanceof Error ? error.message : '无法打开下载文件')
+    }
+  }
+
+  const handleRevealDownload = async (entry: BrowserDownloadEntry) => {
+    if (!entry.path) return
+    try {
+      const result = await bridge.revealLocalPath(entry.path)
+      if (!result.ok) setLibraryNotice(result.error ?? '无法定位下载文件')
+    } catch (error) {
+      setLibraryNotice(error instanceof Error ? error.message : '无法定位下载文件')
+    }
+  }
+
   const handleSubmit = (event: FormEvent) => {
     event.preventDefault()
     if (agentLocked) return
@@ -419,6 +602,7 @@ export function BrowserPane({
 
   const handleBack = () => {
     if (agentLocked) return
+    triggerSideEffect()
     const webview = webviewRef.current
     if (!webview) return
     try {
@@ -430,6 +614,7 @@ export function BrowserPane({
 
   const handleForward = () => {
     if (agentLocked) return
+    triggerSideEffect()
     const webview = webviewRef.current
     if (!webview) return
     try {
@@ -441,6 +626,7 @@ export function BrowserPane({
 
   const handleReload = () => {
     if (agentLocked) return
+    triggerSideEffect()
     if (isElectronRuntime) {
       const webview = webviewRef.current
       if (webview) {
@@ -483,8 +669,17 @@ export function BrowserPane({
     }
   }
 
+  const handleInterruptAgentControl = async () => {
+    setAgentControl(null)
+    try {
+      await bridge.releaseBrowserAgentControl(tabId)
+    } catch {
+      // The main process may already have released the control lock.
+    }
+  }
+
   return (
-    <div className="flex h-full flex-col bg-[var(--bg-canvas)]">
+    <div className="relative flex h-full flex-col bg-[var(--bg-canvas)]">
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border-panel)] bg-[var(--bg-subtle)]/60 px-2">
         <button
           type="button"
@@ -530,24 +725,340 @@ export function BrowserPane({
         </form>
 
         {activeUrl && activeUrl !== 'about:blank' && (
-          <a
-            href={activeUrl}
-            target="_blank"
-            rel="noreferrer"
-            aria-label="外部打开"
-            title="外部打开"
-            onClick={(event) => {
-              if (agentLocked) event.preventDefault()
-            }}
-            aria-disabled={agentLocked}
-            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
-              agentLocked ? 'pointer-events-none opacity-40' : ''
-            }`}
-          >
-            <ExternalLinkIcon size={12} />
-          </a>
+          <>
+            <button
+              type="button"
+              onClick={handleToggleFavorite}
+              disabled={agentLocked || !normalizedActivePageUrl}
+              aria-label={isCurrentFavorite ? '取消收藏' : '收藏此页面'}
+              title={isCurrentFavorite ? '取消收藏' : '收藏此页面'}
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
+            >
+              <Star
+                size={13}
+                strokeWidth={1.6}
+                className={isCurrentFavorite ? 'fill-current text-[var(--warning)]' : undefined}
+              />
+            </button>
+            <a
+              href={activeUrl}
+              target="_blank"
+              rel="noreferrer"
+              aria-label="外部打开"
+              title="外部打开"
+              onClick={(event) => {
+                if (agentLocked) event.preventDefault()
+              }}
+              aria-disabled={agentLocked}
+              className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
+                agentLocked ? 'pointer-events-none opacity-40' : ''
+              }`}
+            >
+              <ExternalLinkIcon size={12} />
+            </a>
+          </>
         )}
+        <button
+          ref={libraryButtonRef}
+          type="button"
+          onClick={handleToggleLibrary}
+          aria-label="历史、收藏与下载"
+          title="历史、收藏与下载"
+          aria-expanded={libraryOpen}
+          aria-haspopup="dialog"
+          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
+            libraryOpen
+              ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+              : 'text-[var(--ink-secondary)]'
+          }`}
+        >
+          <History size={13} strokeWidth={1.6} />
+        </button>
       </div>
+
+      {libraryOpen && (
+        <>
+          <div
+            aria-hidden="true"
+            className="absolute inset-x-0 bottom-0 top-9 z-[35]"
+            onMouseDown={(event) => {
+              event.preventDefault()
+              closeLibrary()
+            }}
+          />
+          <div
+            ref={libraryPanelRef}
+            role="dialog"
+            aria-label="浏览器历史、收藏与下载"
+            className="absolute right-2 top-[40px] z-40 flex flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
+            style={{
+              width: 'min(360px, calc(100% - 16px))',
+              maxHeight: 'min(460px, calc(100% - 52px))',
+              boxShadow: 'var(--shadow-popover)'
+            }}
+          >
+            <div className="flex shrink-0 items-center gap-1 border-b border-[var(--border-hairline)] px-2 py-1.5">
+              {(
+                [
+                  ['history', '历史', browserHistory.length],
+                  ['favorites', '收藏', browserFavorites.length],
+                  ['downloads', '下载', browserDownloads.length]
+                ] as const
+              ).map(([tab, label, count]) => (
+                <button
+                  key={tab}
+                  type="button"
+                  onClick={() => switchLibraryTab(tab)}
+                  className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors ${
+                    libraryTab === tab
+                      ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  <span>{label}</span>
+                  {count > 0 && (
+                    <span className="font-mono text-[10.5px] tabular-nums opacity-70">
+                      {count}
+                    </span>
+                  )}
+                </button>
+              ))}
+              <span className="flex-1" />
+              {libraryTab === 'history' && browserHistory.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!confirmClearHistory) {
+                      setConfirmClearHistory(true)
+                      return
+                    }
+                    setConfirmClearHistory(false)
+                    onClearHistory()
+                  }}
+                  className={`inline-flex h-6 items-center rounded-md px-1.5 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)] ${
+                    confirmClearHistory
+                      ? 'text-[var(--status-err-ink)]'
+                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                  }`}
+                >
+                  {confirmClearHistory ? '确认清空' : '清空'}
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={closeLibrary}
+                aria-label="关闭"
+                title="关闭"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+              >
+                <CloseIcon size={9} />
+              </button>
+            </div>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-1">
+              {libraryTab === 'history' &&
+                (browserHistory.length === 0 ? (
+                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--ink-secondary)]">
+                    暂无浏览历史
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    {browserHistory.map((entry) => {
+                      const isFavorite = favoriteUrlSet.has(entry.url)
+                      return (
+                        <div
+                          key={entry.id}
+                          className="group flex items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-[var(--bg-hover)]"
+                        >
+                          <button
+                            type="button"
+                            onClick={() => navigateFromLibrary(entry.url)}
+                            disabled={agentLocked}
+                            title={entry.url}
+                            className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-50"
+                          >
+                            <GlobeIcon
+                              size={12}
+                              className="shrink-0 text-[var(--ink-secondary)]"
+                            />
+                            <span className="min-w-0 flex-1">
+                              <span className="block truncate text-[12.5px] text-[var(--ink-primary)]">
+                                {entry.title}
+                              </span>
+                              <span className="block truncate font-mono text-[11px] text-[var(--ink-secondary)]">
+                                {entry.url}
+                              </span>
+                            </span>
+                            <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                              {formatVisitTime(entry.visitedAt)}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onToggleFavorite(entry.url, entry.title)}
+                            aria-label={isFavorite ? '取消收藏' : '收藏'}
+                            title={isFavorite ? '取消收藏' : '收藏'}
+                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                          >
+                            <Star
+                              size={12}
+                              strokeWidth={1.6}
+                              className={
+                                isFavorite ? 'fill-current text-[var(--warning)]' : undefined
+                              }
+                            />
+                          </button>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ))}
+
+              {libraryTab === 'favorites' &&
+                (browserFavorites.length === 0 ? (
+                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--ink-secondary)]">
+                    暂无收藏，点击地址栏右侧星标收藏页面
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    {browserFavorites.map((favorite) => (
+                      <div
+                        key={favorite.id}
+                        className="group flex items-center gap-1 rounded-lg pr-1 transition-colors hover:bg-[var(--bg-hover)]"
+                      >
+                        <button
+                          type="button"
+                          onClick={() => navigateFromLibrary(favorite.url)}
+                          disabled={agentLocked}
+                          title={favorite.url}
+                          className="flex min-w-0 flex-1 items-center gap-2 rounded-lg px-2 py-1.5 text-left disabled:cursor-not-allowed disabled:opacity-50"
+                        >
+                          <GlobeIcon
+                            size={12}
+                            className="shrink-0 text-[var(--ink-secondary)]"
+                          />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate text-[12.5px] text-[var(--ink-primary)]">
+                              {favorite.title}
+                            </span>
+                            <span className="block truncate font-mono text-[11px] text-[var(--ink-secondary)]">
+                              {favorite.url}
+                            </span>
+                          </span>
+                          <span className="shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                            {formatVisitTime(favorite.addedAt)}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => onToggleFavorite(favorite.url, favorite.title)}
+                          aria-label="取消收藏"
+                          title="取消收藏"
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          <Star
+                            size={12}
+                            strokeWidth={1.6}
+                            className="fill-current text-[var(--warning)]"
+                          />
+                        </button>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+
+              {libraryTab === 'downloads' &&
+                (browserDownloads.length === 0 ? (
+                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--ink-secondary)]">
+                    暂无下载记录
+                  </div>
+                ) : (
+                  <div className="space-y-0.5">
+                    {browserDownloads.map((entry) => {
+                      const status = getDownloadStatus(entry)
+                      const canOpen = Boolean(entry.path) && entry.state !== 'cancelled'
+                      return (
+                        <div
+                          key={entry.id}
+                          className="flex items-start gap-2 rounded-lg px-2 py-1.5 transition-colors hover:bg-[var(--bg-hover)]"
+                        >
+                          <FileTextIcon
+                            size={13}
+                            className="mt-0.5 shrink-0 text-[var(--ink-secondary)]"
+                          />
+                          <div className="min-w-0 flex-1">
+                            <div
+                              className="truncate text-[12.5px] text-[var(--ink-primary)]"
+                              title={entry.path || entry.filename}
+                            >
+                              {entry.filename}
+                            </div>
+                            <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11px] text-[var(--ink-secondary)]">
+                              <span className={`shrink-0 ${status.className}`}>{status.label}</span>
+                              {entry.totalBytes > 0 && entry.state !== 'cancelled' && (
+                                <span className="shrink-0 font-mono tabular-nums">
+                                  {formatByteSize(entry.totalBytes)}
+                                </span>
+                              )}
+                              <span
+                                className="min-w-0 truncate font-mono opacity-75"
+                                title={entry.url}
+                              >
+                                {entry.url}
+                              </span>
+                            </div>
+                            {entry.state === 'progressing' && entry.totalBytes > 0 && (
+                              <div className="mt-1 h-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                                <div
+                                  className="h-full rounded-full bg-[var(--accent)] transition-[width] duration-200"
+                                  style={{
+                                    width: `${Math.min(
+                                      100,
+                                      Math.round((entry.receivedBytes / entry.totalBytes) * 100)
+                                    )}%`
+                                  }}
+                                />
+                              </div>
+                            )}
+                          </div>
+                          {entry.path && (
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              <button
+                                type="button"
+                                onClick={() => void handleOpenDownload(entry)}
+                                disabled={!canOpen}
+                                aria-label="打开文件"
+                                title="打开文件"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
+                              >
+                                <ExternalLinkIcon size={11} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleRevealDownload(entry)}
+                                aria-label="在文件夹中显示"
+                                title="在文件夹中显示"
+                                className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                              >
+                                <FolderOpen size={12} strokeWidth={1.6} />
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                ))}
+            </div>
+
+            {libraryNotice && (
+              <div className="shrink-0 border-t border-[var(--border-hairline)] px-3 py-1.5 text-[11.5px] text-[var(--status-err-ink)]">
+                {libraryNotice}
+              </div>
+            )}
+          </div>
+        </>
+      )}
 
       {loadError && (
         <div className="flex shrink-0 items-start gap-2 border-b border-[var(--border-hairline)] bg-[var(--status-err-bg)] px-3 py-2 text-[12px] text-[var(--status-err-ink)]">
@@ -564,23 +1075,109 @@ export function BrowserPane({
       )}
 
       {!hasUrl ? (
-        <div className="flex flex-1 flex-col items-center justify-center px-5 pb-12 text-center">
-          <GlobeIcon size={24} className="text-[var(--ink-secondary)]" />
-          <p className="mt-2.5 text-[13.5px] text-[var(--ink-secondary)]">
-            输入地址验证部署服务
-          </p>
-          <div className="mt-4 flex flex-wrap justify-center gap-1.5">
-            {quickTargets.map((item) => (
-              <button
-                key={item.url}
-                type="button"
-                onClick={() => commitUrl(item.url)}
-                disabled={agentLocked}
-                className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[12.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {item.label}
-              </button>
-            ))}
+        <div className="flex min-h-0 flex-1 flex-col overflow-y-auto px-3 py-5">
+          <div className="mx-auto w-full max-w-[460px]">
+            <div className="flex flex-col items-center pt-2 text-center">
+              <GlobeIcon size={24} className="text-[var(--ink-secondary)]" />
+              <p className="mt-2.5 text-[13.5px] text-[var(--ink-secondary)]">
+                输入地址验证部署服务
+              </p>
+            </div>
+
+            {recentUrls.length > 0 && (
+              <section className="mt-6">
+                <div className="mb-1.5 flex items-center justify-between px-1">
+                  <h3 className="text-[11.5px] font-medium text-[var(--ink-secondary)]">
+                    最近访问
+                  </h3>
+                  <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                    最近 5 个
+                  </span>
+                </div>
+                <div className="space-y-0.5">
+                  {recentUrls.slice(0, 5).map((entry) => (
+                    <button
+                      key={entry.id}
+                      type="button"
+                      onClick={() => commitUrl(entry.url)}
+                      disabled={agentLocked}
+                      title={entry.url}
+                      className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <GlobeIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+                      <span className="min-w-0 flex-1">
+                        <span className="block truncate text-[12.5px] text-[var(--ink-primary)]">
+                          {entry.title}
+                        </span>
+                        <span className="block truncate font-mono text-[11px] text-[var(--ink-secondary)]">
+                          {entry.url}
+                        </span>
+                      </span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            {browserFavorites.length > 0 && (
+              <section className="mt-5">
+                <div className="mb-1.5 flex items-center justify-between px-1">
+                  <h3 className="text-[11.5px] font-medium text-[var(--ink-secondary)]">收藏夹</h3>
+                  {browserFavorites.length > 5 && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setLibraryTab('favorites')
+                        setConfirmClearHistory(false)
+                        setLibraryNotice(null)
+                        setLibraryOpen(true)
+                      }}
+                      className="text-[11px] text-[var(--accent-link)] hover:underline"
+                    >
+                      全部 {browserFavorites.length}
+                    </button>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {browserFavorites.slice(0, 5).map((favorite) => (
+                    <button
+                      key={favorite.id}
+                      type="button"
+                      onClick={() => commitUrl(favorite.url)}
+                      disabled={agentLocked}
+                      title={favorite.url}
+                      className="inline-flex max-w-full items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[12px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                    >
+                      <Star
+                        size={11}
+                        strokeWidth={1.6}
+                        className="shrink-0 fill-current text-[var(--warning)]"
+                      />
+                      <span className="truncate">{favorite.title}</span>
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+
+            <section className="mt-5">
+              <h3 className="mb-1.5 px-1 text-[11.5px] font-medium text-[var(--ink-secondary)]">
+                快捷访问
+              </h3>
+              <div className="flex flex-wrap gap-1.5">
+                {quickTargets.map((item) => (
+                  <button
+                    key={item.url}
+                    type="button"
+                    onClick={() => commitUrl(item.url)}
+                    disabled={agentLocked}
+                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[12.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
+                  >
+                    {item.label}
+                  </button>
+                ))}
+              </div>
+            </section>
           </div>
         </div>
       ) : isElectronRuntime ? (
@@ -675,6 +1272,21 @@ export function BrowserPane({
                   <span className="hidden shrink-0 text-[var(--ink-secondary)] @[360px]:inline">
                     用户操作已锁定
                   </span>
+                  <button
+                    type="button"
+                    onMouseDown={(event) => {
+                      event.preventDefault()
+                      event.stopPropagation()
+                    }}
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      void handleInterruptAgentControl()
+                    }}
+                    className="pointer-events-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-[var(--btn-solid-bg)] px-2 text-[11.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                  >
+                    <span className="h-2 w-2 rounded-[2px] bg-current" aria-hidden="true" />
+                    <span>中断占用</span>
+                  </button>
                 </div>
               </div>
             </div>

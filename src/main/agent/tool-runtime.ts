@@ -724,19 +724,28 @@ export class AgentToolExecutor {
     const isBrowserAction =
       Boolean(options.toolName?.startsWith('browser_')) &&
       options.toolName !== 'browser_release_control'
-    if (isBrowserAction) {
-      this.deps.browserController?.beginAgentAction(options.action, {
-        threadId: this.deps.threadId,
-        messageId: this.deps.messageId
-      })
-    }
-
+    const browserBlocked =
+      isBrowserAction &&
+      Boolean(this.deps.browserController?.isThreadControlBlocked(this.deps.threadId))
     let result: T | ToolFailure
-    try {
-      result = await options.execute(onOutput)
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      result = { ok: false, error: message }
+    if (browserBlocked) {
+      result = {
+        ok: false,
+        error: '用户已中断 Agent 对网页的控制；当前页面由用户接管，本轮不再操作该页面'
+      }
+    } else {
+      if (isBrowserAction) {
+        this.deps.browserController?.beginAgentAction(options.action, {
+          threadId: this.deps.threadId,
+          messageId: this.deps.messageId
+        })
+      }
+      try {
+        result = await options.execute(onOutput)
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error)
+        result = { ok: false, error: message }
+      }
     }
     stopLiveOutput()
     const collectedOutput = fullOutputRef.current ? await fullOutputRef.current.finish() : null

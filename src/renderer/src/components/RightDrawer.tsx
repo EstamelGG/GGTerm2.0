@@ -11,7 +11,11 @@ import type {
   SessionResourceAuthorization,
   SubAgentRun
 } from '@shared/types'
-import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
+import type {
+  BrowserDownloadEntry,
+  ComposerPredictInput,
+  ComposerPredictResult
+} from '@shared/ipc'
 import {
   ActivityRingIcon,
   ArrowUpIcon,
@@ -39,8 +43,9 @@ import {
   type DrawerTabContextMenuState
 } from './DrawerTabContextMenu'
 import { formatBrowserTabTitle, normalizeBrowserUrl } from '../utils/browser-url'
+import type { BrowserFavorite, BrowserHistoryEntry } from '../utils/browser-library'
 import { Select } from './Select'
-import type { PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
+import { getShellPaneKey, type PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
 import { isReducedMotion } from '../utils/motion'
 import { LocalFileTree } from './LocalFileTree'
 import { closeShellPane } from '../state/shell-sessions'
@@ -77,6 +82,12 @@ interface RightDrawerProps {
   tabs: DrawerTab[]
   activeTabId: string
   allBrowserTabs: PersistedBrowserTabEntry[]
+  recentBrowserUrls: BrowserHistoryEntry[]
+  browserHistory: BrowserHistoryEntry[]
+  browserFavorites: BrowserFavorite[]
+  browserDownloads: BrowserDownloadEntry[]
+  onToggleBrowserFavorite: (url: string, title?: string) => void
+  onClearBrowserHistory: () => void
   isFullscreen: boolean
   sessionLocalDirs: string[]
   sessionLocalFiles: string[]
@@ -91,6 +102,7 @@ interface RightDrawerProps {
   resourceAuthorizations: SessionResourceAuthorization[]
   auditFocusRequest?: AuditFocusRequest | null
   onAuditFocusRequestHandled?: (nonce: number) => void
+  onBeforeSideEffect?: () => Promise<unknown> | unknown
   onSelectTab: (tabId: string) => void
   onCloseTab: (tabId: string) => void
   onCloseOtherTabs: (tabId: string) => void
@@ -128,7 +140,7 @@ const SESSION_TILES: Array<{
   { kind: 'files', title: '资源目录', Icon: FolderIcon },
   { kind: 'browser', title: '网页', Icon: GlobeIcon },
   { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
-  { kind: 'audit', title: '命令记录', Icon: CommandTraceIcon }
+  { kind: 'audit', title: 'Agent 命令记录', Icon: CommandTraceIcon }
 ]
 
 const ASSET_TILES: Array<{
@@ -139,7 +151,7 @@ const ASSET_TILES: Array<{
   { kind: 'remote-shell', title: '远程 Shell', Icon: TerminalPromptIcon },
   { kind: 'local-shell', title: '本地 Shell', Icon: TerminalPromptIcon },
   { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
-  { kind: 'audit', title: '命令记录', Icon: CommandTraceIcon }
+  { kind: 'audit', title: 'Agent 命令记录', Icon: CommandTraceIcon }
 ]
 
 const TAB_DEFAULT_WIDTH = 152
@@ -182,6 +194,12 @@ export function RightDrawer({
   tabs,
   activeTabId,
   allBrowserTabs,
+  recentBrowserUrls,
+  browserHistory,
+  browserFavorites,
+  browserDownloads,
+  onToggleBrowserFavorite,
+  onClearBrowserHistory,
   isFullscreen,
   sessionLocalDirs,
   sessionLocalFiles,
@@ -196,6 +214,7 @@ export function RightDrawer({
   resourceAuthorizations,
   auditFocusRequest,
   onAuditFocusRequestHandled,
+  onBeforeSideEffect,
   onSelectTab,
   onCloseTab,
   onCloseOtherTabs,
@@ -237,8 +256,7 @@ export function RightDrawer({
   const loadingAuditOutputIdsRef = useRef<Set<string>>(new Set())
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
-  const shellPaneKeyForTab = (tab: DrawerTab) =>
-    `${contextMode}:${sessionKey}:${tab.id}:${tab.kind}`
+  const shellPaneKeyForTab = (tab: DrawerTab) => getShellPaneKey(contextMode, tab)
 
   useEffect(() => {
     setSearchQuery('')
@@ -745,6 +763,15 @@ export function RightDrawer({
                     url={entry.tab.url}
                     isActive={isVisibleBrowser}
                     sessionHosts={scopedHosts}
+                    recentUrls={recentBrowserUrls}
+                    browserHistory={browserHistory}
+                    browserFavorites={browserFavorites}
+                    browserDownloads={browserDownloads}
+                    onToggleFavorite={onToggleBrowserFavorite}
+                    onClearHistory={onClearBrowserHistory}
+                    onBeforeSideEffect={
+                      contextMode === 'session' ? onBeforeSideEffect : undefined
+                    }
                     onNavigate={(nextUrl, nextTitle) =>
                       onUpdateTabUrl(entry.tab.id, nextUrl, nextTitle, entry.sessionKey)
                     }
@@ -945,6 +972,9 @@ export function RightDrawer({
               preferredHostIds={contextMode === 'session' ? scopedHosts.map((host) => host.id) : []}
               activeHostId={effectiveRemoteHostId}
               hostAccountScope={contextMode === 'session' ? hostAccountScope : undefined}
+              onBeforeUserInput={
+                contextMode === 'session' ? onBeforeSideEffect : undefined
+              }
               onSelectHost={
                 !activeTab.hostId
                   ? (hostId) => {
@@ -979,6 +1009,9 @@ export function RightDrawer({
               paneKey={shellPaneKeyForTab(activeTab)}
               mode="local"
               localDirs={sessionLocalDirs}
+              onBeforeUserInput={
+                contextMode === 'session' ? onBeforeSideEffect : undefined
+              }
             />
           </Suspense>
         )}
@@ -1079,7 +1112,7 @@ export function RightDrawer({
 
             {filteredAudits.length === 0 ? (
               <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                暂无命令记录
+                暂无 Agent 命令记录
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)]">

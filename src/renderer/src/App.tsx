@@ -1,5 +1,10 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { CreateFolderInput, CreateHostInput, CreateProjectInput } from '@shared/ipc'
+import type {
+  BrowserDownloadEntry,
+  CreateFolderInput,
+  CreateHostInput,
+  CreateProjectInput
+} from '@shared/ipc'
 import {
   deriveThreadTitleFromPrompt,
   parseComposerInput,
@@ -29,6 +34,7 @@ import type {
   ViewLoadState
 } from '@shared/types'
 import { CenterStage } from './components/CenterStage'
+import { DraftSessionDialog } from './components/DraftSessionDialog'
 import { LeftSidebar } from './components/LeftSidebar'
 import { LocalFileActionsProvider } from './components/LocalFileActions'
 import { RightDrawer, type AuditFocusRequest } from './components/RightDrawer'
@@ -37,6 +43,20 @@ import { SettingsPage, type SettingsSection } from './components/SettingsPage'
 import { TitleBar } from './components/TitleBar'
 import { TooltipLayer } from './components/TooltipLayer'
 import { getReadableInk, normalizeHexColor } from './utils/color'
+import {
+  loadBrowserFavorites,
+  loadBrowserHistory,
+  migrateBrowserHistoryContext,
+  normalizeStoredBrowserUrl,
+  recordBrowserVisit,
+  refreshFavoriteTitle,
+  saveBrowserFavorites,
+  saveBrowserHistory,
+  toggleBrowserFavorite,
+  type BrowserFavorite,
+  type BrowserHistoryEntry,
+  type BrowserVisitContext
+} from './utils/browser-library'
 
 const HostEditorModal = lazy(() =>
   import('./components/HostEditorModal').then((m) => ({ default: m.HostEditorModal }))
@@ -47,9 +67,10 @@ const HostPickerModal = lazy(() =>
 const ProjectSettingsModal = lazy(() =>
   import('./components/ProjectSettingsModal').then((m) => ({ default: m.ProjectSettingsModal }))
 )
-import { useDrawerTabs } from './hooks/useDrawerTabs'
+import { getShellPaneKey, useDrawerTabs } from './hooks/useDrawerTabs'
 import { useNavigationHistory } from './hooks/useNavigationHistory'
 import { getBridge } from './state/bridge'
+import { closeShellPane } from './state/shell-sessions'
 
 const INITIAL_SETTINGS: AppSettings = {
   theme: 'light',
@@ -80,6 +101,25 @@ const DRAWER_DEFAULT_WIDTH = 340
 const DOCKED_CENTER_MIN_WIDTH = 360
 const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 64
 
+function resolveBrowserVisitContext(
+  ownerSessionKey: string,
+  threads: ThreadRecord[]
+): BrowserVisitContext {
+  if (ownerSessionKey.startsWith('draft:')) {
+    const projectId = ownerSessionKey.slice('draft:'.length)
+    return {
+      sessionKey: ownerSessionKey,
+      ...(projectId && projectId !== 'temp' ? { projectId } : {})
+    }
+  }
+  const thread = threads.find((item) => item.id === ownerSessionKey)
+  return {
+    sessionKey: ownerSessionKey,
+    threadId: ownerSessionKey,
+    ...(thread?.projectId ? { projectId: thread.projectId } : {})
+  }
+}
+
 export function App() {
   const bridge = useMemo(() => getBridge(), [])
   const isElectronDarwin = bridge.getPlatform() === 'darwin'
@@ -95,6 +135,13 @@ export function App() {
   const [subAgents, setSubAgents] = useState<SubAgentRun[]>([])
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [auditFocusRequest, setAuditFocusRequest] = useState<AuditFocusRequest | null>(null)
+  const [browserHistory, setBrowserHistory] = useState<BrowserHistoryEntry[]>(() =>
+    loadBrowserHistory()
+  )
+  const [browserFavorites, setBrowserFavorites] = useState<BrowserFavorite[]>(() =>
+    loadBrowserFavorites()
+  )
+  const [browserDownloads, setBrowserDownloads] = useState<BrowserDownloadEntry[]>([])
   const [resourceAuthorizations, setResourceAuthorizations] = useState<
     SessionResourceAuthorization[]
   >([])
@@ -112,6 +159,47 @@ export function App() {
     mq.addEventListener('change', onChange)
     return () => mq.removeEventListener('change', onChange)
   }, [])
+
+  useEffect(() => {
+    saveBrowserHistory(browserHistory)
+  }, [browserHistory])
+
+  useEffect(() => {
+    saveBrowserFavorites(browserFavorites)
+  }, [browserFavorites])
+
+  useEffect(() => {
+    let cancelled = false
+    void bridge
+      .listBrowserDownloads()
+      .then((entries) => {
+        if (cancelled) return
+        setBrowserDownloads((prev) => {
+          const byId = new Map(entries.map((entry) => [entry.id, entry]))
+          for (const current of prev) {
+            const existing = byId.get(current.id)
+            if (!existing || current.updatedAt > existing.updatedAt) {
+              byId.set(current.id, current)
+            }
+          }
+          return Array.from(byId.values()).sort((a, b) => b.createdAt - a.createdAt)
+        })
+      })
+      .catch(() => {})
+    const unsubscribe = bridge.onBrowserDownloadUpdate((entry) => {
+      setBrowserDownloads((prev) => {
+        const exists = prev.some((item) => item.id === entry.id)
+        const next = exists
+          ? prev.map((item) => (item.id === entry.id ? entry : item))
+          : [entry, ...prev]
+        return next.sort((a, b) => b.createdAt - a.createdAt)
+      })
+    })
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [bridge])
 
   const effectiveTheme: 'light' | 'dark' =
     settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
@@ -162,6 +250,35 @@ export function App() {
     [activeThreadId, threads]
   )
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null
+  const recentBrowserUrls = useMemo<BrowserHistoryEntry[]>(() => {
+    const projectId = activeThread?.projectId ?? activeProjectId ?? null
+    const projectThreadIds = projectId
+      ? new Set(
+          threads
+            .filter((thread) => thread.projectId === projectId)
+            .map((thread) => thread.id)
+        )
+      : null
+    const seen = new Set<string>()
+    const result: BrowserHistoryEntry[] = []
+    for (const entry of browserHistory) {
+      const matchesThread = activeThreadId
+        ? entry.threadId === activeThreadId || entry.sessionKey === activeThreadId
+        : false
+      const matchesProject = projectId
+        ? entry.projectId === projectId ||
+          entry.sessionKey === `draft:${projectId}` ||
+          (entry.threadId !== undefined && projectThreadIds?.has(entry.threadId) === true)
+        : false
+      const matchesDraft = !activeThreadId && !projectId && entry.sessionKey === sessionKey
+      if (!matchesThread && !matchesProject && !matchesDraft) continue
+      if (seen.has(entry.url)) continue
+      seen.add(entry.url)
+      result.push(entry)
+      if (result.length >= 5) break
+    }
+    return result
+  }, [browserHistory, activeThread, activeThreadId, activeProjectId, sessionKey, threads])
   const effectiveHostAccountScope =
     activeThread?.hostAccountScope ?? activeProject?.hostAccountScope
   const pendingContextMutationRef = useRef(0)
@@ -251,6 +368,7 @@ export function App() {
   const [editingHostId, setEditingHostId] = useState<string | null>(null)
   const [newlyCreatedHostId, setNewlyCreatedHostId] = useState<string | null>(null)
   const [autoOpenAddHost, setAutoOpenAddHost] = useState(false)
+  const [draftLeaveDialogOpen, setDraftLeaveDialogOpen] = useState(false)
 
   const resizingRef = useRef(false)
   const dragFullscreenRef = useRef(false)
@@ -283,9 +401,10 @@ export function App() {
     closeOtherTabs: handleCloseOtherDrawerTabs,
     closeTabsToRight: handleCloseDrawerTabsToRight,
     closeAllTabs: handleCloseAllDrawerTabs,
-    updateTabUrl: handleUpdateTabUrl,
+    updateTabUrl: updateDrawerTabUrl,
     bindRemoteShellTab,
-    migrateSessionDrawer
+    migrateSessionDrawer,
+    resetSessionDrawer
   } = useDrawerTabs({
     activeNav,
     sessionKey,
@@ -299,6 +418,166 @@ export function App() {
     },
     [openDrawerTab]
   )
+  const activeThreadIdRef = useRef<string | null>(activeThreadId)
+  activeThreadIdRef.current = activeThreadId
+  const activeProjectIdRef = useRef<string | null>(activeProjectId)
+  activeProjectIdRef.current = activeProjectId
+  const activeNavRef = useRef(activeNav)
+  activeNavRef.current = activeNav
+  const sessionKeyRef = useRef(sessionKey)
+  sessionKeyRef.current = sessionKey
+  const hostsRef = useRef(hosts)
+  hostsRef.current = hosts
+  const threadsRef = useRef(threads)
+  threadsRef.current = threads
+  const selectedLocalDirsRef = useRef(selectedLocalDirs)
+  selectedLocalDirsRef.current = selectedLocalDirs
+  const selectedLocalFilesRef = useRef(selectedLocalFiles)
+  selectedLocalFilesRef.current = selectedLocalFiles
+  const selectedHostIdsRef = useRef(selectedHostIds)
+  selectedHostIdsRef.current = selectedHostIds
+  const selectedModelIdRef = useRef(selectedModelId)
+  selectedModelIdRef.current = selectedModelId
+  const selectedReasoningEffortRef = useRef(selectedReasoningEffort)
+  selectedReasoningEffortRef.current = selectedReasoningEffort
+  const effectiveHostAccountScopeRef = useRef(effectiveHostAccountScope)
+  effectiveHostAccountScopeRef.current = effectiveHostAccountScope
+  const activeDrawerTabsRef = useRef(activeDrawerTabs)
+  activeDrawerTabsRef.current = activeDrawerTabs
+  const materializePromiseRef = useRef<{ sourceKey: string; promise: Promise<string> } | null>(
+    null
+  )
+
+  const handleUpdateTabUrl = useCallback(
+    (tabId: string, nextUrl: string, nextTitle: string, ownerSessionKey?: string) => {
+      updateDrawerTabUrl(tabId, nextUrl, nextTitle, ownerSessionKey)
+      if (!normalizeStoredBrowserUrl(nextUrl)) return
+      const context = resolveBrowserVisitContext(
+        ownerSessionKey ?? sessionKeyRef.current,
+        threadsRef.current
+      )
+      setBrowserHistory((prev) =>
+        recordBrowserVisit(prev, { url: nextUrl, title: nextTitle, context })
+      )
+      setBrowserFavorites((prev) => refreshFavoriteTitle(prev, nextUrl, nextTitle))
+    },
+    [updateDrawerTabUrl]
+  )
+
+  const handleToggleBrowserFavorite = useCallback((url: string, title?: string) => {
+    setBrowserFavorites((prev) => toggleBrowserFavorite(prev, url, title))
+  }, [])
+
+  const handleClearBrowserHistory = useCallback(() => {
+    setBrowserHistory([])
+  }, [])
+
+  const buildDraftActivityTitle = useCallback(() => {
+    const hostIds = selectedHostIdsRef.current
+    const firstHost = hostIds
+      .map((hostId) => hostsRef.current.find((host) => host.id === hostId))
+      .find((host): host is HostRecord => Boolean(host))
+    if (firstHost) {
+      return hostIds.length > 1
+        ? `${firstHost.alias} 等 ${hostIds.length} 台主机操作`
+        : `${firstHost.alias} 操作会话`
+    }
+    const firstDir = selectedLocalDirsRef.current[0]
+    if (firstDir) {
+      const name = firstDir.split(/[\\/]/).filter(Boolean).pop() || firstDir
+      return `${name} 操作会话`
+    }
+    return '未命名操作会话'
+  }, [])
+
+  const createThreadFromDraft = useCallback(
+    async (options?: {
+      title?: string
+      navigateToThread?: boolean
+    }): Promise<ThreadRecord> => {
+      const sourceKey = sessionKeyRef.current
+      const created = await bridge.createThread({
+        projectId: activeProjectIdRef.current,
+        localDirs: [...selectedLocalDirsRef.current],
+        localFiles: [...selectedLocalFilesRef.current],
+        hostIds: [...selectedHostIdsRef.current],
+        hostAccountScope: effectiveHostAccountScopeRef.current,
+        title: options?.title?.trim() || buildDraftActivityTitle(),
+        modelId: selectedModelIdRef.current,
+        reasoningEffort: selectedReasoningEffortRef.current
+      })
+      setThreads((prev) => [created, ...prev])
+      setMessagesByThread((prev) => ({ ...prev, [created.id]: [] }))
+      setDraftModelSelections((prev) => {
+        if (!(sourceKey in prev)) return prev
+        const next = { ...prev }
+        delete next[sourceKey]
+        return next
+      })
+      migrateSessionDrawer(sourceKey, created.id)
+      setBrowserHistory((prev) => migrateBrowserHistoryContext(prev, sourceKey, created))
+      if (options?.navigateToThread !== false) {
+        activeThreadIdRef.current = created.id
+        sessionKeyRef.current = created.id
+        navigate({
+          nav: 'chat',
+          projectId: created.projectId,
+          threadId: created.id
+        })
+      }
+      return created
+    },
+    [bridge, buildDraftActivityTitle, migrateSessionDrawer, navigate]
+  )
+
+  const ensureDraftThreadForActivity = useCallback(async (): Promise<string | null> => {
+    if (activeNavRef.current !== 'chat') return null
+    if (activeThreadIdRef.current) return activeThreadIdRef.current
+    const sourceKey = sessionKeyRef.current
+    if (materializePromiseRef.current?.sourceKey === sourceKey) {
+      return materializePromiseRef.current.promise
+    }
+    const promise = createThreadFromDraft({ navigateToThread: true }).then(
+      (created) => created.id
+    )
+    materializePromiseRef.current = { sourceKey, promise }
+    try {
+      return await promise
+    } finally {
+      if (materializePromiseRef.current?.promise === promise) {
+        materializePromiseRef.current = null
+      }
+    }
+  }, [createThreadFromDraft])
+
+  const cleanupCurrentDraftDrawer = useCallback(() => {
+    if (activeNavRef.current !== 'chat') return
+    const key = sessionKeyRef.current
+    if (key !== 'draft:temp' && !key.startsWith('draft:')) return
+    for (const tab of activeDrawerTabsRef.current) {
+      if (tab.kind === 'remote-shell' || tab.kind === 'local-shell') {
+        void closeShellPane(getShellPaneKey('session', tab))
+      }
+    }
+    resetSessionDrawer(key)
+  }, [resetSessionDrawer])
+
+  const resetDraftContextAndNavigate = useCallback(() => {
+    setDraftModelSelections((prev) => {
+      if (!('draft:temp' in prev)) return prev
+      const next = { ...prev }
+      delete next['draft:temp']
+      return next
+    })
+    setSelectedLocalDirs([])
+    setSelectedLocalFiles([])
+    setSelectedHostIds([])
+    materializePromiseRef.current = null
+    activeThreadIdRef.current = null
+    sessionKeyRef.current = 'draft:temp'
+    navigate({ nav: 'chat', projectId: null, threadId: null })
+    setComposerFocusSignal((value) => value + 1)
+  }, [navigate])
   const drawerFullscreenRef = useRef(drawerFullscreen)
   drawerFullscreenRef.current = drawerFullscreen
 
@@ -882,18 +1161,44 @@ export function App() {
     setComposerFocusSignal((value) => value + 1)
   }
 
-  const handleStartTempChat = () => {
-    setDraftModelSelections((prev) => {
-      if (!('draft:temp' in prev)) return prev
-      const next = { ...prev }
-      delete next['draft:temp']
-      return next
-    })
-    setSelectedLocalDirs([])
-    setSelectedLocalFiles([])
-    setSelectedHostIds([])
-    navigate({ nav: 'chat', projectId: null, threadId: null })
-    setComposerFocusSignal((value) => value + 1)
+  const handleStartTempChat = useCallback(() => {
+    if (!activeThreadIdRef.current) {
+      cleanupCurrentDraftDrawer()
+    }
+    resetDraftContextAndNavigate()
+  }, [cleanupCurrentDraftDrawer, resetDraftContextAndNavigate])
+
+  const handleRequestStartTempChat = useCallback(() => {
+    if (!activeThreadIdRef.current) {
+      const hasDraftResources =
+        selectedLocalDirsRef.current.length > 0 ||
+        selectedLocalFilesRef.current.length > 0 ||
+        selectedHostIdsRef.current.length > 0
+      if (hasDraftResources) {
+        setDraftLeaveDialogOpen(true)
+        return
+      }
+    }
+    handleStartTempChat()
+  }, [handleStartTempChat])
+
+  const handleKeepDraftAndStartNew = async () => {
+    setDraftLeaveDialogOpen(false)
+    try {
+      await createThreadFromDraft({
+        title: '未命名操作会话',
+        navigateToThread: false
+      })
+    } catch {
+      return
+    }
+    resetDraftContextAndNavigate()
+  }
+
+  const handleDiscardDraftAndStartNew = () => {
+    setDraftLeaveDialogOpen(false)
+    cleanupCurrentDraftDrawer()
+    resetDraftContextAndNavigate()
   }
 
   const handleAddLocalDir = (dirPath: string) => {
@@ -1443,6 +1748,7 @@ export function App() {
         })
         threadId = created.id
         migrateSessionDrawer(sessionKey, created.id)
+        setBrowserHistory((prev) => migrateBrowserHistoryContext(prev, sessionKey, created))
         navigate({ nav: 'chat', projectId: activeProjectId, threadId })
       } else if (activeThread && (!activeThread.modelId || !activeThread.reasoningEffort)) {
         const selection = {
@@ -1788,7 +2094,11 @@ export function App() {
   }, [hosts, selectedHostIds])
 
   return (
-    <LocalFileActionsProvider localDirs={selectedLocalDirs} sessionTempDir={sessionTempDir}>
+    <LocalFileActionsProvider
+      localDirs={selectedLocalDirs}
+      sessionTempDir={sessionTempDir}
+      onBeforeSideEffect={ensureDraftThreadForActivity}
+    >
       <div className="flex h-dvh w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <TitleBar
         isElectronDarwin={isElectronDarwin}
@@ -1802,7 +2112,7 @@ export function App() {
           if (leftVisible) setSidebarOpen(false)
           else openLeftDocked()
         }}
-        onNewChat={handleStartTempChat}
+        onNewChat={handleRequestStartTempChat}
         onNewProject={() => {
           setEditingProjectId(null)
           setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
@@ -1876,7 +2186,7 @@ export function App() {
               setDrawerFullscreen(false)
               navigate({ nav, projectId: activeProjectId, threadId: activeThreadId })
             }}
-            onStartTempChat={handleStartTempChat}
+            onStartTempChat={handleRequestStartTempChat}
             onNewProjectThread={handleNewProjectThread}
             onEditProject={(projectId) => {
               setEditingProjectId(projectId)
@@ -2081,6 +2391,12 @@ export function App() {
             tabs={activeDrawerTabs}
             activeTabId={activeDrawerTabId}
             allBrowserTabs={allBrowserTabs}
+            recentBrowserUrls={recentBrowserUrls}
+            browserHistory={browserHistory}
+            browserFavorites={browserFavorites}
+            browserDownloads={browserDownloads}
+            onToggleBrowserFavorite={handleToggleBrowserFavorite}
+            onClearBrowserHistory={handleClearBrowserHistory}
             isFullscreen={isDrawerFullscreen}
             sessionLocalDirs={selectedLocalDirs}
             sessionLocalFiles={selectedLocalFiles}
@@ -2097,6 +2413,7 @@ export function App() {
             onAuditFocusRequestHandled={(nonce) =>
               setAuditFocusRequest((prev) => (prev?.nonce === nonce ? null : prev))
             }
+            onBeforeSideEffect={ensureDraftThreadForActivity}
             onSelectTab={handleSelectDrawerTab}
             onCloseTab={handleCloseTab}
             onCloseOtherTabs={handleCloseOtherDrawerTabs}
@@ -2190,6 +2507,13 @@ export function App() {
           />
         </Suspense>
       )}
+
+      <DraftSessionDialog
+        open={draftLeaveDialogOpen}
+        onCancel={() => setDraftLeaveDialogOpen(false)}
+        onKeep={() => void handleKeepDraftAndStartNew()}
+        onDiscard={handleDiscardDraftAndStartNew}
+      />
 
         <TooltipLayer />
       </div>

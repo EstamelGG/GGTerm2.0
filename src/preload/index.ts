@@ -93,8 +93,13 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.send(IPC_CHANNELS.BROWSER_ACTIVATE_VIEW, tabId),
   onBrowserOpenRequest: (listener) => subscribe(IPC_CHANNELS.BROWSER_OPEN_REQUEST, listener),
   onBrowserAgentControl: (listener) => subscribe(IPC_CHANNELS.BROWSER_AGENT_CONTROL, listener),
+  releaseBrowserAgentControl: (tabId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_RELEASE_AGENT_CONTROL, tabId),
   allowBrowserCertificate: (tabId: string, url: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_ALLOW_CERTIFICATE, tabId, url),
+  listBrowserDownloads: () => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_DOWNLOADS_LIST),
+  onBrowserDownloadUpdate: (listener) =>
+    subscribe(IPC_CHANNELS.BROWSER_DOWNLOAD_UPDATE, listener),
   onDataChanged: (listener) => subscribe(IPC_CHANNELS.DATA_CHANGED, listener),
   onThreadTitleUpdated: (listener) =>
     subscribe(IPC_CHANNELS.THREAD_TITLE_UPDATED, listener),

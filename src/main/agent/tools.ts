@@ -601,7 +601,7 @@ export function createAgentTools(
   const hostTools: ToolSet = {
     list_hosts: tool({
       description:
-        'List all configured hosts with addresses, accounts (without passwords), jump chains, and whether each host is currently authorized for remote execution in this conversation. If a required host is not authorized, call request_resource_authorization before using it.',
+        'List all configured hosts with addresses, accounts (without passwords), jump chains, and whether each host is currently authorized for remote execution in this conversation. Host aliases and group names are user-defined labels only, not evidence of host role or installed software. If a required host is not authorized, call request_resource_authorization before using it.',
       inputSchema: z.object({}),
       execute: async (_input, { toolCallId, abortSignal }) => {
         const result = await executor.runGated({
@@ -2737,7 +2737,8 @@ export function createAgentTools(
 
   const browserTools: ToolSet = {
     browser_open: tool({
-      description: 'Open a URL in the embedded browser pane, creating or reusing a browser tab.',
+      description:
+        'Open a URL in the embedded browser pane only when the page is not already open or a new URL/tab is required. If the target page is already open in the current browser state, continue from it with browser_inspect instead of reopening or refreshing it.',
       inputSchema: z.object({
         url: z.string().min(1),
         reason: z.string().min(1)
@@ -2766,7 +2767,8 @@ export function createAgentTools(
       }
     }),
     browser_navigate: tool({
-      description: 'Navigate the active embedded browser tab to a URL.',
+      description:
+        'Navigate the active embedded browser tab to a different URL. If the current page already matches the target URL, preserve its state without reloading and use browser_inspect instead.',
       inputSchema: z.object({
         url: z.string().min(1),
         reason: z.string().min(1)
@@ -2792,7 +2794,8 @@ export function createAgentTools(
       }
     }),
     browser_history: tool({
-      description: 'Perform browser history action: back, forward, or reload.',
+      description:
+        'Perform browser history action: back, forward, or reload. Avoid reload unless the page is broken or the user explicitly asks; prefer continuing from the current page state.',
       inputSchema: z.object({
         action: z.enum(['back', 'forward', 'reload']),
         reason: z.string().min(1)
@@ -2819,7 +2822,7 @@ export function createAgentTools(
     }),
     browser_inspect: tool({
       description:
-        'Inspect the active embedded browser page: URL, title, viewport, visible text, and interactive elements with refs that can be used by browser_click/browser_type.',
+        'Inspect the active embedded browser page without navigating or reloading it. Returns URL, title, viewport, visible text, and interactive DOM elements with refs for browser_click/browser_type/browser_press_key. Use this as the primary way to understand and continue an already-open page.',
       inputSchema: z.object({
         includeText: z.boolean().optional(),
         maxElements: z.number().int().min(1).max(120).optional(),
@@ -3114,7 +3117,7 @@ export function createAgentTools(
     }),
     browser_screenshot: tool({
       description:
-        'Capture a screenshot of the active embedded browser page. The image is saved locally and delivered as an image message on the next model step so you can visually inspect it.',
+        'Capture a screenshot only when visual verification is necessary (layout, canvas, charts, images, CSS) or DOM inspection is insufficient. Do not use screenshots as the primary way to read text or find controls; prefer browser_inspect first.',
       inputSchema: z.object({
         reason: z.string().min(1)
       }),

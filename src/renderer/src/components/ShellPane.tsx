@@ -46,6 +46,7 @@ interface ShellPaneProps {
   localDirs?: string[]
   folders?: HostFolder[]
   preferredHostIds?: string[]
+  onBeforeUserInput?: () => Promise<unknown> | unknown
   onSelectHost?: (hostId: string) => void
 }
 
@@ -88,6 +89,7 @@ export function ShellPane({
   localDirs = [],
   folders = [],
   preferredHostIds = [],
+  onBeforeUserInput,
   onSelectHost
 }: ShellPaneProps) {
   const cachedSnapshot = useMemo(() => getShellPaneSnapshot(paneKey), [paneKey])
@@ -98,6 +100,7 @@ export function ShellPane({
     mode === 'remote'
       ? (hosts.find((h) => h.id === (activeHostId || selectedHostId)) ?? null)
       : null
+  const hasTerminalSurface = mode === 'local' || Boolean(activeHost)
 
   const availableAccounts = useMemo(
     () => (activeHost ? getAllowedHostAccounts(activeHost, hostAccountScope) : []),
@@ -213,6 +216,10 @@ export function ShellPane({
   const connectGenerationRef = useRef(0)
   const lastTargetKeyRef = useRef<string | null>(cachedSnapshot?.targetKey ?? null)
   const lastPushedSizeRef = useRef('')
+  const onBeforeUserInputRef = useRef(onBeforeUserInput)
+  onBeforeUserInputRef.current = onBeforeUserInput
+  const userInputStartedRef = useRef(false)
+  const userInputPendingRef = useRef<Promise<void> | null>(null)
 
   useEffect(() => {
     if (availableAccounts.length === 0) {
@@ -409,11 +416,30 @@ export function ShellPane({
     applyAppearance()
 
     const dataDisposable = entry.term.onData((data) => {
-      const currentSessionId = sessionIdRef.current
-      if (!currentSessionId) return
-      void bridge
-        .writeShellSession({ sessionId: currentSessionId, data })
-        .catch(() => {})
+      const writeNow = () => {
+        const currentSessionId = sessionIdRef.current
+        if (!currentSessionId) return
+        void bridge
+          .writeShellSession({ sessionId: currentSessionId, data })
+          .catch(() => {})
+      }
+      if (!userInputStartedRef.current && onBeforeUserInputRef.current) {
+        if (!userInputPendingRef.current) {
+          userInputPendingRef.current = Promise.resolve()
+            .then(() => onBeforeUserInputRef.current?.())
+            .then(
+              () => undefined,
+              () => undefined
+            )
+            .then(() => {
+              userInputStartedRef.current = true
+              userInputPendingRef.current = null
+            })
+        }
+        void userInputPendingRef.current.then(writeNow)
+        return
+      }
+      writeNow()
     })
     const resizeDisposable = entry.term.onResize(() => pushSize())
 
@@ -484,7 +510,7 @@ export function ShellPane({
         cachedTerminalRef.current = null
       }
     }
-  }, [bridge, isElectronRuntime, paneKey])
+  }, [bridge, isElectronRuntime, paneKey, hasTerminalSurface])
 
   useEffect(() => {
     const targetChanged =
@@ -503,6 +529,8 @@ export function ShellPane({
       const term = cachedTerminalRef.current?.term
       if (term) term.reset()
       lastPushedSizeRef.current = ''
+      userInputStartedRef.current = false
+      userInputPendingRef.current = null
     }
 
     if (mode === 'remote' && (!activeHost || !activeAccount || !activeRoute)) {

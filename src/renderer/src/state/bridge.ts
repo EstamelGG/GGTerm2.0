@@ -704,7 +704,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     getAuditLogOutput: async (entryId: string) => {
       const entry = state.auditLogs.find((item) => item.id === entryId)
-      if (!entry) return { ok: false, error: '命令记录不存在' }
+      if (!entry) return { ok: false, error: 'Agent 命令记录不存在' }
       return { ok: true, output: entry.output ?? entry.outputPreview ?? '' }
     },
     onSubAgentUpdate: (listener) => {
@@ -719,7 +719,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     activateBrowserView: (_tabId: string) => {},
     onBrowserOpenRequest: (_listener: (event: BrowserOpenRequestEvent) => void) => () => {},
     onBrowserAgentControl: (_listener) => () => {},
+    releaseBrowserAgentControl: async () => false,
     allowBrowserCertificate: async () => false,
+    listBrowserDownloads: async () => [],
+    onBrowserDownloadUpdate: () => () => {},
     onDataChanged: (_listener: (scope: DataChangedScope) => void) => () => {},
     onThreadTitleUpdated: (_listener: (thread: ThreadRecord) => void) => () => {},
     onOpenLocalPathRequest: (_listener: (event: LocalOpenRequestEvent) => void) => () => {},

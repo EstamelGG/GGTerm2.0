@@ -1069,7 +1069,7 @@ export function buildTurnDirectiveLines(
         if (mention.matchedAddressId) extras.push(`addressId: ${mention.matchedAddressId}`)
         if (mention.requestedUsername) extras.push(`指定账号: ${mention.requestedUsername}`)
         else if (defaultAcc) extras.push(`默认账号: ${defaultAcc.username}`)
-        mentionLines.push(`  - ${mention.raw} -> 已保存主机 ${mention.alias}（${extras.join('，')}）`)
+        mentionLines.push(`  - ${mention.raw} -> 已保存主机（${extras.join('，')}）`)
       } else if (mention.kind === 'adhoc-host') {
         const targetDesc = [
           mention.username ? `账号: ${mention.username}` : null,

@@ -99,7 +99,7 @@ app.whenReady().then(() => {
     Menu.setApplicationMenu(null)
   }
 
-  configureBrowserSession()
+  const browserDownloads = configureBrowserSession()
   if (process.platform === 'darwin' && app.dock) {
     const iconPath = resolveAppIconPath()
     const dockIcon = iconPath ? nativeImage.createFromPath(iconPath) : null
@@ -121,6 +121,7 @@ app.whenReady().then(() => {
     sshManager,
     localShellManager,
     browserController,
+    browserDownloads,
     () => mainWindow
   )
   app.on('certificate-error', (event, contents, url, _error, _certificate, callback) => {

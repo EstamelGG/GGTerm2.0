@@ -12,7 +12,7 @@ const TAB_TITLES: Record<DrawerTabKind, string> = {
   'remote-shell': '远程 Shell',
   'local-shell': '本地 Shell',
   files: '资源目录',
-  audit: '命令记录',
+  audit: 'Agent 命令记录',
   subagents: '子 Agent',
   metrics: '性能卡片'
 }
@@ -25,6 +25,13 @@ interface DrawerTabState {
 const DEFAULT_SESSION_DRAWER: DrawerTabState = {
   tabs: [{ id: 'tab-initial', kind: 'new-tab', title: '新标签页' }],
   activeTabId: 'tab-initial'
+}
+
+export function getShellPaneKey(
+  contextMode: 'session' | 'asset',
+  tab: Pick<DrawerTab, 'id' | 'kind'>
+): string {
+  return `${contextMode}:${tab.id}:${tab.kind}`
 }
 
 function createBlankTab(): DrawerTab {
@@ -408,6 +415,15 @@ export function useDrawerTabs({
     })
   }, [])
 
+  const resetSessionDrawer = useCallback((key = sessionKey) => {
+    setSessionDrawerByKey((prevMap) => {
+      if (!(key in prevMap)) return prevMap
+      const next = { ...prevMap }
+      delete next[key]
+      return next
+    })
+  }, [sessionKey])
+
   const allBrowserTabs = useMemo<PersistedBrowserTabEntry[]>(() => {
     const entries: PersistedBrowserTabEntry[] = []
     const seen = new Set<string>()
@@ -442,6 +458,7 @@ export function useDrawerTabs({
     closeAllTabs,
     updateTabUrl,
     bindRemoteShellTab,
-    migrateSessionDrawer
+    migrateSessionDrawer,
+    resetSessionDrawer
   }
 }
