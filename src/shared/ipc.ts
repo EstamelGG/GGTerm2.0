@@ -51,6 +51,8 @@ export const IPC_CHANNELS = {
   THREAD_RUN_AGENT: 'ggterm:thread:run-agent',
   APPROVAL_DECIDE: 'ggterm:approval:decide',
   SUBAGENT_TOGGLE_PAUSE: 'ggterm:subagent:toggle-pause',
+  SUBAGENT_SEND_MESSAGE: 'ggterm:subagent:send-message',
+  COMPOSER_PREDICT: 'ggterm:composer:predict',
   STREAM_DELTA: 'ggterm:stream:delta',
   STREAM_PART_UPDATE: 'ggterm:stream:part-update',
   STREAM_DONE: 'ggterm:stream:done',
@@ -145,6 +147,28 @@ export interface ShellSessionInput {
 
 export interface ShellWriteInput extends ShellSessionInput {
   data: string
+}
+
+export interface SubAgentUserMessageInput {
+  runId: string
+  message: string
+}
+
+export interface SubAgentUserMessageResult {
+  ok: boolean
+  run?: SubAgentRun
+  error?: string
+}
+
+export interface ComposerPredictInput {
+  threadId?: string
+  subagentRunId?: string
+}
+
+export interface ComposerPredictResult {
+  ok: boolean
+  suggestion?: string
+  error?: string
 }
 
 export interface ShellResizeInput {
@@ -367,6 +391,8 @@ export interface GGTermBridgeAPI {
   runAgent: (input: RunAgentInput) => Promise<{ started: boolean; error?: string }>
   decideApproval: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>
   toggleSubAgentPause: (runId: string) => Promise<SubAgentRun | null>
+  sendSubAgentMessage: (input: SubAgentUserMessageInput) => Promise<SubAgentUserMessageResult>
+  predictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
   onStreamDelta: (listener: (chunk: StreamCoalescedChunk) => void) => () => void
   onStreamPartUpdate: (listener: (event: StreamPartUpdate) => void) => () => void
   onStreamDone: (listener: (event: StreamDoneEvent) => void) => () => void

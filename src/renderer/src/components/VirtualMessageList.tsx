@@ -40,10 +40,21 @@ export function VirtualMessageList<T>({
   const heightsRef = useRef<Map<string, number>>(new Map())
   const observersRef = useRef<Map<Element, ResizeObserver>>(new Map())
   const stickBottomRef = useRef(true)
+  const lastScrollTopRef = useRef(0)
+  const touchStartYRef = useRef<number | null>(null)
+  const appliedResetKeyRef = useRef(resetKey)
+  const pendingThreadResetRef = useRef(false)
   const rafScrollRef = useRef<number | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(640)
   const [, bumpTick] = useState(0)
+
+  if (appliedResetKeyRef.current !== resetKey) {
+    appliedResetKeyRef.current = resetKey
+    heightsRef.current.clear()
+    stickBottomRef.current = true
+    pendingThreadResetRef.current = true
+  }
 
   useEffect(() => {
     const el = containerRef.current
@@ -64,32 +75,42 @@ export function VirtualMessageList<T>({
     }
   }, [])
 
-  const prevResetKeyRef = useRef(resetKey)
   const prevLengthRef = useRef(items.length)
 
   useLayoutEffect(() => {
     const el = containerRef.current
     if (!el) return
-    const threadChanged = prevResetKeyRef.current !== resetKey
-    if (threadChanged) {
-      prevResetKeyRef.current = resetKey
+    if (pendingThreadResetRef.current) {
+      pendingThreadResetRef.current = false
       prevLengthRef.current = items.length
-      heightsRef.current.clear()
       stickBottomRef.current = true
       el.scrollTop = el.scrollHeight
+      lastScrollTopRef.current = el.scrollTop
       setScrollTop(el.scrollTop)
       return
     }
     if (items.length > prevLengthRef.current && stickBottomRef.current) {
       requestAnimationFrame(() => {
         const node = containerRef.current
-        if (!node) return
+        if (!node || !stickBottomRef.current) return
         node.scrollTop = node.scrollHeight
+        lastScrollTopRef.current = node.scrollTop
         setScrollTop(node.scrollTop)
       })
     }
     prevLengthRef.current = items.length
   }, [resetKey, items.length])
+
+  // Keep the viewport pinned to the bottom after layout/measurement updates
+  // until the user scrolls away from the bottom.
+  useLayoutEffect(() => {
+    const el = containerRef.current
+    if (!el || !stickBottomRef.current) return
+    el.scrollTop = el.scrollHeight
+    const nextTop = el.scrollTop
+    lastScrollTopRef.current = nextTop
+    setScrollTop((prev) => (Math.abs(prev - nextTop) > 0.5 ? nextTop : prev))
+  })
 
   // Re-measure only visible items; keep cached heights for off-screen items.
   const measureRef = useCallback((key: string, node: HTMLDivElement | null) => {
@@ -101,11 +122,6 @@ export function VirtualMessageList<T>({
       const prev = heightsRef.current.get(key)
       if (prev === undefined || Math.abs(prev - h) > 0.5) {
         heightsRef.current.set(key, h)
-        const container = containerRef.current
-        if (container && stickBottomRef.current) {
-          container.scrollTop = container.scrollHeight
-          setScrollTop(container.scrollTop)
-        }
         bumpTick((t) => (t + 1) % 1000000)
       }
     }
@@ -167,7 +183,14 @@ export function VirtualMessageList<T>({
   const handleScroll = () => {
     const el = containerRef.current
     if (!el) return
-    stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120
+    const nextTop = el.scrollTop
+    const distanceFromBottom = el.scrollHeight - nextTop - el.clientHeight
+    if (nextTop < lastScrollTopRef.current - 1) {
+      stickBottomRef.current = false
+    } else if (distanceFromBottom <= 24) {
+      stickBottomRef.current = true
+    }
+    lastScrollTopRef.current = nextTop
     if (rafScrollRef.current !== null) return
     rafScrollRef.current = requestAnimationFrame(() => {
       rafScrollRef.current = null
@@ -177,7 +200,27 @@ export function VirtualMessageList<T>({
   }
 
   return (
-    <div ref={containerRef} onScroll={handleScroll} className={`overflow-y-auto ${className}`}>
+    <div
+      ref={containerRef}
+      onScroll={handleScroll}
+      onWheel={(event) => {
+        if (event.deltaY < 0) stickBottomRef.current = false
+      }}
+      onTouchStart={(event) => {
+        touchStartYRef.current = event.touches[0]?.clientY ?? null
+      }}
+      onTouchMove={(event) => {
+        const startY = touchStartYRef.current
+        const currentY = event.touches[0]?.clientY
+        if (startY !== null && currentY !== undefined && currentY > startY + 2) {
+          stickBottomRef.current = false
+        }
+      }}
+      onTouchEnd={() => {
+        touchStartYRef.current = null
+      }}
+      className={`overflow-y-auto ${className}`}
+    >
       <div
         className={`relative mx-auto ${contentClassName}`}
         style={{ height: `${totalHeight}px` }}

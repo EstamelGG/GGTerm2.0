@@ -7,6 +7,7 @@ import {
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
+  type ComposerPredictInput,
   type DataChangedScope,
   type EditAction,
   type FetchUrlTitleResult,
@@ -22,6 +23,7 @@ import {
   type ShellRemoteStartInput,
   type ShellSessionInput,
   type ShellWriteInput,
+  type SubAgentUserMessageInput,
   type TestHostConnectionInput,
   type UpdateThreadPatch,
   type WriteLocalFileResult
@@ -79,6 +81,10 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.APPROVAL_DECIDE, input),
   toggleSubAgentPause: (runId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.SUBAGENT_TOGGLE_PAUSE, runId),
+  sendSubAgentMessage: (input: SubAgentUserMessageInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SUBAGENT_SEND_MESSAGE, input),
+  predictComposer: (input: ComposerPredictInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.COMPOSER_PREDICT, input),
   onStreamDelta: (listener) => {
     const handler = (_event: Electron.IpcRendererEvent, chunk: StreamCoalescedChunk) => {
       listener(chunk)

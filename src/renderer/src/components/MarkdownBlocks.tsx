@@ -5,6 +5,7 @@ import {
   isInlineCodeLocalPath,
   looksLikeDirectoryPath
 } from '@shared/local-path'
+import { parseCommandLinkUrl, type SlashCommandDef } from '@shared/composer-directives'
 import {
   CheckIcon,
   CopyIcon,
@@ -279,6 +280,39 @@ function LocalPathLink({
   )
 }
 
+function CommandChip({
+  command,
+  onSelectCommand
+}: {
+  command: SlashCommandDef
+  onSelectCommand?: (command: SlashCommandDef) => void
+}) {
+  const label = `/${command.command}`
+  const className =
+    'inline-flex items-center rounded-[5px] bg-[var(--accent-soft-bg)] px-1.5 py-0.5 align-baseline font-mono text-[12.5px] font-medium text-[var(--accent-soft-ink)]'
+  const title = `${command.title}：${command.description}`
+
+  if (!onSelectCommand) {
+    return (
+      <span title={title} className={className}>
+        {label}
+      </span>
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={() => onSelectCommand(command)}
+      title={`${title}（点击填入输入框）`}
+      aria-label={`使用命令 ${label}：${command.title}`}
+      className={`${className} cursor-pointer transition-opacity hover:opacity-80`}
+    >
+      {label}
+    </button>
+  )
+}
+
 function findUrlRanges(text: string): Array<{ start: number; end: number; url: string }> {
   const ranges: Array<{ start: number; end: number; url: string }> = []
   const matcher = /https?:\/\/[^\s<>"'`]+/gi
@@ -377,10 +411,11 @@ function renderPlainTextWithPaths(
 function renderInline(
   text: string,
   keyPrefix = 'inline',
-  renderText?: PlainTextRenderer
+  renderText?: PlainTextRenderer,
+  onSelectCommand?: (command: SlashCommandDef) => void
 ): ReactNode[] {
   const tokens = text.split(
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\(https?:\/\/[^\s)]+\)|\*[^*\n]+\*)/g
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\((?:https?:\/\/[^\s)]+|ggterm:\/\/command\/[a-z][a-z0-9-]*)\)|\*[^*\n]+\*)/g
   )
   const nodes: ReactNode[] = []
   tokens.forEach((token, idx) => {
@@ -409,7 +444,7 @@ function renderInline(
     if (token.startsWith('**') && token.endsWith('**') && token.length >= 4) {
       nodes.push(
         <strong key={`${keyPrefix}-bold-${idx}`} className="font-semibold text-[var(--ink-primary)]">
-          {renderInline(token.slice(2, -2), `${keyPrefix}-bold-${idx}`, renderText)}
+          {renderInline(token.slice(2, -2), `${keyPrefix}-bold-${idx}`, renderText, onSelectCommand)}
         </strong>
       )
       return
@@ -417,7 +452,7 @@ function renderInline(
     if (token.startsWith('~~') && token.endsWith('~~') && token.length >= 4) {
       nodes.push(
         <span key={`${keyPrefix}-strike-${idx}`} className="line-through opacity-75">
-          {renderInline(token.slice(2, -2), `${keyPrefix}-strike-${idx}`, renderText)}
+          {renderInline(token.slice(2, -2), `${keyPrefix}-strike-${idx}`, renderText, onSelectCommand)}
         </span>
       )
       return
@@ -425,9 +460,28 @@ function renderInline(
     if (token.startsWith('*') && token.endsWith('*') && token.length >= 2) {
       nodes.push(
         <em key={`${keyPrefix}-italic-${idx}`}>
-          {renderInline(token.slice(1, -1), `${keyPrefix}-italic-${idx}`, renderText)}
+          {renderInline(token.slice(1, -1), `${keyPrefix}-italic-${idx}`, renderText, onSelectCommand)}
         </em>
       )
+      return
+    }
+    const commandLinkMatch = token.match(
+      /^\[([^\]\n]+)\]\((ggterm:\/\/command\/[a-z][a-z0-9-]*)\)$/
+    )
+    if (commandLinkMatch) {
+      const label = commandLinkMatch[1] ?? ''
+      const command = parseCommandLinkUrl(commandLinkMatch[2] ?? '')
+      if (command) {
+        nodes.push(
+          <CommandChip
+            key={`${keyPrefix}-command-${idx}`}
+            command={command}
+            onSelectCommand={onSelectCommand}
+          />
+        )
+      } else {
+        nodes.push(<span key={`${keyPrefix}-command-invalid-${idx}`}>{label}</span>)
+      }
       return
     }
     const linkMatch = token.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/)
@@ -442,7 +496,7 @@ function renderInline(
           rel="noreferrer"
           className="break-all text-[var(--accent-link)] underline decoration-current/35 underline-offset-2 transition-colors hover:text-[var(--accent-hover)] hover:decoration-current"
         >
-          {renderInline(label, `${keyPrefix}-link-label-${idx}`, renderText)}
+          {renderInline(label, `${keyPrefix}-link-label-${idx}`, renderText, onSelectCommand)}
         </a>
       )
       return
@@ -459,10 +513,16 @@ interface BlockViewProps {
   block: ParsedBlock
   deferCodeDecor: boolean
   renderPlainText?: PlainTextRenderer
+  onSelectCommand?: (command: SlashCommandDef) => void
 }
 
 const MemoMarkdownBlock = memo(
-  function MarkdownBlockView({ block, deferCodeDecor, renderPlainText }: BlockViewProps) {
+  function MarkdownBlockView({
+    block,
+    deferCodeDecor,
+    renderPlainText,
+    onSelectCommand
+  }: BlockViewProps) {
     const [copied, setCopied] = useState(false)
 
     if (block.kind === 'heading') {
@@ -474,7 +534,11 @@ const MemoMarkdownBlock = memo(
             : block.level >= 4
               ? 'text-[13px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]'
               : 'text-[14.5px] font-semibold text-[var(--ink-primary)]'
-      return <p className={cls}>{renderInline(block.text, 'heading', renderPlainText)}</p>
+      return (
+        <p className={cls}>
+          {renderInline(block.text, 'heading', renderPlainText, onSelectCommand)}
+        </p>
+      )
     }
 
     if (block.kind === 'hr') {
@@ -484,7 +548,7 @@ const MemoMarkdownBlock = memo(
     if (block.kind === 'quote') {
       return (
         <blockquote className="whitespace-pre-wrap border-l-2 border-[var(--border-hairline)] pl-3 text-[14px] leading-[1.65] text-[var(--ink-secondary)]">
-          {renderInline(block.text, 'quote', renderPlainText)}
+          {renderInline(block.text, 'quote', renderPlainText, onSelectCommand)}
         </blockquote>
       )
     }
@@ -501,7 +565,7 @@ const MemoMarkdownBlock = memo(
                     className="border-b border-[var(--border-hairline)] px-3 py-2 font-medium text-[var(--ink-primary)]"
                     style={{ textAlign: block.alignments[index] ?? 'left' }}
                   >
-                    {renderInline(header, `table-head-${index}`, renderPlainText)}
+                    {renderInline(header, `table-head-${index}`, renderPlainText, onSelectCommand)}
                   </th>
                 ))}
               </tr>
@@ -518,7 +582,8 @@ const MemoMarkdownBlock = memo(
                       {renderInline(
                         row[cellIndex] ?? '',
                         `table-${rowIndex}-${cellIndex}`,
-                        renderPlainText
+                        renderPlainText,
+                        onSelectCommand
                       )}
                     </td>
                   ))}
@@ -540,7 +605,7 @@ const MemoMarkdownBlock = memo(
         >
           {block.items.map((item, idx) => (
             <li key={idx} className="marker:text-[var(--ink-secondary)]">
-              {renderInline(item, `list-${idx}`, renderPlainText)}
+              {renderInline(item, `list-${idx}`, renderPlainText, onSelectCommand)}
             </li>
           ))}
         </Tag>
@@ -579,26 +644,29 @@ const MemoMarkdownBlock = memo(
 
     return (
       <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-[var(--ink-primary)]">
-        {renderInline(block.text, 'paragraph', renderPlainText)}
+        {renderInline(block.text, 'paragraph', renderPlainText, onSelectCommand)}
       </p>
     )
   },
   (prev, next) =>
     prev.block.raw === next.block.raw &&
     prev.deferCodeDecor === next.deferCodeDecor &&
-    prev.renderPlainText === next.renderPlainText
+    prev.renderPlainText === next.renderPlainText &&
+    prev.onSelectCommand === next.onSelectCommand
 )
 
 export interface MarkdownBlocksProps {
   content: string
   isStreaming?: boolean
   renderPlainText?: PlainTextRenderer
+  onSelectCommand?: (command: SlashCommandDef) => void
 }
 
 export const MarkdownBlocks = memo(function MarkdownBlocks({
   content,
   isStreaming = false,
-  renderPlainText
+  renderPlainText,
+  onSelectCommand
 }: MarkdownBlocksProps) {
   const blocks = useMemo(() => parseMarkdownBlocks(content), [content])
 
@@ -613,6 +681,7 @@ export const MarkdownBlocks = memo(function MarkdownBlocks({
             block={block}
             deferCodeDecor={deferCodeDecor}
             renderPlainText={renderPlainText}
+            onSelectCommand={onSelectCommand}
           />
         )
       })}

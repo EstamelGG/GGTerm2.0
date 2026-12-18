@@ -27,6 +27,7 @@ import type {
   AuditLogEntry,
   ChatMessage,
   DrawerTab,
+  HostFolder,
   HostRecord,
   ImageAttachmentInput,
   MessagePart,
@@ -39,6 +40,7 @@ import type {
 } from '@shared/types'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
 import { AUTO_COMPACTION_WARNING_RATIO } from '@shared/context-window'
+import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
 import { getReasoningEffortLabel } from '@shared/reasoning-effort'
 import { estimateTextTokens } from '@shared/token-budget'
 import {
@@ -90,6 +92,7 @@ import { ProcessTrace, type ProcessTraceEntry } from './ProcessTrace'
 import { ReasoningTrace } from './ReasoningTrace'
 import { ReasoningSlider } from './ReasoningSlider'
 import { SessionSummaryButton } from './SessionSummaryButton'
+import { TaskActivity, getTaskActivityLayout } from './TaskActivity'
 import { VirtualMessageList } from './VirtualMessageList'
 import { useDismissable } from '../hooks/useDismissable'
 import {
@@ -102,6 +105,7 @@ interface CenterStageProps {
   activeThread: ThreadRecord | null
   messages: ChatMessage[]
   hosts: HostRecord[]
+  folders: HostFolder[]
   sessionTabs: DrawerTab[]
   subAgents: SubAgentRun[]
   auditLogs: AuditLogEntry[]
@@ -153,6 +157,7 @@ interface CenterStageProps {
     items: Array<{ messageId: string; toolCallId: string }>,
     decision: 'approve' | 'reject'
   ) => Promise<void> | void
+  onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
 }
 
 const POLICY_OPTIONS = APPROVAL_POLICY_OPTIONS
@@ -435,6 +440,7 @@ export function CenterStage({
   activeThread,
   messages,
   hosts,
+  folders,
   sessionTabs,
   subAgents,
   auditLogs,
@@ -474,7 +480,8 @@ export function CenterStage({
   onOpenAuditDrawer,
   onOpenSettings,
   onDecideApproval,
-  onDecideApprovals
+  onDecideApprovals,
+  onPredictComposer
 }: CenterStageProps) {
   const [policyPopoverOpen, setPolicyPopoverOpen] = useState(false)
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false)
@@ -493,6 +500,11 @@ export function CenterStage({
   const [decidingToolCalls, setDecidingToolCalls] = useState<Set<string>>(() => new Set())
   const [pendingImages, setPendingImages] = useState<ImageAttachmentInput[]>([])
   const [imageError, setImageError] = useState<string | null>(null)
+  const [replyPrediction, setReplyPrediction] = useState<{
+    key: string
+    text: string
+  } | null>(null)
+  const [predictionDismissedKey, setPredictionDismissedKey] = useState<string | null>(null)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
@@ -502,6 +514,33 @@ export function CenterStage({
   composerDraftRef.current = composerDraft
   const draftUrlMentionsRef = useRef(draftUrlMentions)
   draftUrlMentionsRef.current = draftUrlMentions
+  const onPredictComposerRef = useRef(onPredictComposer)
+  onPredictComposerRef.current = onPredictComposer
+
+  const lastChatMessage = messages[messages.length - 1]
+  const lastAssistantMessage =
+    lastChatMessage?.role === 'assistant' ? lastChatMessage : null
+  const lastAssistantText = lastAssistantMessage
+    ? lastAssistantMessage.parts
+        .filter((part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text')
+        .map((part) => part.text.trim())
+        .filter(Boolean)
+        .join('\n')
+    : ''
+  const hasActiveSubAgent = subAgents.some(
+    (run) => run.status === 'running' || run.status === 'waiting-approval'
+  )
+  const predictionContextKey =
+    activeThread?.id &&
+    lastAssistantMessage &&
+    !lastAssistantMessage.isStreaming &&
+    !isSending &&
+    !hasActiveSubAgent &&
+    !hasPendingApproval &&
+    lastAssistantText.length > 0 &&
+    !lastAssistantText.startsWith('> Agent 执行失败')
+      ? `${activeThread.id}:${lastAssistantMessage.id}`
+      : null
 
   useEffect(() => {
     if (!composerDraft && draftUrlMentionsRef.current.length > 0) {
@@ -556,10 +595,11 @@ export function CenterStage({
             hosts,
             selectedLocalDirs,
             selectedHostIds,
-            selectedLocalFiles
+            selectedLocalFiles,
+            folders
           )
         : [],
-    [mentionTrigger, hosts, selectedLocalDirs, selectedLocalFiles, selectedHostIds]
+    [mentionTrigger, hosts, selectedLocalDirs, selectedLocalFiles, selectedHostIds, folders]
   )
 
   const slashMenuOpen = slashTrigger !== null && !slashDismissed && slashMatches.length > 0
@@ -584,6 +624,42 @@ export function CenterStage({
     )
     item?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
   }, [mentionMenuOpen, safeMentionIndex])
+
+  useEffect(() => {
+    if (!predictionContextKey || !activeThread?.id) return
+    if (predictionDismissedKey === predictionContextKey) return
+    let cancelled = false
+    const timer = window.setTimeout(() => {
+      void onPredictComposerRef
+        .current({ threadId: activeThread.id })
+        .then((result) => {
+          if (cancelled) return
+          const suggestion = result.ok ? result.suggestion?.trim() : ''
+          if (suggestion) {
+            setReplyPrediction({ key: predictionContextKey, text: suggestion })
+          } else {
+            setReplyPrediction((prev) => (prev?.key === predictionContextKey ? null : prev))
+          }
+        })
+        .catch(() => {})
+    }, 800)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [predictionContextKey, predictionDismissedKey, activeThread?.id])
+
+  const visiblePrediction =
+    replyPrediction &&
+    predictionContextKey &&
+    replyPrediction.key === predictionContextKey &&
+    composerDraft.length === 0 &&
+    pendingImages.length === 0 &&
+    !slashMenuOpen &&
+    !mentionMenuOpen &&
+    !isSending
+      ? replyPrediction.text
+      : null
 
   const activeModes = useMemo<ComposerMode[]>(() => {
     const list: ComposerMode[] = []
@@ -1350,7 +1426,10 @@ export function CenterStage({
                       <span>正在思考…</span>
                     </div>
                   )}
-                  {groupMessageParts(msg.parts).map((block) => {
+                  {(() => {
+                    const blocks = groupMessageParts(msg.parts)
+                    const layout = getTaskActivityLayout(msg.parts)
+                    const renderedBlocks = blocks.map((block) => {
                     if (block.kind === 'process') {
                       return (
                         <ProcessTrace
@@ -1378,36 +1457,44 @@ export function CenterStage({
                     }
 
                     if (part.type === 'subagent-summary') {
-                      const latestCmd = threadAudits.find((a) => a.category === 'readonly')
+                      const partRuns =
+                        part.runIds.length > 0
+                          ? threadSubAgents.filter((run) => part.runIds.includes(run.id))
+                          : threadSubAgents
                       return (
-                        <div key={part.id} className="space-y-1 text-[14px] text-[var(--ink-secondary)]">
-                          {latestCmd && (
+                        <div key={part.id} className="space-y-1 text-[13.5px] text-[var(--ink-secondary)]">
+                          {partRuns.length === 0 ? (
                             <button
                               type="button"
-                              onClick={() => onOpenAuditDrawer(latestCmd.hostId)}
+                              onClick={() => onOpenSubAgentsDrawer()}
                               className="flex max-w-full items-center gap-2 rounded-md py-0.5 text-left transition-colors hover:text-[var(--ink-primary)]"
                             >
-                              <TerminalPromptIcon size={13} className="shrink-0" />
-                              <span className="truncate font-mono text-[13.5px]">
-                                已运行 {latestCmd.command}
-                              </span>
+                              <SubAgentGlyph variant={0} size={13} />
+                              <span className="truncate">{part.label}</span>
                             </button>
+                          ) : (
+                            partRuns.map((run, idx) => (
+                              <button
+                                key={run.id}
+                                type="button"
+                                onClick={() => onOpenSubAgentsDrawer(run.id)}
+                                className="flex max-w-full items-center gap-2 rounded-md py-0.5 text-left transition-colors hover:text-[var(--ink-primary)]"
+                              >
+                                <SubAgentGlyph variant={idx} size={13} />
+                                <span className="truncate">
+                                  {run.title}
+                                  {run.modelLabel || run.modelId ? (
+                                    <span className="ml-1.5 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                                      {run.modelLabel || run.modelId}
+                                    </span>
+                                  ) : null}
+                                  {' · '}
+                                  <span className="font-mono text-[12.5px]">{run.hostAlias}</span>{' '}
+                                  ({getSubAgentShortStatus(run.status)})
+                                </span>
+                              </button>
+                            ))
                           )}
-
-                          {threadSubAgents.map((run, idx) => (
-                            <button
-                              key={run.id}
-                              type="button"
-                              onClick={() => onOpenSubAgentsDrawer(run.id)}
-                              className="flex max-w-full items-center gap-2 rounded-md py-0.5 text-left transition-colors hover:text-[var(--ink-primary)]"
-                            >
-                              <SubAgentGlyph variant={idx} size={13} />
-                              <span className="truncate">
-                                {run.title} · <span className="font-mono text-[13px]">{run.hostAlias}</span>{' '}
-                                ({getSubAgentShortStatus(run.status)})
-                              </span>
-                            </button>
-                          ))}
                         </div>
                       )
                     }
@@ -1418,6 +1505,7 @@ export function CenterStage({
                           key={part.id}
                           content={part.text}
                           isStreaming={msg.isStreaming}
+                          onSelectCommand={insertSlashCommand}
                         />
                       )
                     }
@@ -1520,8 +1608,37 @@ export function CenterStage({
                       )
                     }
 
-                    return null
-                  })}
+                      return null
+                    })
+                    if (!layout.hasWork) return renderedBlocks
+                    const finalPartIds = new Set(layout.finalTextPartIds)
+                    const processNodes: ReactNode[] = []
+                    const finalNodes: ReactNode[] = []
+                    blocks.forEach((block, index) => {
+                      const node = renderedBlocks[index]
+                      if (block.kind === 'part' && finalPartIds.has(block.part.id)) {
+                        finalNodes.push(node)
+                      } else {
+                        processNodes.push(node)
+                      }
+                    })
+                    const pendingApproval = msg.parts.some(
+                      (part) => part.type === 'approval-request' && part.status === 'pending'
+                    )
+                    return (
+                      <>
+                        <TaskActivity
+                          startedAt={msg.createdAt}
+                          completedAt={msg.completedAt}
+                          isStreaming={Boolean(msg.isStreaming)}
+                          hasPendingApproval={pendingApproval}
+                        >
+                          {processNodes}
+                        </TaskActivity>
+                        {finalNodes}
+                      </>
+                    )
+                  })()}
                   {!msg.isStreaming && assistantText.length > 0 && (
                     <div className="flex items-center gap-1 pt-0.5">
                       <button
@@ -1756,12 +1873,16 @@ export function CenterStage({
                         aria-selected={active}
                         onMouseEnter={() => setMentionIndex(idx)}
                         onClick={() => insertMentionCandidate(item)}
-                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
+                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
+                          item.kind === 'host' ? 'py-1' : 'py-2'
+                        } ${
                           active ? 'bg-[var(--bg-hover)]' : ''
                         }`}
                       >
                         <span
-                          className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md ${
+                          className={`inline-flex shrink-0 items-center justify-center rounded-md ${
+                            item.kind === 'host' ? 'h-5 w-5' : 'h-6 w-6'
+                          } ${
                             item.kind === 'action'
                               ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
                               : item.kind === 'adhoc-host'
@@ -1787,32 +1908,53 @@ export function CenterStage({
                             <AtSign size={13} strokeWidth={1.8} aria-hidden="true" />
                           )}
                         </span>
-                        <span
-                          className={`shrink-0 text-[13px] font-medium ${
-                            item.kind === 'action'
-                              ? 'text-[var(--accent-link)]'
-                              : 'font-mono text-[var(--ink-primary)]'
-                          }`}
-                        >
-                          {item.kind === 'action' ? item.label : `@${item.label}`}
-                        </span>
-                        {item.kind === 'host' && item.isSelected && (
-                          <span className="shrink-0 rounded bg-[var(--accent-soft-bg)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--accent-soft-ink)]">
-                            当前会话
+                        {item.kind === 'host' ? (
+                          <span className="flex min-w-0 flex-1 flex-col">
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                title={`@${item.label}`}
+                                className="min-w-0 truncate font-mono text-[13px] font-medium leading-[15px] text-[var(--ink-primary)]"
+                              >
+                                @{item.label}
+                              </span>
+                              {item.isSelected && (
+                                <span className="shrink-0 rounded bg-[var(--accent-soft-bg)] px-1.5 py-px text-[10px] font-medium leading-none text-[var(--accent-soft-ink)]">
+                                  当前会话
+                                </span>
+                              )}
+                            </span>
+                            <span className="mt-px flex min-w-0 items-center gap-2 text-[11px] leading-[14px] text-[var(--ink-secondary)]">
+                              <span title={item.meta} className="min-w-0 truncate">
+                                {item.meta}
+                              </span>
+                              <span
+                                title={item.detail}
+                                className="ml-auto shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums"
+                              >
+                                {item.detail}
+                              </span>
+                            </span>
                           </span>
+                        ) : (
+                          <>
+                            <span
+                              className={`shrink-0 text-[13px] font-medium ${
+                                item.kind === 'action'
+                                  ? 'text-[var(--accent-link)]'
+                                  : 'font-mono text-[var(--ink-primary)]'
+                              }`}
+                            >
+                              {item.kind === 'action' ? item.label : `@${item.label}`}
+                            </span>
+                            <span
+                              className={`min-w-0 flex-1 truncate text-right text-[12px] text-[var(--ink-secondary)] ${
+                                item.kind === 'action' ? '' : 'font-mono'
+                              }`}
+                            >
+                              {item.detail}
+                            </span>
+                          </>
                         )}
-                        {item.kind === 'host' && item.meta && (
-                          <span className="hidden shrink-0 text-[11.5px] text-[var(--ink-secondary)] @[460px]:inline">
-                            {item.meta}
-                          </span>
-                        )}
-                        <span
-                          className={`min-w-0 flex-1 truncate text-right text-[12px] text-[var(--ink-secondary)] ${
-                            item.kind === 'action' ? '' : 'font-mono'
-                          }`}
-                        >
-                          {item.detail}
-                        </span>
                       </button>
                     </div>
                   )
@@ -1912,6 +2054,20 @@ export function CenterStage({
               >
                 {renderComposerBackdrop(composerDraft, parsedDraft)}
               </div>
+              {visiblePrediction && (
+                <div
+                  aria-hidden="true"
+                  title={visiblePrediction}
+                  className="pointer-events-none absolute inset-0 z-[9] flex items-center gap-2 overflow-hidden whitespace-nowrap text-[15px] leading-relaxed"
+                >
+                  <span className="min-w-0 flex-1 truncate text-[var(--ink-secondary)] opacity-55">
+                    {visiblePrediction}
+                  </span>
+                  <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--ink-secondary)]">
+                    Tab 填入
+                  </span>
+                </div>
+              )}
               <textarea
                 id="composer-input"
                 ref={textareaRef}
@@ -1983,6 +2139,35 @@ export function CenterStage({
                     }
                   }
 
+                  if (e.key === 'Escape' && visiblePrediction) {
+                    e.preventDefault()
+                    setPredictionDismissedKey(predictionContextKey)
+                    setReplyPrediction(null)
+                    return
+                  }
+
+                  if (
+                    e.key === 'Tab' &&
+                    !e.shiftKey &&
+                    !e.altKey &&
+                    !e.ctrlKey &&
+                    !e.metaKey &&
+                    visiblePrediction
+                  ) {
+                    e.preventDefault()
+                    const suggestion = visiblePrediction
+                    setReplyPrediction(null)
+                    onComposerDraftChange(suggestion)
+                    setCaretPos(suggestion.length)
+                    requestAnimationFrame(() => {
+                      const el = textareaRef.current
+                      if (!el) return
+                      el.focus({ preventScroll: true })
+                      el.setSelectionRange(suggestion.length, suggestion.length)
+                    })
+                    return
+                  }
+
                   if (e.key !== 'Enter') return
                   const modifierPressed = e.metaKey || e.ctrlKey
                   const shouldSend =
@@ -1991,7 +2176,11 @@ export function CenterStage({
                   e.preventDefault()
                   handleSubmitMessage()
                 }}
-                placeholder="输入任务，/ 选择指令，@ 引用主机、目录或文件"
+                placeholder={
+                  visiblePrediction
+                    ? ''
+                    : '输入任务，/ 选择指令，@ 引用主机、目录或文件'
+                }
                 className="relative z-10 block max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
               />
             </div>

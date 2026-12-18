@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   buildTestHopFromHost,
   getAllowedHostAccounts,
@@ -14,9 +14,13 @@ import {
   markShellPaneActive,
   saveShellPaneSnapshot,
   updateShellPaneSnapshot,
-  type ShellPaneStatus,
-  type ShellTerminalLine
+  type ShellPaneStatus
 } from '../state/shell-sessions'
+import {
+  getOrCreateShellTerminal,
+  readTerminalTheme,
+  type CachedShellTerminal
+} from '../state/shell-terminals'
 import { ActivityRingIcon, HostNodeIcon, PlusIcon, TerminalPromptIcon } from './Icons'
 import { Select, type SelectOption } from './Select'
 
@@ -41,6 +45,17 @@ interface ShellPaneProps {
   localDirs?: string[]
   onSelectHost?: (hostId: string) => void
   onOpenHostPicker?: () => void
+}
+
+const DEFAULT_COLS = 120
+const DEFAULT_ROWS = 30
+
+function clampCols(value: number): number {
+  return Math.max(20, Math.min(240, Math.round(value)))
+}
+
+function clampRows(value: number): number {
+  return Math.max(5, Math.min(80, Math.round(value)))
 }
 
 export function ShellPane({
@@ -73,10 +88,7 @@ export function ShellPane({
     const hostMap = new Map((allHosts.length > 0 ? allHosts : hosts).map((h) => [h.id, h.alias]))
     const addrs = getHostAddresses(activeHost)
     const defaultAddr = getDefaultHostAddress(activeHost)
-    const orderedAddrs = [
-      defaultAddr,
-      ...addrs.filter((a) => a.id !== defaultAddr.id)
-    ]
+    const orderedAddrs = [defaultAddr, ...addrs.filter((a) => a.id !== defaultAddr.id)]
     const addrMap = new Map(addrs.map((a) => [a.id, a]))
     const list: ShellRouteOption[] = orderedAddrs.map((addr) => ({
       id: `direct:${addr.id}`,
@@ -150,12 +162,6 @@ export function ShellPane({
   const [selectedDir, setSelectedDir] = useState<string>(
     cachedSnapshot?.selectedDir ?? localDirs[0] ?? '~'
   )
-  const [input, setInput] = useState('')
-  const [history, setHistory] = useState<string[]>(cachedSnapshot?.history ?? [])
-  const [historyCursor, setHistoryCursor] = useState<number>(-1)
-  const [linesByTarget, setLinesByTarget] = useState<
-    Record<string, ShellTerminalLine[]>
-  >(cachedSnapshot?.linesByTarget ?? {})
   const [testingConn, setTestingConn] = useState(false)
   const [sessionId, setSessionId] = useState<string | null>(
     cachedSnapshot?.sessionId ?? null
@@ -172,20 +178,13 @@ export function ShellPane({
 
   const bridge = useMemo(() => getBridge(), [])
   const isElectronRuntime = bridge.getPlatform() !== 'web'
-  const scrollEndRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLInputElement>(null)
-  const viewportRef = useRef<HTMLDivElement>(null)
-  const measureRef = useRef<HTMLSpanElement>(null)
-  const outputLineByTargetRef = useRef<Record<string, string>>({
-    ...(cachedSnapshot?.outputLineByTarget ?? {})
-  })
-  const lineSeqRef = useRef(0)
+  const terminalWrapperRef = useRef<HTMLDivElement>(null)
+  const cachedTerminalRef = useRef<CachedShellTerminal | null>(null)
   const sessionIdRef = useRef<string | null>(cachedSnapshot?.sessionId ?? null)
   const mountedRef = useRef(true)
   const connectGenerationRef = useRef(0)
   const lastTargetKeyRef = useRef<string | null>(cachedSnapshot?.targetKey ?? null)
   const lastReconnectNonceRef = useRef(0)
-  const terminalSizeRef = useRef<{ cols: number; rows: number }>({ cols: 120, rows: 30 })
   const lastPushedSizeRef = useRef('')
   const copiedTimerRef = useRef<number | null>(null)
 
@@ -231,86 +230,6 @@ export function ShellPane({
       ? `remote:${activeHost?.id ?? 'none'}:${activeAccount?.id ?? 'def'}:${activeRoute?.id ?? 'def'}`
       : `local:${selectedDir}`
 
-  const lines = linesByTarget[targetKey] ?? []
-  const lastLine = lines[lines.length - 1]
-
-  const appendLine = (key: string, kind: ShellTerminalLine['kind'], text: string) => {
-    const id = `${kind}-${Date.now()}-${lineSeqRef.current}`
-    lineSeqRef.current += 1
-    setLinesByTarget((prev) => ({
-      ...prev,
-      [key]: [...(prev[key] ?? []), { id, kind, text }]
-    }))
-    return id
-  }
-
-  const appendOutput = (key: string, chunk: string) => {
-    if (!chunk) return
-    setLinesByTarget((prev) => {
-      const list = prev[key] ?? []
-      const existingId = outputLineByTargetRef.current[key]
-      if (existingId) {
-        const index = list.findIndex((line) => line.id === existingId)
-        if (index >= 0) {
-          const next = list.slice()
-          next[index] = { ...next[index]!, text: next[index]!.text + chunk }
-          return { ...prev, [key]: next }
-        }
-      }
-      const id = `output-${Date.now()}-${lineSeqRef.current}`
-      lineSeqRef.current += 1
-      outputLineByTargetRef.current[key] = id
-      return { ...prev, [key]: [...list, { id, kind: 'output', text: chunk }] }
-    })
-  }
-
-  const clearTerminal = () => {
-    outputLineByTargetRef.current[targetKey] = ''
-    setLinesByTarget((prev) => ({ ...prev, [targetKey]: [] }))
-  }
-
-  const measureTerminalSize = (): { cols: number; rows: number } => {
-    const viewport = viewportRef.current
-    if (!viewport || viewport.clientWidth <= 0 || viewport.clientHeight <= 0) {
-      return terminalSizeRef.current
-    }
-    const probeWidth = measureRef.current?.getBoundingClientRect().width ?? 0
-    const charWidth = probeWidth > 0 ? probeWidth / 10 : 7.8
-    const style = window.getComputedStyle(viewport)
-    const paddingX =
-      (parseFloat(style.paddingLeft) || 0) + (parseFloat(style.paddingRight) || 0)
-    const paddingY =
-      (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0)
-    const lineHeight = parseFloat(style.lineHeight) || 20
-    const cols = Math.max(
-      20,
-      Math.min(
-        240,
-        Math.floor((viewport.clientWidth - paddingX) / Math.max(4, charWidth))
-      )
-    )
-    const rows = Math.max(
-      5,
-      Math.min(
-        80,
-        Math.floor((viewport.clientHeight - paddingY) / Math.max(10, lineHeight))
-      )
-    )
-    terminalSizeRef.current = { cols, rows }
-    return terminalSizeRef.current
-  }
-
-  const getTerminalSelectionText = (): string => {
-    const selection = window.getSelection()
-    const text = selection?.toString() ?? ''
-    if (!text.trim() || !selection) return ''
-    const viewport = viewportRef.current
-    if (!viewport) return ''
-    const anchorInside = selection.anchorNode ? viewport.contains(selection.anchorNode) : false
-    const focusInside = selection.focusNode ? viewport.contains(selection.focusNode) : false
-    return anchorInside || focusInside ? text : ''
-  }
-
   useEffect(() => {
     mountedRef.current = true
     markShellPaneActive(paneKey)
@@ -330,13 +249,10 @@ export function ShellPane({
       sessionId,
       status: sessionStatus,
       error: sessionError,
-      linesByTarget,
-      outputLineByTarget: { ...outputLineByTargetRef.current },
       selectedHostId,
       selectedAccountId,
       selectedRouteId,
-      selectedDir,
-      history
+      selectedDir
     })
   }, [
     paneKey,
@@ -344,13 +260,204 @@ export function ShellPane({
     sessionId,
     sessionStatus,
     sessionError,
-    linesByTarget,
     selectedHostId,
     selectedAccountId,
     selectedRouteId,
-    selectedDir,
-    history
+    selectedDir
   ])
+
+  const copyTerminalText = async (text: string) => {
+    if (!text) return
+    try {
+      await navigator.clipboard.writeText(text)
+      setCopiedSelection(true)
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current)
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null
+        setCopiedSelection(false)
+      }, 1200)
+    } catch {
+      // Clipboard permissions may be unavailable in some environments.
+    }
+  }
+
+  const copyTerminalSelection = async () => {
+    const term = cachedTerminalRef.current?.term
+    if (!term) return
+    await copyTerminalText(term.getSelection())
+  }
+
+  const pasteIntoTerminal = async () => {
+    const entry = cachedTerminalRef.current
+    if (!entry) return
+    try {
+      const text = await navigator.clipboard.readText()
+      if (!text) return
+      entry.term.paste(text)
+      entry.term.focus()
+    } catch {
+      // Clipboard permissions may be unavailable in some environments.
+    }
+  }
+
+  const writeTerminalNotice = (text: string, color = '36') => {
+    const term = cachedTerminalRef.current?.term
+    if (!term) return
+    term.writeln(`\r\n\x1b[${color}m${text}\x1b[0m`)
+  }
+
+  const currentTerminalSize = (): { cols: number; rows: number } => {
+    const term = cachedTerminalRef.current?.term
+    return {
+      cols: clampCols(term?.cols ?? DEFAULT_COLS),
+      rows: clampRows(term?.rows ?? DEFAULT_ROWS)
+    }
+  }
+
+  useEffect(() => {
+    if (!isElectronRuntime) return
+    const wrapper = terminalWrapperRef.current
+    if (!wrapper) return
+
+    const entry = getOrCreateShellTerminal(paneKey, wrapper)
+    cachedTerminalRef.current = entry
+    lastPushedSizeRef.current = ''
+    let disposed = false
+    let frame = 0
+
+    const applyAppearance = () => {
+      if (disposed) return
+      const probe = document.createElement('span')
+      probe.className = 'font-mono text-[13px]'
+      probe.style.cssText =
+        'position:absolute;visibility:hidden;pointer-events:none;white-space:pre;'
+      wrapper.appendChild(probe)
+      const computed = window.getComputedStyle(probe)
+      const fontSize = Number.parseFloat(computed.fontSize)
+      if (Number.isFinite(fontSize) && fontSize > 0) {
+        entry.term.options.fontSize = fontSize
+      }
+      if (computed.fontFamily) {
+        entry.term.options.fontFamily = computed.fontFamily
+      }
+      probe.remove()
+      entry.term.options.theme = readTerminalTheme()
+    }
+
+    const pushSize = () => {
+      const currentSessionId = sessionIdRef.current
+      if (!currentSessionId || disposed) return
+      const cols = clampCols(entry.term.cols)
+      const rows = clampRows(entry.term.rows)
+      const signature = `${currentSessionId}:${cols}x${rows}`
+      if (lastPushedSizeRef.current === signature) return
+      lastPushedSizeRef.current = signature
+      void bridge
+        .resizeShellSession({ sessionId: currentSessionId, cols, rows })
+        .catch(() => {})
+    }
+
+    const fitNow = () => {
+      if (disposed || wrapper.clientWidth <= 0 || wrapper.clientHeight <= 0) return
+      try {
+        entry.fit.fit()
+      } catch {
+        // Fit can fail transiently while the drawer is animating.
+      }
+      pushSize()
+    }
+
+    const scheduleFit = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(fitNow)
+    }
+
+    applyAppearance()
+
+    const dataDisposable = entry.term.onData((data) => {
+      const currentSessionId = sessionIdRef.current
+      if (!currentSessionId) return
+      void bridge
+        .writeShellSession({ sessionId: currentSessionId, data })
+        .catch(() => {})
+    })
+    const resizeDisposable = entry.term.onResize(() => pushSize())
+    const selectionDisposable = entry.term.onSelectionChange(() => {
+      setHasSelection(entry.term.hasSelection())
+    })
+
+    entry.term.attachCustomKeyEventHandler((event) => {
+      if (event.type !== 'keydown') return true
+      if (!(event.metaKey || event.ctrlKey) || event.altKey) return true
+      const key = event.key.toLowerCase()
+      if (key === 'c') {
+        if (entry.term.hasSelection()) {
+          event.preventDefault()
+          void copyTerminalText(entry.term.getSelection())
+          return false
+        }
+        if (event.metaKey && !event.ctrlKey) return false
+        return true
+      }
+      if (key === 'v') {
+        event.preventDefault()
+        void pasteIntoTerminal()
+        return false
+      }
+      return true
+    })
+
+    const themeObserver = new MutationObserver(() => {
+      applyAppearance()
+      scheduleFit()
+    })
+    themeObserver.observe(document.documentElement, {
+      attributes: true,
+      attributeFilter: [
+        'class',
+        'style',
+        'data-theme',
+        'data-theme-preset',
+        'data-accent',
+        'data-font-size',
+        'data-font-family',
+        'data-custom-bg',
+        'data-custom-ink'
+      ]
+    })
+
+    setHasSelection(entry.term.hasSelection())
+    scheduleFit()
+    frame = requestAnimationFrame(() => {
+      if (!disposed) {
+        fitNow()
+        entry.term.focus()
+      }
+    })
+
+    const resizeObserver = new ResizeObserver(scheduleFit)
+    resizeObserver.observe(wrapper)
+    window.addEventListener('resize', scheduleFit)
+
+    return () => {
+      disposed = true
+      cancelAnimationFrame(frame)
+      resizeObserver.disconnect()
+      themeObserver.disconnect()
+      window.removeEventListener('resize', scheduleFit)
+      dataDisposable.dispose()
+      resizeDisposable.dispose()
+      selectionDisposable.dispose()
+      if (entry.host.parentElement === wrapper) {
+        wrapper.removeChild(entry.host)
+      }
+      if (cachedTerminalRef.current === entry) {
+        cachedTerminalRef.current = null
+      }
+    }
+  }, [bridge, isElectronRuntime, paneKey])
 
   useEffect(() => {
     const targetChanged =
@@ -365,6 +472,12 @@ export function ShellPane({
       setSessionId(null)
       updateShellPaneSnapshot(paneKey, { sessionId: null })
       void bridge.closeShellSession(previousId).catch(() => {})
+    }
+
+    if (targetChanged || reconnectRequested) {
+      const term = cachedTerminalRef.current?.term
+      if (term) term.reset()
+      lastPushedSizeRef.current = ''
     }
 
     if (mode === 'remote' && (!activeHost || !activeAccount || !activeRoute)) {
@@ -386,7 +499,7 @@ export function ShellPane({
     setSessionError(null)
     setSessionStatus('connecting')
     setSessionId(null)
-    const size = measureTerminalSize()
+    const size = currentTerminalSize()
 
     const connect = async () => {
       try {
@@ -435,7 +548,7 @@ export function ShellPane({
           const message = result.error ?? '无法启动终端会话'
           setSessionStatus('error')
           setSessionError(message)
-          appendLine(targetKey, 'system', `无法连接终端：${message}`)
+          writeTerminalNotice(`无法连接终端：${message}`, '31')
           return
         }
 
@@ -443,12 +556,21 @@ export function ShellPane({
         lastPushedSizeRef.current = ''
         setSessionId(result.sessionId)
         setSessionStatus('connected')
+        const term = cachedTerminalRef.current?.term
+        if (term) {
+          const cols = clampCols(term.cols)
+          const rows = clampRows(term.rows)
+          lastPushedSizeRef.current = `${result.sessionId}:${cols}x${rows}`
+          void bridge
+            .resizeShellSession({ sessionId: result.sessionId, cols, rows })
+            .catch(() => {})
+        }
       } catch (error) {
         if (cancelled || generation !== connectGenerationRef.current) return
         const message = error instanceof Error ? error.message : '无法启动终端会话'
         setSessionStatus('error')
         setSessionError(message)
-        appendLine(targetKey, 'system', `无法连接终端：${message}`)
+        writeTerminalNotice(`无法连接终端：${message}`, '31')
       }
     }
 
@@ -464,13 +586,19 @@ export function ShellPane({
     let cancelled = false
     let timer: number | undefined
 
+    const scheduleNext = (delay: number) => {
+      if (cancelled) return
+      timer = window.setTimeout(() => void poll(), delay)
+    }
+
     const poll = async () => {
       if (cancelled) return
+      let hadOutput = false
       try {
         const result = await bridge.readShellSession({
           sessionId,
-          waitMs: 0,
-          maxChars: 60_000
+          waitMs: 250,
+          maxChars: 250_000
         })
         if (cancelled || sessionIdRef.current !== sessionId) return
         if (!result.ok) {
@@ -479,10 +607,13 @@ export function ShellPane({
           setSessionId(null)
           setSessionStatus('error')
           setSessionError(message)
-          appendLine(targetKey, 'system', `终端连接已断开：${message}`)
+          writeTerminalNotice(`终端连接已断开：${message}`, '31')
           return
         }
-        if (result.output) appendOutput(targetKey, result.output)
+        if (result.output) {
+          hadOutput = true
+          cachedTerminalRef.current?.term.write(result.output)
+        }
         if (result.closed) {
           sessionIdRef.current = null
           setSessionId(null)
@@ -498,59 +629,15 @@ export function ShellPane({
         setSessionError(message)
         return
       }
-      if (!cancelled) {
-        timer = window.setTimeout(() => void poll(), 140)
-      }
+      scheduleNext(hadOutput ? 16 : 80)
     }
 
-    timer = window.setTimeout(() => void poll(), 80)
+    void poll()
     return () => {
       cancelled = true
       if (timer !== undefined) window.clearTimeout(timer)
     }
-  }, [bridge, sessionId, targetKey])
-
-  useEffect(() => {
-    lastPushedSizeRef.current = ''
-    const viewport = viewportRef.current
-    if (!viewport || !sessionId) return
-
-    let frame = 0
-    const pushSize = () => {
-      const size = measureTerminalSize()
-      if (sessionIdRef.current !== sessionId) return
-      const signature = `${sessionId}:${size.cols}x${size.rows}`
-      if (lastPushedSizeRef.current === signature) return
-      lastPushedSizeRef.current = signature
-      void bridge
-        .resizeShellSession({ sessionId, cols: size.cols, rows: size.rows })
-        .catch(() => {})
-    }
-    const schedulePush = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(pushSize)
-    }
-
-    schedulePush()
-    const observer = new ResizeObserver(schedulePush)
-    observer.observe(viewport)
-    window.addEventListener('resize', schedulePush)
-    return () => {
-      cancelAnimationFrame(frame)
-      observer.disconnect()
-      window.removeEventListener('resize', schedulePush)
-    }
   }, [bridge, sessionId])
-
-  useEffect(() => {
-    scrollEndRef.current?.scrollIntoView({ block: 'end' })
-  }, [lastLine?.id, lastLine?.text.length, targetKey])
-
-  useEffect(() => {
-    const updateSelection = () => setHasSelection(Boolean(getTerminalSelectionText()))
-    document.addEventListener('selectionchange', updateSelection)
-    return () => document.removeEventListener('selectionchange', updateSelection)
-  }, [])
 
   if (mode === 'remote' && !activeHost) {
     return (
@@ -571,90 +658,6 @@ export function ShellPane({
   }
 
   const effectiveUsername = activeAccount?.username ?? activeHost?.username ?? 'ops'
-  const promptPrefix =
-    mode === 'remote' && activeHost
-      ? `${effectiveUsername}@${activeHost.alias}:~$`
-      : `${selectedDir} $`
-
-  const handleInterrupt = async () => {
-    if (!sessionId || sessionStatus !== 'connected') return
-    try {
-      const result = await bridge.interruptShellSession({
-        sessionId,
-        waitMs: 300,
-        maxChars: 60_000
-      })
-      if (!result.ok) {
-        appendLine(targetKey, 'system', `无法中断当前命令：${result.error ?? '未知错误'}`)
-        return
-      }
-      if (result.output) appendOutput(targetKey, result.output)
-      if (result.closed) {
-        sessionIdRef.current = null
-        setSessionId(null)
-        setSessionStatus('closed')
-      }
-    } catch (error) {
-      appendLine(
-        targetKey,
-        'system',
-        `无法中断当前命令：${error instanceof Error ? error.message : '系统调用失败'}`
-      )
-    }
-  }
-
-  const handleCopySelection = async () => {
-    const text = getTerminalSelectionText()
-    if (!text) return
-    try {
-      await navigator.clipboard.writeText(text)
-      setCopiedSelection(true)
-      if (copiedTimerRef.current !== null) {
-        window.clearTimeout(copiedTimerRef.current)
-      }
-      copiedTimerRef.current = window.setTimeout(() => {
-        copiedTimerRef.current = null
-        setCopiedSelection(false)
-      }, 1200)
-    } catch {
-      // Clipboard permissions may be unavailable in preview environments.
-    }
-  }
-
-  const handlePasteFromClipboard = async () => {
-    try {
-      const text = await navigator.clipboard.readText()
-      if (!text) return
-      const singleLine = text.replace(/\r\n?/g, '\n').replace(/\n/g, ' ')
-      setInput((prev) => `${prev}${singleLine}`)
-      requestAnimationFrame(() => {
-        const inputEl = inputRef.current
-        if (!inputEl) return
-        inputEl.focus()
-        inputEl.setSelectionRange(inputEl.value.length, inputEl.value.length)
-      })
-    } catch {
-      // Clipboard permissions may be unavailable in preview environments.
-    }
-  }
-
-  const handleTerminalKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    if (!(event.metaKey || event.ctrlKey) || event.altKey) return
-    const key = event.key.toLowerCase()
-    const target = event.target as HTMLElement | null
-    const editable = target?.tagName === 'INPUT' || target?.tagName === 'TEXTAREA'
-
-    if (key === 'c') {
-      if (!getTerminalSelectionText()) return
-      event.preventDefault()
-      void handleCopySelection()
-      return
-    }
-    if (key === 'v' && !editable) {
-      event.preventDefault()
-      void handlePasteFromClipboard()
-    }
-  }
 
   const handleTestActiveRoute = async () => {
     if (mode !== 'remote' || !activeHost || !activeAccount || !activeRoute || testingConn) return
@@ -678,124 +681,27 @@ export function ShellPane({
           s.ok ? `${s.alias} ${s.latencyMs}ms` : `${s.alias} 失败(${s.error ?? '错误'})`
         )
         .join(' → ')
-      appendLine(
-        targetKey,
-        'system',
-        res.ok ? `✓ 连接测试通过 (${res.totalMs}ms): ${trace}` : `✕ 连接测试失败: ${trace}`
+      writeTerminalNotice(
+        res.ok ? `✓ 连接测试通过 (${res.totalMs}ms): ${trace}` : `✕ 连接测试失败: ${trace}`,
+        res.ok ? '32' : '31'
       )
     } finally {
       setTestingConn(false)
     }
   }
 
-  const handleSubmit = (e: FormEvent) => {
-    e.preventDefault()
-    const cmd = input.trim()
-    if (!cmd) return
-    setInput('')
-    setHistory((prev) => [cmd, ...prev].slice(0, 50))
-    setHistoryCursor(-1)
-
-    if (cmd === 'clear') {
-      clearTerminal()
-      return
-    }
-
-    if (!isElectronRuntime) {
-      appendLine(targetKey, 'system', '浏览器预览模式不支持启动真实终端，请在 Electron 桌面端使用。')
-      return
-    }
-    if (!sessionId || sessionStatus !== 'connected') {
-      appendLine(
-        targetKey,
-        'system',
-        sessionStatus === 'connecting'
-          ? '终端正在连接，请稍候。'
-          : '终端尚未连接，请点击右上角「重连」。'
-      )
-      return
-    }
-
-    outputLineByTargetRef.current[targetKey] = ''
-    appendLine(targetKey, 'input', `${promptPrefix} ${cmd}`)
-    const currentSessionId = sessionId
-    void bridge
-      .writeShellSession({
-        sessionId: currentSessionId,
-        data: `${cmd}\n`,
-        waitMs: 0,
-        maxChars: 60_000
-      })
-      .then((result) => {
-        if (!result.ok) {
-          appendLine(targetKey, 'system', `命令发送失败：${result.error ?? '未知错误'}`)
-          return
-        }
-        if (result.output) appendOutput(targetKey, result.output)
-        if (result.closed && sessionIdRef.current === currentSessionId) {
-          sessionIdRef.current = null
-          setSessionId(null)
-          setSessionStatus('closed')
-        }
-      })
-      .catch((error) => {
-        appendLine(
-          targetKey,
-          'system',
-          `命令发送失败：${error instanceof Error ? error.message : '系统调用失败'}`
-        )
-      })
-  }
-
-  const handleKeyDown = (e: KeyboardEvent<HTMLInputElement>) => {
-    if (
-      e.ctrlKey &&
-      !e.altKey &&
-      !e.metaKey &&
-      e.key.toLowerCase() === 'c' &&
-      e.currentTarget.selectionStart === e.currentTarget.selectionEnd &&
-      !getTerminalSelectionText()
-    ) {
-      e.preventDefault()
-      setInput('')
-      void handleInterrupt()
-      return
-    }
-    if (e.key === 'ArrowUp') {
-      e.preventDefault()
-      if (history.length === 0) return
-      const next = Math.min(history.length - 1, historyCursor + 1)
-      setHistoryCursor(next)
-      setInput(history[next] ?? '')
-    } else if (e.key === 'ArrowDown') {
-      e.preventDefault()
-      if (historyCursor <= 0) {
-        setHistoryCursor(-1)
-        setInput('')
-      } else {
-        const next = historyCursor - 1
-        setHistoryCursor(next)
-        setInput(history[next] ?? '')
-      }
-    } else if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'l') {
-      e.preventDefault()
-      clearTerminal()
-    }
+  const handleClear = () => {
+    const term = cachedTerminalRef.current?.term
+    if (!term) return
+    term.clear()
+    term.focus()
   }
 
   return (
     <div
       data-shell-surface="true"
-      onKeyDown={handleTerminalKeyDown}
-      className="relative flex h-full flex-col bg-[var(--term-bg)] text-[var(--term-ink)]"
+      className="relative flex h-full min-h-0 flex-col bg-[var(--term-bg)] text-[var(--term-ink)]"
     >
-      <span
-        ref={measureRef}
-        aria-hidden="true"
-        className="pointer-events-none invisible absolute -left-[9999px] top-0 whitespace-pre font-mono text-[13px]"
-      >
-        MMMMMMMMMM
-      </span>
       <div className="flex shrink-0 flex-wrap items-center justify-between gap-1.5 border-b border-[var(--term-border)] bg-[var(--term-header-bg)] px-2.5 py-1.5 text-[12.5px]">
         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
           {mode === 'remote' && activeHost ? (
@@ -929,8 +835,8 @@ export function ShellPane({
           <button
             type="button"
             disabled={!hasSelection}
-            onMouseDown={(e) => e.preventDefault()}
-            onClick={() => void handleCopySelection()}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => void copyTerminalSelection()}
             title="复制选中文本"
             className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)] disabled:opacity-40"
           >
@@ -938,8 +844,8 @@ export function ShellPane({
           </button>
           <button
             type="button"
-            onClick={() => void handlePasteFromClipboard()}
-            title="粘贴到命令输入"
+            onClick={() => void pasteIntoTerminal()}
+            title="粘贴到终端"
             className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
           >
             粘贴
@@ -955,7 +861,7 @@ export function ShellPane({
           )}
           <button
             type="button"
-            onClick={clearTerminal}
+            onClick={handleClear}
             className="shrink-0 whitespace-nowrap rounded px-1.5 py-0.5 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
           >
             清屏
@@ -969,76 +875,16 @@ export function ShellPane({
         </div>
       )}
 
-      <div
-        ref={viewportRef}
-        tabIndex={0}
-        className="flex-1 cursor-text select-text overflow-y-auto px-3 py-2.5 font-mono text-[13px] leading-relaxed focus:outline-none"
-        onClick={() => {
-          if (!getTerminalSelectionText()) inputRef.current?.focus()
-        }}
-      >
-        <div className="space-y-1.5">
-          {lines.length === 0 && !isElectronRuntime && (
-            <pre className="whitespace-pre-wrap break-all font-mono text-[var(--term-muted)]">
-              浏览器预览模式不支持启动真实终端，请在 Electron 桌面端使用。
-            </pre>
-          )}
-          {lines.length === 0 &&
-            isElectronRuntime &&
-            (sessionStatus === 'connecting' || sessionStatus === 'idle') && (
-              <pre className="whitespace-pre-wrap break-all font-mono text-[var(--term-muted)]">
-                {sessionStatus === 'connecting' ? '正在启动交互式终端会话…' : '正在准备终端…'}
-              </pre>
-            )}
-          {lines.map((line) => (
-            <pre
-              key={line.id}
-              className={`select-text whitespace-pre-wrap break-all font-mono ${
-                line.kind === 'system'
-                  ? 'text-[var(--term-muted)]'
-                  : line.kind === 'input'
-                    ? 'font-medium text-[var(--term-cmd)]'
-                    : 'text-[var(--term-ink)]'
-              }`}
-            >
-              {line.text}
-            </pre>
-          ))}
-        </div>
-        <div ref={scrollEndRef} />
-      </div>
-
-      <form
-        onSubmit={handleSubmit}
-        className="flex shrink-0 items-center gap-1.5 border-t border-[var(--term-border)] bg-[var(--term-input-bg)] px-3 py-2 font-mono text-[13px]"
-      >
-        <span className="max-w-[46%] shrink-0 truncate font-medium text-[var(--term-prompt)]">
-          {promptPrefix}
-        </span>
-        <label htmlFor={`shell-input-${mode}`} className="sr-only">
-          输入终端命令
-        </label>
-        <input
-          id={`shell-input-${mode}`}
-          ref={inputRef}
-          type="text"
-          value={input}
-          onChange={(e) => setInput(e.target.value)}
-          onKeyDown={handleKeyDown}
-          autoComplete="off"
-          spellCheck={false}
-          placeholder={
-            !isElectronRuntime
-              ? '请在 Electron 桌面端使用终端'
-              : sessionStatus === 'connecting'
-                ? '正在连接...'
-                : sessionStatus === 'connected'
-                  ? '输入命令...'
-                  : '终端未连接，可点击重连'
-          }
-          className="min-w-0 flex-1 bg-transparent font-mono text-[13px] text-[var(--term-ink)] placeholder:text-[var(--term-muted)] focus:outline-none"
+      {isElectronRuntime ? (
+        <div
+          ref={terminalWrapperRef}
+          className="relative min-h-0 flex-1 overflow-hidden bg-[var(--term-bg)] px-3 py-2.5"
         />
-      </form>
+      ) : (
+        <div className="min-h-0 flex-1 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--term-muted)]">
+          浏览器预览模式不支持启动真实终端，请在 Electron 桌面端使用。
+        </div>
+      )}
     </div>
   )
 }

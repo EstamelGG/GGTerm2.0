@@ -429,7 +429,13 @@ export function App() {
       })
     })
     const offSub = bridge.onSubAgentUpdate((run) => {
-      setSubAgents((prev) => prev.map((item) => (item.id === run.id ? run : item)))
+      setSubAgents((prev) => {
+        const index = prev.findIndex((item) => item.id === run.id)
+        if (index === -1) return [run, ...prev]
+        const next = prev.slice()
+        next[index] = run
+        return next
+      })
     })
     return () => {
       offDelta()
@@ -1013,6 +1019,31 @@ export function App() {
     openTabInStack('asset', 'remote-shell', { hostId: host.id, title: host.alias })
   }
 
+  const handleCreateHostSession = async (host: HostRecord) => {
+    setSelectedAssetHostId(host.id)
+    void touchHosts([host.id])
+    try {
+      const created = await bridge.createThread({
+        projectId: null,
+        localDirs: [],
+        localFiles: [],
+        hostIds: [host.id],
+        title: `${host.alias} 会话`,
+        modelId: selectedModelId,
+        reasoningEffort: selectedReasoningEffort
+      })
+      setThreads((prev) => [created, ...prev])
+      setMessagesByThread((prev) => ({ ...prev, [created.id]: [] }))
+      setSelectedLocalDirs([])
+      setSelectedLocalFiles([])
+      setSelectedHostIds([host.id])
+      navigate({ nav: 'chat', projectId: created.projectId, threadId: created.id })
+      setComposerFocusSignal((value) => value + 1)
+    } catch (error) {
+      console.error('创建主机会话失败', error)
+    }
+  }
+
   const handleAddLocalDirFromDrawer = async () => {
     const picked = await bridge.pickLocalDirectory()
     if (picked) {
@@ -1446,8 +1477,29 @@ export function App() {
   const handleToggleSubAgentPause = async (runId: string) => {
     const updated = await bridge.toggleSubAgentPause(runId)
     if (updated) {
-      setSubAgents((prev) => prev.map((r) => (r.id === runId ? updated : r)))
+      setSubAgents((prev) => {
+        const index = prev.findIndex((item) => item.id === runId)
+        if (index === -1) return [updated, ...prev]
+        const next = prev.slice()
+        next[index] = updated
+        return next
+      })
     }
+  }
+
+  const handleSendSubAgentMessage = async (runId: string, message: string) => {
+    const result = await bridge.sendSubAgentMessage({ runId, message })
+    if (result.ok && result.run) {
+      const updatedRun = result.run
+      setSubAgents((prev) => {
+        const index = prev.findIndex((item) => item.id === updatedRun.id)
+        if (index === -1) return [updatedRun, ...prev]
+        const next = prev.slice()
+        next[index] = updatedRun
+        return next
+      })
+    }
+    return result
   }
 
   const activeMessages = activeThreadId ? messagesByThread[activeThreadId] ?? [] : []
@@ -1683,6 +1735,7 @@ export function App() {
             activeThread={activeThread}
             messages={activeMessages}
             hosts={hosts}
+            folders={folders}
             sessionTabs={activeDrawerTabs}
             subAgents={scopedSubAgents}
             auditLogs={scopedAuditLogs}
@@ -1727,6 +1780,7 @@ export function App() {
             onOpenSettings={() => openSettings('models')}
             onDecideApproval={handleDecideApproval}
             onDecideApprovals={handleDecideApprovals}
+            onPredictComposer={(input) => bridge.predictComposer(input)}
           />
         ) : (
           <SecondaryViews
@@ -1746,6 +1800,7 @@ export function App() {
             onRetryBootstrap={() => void loadWorkspace()}
             onSelectHost={handleSelectAssetHost}
             onConnectHost={handleConnectAssetHost}
+            onCreateHostSession={handleCreateHostSession}
             onOpenCreateHost={handleOpenCreateHost}
             onOpenEditHost={handleOpenEditHost}
             onDeleteHost={handleDeleteHost}
@@ -1844,6 +1899,8 @@ export function App() {
               setDrawerOpen(false)
             }}
             onToggleSubAgentPause={(id) => void handleToggleSubAgentPause(id)}
+            onSendSubAgentMessage={handleSendSubAgentMessage}
+            onPredictComposer={(input) => bridge.predictComposer(input)}
             onAddLocalDir={() => void handleAddLocalDirFromDrawer()}
             onAddLocalFiles={() => void handleAddLocalFilesFromDrawer()}
             onRemoveLocalDir={handleRemoveLocalDir}

@@ -1,3 +1,5 @@
+import { SLASH_COMMANDS } from './composer-directives'
+
 export interface LocalPathRange {
   start: number
   end: number
@@ -12,8 +14,14 @@ const BARE_PATH_SOURCE = [
   String.raw`(?<![A-Za-z0-9._-])\\\\[^\\\s\x60\x22\x27<>|:*?，。；：！？、（）【】《》]+\\${PATH_CHARS}+`,
   String.raw`(?<![A-Za-z0-9._-])~[\\/]${PATH_CHARS}+`,
   String.raw`(?<![A-Za-z0-9._-])\.{1,2}[\\/]${PATH_CHARS}+`,
-  String.raw`(?<![A-Za-z0-9._:/\\-])\/(?:${SEGMENT_CHARS}+\/)*${SEGMENT_CHARS}+`
+  String.raw`(?<![\p{L}\p{N}._:/\\-])\/(?:${SEGMENT_CHARS}+\/)*${SEGMENT_CHARS}+`
 ].join('|')
+
+const SLASH_COMMAND_TOKENS = new Set(
+  SLASH_COMMANDS.flatMap((def) => [def.command, ...(def.aliases ?? [])]).map((name) =>
+    name.toLowerCase()
+  )
+)
 
 const COMMON_FILE_EXTENSIONS = new Set([
   'conf',
@@ -130,7 +138,17 @@ export function isLikelyLocalPath(raw: string): boolean {
   if (value.startsWith('//')) return false
   if (value.startsWith('\\\\')) return /^\\\\[^\\]+\\[^\\]+/.test(value)
   if (value === '/') return true
-  if (value.startsWith('/')) return value.length > 1
+  if (value.startsWith('/')) {
+    const segments = value.slice(1).split('/').filter(Boolean)
+    const firstSegment = segments[0] ?? ''
+    // Absolute paths start with an ASCII root segment (e.g. /Users, /var, /tmp),
+    // never with natural-language text such as `发送/接收` or `读/写`.
+    if (!/^[A-Za-z0-9._~@+-]+$/.test(firstSegment)) return false
+    if (segments.length === 1 && SLASH_COMMAND_TOKENS.has(firstSegment.toLowerCase())) {
+      return false
+    }
+    return true
+  }
   return false
 }
 

@@ -1,3 +1,5 @@
+import { StringDecoder } from 'node:string_decoder'
+
 const ANSI_PATTERN =
   // eslint-disable-next-line no-control-regex
   /[\u001B\u009B][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*)?\u0007)|(?:(?:\d{1,4}(?:[;:]\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g
@@ -21,69 +23,106 @@ export function sanitizeTerminalOutput(value: string): string {
     .join('\n')
 }
 
-export class ShellSessionBuffer {
-  private buffer = ''
-  private closed = false
-  private readonly waiters = new Set<() => void>()
+export type ShellBufferChannel = 'terminal' | 'agent'
 
-  constructor(private readonly maxBufferedChars = 240_000) {}
+export class ShellSessionBuffer {
+  private terminalBuffer = ''
+  private agentBuffer = ''
+  private closed = false
+  private readonly decoder = new StringDecoder('utf8')
+  private readonly terminalWaiters = new Set<() => void>()
+  private readonly agentWaiters = new Set<() => void>()
+
+  constructor(
+    private readonly maxTerminalChars = 1_000_000,
+    private readonly maxAgentChars = 400_000
+  ) {}
 
   append(chunk: string | Buffer): void {
     if (this.closed && chunk.length === 0) return
-    const text = sanitizeTerminalOutput(
-      typeof chunk === 'string' ? chunk : chunk.toString('utf8')
-    )
+    const text = typeof chunk === 'string' ? chunk : this.decoder.write(chunk)
     if (!text) return
-    this.buffer += text
-    if (this.buffer.length > this.maxBufferedChars) {
-      this.buffer = this.buffer.slice(this.buffer.length - this.maxBufferedChars)
+    this.terminalBuffer += text
+    if (this.terminalBuffer.length > this.maxTerminalChars) {
+      this.terminalBuffer = this.terminalBuffer.slice(
+        this.terminalBuffer.length - this.maxTerminalChars
+      )
     }
-    this.notifyWaiters()
+    this.agentBuffer += text
+    if (this.agentBuffer.length > this.maxAgentChars) {
+      this.agentBuffer = this.agentBuffer.slice(this.agentBuffer.length - this.maxAgentChars)
+    }
+    this.notifyWaiters('terminal')
+    this.notifyWaiters('agent')
   }
 
   markClosed(): void {
     this.closed = true
-    this.notifyWaiters()
+    this.notifyWaiters('terminal')
+    this.notifyWaiters('agent')
   }
 
   isClosed(): boolean {
     return this.closed
   }
 
-  hasPendingOutput(): boolean {
-    return this.buffer.length > 0
+  hasPendingOutput(channel: ShellBufferChannel = 'agent'): boolean {
+    return channel === 'terminal'
+      ? this.terminalBuffer.length > 0
+      : this.agentBuffer.length > 0
   }
 
-  async waitForOutput(timeoutMs: number): Promise<void> {
-    if (this.closed || this.buffer.length > 0 || timeoutMs <= 0) return
+  async waitForOutput(timeoutMs: number, channel: ShellBufferChannel = 'agent'): Promise<void> {
+    if (this.closed || this.hasPendingOutput(channel) || timeoutMs <= 0) return
+    const waiters = channel === 'terminal' ? this.terminalWaiters : this.agentWaiters
     await new Promise<void>((resolve) => {
       let settled = false
       const finish = () => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        this.waiters.delete(finish)
+        waiters.delete(finish)
         resolve()
       }
       const timer = setTimeout(finish, timeoutMs)
-      this.waiters.add(finish)
+      waiters.add(finish)
     })
   }
 
+  /** Sanitized output for the Agent tool surface (no cursor-control sequences). */
   take(maxChars = 12_000): string {
-    if (!this.buffer) return ''
+    if (!this.agentBuffer) return ''
+    const sanitized = sanitizeTerminalOutput(this.agentBuffer)
+    this.agentBuffer = ''
+    if (!sanitized) return ''
     const limit = Math.max(200, maxChars)
-    let output = this.buffer
-    this.buffer = ''
-    if (output.length > limit) {
-      const dropped = output.length - limit
-      output = `...[已截断较早的 ${dropped} 个字符]\n${output.slice(-limit)}`
+    if (sanitized.length > limit) {
+      const dropped = sanitized.length - limit
+      return `...[已截断较早的 ${dropped} 个字符]\n${sanitized.slice(-limit)}`
     }
+    return sanitized
+  }
+
+  /** Raw PTY stream for the terminal emulator, preserving ANSI/OSC sequences. */
+  takeRaw(maxChars = 200_000): string {
+    if (!this.terminalBuffer) return ''
+    const limit = Math.max(200, maxChars)
+    if (this.terminalBuffer.length <= limit) {
+      const output = this.terminalBuffer
+      this.terminalBuffer = ''
+      return output
+    }
+    let cut = limit
+    const lastCode = this.terminalBuffer.charCodeAt(cut - 1)
+    if (lastCode >= 0xd800 && lastCode <= 0xdbff) cut -= 1
+    const output = this.terminalBuffer.slice(0, cut)
+    this.terminalBuffer = this.terminalBuffer.slice(cut)
     return output
   }
 
-  private notifyWaiters(): void {
-    for (const waiter of Array.from(this.waiters)) {
+  private notifyWaiters(channel: ShellBufferChannel): void {
+    const waiters = channel === 'terminal' ? this.terminalWaiters : this.agentWaiters
+    for (const waiter of Array.from(waiters)) {
       waiter()
     }
   }

@@ -199,6 +199,7 @@ export interface ChatMessage {
   role: 'user' | 'assistant'
   parts: MessagePart[]
   createdAt: number
+  completedAt?: number
   isStreaming?: boolean
 }
 
@@ -208,14 +209,27 @@ export interface SubAgentStep {
   status: 'done' | 'running' | 'waiting' | 'paused'
 }
 
+export interface SubAgentMessage {
+  id: string
+  from: 'parent' | 'subagent' | 'user'
+  kind: 'task' | 'instruction' | 'progress' | 'question' | 'result'
+  content: string
+  createdAt: number
+}
+
 export interface SubAgentRun {
   id: string
   threadId: string
   title: string
+  role?: string
   hostId: string
   hostAlias: string
+  modelId?: string
+  modelLabel?: string
   status: 'running' | 'waiting-approval' | 'completed' | 'paused' | 'failed'
   steps: SubAgentStep[]
+  resultSummary?: string
+  messages?: SubAgentMessage[]
   startedAt: number
   updatedAt: number
   isSample?: boolean
@@ -350,6 +364,7 @@ export interface StreamPartUpdate {
 export interface StreamDoneEvent {
   threadId: string
   messageId: string
+  completedAt?: number
 }
 
 export interface BootstrapPayload {

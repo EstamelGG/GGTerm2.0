@@ -1,12 +1,225 @@
-import type { SubAgentRun } from '@shared/types'
+import { randomUUID } from 'node:crypto'
+import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
+import {
+  ToolLoopAgent,
+  stepCountIs,
+  tool,
+  type ModelMessage,
+  type ToolSet
+} from 'ai'
+import { z } from 'zod'
+import { resolveModelContextWindow } from '@shared/context-window'
+import { getDefaultHostAccount, getDefaultHostAddress } from '@shared/host-utils'
+import type { DataChangedScope, LocalOpenRequestEvent } from '@shared/ipc'
+import {
+  normalizeReasoningEffort,
+  resolveReasoningEffortForModel
+} from '@shared/reasoning-effort'
+import type {
+  ApprovalPolicy,
+  AuditLogEntry,
+  HostRecord,
+  MessagePart,
+  ReasoningEffort,
+  SubAgentMessage,
+  SubAgentRun,
+  SubAgentStep
+} from '@shared/types'
+import type { BrowserController } from '../browser/browser-controller'
 import type { GGTermDatabase } from '../db/database'
+import type { LocalShellManager } from '../local/local-shell-manager'
+import type { SshManager } from '../ssh/ssh-manager'
+import type { ApprovalGate } from './approval-gate'
+import { AgentToolExecutor } from './tool-runtime'
+import { createAgentTools } from './tools'
+
+const MAX_SUBAGENT_STEPS = 24
+const MAX_STORED_STEPS = 24
+const MAX_STORED_MESSAGES = 40
+const MAX_RESULT_CHARS = 8_000
+
+const SUBAGENT_SYSTEM_PROMPT = `You are a focused GGTerm2.0 subagent delegated by the main infrastructure operations agent.
+Complete the assigned task thoroughly using real tools within your authorized hosts, local directories, local files, and browser scope.
+Never fabricate command outputs or claim an operation succeeded without a real tool result.
+Communication with the main agent:
+- Call report_to_parent with kind="progress" for major milestones so the main agent and user can track progress.
+- Call report_to_parent with kind="question" ONLY when genuinely blocked by missing credentials, ambiguous requirements, or a decision the main agent must make; calling it pauses your run immediately so the main agent can reply via message_subagent.
+- Call report_to_parent with kind="result" (or finish with a concise structured final response) once your task is complete, including key evidence, command findings, and clear next steps.
+- The human user may interject directly as well; treat user interjections as high-priority guidance, but keep the main agent as your orchestrator and continue reporting progress, questions, and results to the main agent.
+Respect the active approval policy; mutations that require user approval will pause automatically.
+Reply in the user's language.`
+
+export interface SubAgentModelDefaults {
+  baseURL: string
+  apiKey: string
+  modelId: string
+  label?: string
+  providerName?: string
+  reasoningEffort: ReasoningEffort
+}
+
+export interface AvailableModelInfo {
+  id: string
+  label: string
+  modelId: string
+  providerName?: string
+  contextWindow: number
+  reasoningEfforts?: ReasoningEffort[]
+  isCurrentMain: boolean
+}
+
+export interface SubAgentParentContext {
+  threadId: string
+  messageId: string
+  approvalGate: ApprovalGate
+  sshManager: SshManager
+  localShellManager: LocalShellManager
+  browserController: BrowserController | null
+  approvalPolicy: ApprovalPolicy
+  localDirs: string[]
+  localFiles: string[]
+  hosts: HostRecord[]
+  hostAccountScope?: Record<string, string[]>
+  modelDefaults: SubAgentModelDefaults
+  upsertParentPart: (part: MessagePart) => void
+  onAuditUpdate: (entry: AuditLogEntry) => void
+  onDataChanged?: (scope: DataChangedScope) => void
+  onOpenLocalPathRequest?: (request: LocalOpenRequestEvent) => void
+  abortSignal?: AbortSignal
+}
+
+export interface SpawnSubAgentInput {
+  title: string
+  role?: string
+  task: string
+  hostIds?: string[]
+  modelId?: string
+  reasoningEffort?: ReasoningEffort
+  mode?: 'wait' | 'background'
+}
+
+export interface MessageSubAgentInput {
+  runId: string
+  message: string
+  waitForReply?: boolean
+  modelId?: string
+  reasoningEffort?: ReasoningEffort
+  /** 'user' marks a manual interjection from the human user while the parent agent stays in control. */
+  source?: 'parent' | 'user'
+}
+
+export interface SubAgentInboxNotification {
+  id: string
+  runId: string
+  title: string
+  role?: string
+  hostAlias: string
+  modelLabel?: string
+  kind: 'progress' | 'question' | 'result' | 'failed' | 'user_interjection'
+  content: string
+  createdAt: number
+}
+
+export interface SubAgentExecutionResult {
+  ok: boolean
+  runId: string
+  title: string
+  role?: string
+  hostAlias: string
+  modelId?: string
+  modelLabel?: string
+  status: SubAgentRun['status']
+  needsParentReply?: boolean
+  result?: string
+  error?: string
+  steps: SubAgentStep[]
+  messages: SubAgentMessage[]
+}
+
+interface ResolvedSubAgentModel {
+  baseURL: string
+  apiKey: string
+  modelId: string
+  label: string
+  providerName?: string
+  reasoningEffort: ReasoningEffort
+}
+
+interface PendingParentMessage {
+  source: 'parent' | 'user'
+  content: string
+}
+
+function formatPendingParentMessage(note: PendingParentMessage): string {
+  return note.source === 'user'
+    ? `[用户人工插话]\n${note.content}`
+    : `[来自主代理的新指示]\n${note.content}`
+}
+
+interface LiveSubAgentSession {
+  run: SubAgentRun
+  role?: string
+  model: ResolvedSubAgentModel
+  hosts: HostRecord[]
+  localDirs: string[]
+  localFiles: string[]
+  hostAccountScope?: Record<string, string[]>
+  approvalPolicy: ApprovalPolicy
+  conversation: ModelMessage[]
+  pendingParentMessages: PendingParentMessage[]
+  abortController: AbortController | null
+  activePromise: Promise<SubAgentExecutionResult> | null
+  pauseResolvers: Array<() => void>
+  yieldForParentReply: boolean
+  needsParentReply: boolean
+  latestReportedResult: string | null
+  parentCtx: SubAgentParentContext
+}
+
+function truncate(text: string, maxChars: number): string {
+  const trimmed = text.trim()
+  if (trimmed.length <= maxChars) return trimmed
+  return `${trimmed.slice(0, maxChars)}\n...[已截断，共 ${trimmed.length} 字符]`
+}
+
+function buildSubAgentScopeMessage(session: LiveSubAgentSession, initialTask: string): string {
+  const hostLines =
+    session.hosts.length > 0
+      ? session.hosts.map((host) => {
+          const addr = getDefaultHostAddress(host)
+          const acc = getDefaultHostAccount(host)
+          return `  - ${host.alias}（hostId: ${host.id}，默认地址: ${addr.hostname}:${addr.port}，默认账号: ${acc.username}）`
+        })
+      : ['  - 无（本子代理未指定远程主机，可使用本地工具或内置浏览器）']
+
+  const localLines = [
+    session.localDirs.length > 0 ? `本地目录：${session.localDirs.join('；')}` : '本地目录：未挂载',
+    ...(session.localFiles.length > 0 ? [`本地文件：${session.localFiles.join('；')}`] : [])
+  ]
+
+  return [
+    '[子代理运行上下文]',
+    `- 子代理 ID：${session.run.id}`,
+    `- 角色：${session.role || '通用执行子代理'}`,
+    `- 使用模型：${session.model.label}（${session.model.modelId}）`,
+    ...localLines.map((line) => `- ${line}`),
+    '- 授权远程主机：',
+    ...hostLines,
+    '',
+    '主代理分配的任务：',
+    initialTask.trim()
+  ].join('\n')
+}
 
 /**
- * Coordinates background host investigation sub-agents and streams structured
- * progress events to the right inspector without flooding the center transcript.
+ * Coordinates real ToolLoopAgent sub-agents, per-subagent model selection,
+ * bidirectional parent<->subagent messaging, pause/resume, and UI progress streaming.
  */
 export class SubAgentManager {
   private readonly listeners = new Set<(run: SubAgentRun) => void>()
+  private readonly sessions = new Map<string, LiveSubAgentSession>()
+  private readonly parentInboxByThread = new Map<string, SubAgentInboxNotification[]>()
+  private readonly runIdsByParentMessage = new Map<string, string[]>()
 
   constructor(private readonly db: GGTermDatabase) {}
 
@@ -15,34 +228,1141 @@ export class SubAgentManager {
     return () => this.listeners.delete(listener)
   }
 
-  listRuns(): SubAgentRun[] {
-    return this.db.listSubAgents()
+  listRuns(threadId?: string): SubAgentRun[] {
+    const all = this.db.listSubAgents()
+    if (!threadId) return all
+    return all.filter((run) => run.threadId === threadId)
+  }
+
+  listAvailableModels(defaults: SubAgentModelDefaults): AvailableModelInfo[] {
+    const settings = this.db.getSettings()
+    const discovered = settings.discoveredModels ?? []
+    const items: AvailableModelInfo[] = discovered.map((preset) => {
+      const context = resolveModelContextWindow(preset)
+      const isCurrentMain =
+        preset.modelId === defaults.modelId ||
+        preset.id === defaults.modelId ||
+        preset.id === settings.selectedModelId
+      return {
+        id: preset.id,
+        label: preset.label,
+        modelId: preset.modelId,
+        providerName: preset.providerName || undefined,
+        contextWindow: context.contextWindow,
+        ...(preset.reasoningEfforts?.length ? { reasoningEfforts: preset.reasoningEfforts } : {}),
+        isCurrentMain
+      }
+    })
+
+    if (items.length === 0 && defaults.modelId) {
+      items.push({
+        id: defaults.modelId,
+        label: defaults.label || defaults.modelId,
+        modelId: defaults.modelId,
+        providerName: defaults.providerName,
+        contextWindow: resolveModelContextWindow({
+          contextWindow: settings.contextWindow,
+          contextWindowSource: settings.contextWindowSource
+        }).contextWindow,
+        isCurrentMain: true
+      })
+    }
+
+    return items
+  }
+
+  resolveModel(
+    requestedModelId: string | undefined,
+    requestedReasoningEffort: ReasoningEffort | undefined,
+    defaults: SubAgentModelDefaults
+  ): ResolvedSubAgentModel {
+    const settings = this.db.getSettings()
+    const discovered = settings.discoveredModels ?? []
+    const normalizedReq = requestedModelId?.trim()
+
+    if (!normalizedReq) {
+      const currentPreset = discovered.find(
+        (m) => m.modelId === defaults.modelId || m.id === defaults.modelId
+      )
+      const effort = resolveReasoningEffortForModel(
+        currentPreset,
+        requestedReasoningEffort
+          ? normalizeReasoningEffort(requestedReasoningEffort)
+          : defaults.reasoningEffort
+      )
+      return {
+        baseURL: defaults.baseURL,
+        apiKey: defaults.apiKey,
+        modelId: defaults.modelId,
+        label: defaults.label || currentPreset?.label || defaults.modelId,
+        providerName: defaults.providerName || currentPreset?.providerName,
+        reasoningEffort: effort
+      }
+    }
+
+    const lower = normalizedReq.toLowerCase()
+    const matched =
+      discovered.find((m) => m.id.toLowerCase() === lower) ??
+      discovered.find((m) => m.modelId.toLowerCase() === lower) ??
+      discovered.find((m) => m.label.toLowerCase() === lower) ??
+      discovered.find(
+        (m) => m.modelId.toLowerCase().includes(lower) || m.label.toLowerCase().includes(lower)
+      )
+
+    if (matched) {
+      const effort = resolveReasoningEffortForModel(
+        matched,
+        requestedReasoningEffort
+          ? normalizeReasoningEffort(requestedReasoningEffort)
+          : defaults.reasoningEffort
+      )
+      return {
+        baseURL: matched.baseURL || defaults.baseURL || settings.apiBaseURL,
+        apiKey: defaults.apiKey,
+        modelId: matched.modelId,
+        label: matched.label,
+        providerName: matched.providerName || defaults.providerName,
+        reasoningEffort: effort
+      }
+    }
+
+    // Allow explicit endpoint model IDs even when not in discoveredModels.
+    const cleanModelId = normalizedReq.replace(/^remote:/, '')
+    return {
+      baseURL: defaults.baseURL || settings.apiBaseURL,
+      apiKey: defaults.apiKey,
+      modelId: cleanModelId,
+      label: cleanModelId,
+      providerName: defaults.providerName,
+      reasoningEffort: requestedReasoningEffort
+        ? normalizeReasoningEffort(requestedReasoningEffort)
+        : 'default'
+    }
+  }
+
+  private emitRun(run: SubAgentRun, parentCtx?: SubAgentParentContext): void {
+    this.db.upsertSubAgent(run)
+    for (const listener of this.listeners) {
+      listener(run)
+    }
+    if (parentCtx) {
+      this.syncParentSummaryPart(parentCtx, run.id)
+    }
+  }
+
+  private syncParentSummaryPart(parentCtx: SubAgentParentContext, touchedRunId: string): void {
+    const key = `${parentCtx.threadId}:${parentCtx.messageId}`
+    const existingIds = this.runIdsByParentMessage.get(key) ?? []
+    if (!existingIds.includes(touchedRunId)) {
+      existingIds.push(touchedRunId)
+      this.runIdsByParentMessage.set(key, existingIds)
+    }
+
+    const runs = this.listRuns(parentCtx.threadId).filter((r) => existingIds.includes(r.id))
+    const totalCount = runs.length
+    const runningCount = runs.filter(
+      (r) => r.status === 'running' || r.status === 'waiting-approval'
+    ).length
+    const completedCount = runs.filter((r) => r.status === 'completed').length
+    const label =
+      runningCount > 0
+        ? `子代理协作中（${runningCount}/${totalCount} 运行中）`
+        : `已完成 ${completedCount}/${totalCount} 个子代理任务`
+
+    parentCtx.upsertParentPart({
+      id: `part-subagent-summary-${parentCtx.messageId.slice(-6)}`,
+      type: 'subagent-summary',
+      runIds: [...existingIds],
+      totalCount,
+      runningCount,
+      label
+    })
+  }
+
+  private pushParentInbox(
+    threadId: string,
+    notification: Omit<SubAgentInboxNotification, 'id' | 'createdAt'>
+  ): void {
+    const list = this.parentInboxByThread.get(threadId) ?? []
+    list.push({
+      ...notification,
+      id: `inbox-${randomUUID().slice(0, 8)}`,
+      createdAt: Date.now()
+    })
+    if (list.length > 50) {
+      list.splice(0, list.length - 50)
+    }
+    this.parentInboxByThread.set(threadId, list)
+  }
+
+  drainParentInbox(threadId: string): SubAgentInboxNotification[] {
+    const list = this.parentInboxByThread.get(threadId)
+    if (!list || list.length === 0) return []
+    this.parentInboxByThread.set(threadId, [])
+    return list
+  }
+
+  private appendStep(
+    session: LiveSubAgentSession,
+    step: Omit<SubAgentStep, 'id'>,
+    replaceLastRunning = false
+  ): void {
+    const nextSteps = [...session.run.steps]
+    if (replaceLastRunning && nextSteps.length > 0 && nextSteps[nextSteps.length - 1]?.status === 'running') {
+      nextSteps[nextSteps.length - 1] = {
+        ...nextSteps[nextSteps.length - 1]!,
+        status: 'done'
+      }
+    }
+    nextSteps.push({
+      id: `step-${randomUUID().slice(0, 8)}`,
+      ...step
+    })
+    if (nextSteps.length > MAX_STORED_STEPS) {
+      nextSteps.splice(0, nextSteps.length - MAX_STORED_STEPS)
+    }
+    session.run = {
+      ...session.run,
+      steps: nextSteps,
+      updatedAt: Date.now()
+    }
+    this.emitRun(session.run, session.parentCtx)
+  }
+
+  private appendMessage(
+    session: LiveSubAgentSession,
+    msg: Omit<SubAgentMessage, 'id' | 'createdAt'>
+  ): void {
+    const nextMessages = [...(session.run.messages ?? [])]
+    nextMessages.push({
+      id: `smsg-${randomUUID().slice(0, 8)}`,
+      ...msg,
+      createdAt: Date.now()
+    })
+    if (nextMessages.length > MAX_STORED_MESSAGES) {
+      nextMessages.splice(0, nextMessages.length - MAX_STORED_MESSAGES)
+    }
+    session.run = {
+      ...session.run,
+      messages: nextMessages,
+      updatedAt: Date.now()
+    }
+    this.emitRun(session.run, session.parentCtx)
+  }
+
+  private async waitWhilePaused(session: LiveSubAgentSession, signal?: AbortSignal): Promise<void> {
+    if (session.run.status !== 'paused' || signal?.aborted) return
+    await new Promise<void>((resolve) => {
+      const onResume = () => {
+        if (signal) signal.removeEventListener('abort', onAbort)
+        resolve()
+      }
+      const onAbort = () => {
+        const idx = session.pauseResolvers.indexOf(onResume)
+        if (idx >= 0) session.pauseResolvers.splice(idx, 1)
+        resolve()
+      }
+      session.pauseResolvers.push(onResume)
+      if (signal) signal.addEventListener('abort', onAbort, { once: true })
+    })
+  }
+
+  private flushPauseResolvers(session: LiveSubAgentSession): void {
+    const resolvers = session.pauseResolvers.splice(0)
+    for (const resolve of resolvers) resolve()
   }
 
   togglePause(runId: string): SubAgentRun | null {
+    const live = this.sessions.get(runId)
+    if (live) {
+      if (live.run.status === 'running') {
+        live.run = { ...live.run, status: 'paused', updatedAt: Date.now() }
+        this.emitRun(live.run, live.parentCtx)
+        return live.run
+      }
+      if (live.run.status === 'paused' && live.activePromise) {
+        live.run = { ...live.run, status: 'running', updatedAt: Date.now() }
+        this.flushPauseResolvers(live)
+        this.emitRun(live.run, live.parentCtx)
+        return live.run
+      }
+    }
+
     const run = this.db.listSubAgents().find((item) => item.id === runId)
     if (!run) return null
-
     const nextStatus: SubAgentRun['status'] =
       run.status === 'paused' ? 'running' : run.status === 'running' ? 'paused' : run.status
-
     const updated: SubAgentRun = {
       ...run,
       status: nextStatus,
       updatedAt: Date.now()
     }
-    this.db.upsertSubAgent(updated)
-    for (const listener of this.listeners) {
-      listener(updated)
-    }
+    this.emitRun(updated)
     return updated
   }
 
   recordRun(run: SubAgentRun): SubAgentRun {
-    this.db.upsertSubAgent(run)
-    for (const listener of this.listeners) {
-      listener(run)
-    }
+    this.emitRun(run)
     return run
+  }
+
+  reconcileInterruptedRuns(): SubAgentRun[] {
+    return this.db.listSubAgents().map((run) => {
+      const isLive = this.sessions.has(run.id) && Boolean(this.sessions.get(run.id)?.activePromise)
+      if (
+        !isLive &&
+        (run.status === 'running' || run.status === 'waiting-approval' || run.status === 'paused')
+      ) {
+        const nextSteps: SubAgentStep[] = run.steps.map((s) =>
+          s.status === 'running' || s.status === 'waiting' ? { ...s, status: 'paused' } : s
+        )
+        const updated: SubAgentRun = {
+          ...run,
+          status: 'failed',
+          steps: nextSteps,
+          resultSummary: run.resultSummary || '会话已中断，子代理运行已终止',
+          updatedAt: Date.now()
+        }
+        this.db.upsertSubAgent(updated)
+        return updated
+      }
+      return run
+    })
+  }
+
+  disposeAll(): void {
+    for (const session of this.sessions.values()) {
+      session.abortController?.abort()
+      this.flushPauseResolvers(session)
+    }
+    this.sessions.clear()
+    this.parentInboxByThread.clear()
+  }
+
+  private buildSnapshotResult(
+    session: LiveSubAgentSession,
+    ok: boolean,
+    error?: string
+  ): SubAgentExecutionResult {
+    return {
+      ok,
+      runId: session.run.id,
+      title: session.run.title,
+      role: session.role,
+      hostAlias: session.run.hostAlias,
+      modelId: session.run.modelId,
+      modelLabel: session.run.modelLabel,
+      status: session.run.status,
+      ...(session.needsParentReply ? { needsParentReply: true } : {}),
+      ...(session.run.resultSummary ? { result: session.run.resultSummary } : {}),
+      ...(error ? { error } : {}),
+      steps: session.run.steps,
+      messages: session.run.messages ?? []
+    }
+  }
+
+  private runSessionTurn(session: LiveSubAgentSession): Promise<SubAgentExecutionResult> {
+    const abortController = new AbortController()
+    session.abortController = abortController
+    session.yieldForParentReply = false
+    session.needsParentReply = false
+    session.latestReportedResult = null
+
+    const parentSignal = session.parentCtx.abortSignal
+    const onParentAbort = () => abortController.abort()
+    if (parentSignal) {
+      if (parentSignal.aborted) abortController.abort()
+      else parentSignal.addEventListener('abort', onParentAbort, { once: true })
+    }
+
+    const promise = (async (): Promise<SubAgentExecutionResult> => {
+      session.run = {
+        ...session.run,
+        modelId: session.model.modelId,
+        modelLabel: session.model.label,
+        status: 'running',
+        updatedAt: Date.now()
+      }
+      this.emitRun(session.run, session.parentCtx)
+
+      const provider = createOpenAICompatible({
+        name: session.model.providerName ?? 'ggterm-subagent',
+        baseURL: session.model.baseURL.trim().replace(/\/+$/, ''),
+        apiKey: session.model.apiKey,
+        includeUsage: true
+      })
+      const languageModel = provider(session.model.modelId)
+
+      const subExecutor = new AgentToolExecutor({
+        db: this.db,
+        sshManager: session.parentCtx.sshManager,
+        localShellManager: session.parentCtx.localShellManager,
+        browserController: session.parentCtx.browserController,
+        approvalGate: session.parentCtx.approvalGate,
+        model: languageModel,
+        approvalPolicy: session.approvalPolicy,
+        threadId: session.run.threadId,
+        messageId: session.parentCtx.messageId,
+        localDirs: session.localDirs,
+        localFiles: session.localFiles,
+        initialHosts: session.hosts,
+        hostAccountScope: session.hostAccountScope,
+        userGoal: `${session.run.title}：${session.role ?? ''}`,
+        upsertPart: (part) => {
+          if (part.type === 'approval-request') {
+            session.parentCtx.upsertParentPart({
+              ...part,
+              hostAlias: `[子代理:${session.run.title}] ${part.hostAlias}`
+            })
+            if (part.status === 'pending') {
+              session.run = {
+                ...session.run,
+                status: 'waiting-approval',
+                updatedAt: Date.now()
+              }
+              this.appendStep(session, {
+                label: `等待人工审批：${part.command}`,
+                status: 'waiting'
+              })
+            } else if (session.run.status === 'waiting-approval') {
+              session.run = {
+                ...session.run,
+                status: 'running',
+                updatedAt: Date.now()
+              }
+              this.emitRun(session.run, session.parentCtx)
+            }
+            return
+          }
+
+          if (part.type === 'execution-badge') {
+            const prefix = part.hostAlias ? `${part.hostAlias} · ` : ''
+            const stepLabel = `${prefix}${part.command}`
+            const existingIdx = session.run.steps.findIndex(
+              (item) => item.id === `exec-${part.id}`
+            )
+            const nextStatus: SubAgentStep['status'] =
+              part.status === 'running' ? 'running' : 'done'
+            const nextSteps = [...session.run.steps]
+            if (existingIdx >= 0) {
+              nextSteps[existingIdx] = {
+                id: `exec-${part.id}`,
+                label:
+                  part.status === 'failed'
+                    ? `${stepLabel}（失败）`
+                    : stepLabel,
+                status: nextStatus
+              }
+            } else {
+              nextSteps.push({
+                id: `exec-${part.id}`,
+                label: stepLabel,
+                status: nextStatus
+              })
+              if (nextSteps.length > MAX_STORED_STEPS) {
+                nextSteps.splice(0, nextSteps.length - MAX_STORED_STEPS)
+              }
+            }
+            session.run = {
+              ...session.run,
+              steps: nextSteps,
+              updatedAt: Date.now()
+            }
+            this.emitRun(session.run, session.parentCtx)
+          }
+        },
+        onAuditUpdate: session.parentCtx.onAuditUpdate,
+        onDataChanged: session.parentCtx.onDataChanged,
+        onOpenLocalPathRequest: session.parentCtx.onOpenLocalPathRequest
+      })
+
+      const baseTools = createAgentTools(subExecutor, { allowSubAgents: false })
+      const reportToParentTool = tool({
+        description:
+          'Send a structured message back to the main agent: progress update, blocking question (yields for parent reply), or final result summary.',
+        inputSchema: z.object({
+          kind: z.enum(['progress', 'question', 'result']),
+          message: z.string().min(1)
+        }),
+        execute: async (input) => {
+          const content = truncate(input.message, MAX_RESULT_CHARS)
+          this.appendMessage(session, {
+            from: 'subagent',
+            kind: input.kind,
+            content
+          })
+          this.pushParentInbox(session.run.threadId, {
+            runId: session.run.id,
+            title: session.run.title,
+            role: session.role,
+            hostAlias: session.run.hostAlias,
+            modelLabel: session.model.label,
+            kind: input.kind,
+            content
+          })
+
+          if (input.kind === 'progress') {
+            this.appendStep(session, { label: truncate(content, 100), status: 'done' }, true)
+            return { ok: true, delivered: true, kind: 'progress' }
+          }
+
+          if (input.kind === 'question') {
+            session.yieldForParentReply = true
+            session.needsParentReply = true
+            session.latestReportedResult = content
+            this.appendStep(
+              session,
+              { label: `向主代理提问：${truncate(content, 80)}`, status: 'waiting' },
+              true
+            )
+            return {
+              ok: true,
+              delivered: true,
+              kind: 'question',
+              note: '已将问题发给主代理，当前子代理将在本步结束后等待主代理回复。'
+            }
+          }
+
+          session.latestReportedResult = content
+          this.appendStep(session, { label: '已向主代理汇报结论', status: 'done' }, true)
+          return { ok: true, delivered: true, kind: 'result' }
+        }
+      })
+
+      const subTools: ToolSet = {
+        ...baseTools,
+        report_to_parent: reportToParentTool
+      }
+
+      const agent = new ToolLoopAgent({
+        model: languageModel,
+        instructions: SUBAGENT_SYSTEM_PROMPT,
+        stopWhen: [stepCountIs(MAX_SUBAGENT_STEPS), () => session.yieldForParentReply],
+        toolCallConcurrency: 4,
+        onError: () => {},
+        tools: subTools,
+        prepareStep: async ({ messages }) => {
+          await this.waitWhilePaused(session, abortController.signal)
+
+          const injected: ModelMessage[] = []
+          if (session.pendingParentMessages.length > 0) {
+            const notes = session.pendingParentMessages.splice(0)
+            injected.push({
+              role: 'user',
+              content: notes.map((note) => formatPendingParentMessage(note)).join('\n\n')
+            })
+          }
+
+          const images = subExecutor.drainModelImages()
+          if (images.length > 0) {
+            injected.push({
+              role: 'user',
+              content: [
+                {
+                  type: 'text',
+                  text: '以下是 browser_screenshot 返回的网页截图，请直接查看并继续任务。'
+                },
+                ...images.map((image) => ({
+                  type: 'file' as const,
+                  data: { type: 'data' as const, data: image.data },
+                  mediaType: image.mediaType
+                }))
+              ]
+            })
+          }
+
+          if (injected.length === 0) return undefined
+          return { messages: [...messages, ...injected] }
+        }
+      })
+
+      try {
+        const result = await agent.generate({
+          messages: session.conversation,
+          ...(session.model.reasoningEffort === 'default'
+            ? {}
+            : {
+                providerOptions: {
+                  openaiCompatible: { reasoningEffort: session.model.reasoningEffort }
+                }
+              }),
+          abortSignal: abortController.signal
+        })
+
+        const finalText = truncate(
+          (result.text || '').trim() || session.latestReportedResult || '子代理已完成任务。',
+          MAX_RESULT_CHARS
+        )
+
+        if (finalText) {
+          session.conversation = [
+            ...session.conversation,
+            { role: 'assistant', content: finalText }
+          ]
+        }
+
+        const settledSteps: SubAgentStep[] = session.run.steps.map((step) =>
+          step.status === 'running' ? { ...step, status: 'done' } : step
+        )
+
+        if (session.needsParentReply) {
+          session.run = {
+            ...session.run,
+            status: 'paused',
+            steps: settledSteps,
+            resultSummary: session.latestReportedResult || finalText,
+            updatedAt: Date.now()
+          }
+          this.emitRun(session.run, session.parentCtx)
+          return this.buildSnapshotResult(session, true)
+        }
+
+        const alreadyReportedResult = (session.run.messages ?? []).some(
+          (m) => m.from === 'subagent' && m.kind === 'result' && m.content === finalText
+        )
+        if (!alreadyReportedResult) {
+          this.appendMessage(session, {
+            from: 'subagent',
+            kind: 'result',
+            content: finalText
+          })
+          this.pushParentInbox(session.run.threadId, {
+            runId: session.run.id,
+            title: session.run.title,
+            role: session.role,
+            hostAlias: session.run.hostAlias,
+            modelLabel: session.model.label,
+            kind: 'result',
+            content: finalText
+          })
+        }
+
+        session.run = {
+          ...session.run,
+          status: 'completed',
+          steps: settledSteps,
+          resultSummary: finalText,
+          updatedAt: Date.now()
+        }
+        this.emitRun(session.run, session.parentCtx)
+        return this.buildSnapshotResult(session, true)
+      } catch (error) {
+        const errMsg =
+          abortController.signal.aborted
+            ? '子代理执行已中止'
+            : error instanceof Error
+              ? error.message
+              : String(error)
+        const settledSteps: SubAgentStep[] = session.run.steps.map((step) =>
+          step.status === 'running' || step.status === 'waiting'
+            ? { ...step, status: 'paused' }
+            : step
+        )
+        settledSteps.push({
+          id: `step-err-${randomUUID().slice(0, 8)}`,
+          label: `执行异常：${truncate(errMsg, 120)}`,
+          status: 'paused'
+        })
+        session.run = {
+          ...session.run,
+          status: 'failed',
+          steps: settledSteps.slice(-MAX_STORED_STEPS),
+          resultSummary: errMsg,
+          updatedAt: Date.now()
+        }
+        this.emitRun(session.run, session.parentCtx)
+        this.pushParentInbox(session.run.threadId, {
+          runId: session.run.id,
+          title: session.run.title,
+          role: session.role,
+          hostAlias: session.run.hostAlias,
+          modelLabel: session.model.label,
+          kind: 'failed',
+          content: errMsg
+        })
+        return this.buildSnapshotResult(session, false, errMsg)
+      } finally {
+        if (parentSignal) {
+          parentSignal.removeEventListener('abort', onParentAbort)
+        }
+        session.abortController = null
+        session.activePromise = null
+        this.flushPauseResolvers(session)
+      }
+    })()
+
+    session.activePromise = promise
+    return promise
+  }
+
+  async spawn(
+    parentCtx: SubAgentParentContext,
+    input: SpawnSubAgentInput
+  ): Promise<SubAgentExecutionResult> {
+    const requestedHostIds = input.hostIds?.filter((id) => id.trim().length > 0) ?? []
+    const authorizedById = new Map(parentCtx.hosts.map((h) => [h.id, h]))
+    let scopedHosts: HostRecord[]
+
+    if (requestedHostIds.length > 0) {
+      const unauthorized = requestedHostIds.filter((id) => !authorizedById.has(id))
+      if (unauthorized.length > 0) {
+        return {
+          ok: false,
+          runId: '',
+          title: input.title,
+          hostAlias: '',
+          status: 'failed',
+          error: `以下主机未在当前会话授权范围内，无法分配给子代理：${unauthorized.join(', ')}`,
+          steps: [],
+          messages: []
+        }
+      }
+      scopedHosts = requestedHostIds.map((id) => authorizedById.get(id)!)
+    } else {
+      scopedHosts = [...parentCtx.hosts]
+    }
+
+    const resolvedModel = this.resolveModel(
+      input.modelId,
+      input.reasoningEffort,
+      parentCtx.modelDefaults
+    )
+    if (!resolvedModel.modelId || !resolvedModel.baseURL || !resolvedModel.apiKey) {
+      return {
+        ok: false,
+        runId: '',
+        title: input.title,
+        hostAlias: '',
+        status: 'failed',
+        error: '子代理缺少可用模型配置（接口地址、API Key 或模型 ID 为空）',
+        steps: [],
+        messages: []
+      }
+    }
+
+    const now = Date.now()
+    const runId = `sub-${randomUUID().slice(0, 8)}`
+    const primaryHost = scopedHosts[0]
+    const hostAlias =
+      scopedHosts.length === 0
+        ? '本地/网页'
+        : scopedHosts.length === 1
+          ? primaryHost!.alias
+          : `${primaryHost!.alias} 等 ${scopedHosts.length} 台`
+
+    const initialRun: SubAgentRun = {
+      id: runId,
+      threadId: parentCtx.threadId,
+      title: input.title.trim() || '子代理任务',
+      role: input.role?.trim() || undefined,
+      hostId: primaryHost?.id ?? '',
+      hostAlias,
+      modelId: resolvedModel.modelId,
+      modelLabel: resolvedModel.label,
+      status: 'running',
+      steps: [
+        {
+          id: `step-init-${randomUUID().slice(0, 8)}`,
+          label: `使用 ${resolvedModel.label} 开始执行`,
+          status: 'running'
+        }
+      ],
+      messages: [
+        {
+          id: `smsg-task-${randomUUID().slice(0, 8)}`,
+          from: 'parent',
+          kind: 'task',
+          content: truncate(input.task, MAX_RESULT_CHARS),
+          createdAt: now
+        }
+      ],
+      startedAt: now,
+      updatedAt: now
+    }
+
+    const session: LiveSubAgentSession = {
+      run: initialRun,
+      role: initialRun.role,
+      model: resolvedModel,
+      hosts: scopedHosts,
+      localDirs: [...parentCtx.localDirs],
+      localFiles: [...parentCtx.localFiles],
+      hostAccountScope: parentCtx.hostAccountScope,
+      approvalPolicy: parentCtx.approvalPolicy,
+      conversation: [],
+      pendingParentMessages: [],
+      abortController: null,
+      activePromise: null,
+      pauseResolvers: [],
+      yieldForParentReply: false,
+      needsParentReply: false,
+      latestReportedResult: null,
+      parentCtx
+    }
+    session.conversation = [
+      {
+        role: 'user',
+        content: buildSubAgentScopeMessage(session, input.task)
+      }
+    ]
+
+    this.sessions.set(runId, session)
+    this.emitRun(initialRun, parentCtx)
+
+    const turnPromise = this.runSessionTurn(session)
+    if (input.mode === 'background') {
+      void turnPromise.catch(() => {})
+      return {
+        ok: true,
+        runId,
+        title: session.run.title,
+        role: session.role,
+        hostAlias: session.run.hostAlias,
+        modelId: session.model.modelId,
+        modelLabel: session.model.label,
+        status: 'running',
+        steps: session.run.steps,
+        messages: session.run.messages ?? []
+      }
+    }
+
+    return turnPromise
+  }
+
+  async sendMessageToSubAgent(
+    parentCtx: SubAgentParentContext,
+    input: MessageSubAgentInput
+  ): Promise<SubAgentExecutionResult> {
+    let session = this.sessions.get(input.runId)
+
+    // Rehydrate persisted subagent run from SQLite if it belongs to this thread.
+    if (!session) {
+      const stored = this.listRuns(parentCtx.threadId).find((r) => r.id === input.runId)
+      if (!stored) {
+        return {
+          ok: false,
+          runId: input.runId,
+          title: '',
+          hostAlias: '',
+          status: 'failed',
+          error: `子代理不存在或不属于当前会话：${input.runId}`,
+          steps: [],
+          messages: []
+        }
+      }
+      const resolvedModel = this.resolveModel(
+        input.modelId ?? stored.modelId,
+        input.reasoningEffort,
+        parentCtx.modelDefaults
+      )
+      const scopedHosts = stored.hostId
+        ? parentCtx.hosts.filter((h) => h.id === stored.hostId)
+        : [...parentCtx.hosts]
+      const priorSummary = (stored.messages ?? [])
+        .map(
+          (m) =>
+            `${m.from === 'parent' ? '主代理' : m.from === 'user' ? '用户' : '子代理'}(${m.kind})：${m.content}`
+        )
+        .join('\n')
+      session = {
+        run: stored,
+        role: stored.role,
+        model: resolvedModel,
+        hosts: scopedHosts.length > 0 ? scopedHosts : [...parentCtx.hosts],
+        localDirs: [...parentCtx.localDirs],
+        localFiles: [...parentCtx.localFiles],
+        hostAccountScope: parentCtx.hostAccountScope,
+        approvalPolicy: parentCtx.approvalPolicy,
+        conversation: [
+          {
+            role: 'user',
+            content: `[恢复子代理上下文]\n标题：${stored.title}\n历史记录：\n${priorSummary || stored.resultSummary || '无'}`
+          }
+        ],
+        pendingParentMessages: [],
+        abortController: null,
+        activePromise: null,
+        pauseResolvers: [],
+        yieldForParentReply: false,
+        needsParentReply: false,
+        latestReportedResult: stored.resultSummary ?? null,
+        parentCtx
+      }
+      this.sessions.set(stored.id, session)
+    }
+
+    if (session.run.threadId !== parentCtx.threadId) {
+      return {
+        ok: false,
+        runId: input.runId,
+        title: session.run.title,
+        hostAlias: session.run.hostAlias,
+        status: session.run.status,
+        error: '无法跨会话向其他会话的子代理发送消息',
+        steps: session.run.steps,
+        messages: session.run.messages ?? []
+      }
+    }
+
+    // Refresh parent context callbacks for the current turn.
+    session.parentCtx = parentCtx
+    session.approvalPolicy = parentCtx.approvalPolicy
+
+    if (input.modelId || input.reasoningEffort) {
+      session.model = this.resolveModel(
+        input.modelId ?? session.model.modelId,
+        input.reasoningEffort ?? session.model.reasoningEffort,
+        parentCtx.modelDefaults
+      )
+      session.run = {
+        ...session.run,
+        modelId: session.model.modelId,
+        modelLabel: session.model.label,
+        updatedAt: Date.now()
+      }
+    }
+
+    const source: 'parent' | 'user' = input.source === 'user' ? 'user' : 'parent'
+    const content = truncate(input.message, MAX_RESULT_CHARS)
+    this.appendMessage(session, {
+      from: source,
+      kind: 'instruction',
+      content
+    })
+    this.appendStep(session, {
+      label:
+        source === 'user'
+          ? `用户人工插话：${truncate(content, 72)}`
+          : `收到主代理消息：${truncate(content, 72)}`,
+      status: 'running'
+    })
+    if (source === 'user') {
+      this.pushParentInbox(session.run.threadId, {
+        runId: session.run.id,
+        title: session.run.title,
+        role: session.role,
+        hostAlias: session.run.hostAlias,
+        modelLabel: session.model.label,
+        kind: 'user_interjection',
+        content: `用户向子代理人工插话：${content}`
+      })
+    }
+
+    const waitForReply = input.waitForReply !== false
+
+    // Case 1: Subagent is currently mid-execution -> inject steering message on next step.
+    if (session.activePromise) {
+      session.pendingParentMessages.push({ source, content })
+      if (session.run.status === 'paused') {
+        session.run = { ...session.run, status: 'running', updatedAt: Date.now() }
+        this.flushPauseResolvers(session)
+        this.emitRun(session.run, parentCtx)
+      }
+      if (!waitForReply) {
+        return this.buildSnapshotResult(session, true)
+      }
+      const inFlightResult = await session.activePromise
+      // If the in-flight run finished before consuming our message, run a follow-up turn now.
+      if (session.pendingParentMessages.length === 0) {
+        return inFlightResult
+      }
+      const remaining = session.pendingParentMessages.splice(0)
+      session.conversation = [
+        ...session.conversation,
+        {
+          role: 'user',
+          content: remaining.map((note) => formatPendingParentMessage(note)).join('\n\n')
+        }
+      ]
+      return this.runSessionTurn(session)
+    }
+
+    // Case 2: Subagent is idle / paused / waiting for parent reply / completed -> continue conversation.
+    session.conversation = [
+      ...session.conversation,
+      {
+        role: 'user',
+        content:
+          source === 'user'
+            ? `[用户人工插话]\n${content}`
+            : `[主代理回复/新指示]\n${content}`
+      }
+    ]
+    const nextTurn = this.runSessionTurn(session)
+    if (!waitForReply) {
+      void nextTurn.catch(() => {})
+      return this.buildSnapshotResult(session, true)
+    }
+    return nextTurn
+  }
+
+  getRun(runId: string): SubAgentRun | null {
+    const live = this.sessions.get(runId)
+    if (live) return live.run
+    return this.db.listSubAgents().find((run) => run.id === runId) ?? null
+  }
+
+  async sendUserMessageToSubAgent(
+    runId: string,
+    message: string,
+    buildFallbackParentCtx: (run: SubAgentRun) => SubAgentParentContext | null
+  ): Promise<SubAgentExecutionResult> {
+    const content = message.trim()
+    if (!content) {
+      return {
+        ok: false,
+        runId,
+        title: '',
+        hostAlias: '',
+        status: 'failed',
+        error: '消息不能为空',
+        steps: [],
+        messages: []
+      }
+    }
+
+    const live = this.sessions.get(runId)
+    if (live) {
+      const pending = this.sendMessageToSubAgent(
+        { ...live.parentCtx, abortSignal: undefined },
+        {
+          runId,
+          message: content,
+          waitForReply: true,
+          source: 'user'
+        }
+      )
+      void pending.catch(() => {})
+      const started = this.sessions.get(runId)
+      if (started) return this.buildSnapshotResult(started, started.run.status !== 'failed')
+      return await pending
+    }
+
+    const stored = this.db.listSubAgents().find((run) => run.id === runId)
+    if (!stored) {
+      return {
+        ok: false,
+        runId,
+        title: '',
+        hostAlias: '',
+        status: 'failed',
+        error: `未找到子代理任务：${runId}`,
+        steps: [],
+        messages: []
+      }
+    }
+    const fallbackCtx = buildFallbackParentCtx(stored)
+    if (!fallbackCtx) {
+      return {
+        ok: false,
+        runId,
+        title: stored.title,
+        hostAlias: stored.hostAlias,
+        status: stored.status,
+        error: '子代理所属会话上下文不可用，无法发送消息',
+        steps: stored.steps,
+        messages: stored.messages ?? []
+      }
+    }
+    const pending = this.sendMessageToSubAgent(fallbackCtx, {
+      runId,
+      message: content,
+      waitForReply: true,
+      source: 'user'
+    })
+    void pending.catch(() => {})
+    const started = this.sessions.get(runId)
+    if (started) return this.buildSnapshotResult(started, started.run.status !== 'failed')
+    return await pending
+  }
+
+  async waitForSubAgents(
+    threadId: string,
+    runIds?: string[],
+    timeoutMs = 90_000
+  ): Promise<{
+    ok: boolean
+    timedOut: boolean
+    runs: SubAgentExecutionResult[]
+  }> {
+    const clampedTimeout = Math.max(1_000, Math.min(300_000, timeoutMs))
+    const targetSessions = Array.from(this.sessions.values()).filter((s) => {
+      if (s.run.threadId !== threadId) return false
+      if (runIds && runIds.length > 0) return runIds.includes(s.run.id)
+      return true
+    })
+
+    const activePromises = targetSessions
+      .map((s) => s.activePromise)
+      .filter((p): p is Promise<SubAgentExecutionResult> => Boolean(p))
+
+    let timedOut = false
+    if (activePromises.length > 0) {
+      await Promise.race([
+        Promise.allSettled(activePromises),
+        new Promise<void>((resolve) => {
+          setTimeout(() => {
+            timedOut = true
+            resolve()
+          }, clampedTimeout)
+        })
+      ])
+    }
+
+    const allStored = this.listRuns(threadId)
+    const selectedRuns =
+      runIds && runIds.length > 0
+        ? allStored.filter((r) => runIds.includes(r.id))
+        : allStored
+
+    const runs: SubAgentExecutionResult[] = selectedRuns.map((run) => {
+      const live = this.sessions.get(run.id)
+      if (live) {
+        return this.buildSnapshotResult(live, run.status !== 'failed')
+      }
+      return {
+        ok: run.status !== 'failed',
+        runId: run.id,
+        title: run.title,
+        role: run.role,
+        hostAlias: run.hostAlias,
+        modelId: run.modelId,
+        modelLabel: run.modelLabel,
+        status: run.status,
+        ...(run.resultSummary ? { result: run.resultSummary } : {}),
+        steps: run.steps,
+        messages: run.messages ?? []
+      }
+    })
+
+    return { ok: true, timedOut, runs }
+  }
+
+  stopSubAgent(threadId: string, runId: string, reason?: string): SubAgentExecutionResult {
+    const session = this.sessions.get(runId)
+    if (!session || session.run.threadId !== threadId) {
+      return {
+        ok: false,
+        runId,
+        title: '',
+        hostAlias: '',
+        status: 'failed',
+        error: `未找到运行中的子代理：${runId}`,
+        steps: [],
+        messages: []
+      }
+    }
+    session.abortController?.abort()
+    this.flushPauseResolvers(session)
+    const note = reason?.trim() ? `主代理中止：${reason.trim()}` : '已由主代理停止'
+    this.appendStep(session, { label: note, status: 'paused' }, true)
+    session.run = {
+      ...session.run,
+      status: 'failed',
+      resultSummary: note,
+      updatedAt: Date.now()
+    }
+    this.emitRun(session.run, session.parentCtx)
+    return this.buildSnapshotResult(session, true)
   }
 }

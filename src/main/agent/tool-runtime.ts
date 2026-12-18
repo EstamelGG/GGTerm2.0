@@ -21,6 +21,11 @@ import {
 } from '../local/local-access'
 import type { SshManager } from '../ssh/ssh-manager'
 import type { ApprovalGate } from './approval-gate'
+import type {
+  SubAgentManager,
+  SubAgentModelDefaults,
+  SubAgentParentContext
+} from './subagent-manager'
 
 const MAX_SUMMARY_CHARS = 800
 const MAX_LIVE_OUTPUT_CHARS = 12_000
@@ -59,6 +64,9 @@ export interface AgentToolRuntimeDeps {
   onAuditUpdate?: (entry: AuditLogEntry) => void
   onDataChanged?: (scope: DataChangedScope) => void
   onOpenLocalPathRequest?: (request: LocalOpenRequestEvent) => void
+  subAgentManager?: SubAgentManager | null
+  modelDefaults?: SubAgentModelDefaults
+  abortSignal?: AbortSignal
 }
 
 export interface GatedActionOptions<T extends { ok: boolean }> {
@@ -262,6 +270,29 @@ export class AgentToolExecutor {
 
   getAuthorizedHost(hostId: string): HostRecord | null {
     return this.authorizedHosts.get(hostId) ?? null
+  }
+
+  getSubAgentParentContext(): SubAgentParentContext | null {
+    if (!this.deps.subAgentManager || !this.deps.modelDefaults) return null
+    return {
+      threadId: this.deps.threadId,
+      messageId: this.deps.messageId,
+      approvalGate: this.deps.approvalGate,
+      sshManager: this.deps.sshManager,
+      localShellManager: this.deps.localShellManager,
+      browserController: this.deps.browserController,
+      approvalPolicy: this.deps.approvalPolicy,
+      localDirs: [...this.deps.localDirs],
+      localFiles: [...this.deps.localFiles],
+      hosts: Array.from(this.authorizedHosts.values()),
+      hostAccountScope: this.deps.hostAccountScope,
+      modelDefaults: this.deps.modelDefaults,
+      upsertParentPart: this.deps.upsertPart,
+      onAuditUpdate: (entry) => this.deps.onAuditUpdate?.(entry),
+      onDataChanged: this.deps.onDataChanged,
+      onOpenLocalPathRequest: this.deps.onOpenLocalPathRequest,
+      abortSignal: this.deps.abortSignal
+    }
   }
 
   getHostAny(hostId: string): HostRecord | null {

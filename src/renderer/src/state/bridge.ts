@@ -667,6 +667,33 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       }
       return updated
     },
+    sendSubAgentMessage: async ({ runId, message }) => {
+      const trimmed = message.trim()
+      if (!trimmed) return { ok: false, error: '消息不能为空' }
+      const target = state.subAgents.find((item) => item.id === runId)
+      if (!target) return { ok: false, error: '子代理不存在或已结束' }
+      const updated: SubAgentRun = {
+        ...target,
+        messages: [
+          ...(target.messages ?? []),
+          {
+            id: `smsg-user-${Date.now()}`,
+            from: 'user',
+            kind: 'instruction',
+            content: trimmed,
+            createdAt: Date.now()
+          }
+        ],
+        updatedAt: Date.now()
+      }
+      state = {
+        ...state,
+        subAgents: state.subAgents.map((item) => (item.id === runId ? updated : item))
+      }
+      for (const listener of subAgentListeners) listener(updated)
+      return { ok: true, run: updated }
+    },
+    predictComposer: async () => ({ ok: false }),
     onStreamDelta: (listener) => {
       streamListeners.add(listener)
       return () => streamListeners.delete(listener)

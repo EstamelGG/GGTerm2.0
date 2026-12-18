@@ -14,6 +14,7 @@ import {
 import { getApprovalPolicyLabel } from '@shared/approval-policy'
 import {
   buildTurnDirectiveLines,
+  SLASH_COMMANDS,
   type ParsedComposerInput
 } from '@shared/composer-directives'
 import {
@@ -38,8 +39,11 @@ import type { LocalShellManager } from '../local/local-shell-manager'
 import type { SshManager } from '../ssh/ssh-manager'
 import { ApprovalGate, type ApprovalRequestContext } from './approval-gate'
 import { ContextCompactor, type CompactableMessage } from './context-compactor'
+import type { SubAgentManager } from './subagent-manager'
 import { AgentToolExecutor } from './tool-runtime'
 import { createAgentTools } from './tools'
+
+const BUILTIN_SLASH_COMMAND_NAMES = SLASH_COMMANDS.map((command) => command.command).join(', ')
 
 // Static prefix stays byte-identical across turns so upstream KV cache stays warm.
 export const STATIC_SYSTEM_PROMPT = `You are GGTerm2.0, an infrastructure operations agent working in a conversation-first desktop workspace.
@@ -51,8 +55,9 @@ execution, shell, and SFTP access. Workspace organization and host-record manage
 moving, pinning, creating, updating, or deleting host records do not require execution authorization,
 but still follow the active approval policy.
 When a task affects multiple authorized hosts, issue the corresponding tool calls in the same step so the user can review and approve them together.
+For independent, multi-host, or complex subtasks, you can autonomously delegate work to subagents via spawn_subagent, inspect configured models with list_available_models to assign a suitable modelId/reasoningEffort for each subagent, and communicate bidirectionally with subagents via message_subagent, wait_subagents, list_subagents, and stop_subagent.
 Host and project configuration tools may manage configured records when required by the user, but remote execution, interactive shells, SFTP, connection tests, and local/browser operations must stay within the active runtime context. Never fabricate command output or claim an operation succeeded without a successful tool result.
-For interactive programs, REPLs, sudo prompts, or long-running commands, start a persistent shell session and write/read/inspect/close it explicitly.
+Use exec_command for both remote SSH (pass hostId) and local commands (omit hostId). Fast commands return complete output and exitCode directly; slow or interactive commands still running after yieldMs automatically yield a live sessionId so you can continue via write_stdin (send input, "\\x03" for Ctrl+C, or empty chars to poll) and terminate via close_exec_session. Set tty: true for interactive programs, REPLs, or sudo prompts.
 When browser_screenshot succeeds, its image is provided in the next user message; inspect that image directly before deciding the next browser action.
 When the user attaches images, inspect them directly as part of the request.
 Commands and mutations that require approval pause automatically until the user decides; do not ask the user to type "approve" in chat.
@@ -60,6 +65,7 @@ If an action is rejected, fails, or is unavailable in the current environment, e
 Application settings are out of scope; never attempt to change them.
 For local commands, use the local operating system details provided in the runtime context and only run platform-compatible commands.
 On a remote host, confirm the operating system, distribution, and package manager before running OS- or package-manager-specific commands; never assume apt, yum, dnf, or apk is available.
+When recommending a built-in slash command to the user, never rely on a bare "/name" token. Emit a standard Markdown link with the internal command scheme using only these canonical names: ${BUILTIN_SLASH_COMMAND_NAMES}. For example: [主机运维](ggterm://command/host) or [压缩上下文](ggterm://command/compact). The app renders these links as clickable /command chips. Do not use ggterm:// links for any other purpose and do not emit them inside shell commands or code blocks.
 Reply in the user's language.`
 
 const MAX_TOOL_OUTPUT_CHARS = 12_000
@@ -70,6 +76,7 @@ export interface AgentRuntimeConfig {
   baseURL: string
   apiKey: string
   modelId: string
+  modelLabel?: string
   providerName?: string
 }
 
@@ -232,7 +239,7 @@ function buildScopePreamble(
     `- ${localLine}`,
     `- ${localFilesLine}`,
     '- 访问边界：只能访问以上授权本地目录中的内容、明确列出的本地文件以及下方授权远程主机；不要尝试访问其他本地路径或未授权主机，工具层会直接拒绝。',
-    '- 本地命令要求：local_exec 与 local_shell_* 只能使用已授权本地目录作为工作目录，并执行与本机系统兼容的命令和语法；macOS/Linux 上不要使用 Windows cmd/PowerShell 命令（如 dir、copy、del、Get-ChildItem），Windows 上不要默认使用 POSIX 命令。',
+    '- 本地命令要求：exec_command（未指定 hostId 时在本地执行）只能使用已授权本地目录作为工作目录，并执行与本机系统兼容的命令和语法；macOS/Linux 上不要使用 Windows cmd/PowerShell 命令（如 dir、copy、del、Get-ChildItem），Windows 上不要默认使用 POSIX 命令。',
     '- 授权远程主机：',
     ...hostLines,
     '- 远程命令要求：执行系统或软件包相关命令前，先确认目标主机的操作系统、发行版和可用 shell/包管理器（如 uname -srm、cat /etc/os-release、command -v apt-get yum dnf apk）；不要未确认就假定使用 apt 或 yum。',
@@ -443,7 +450,8 @@ export class AgentRuntime {
     private readonly db: GGTermDatabase,
     private readonly sshManager: SshManager,
     private readonly localShellManager: LocalShellManager,
-    private readonly browserController: BrowserController | null = null
+    private readonly browserController: BrowserController | null = null,
+    private readonly subAgentManager: SubAgentManager | null = null
   ) {}
 
   decideApproval(
@@ -461,6 +469,7 @@ export class AgentRuntime {
   private createAgent(params: {
     model: LanguageModel
     config: AgentRuntimeConfig
+    reasoningEffort: ReasoningEffort
     approvalPolicy: ApprovalPolicy
     threadId: string
     messageId: string
@@ -469,6 +478,7 @@ export class AgentRuntime {
     hosts: HostRecord[]
     hostAccountScope?: Record<string, string[]>
     userGoal: string
+    abortSignal?: AbortSignal
     upsertPart: (part: MessagePart) => void
     onAuditUpdate: (entry: AuditLogEntry) => void
     onDataChanged?: (scope: DataChangedScope) => void
@@ -492,7 +502,17 @@ export class AgentRuntime {
       upsertPart: params.upsertPart,
       onAuditUpdate: params.onAuditUpdate,
       onDataChanged: params.onDataChanged,
-      onOpenLocalPathRequest: params.onOpenLocalPathRequest
+      onOpenLocalPathRequest: params.onOpenLocalPathRequest,
+      subAgentManager: this.subAgentManager,
+      modelDefaults: {
+        baseURL: params.config.baseURL,
+        apiKey: params.config.apiKey,
+        modelId: params.config.modelId,
+        label: params.config.modelLabel,
+        providerName: params.config.providerName,
+        reasoningEffort: params.reasoningEffort
+      },
+      abortSignal: params.abortSignal
     })
 
     const tools = createAgentTools(executor)
@@ -504,29 +524,54 @@ export class AgentRuntime {
       onError: () => {},
       tools,
       prepareStep: ({ messages }) => {
+        const injected: ModelMessage[] = []
+
+        const subAgentUpdates = this.subAgentManager?.drainParentInbox(params.threadId) ?? []
+        if (subAgentUpdates.length > 0) {
+          const summaryLines = subAgentUpdates.map((item) => {
+            const kindLabel =
+              item.kind === 'question'
+                ? '提问（需回复）'
+                : item.kind === 'progress'
+                  ? '进度'
+                  : item.kind === 'failed'
+                    ? '失败'
+                    : item.kind === 'user_interjection'
+                      ? '用户人工插话'
+                      : '结果'
+            const modelSuffix = item.modelLabel ? ` · 模型: ${item.modelLabel}` : ''
+            return `- [${kindLabel}] ${item.title}（runId: ${item.runId}${modelSuffix}）：${item.content}`
+          })
+          injected.push({
+            role: 'user',
+            content: `[子代理发来新消息]\n${summaryLines.join('\n')}\n（如需回复提问或继续指挥，请调用 message_subagent。）`
+          })
+        }
+
         const images = executor.drainModelImages()
-        if (images.length === 0) return undefined
+        if (images.length > 0) {
+          injected.push({
+            role: 'user',
+            content: [
+              {
+                type: 'text',
+                text:
+                  images.length === 1
+                    ? '以下是 browser_screenshot 返回的网页截图，请直接查看图像并继续任务。'
+                    : `以下是 browser_screenshot 返回的 ${images.length} 张网页截图，请直接查看图像并继续任务。`
+              },
+              ...images.map((image) => ({
+                type: 'file' as const,
+                data: { type: 'data' as const, data: image.data },
+                mediaType: image.mediaType
+              }))
+            ]
+          })
+        }
+
+        if (injected.length === 0) return undefined
         return {
-          messages: [
-            ...messages,
-            {
-              role: 'user',
-              content: [
-                {
-                  type: 'text',
-                  text:
-                    images.length === 1
-                      ? '以下是 browser_screenshot 返回的网页截图，请直接查看图像并继续任务。'
-                      : `以下是 browser_screenshot 返回的 ${images.length} 张网页截图，请直接查看图像并继续任务。`
-                },
-                ...images.map((image) => ({
-                  type: 'file' as const,
-                  data: { type: 'data' as const, data: image.data },
-                  mediaType: image.mediaType
-                }))
-              ]
-            }
-          ]
+          messages: [...messages, ...injected]
         }
       }
     })
@@ -756,6 +801,7 @@ export class AgentRuntime {
       const agent = this.createAgent({
         model,
         config: params.config,
+        reasoningEffort: params.reasoningEffort,
         approvalPolicy: params.approvalPolicy,
         threadId: params.threadId,
         messageId: params.messageId,
@@ -764,6 +810,7 @@ export class AgentRuntime {
         hosts: params.hosts,
         hostAccountScope: params.hostAccountScope,
         userGoal,
+        abortSignal: params.abortSignal,
         upsertPart,
         onAuditUpdate: params.onAuditUpdate,
         onDataChanged: params.onDataChanged,

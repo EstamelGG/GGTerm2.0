@@ -46,6 +46,14 @@ function getSectionLabel(toolName?: string): string {
   if (!toolName) return 'Shell'
   if (toolName.startsWith('browser_')) return 'Browser'
   if (toolName.startsWith('sftp_')) return 'SFTP'
+  if (
+    toolName === 'exec_command' ||
+    toolName === 'write_stdin' ||
+    toolName === 'list_exec_sessions' ||
+    toolName === 'close_exec_session'
+  ) {
+    return 'Shell'
+  }
   if (toolName.startsWith('local_') && !toolName.includes('shell') && toolName !== 'local_exec') {
     return '本地文件'
   }

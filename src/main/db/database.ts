@@ -13,6 +13,7 @@ import type {
   JumpChain,
   MessagePart,
   ProjectRecord,
+  SubAgentMessage,
   SubAgentRun,
   SubAgentStep,
   ThreadRecord
@@ -106,6 +107,26 @@ export class GGTermDatabase {
       this.db.exec('ALTER TABLE projects ADD COLUMN is_archived INTEGER NOT NULL DEFAULT 0')
     }
 
+    const subAgentCols = this.db
+      .prepare('PRAGMA table_info(subagent_runs)')
+      .all() as Array<{ name: string }>
+    const subAgentNames = new Set(subAgentCols.map((c) => c.name))
+    if (!subAgentNames.has('role')) {
+      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN role TEXT')
+    }
+    if (!subAgentNames.has('model_id')) {
+      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN model_id TEXT')
+    }
+    if (!subAgentNames.has('model_label')) {
+      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN model_label TEXT')
+    }
+    if (!subAgentNames.has('result_summary')) {
+      this.db.exec('ALTER TABLE subagent_runs ADD COLUMN result_summary TEXT')
+    }
+    if (!subAgentNames.has('messages_json')) {
+      this.db.exec("ALTER TABLE subagent_runs ADD COLUMN messages_json TEXT NOT NULL DEFAULT '[]'")
+    }
+
     const threadCols = this.db.prepare('PRAGMA table_info(threads)').all() as Array<{ name: string }>
     const threadNames = new Set(threadCols.map((c) => c.name))
     if (!threadNames.has('project_id')) {
@@ -140,6 +161,17 @@ export class GGTermDatabase {
     }
     if (!auditNames.has('tool_call_id')) {
       this.db.exec('ALTER TABLE audit_logs ADD COLUMN tool_call_id TEXT')
+    }
+
+    const messageCols = this.db.prepare('PRAGMA table_info(messages)').all() as Array<{
+      name: string
+    }>
+    const messageNames = new Set(messageCols.map((c) => c.name))
+    if (!messageNames.has('completed_at')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN completed_at INTEGER')
+    }
+    if (!messageNames.has('is_streaming')) {
+      this.db.exec('ALTER TABLE messages ADD COLUMN is_streaming INTEGER NOT NULL DEFAULT 0')
     }
   }
 
@@ -456,7 +488,7 @@ export class GGTermDatabase {
         host.hostname,
         host.port,
         host.username,
-        host.groupName,
+        host.folderId ? this.resolveFolderGroupName(host.folderId) : host.groupName,
         host.folderId,
         host.authMethod,
         JSON.stringify(host.accounts ?? []),
@@ -469,6 +501,21 @@ export class GGTermDatabase {
         host.updatedAt
       )
     return host
+  }
+
+  private resolveFolderGroupName(folderId: string | null): string {
+    if (!folderId) return '未分组'
+    const folders = this.listFolders()
+    const byId = new Map(folders.map((folder) => [folder.id, folder]))
+    const parts: string[] = []
+    const seen = new Set<string>()
+    let current = byId.get(folderId)
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id)
+      parts.unshift(current.name)
+      current = current.parentId ? byId.get(current.parentId) : undefined
+    }
+    return parts.length > 0 ? parts.join(' / ') : '未分组'
   }
 
   updateHost(
@@ -492,6 +539,13 @@ export class GGTermDatabase {
     const nextAccounts = patch.accounts !== undefined ? patch.accounts : existing.accounts
     const nextAddresses = patch.addresses !== undefined ? patch.addresses : existing.addresses
     const nextJumpChains = patch.jumpChains !== undefined ? patch.jumpChains : existing.jumpChains
+    const nextFolderId = patch.folderId !== undefined ? patch.folderId : existing.folderId
+    const nextGroupName =
+      patch.folderId !== undefined
+        ? this.resolveFolderGroupName(nextFolderId)
+        : patch.groupName !== undefined
+          ? patch.groupName
+          : existing.groupName
     this.db
       .prepare(
         `UPDATE hosts
@@ -503,8 +557,8 @@ export class GGTermDatabase {
         patch.hostname !== undefined ? patch.hostname : existing.hostname,
         patch.port !== undefined ? patch.port : existing.port,
         patch.username !== undefined ? patch.username : existing.username,
-        patch.groupName !== undefined ? patch.groupName : existing.groupName,
-        patch.folderId !== undefined ? patch.folderId : existing.folderId,
+        nextGroupName,
+        nextFolderId,
         patch.authMethod !== undefined ? patch.authMethod : existing.authMethod,
         JSON.stringify(nextAccounts ?? []),
         JSON.stringify(nextAddresses ?? []),
@@ -536,7 +590,9 @@ export class GGTermDatabase {
 
   moveHostFolder(hostId: string, folderId: string | null): HostRecord | null {
     const now = Date.now()
-    this.db.prepare('UPDATE hosts SET folder_id = ?, updated_at = ? WHERE id = ?').run(folderId, now, hostId)
+    this.db
+      .prepare('UPDATE hosts SET folder_id = ?, group_name = ?, updated_at = ? WHERE id = ?')
+      .run(folderId, this.resolveFolderGroupName(folderId), now, hostId)
     return this.listHosts().find((h) => h.id === hostId) ?? null
   }
 
@@ -726,7 +782,7 @@ export class GGTermDatabase {
   listMessagesByThread(threadId: string): ChatMessage[] {
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, role, parts_json, created_at
+        `SELECT id, thread_id, role, parts_json, created_at, completed_at, is_streaming
          FROM messages
          WHERE thread_id = ?
          ORDER BY created_at ASC`
@@ -738,25 +794,40 @@ export class GGTermDatabase {
       threadId: String(row.thread_id),
       role: row.role as ChatMessage['role'],
       parts: JSON.parse(String(row.parts_json)) as MessagePart[],
-      createdAt: Number(row.created_at)
+      createdAt: Number(row.created_at),
+      ...(row.completed_at !== null && row.completed_at !== undefined
+        ? { completedAt: Number(row.completed_at) }
+        : {}),
+      isStreaming: Number(row.is_streaming ?? 0) === 1
     }))
   }
 
   upsertMessage(message: ChatMessage): void {
     this.db
       .prepare(
-        `INSERT INTO messages (id, thread_id, role, parts_json, created_at)
-         VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT(id) DO UPDATE SET parts_json = excluded.parts_json`
+        `INSERT INTO messages (id, thread_id, role, parts_json, created_at, completed_at, is_streaming)
+         VALUES (?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           parts_json = excluded.parts_json,
+           completed_at = excluded.completed_at,
+           is_streaming = excluded.is_streaming`
       )
-      .run(message.id, message.threadId, message.role, JSON.stringify(message.parts), message.createdAt)
+      .run(
+        message.id,
+        message.threadId,
+        message.role,
+        JSON.stringify(message.parts),
+        message.createdAt,
+        message.completedAt ?? null,
+        message.isStreaming ? 1 : 0
+      )
     this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(Date.now(), message.threadId)
   }
 
   listSubAgents(): SubAgentRun[] {
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, title, host_id, host_alias, status, steps_json, started_at, updated_at, is_sample
+        `SELECT id, thread_id, title, role, host_id, host_alias, model_id, model_label, status, steps_json, result_summary, messages_json, started_at, updated_at, is_sample
          FROM subagent_runs
          ORDER BY updated_at DESC`
       )
@@ -766,10 +837,17 @@ export class GGTermDatabase {
       id: String(row.id),
       threadId: String(row.thread_id),
       title: String(row.title),
+      ...(row.role ? { role: String(row.role) } : {}),
       hostId: String(row.host_id),
       hostAlias: String(row.host_alias),
+      ...(row.model_id ? { modelId: String(row.model_id) } : {}),
+      ...(row.model_label ? { modelLabel: String(row.model_label) } : {}),
       status: row.status as SubAgentRun['status'],
       steps: JSON.parse(String(row.steps_json)) as SubAgentStep[],
+      ...(row.result_summary ? { resultSummary: String(row.result_summary) } : {}),
+      messages: row.messages_json
+        ? (JSON.parse(String(row.messages_json)) as SubAgentMessage[])
+        : [],
       startedAt: Number(row.started_at),
       updatedAt: Number(row.updated_at),
       isSample: Boolean(row.is_sample)
@@ -779,21 +857,32 @@ export class GGTermDatabase {
   upsertSubAgent(run: SubAgentRun): void {
     this.db
       .prepare(
-        `INSERT INTO subagent_runs (id, thread_id, title, host_id, host_alias, status, steps_json, started_at, updated_at, is_sample)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO subagent_runs (id, thread_id, title, role, host_id, host_alias, model_id, model_label, status, steps_json, result_summary, messages_json, started_at, updated_at, is_sample)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
+           title = excluded.title,
+           role = excluded.role,
+           model_id = excluded.model_id,
+           model_label = excluded.model_label,
            status = excluded.status,
            steps_json = excluded.steps_json,
+           result_summary = excluded.result_summary,
+           messages_json = excluded.messages_json,
            updated_at = excluded.updated_at`
       )
       .run(
         run.id,
         run.threadId,
         run.title,
+        run.role ?? null,
         run.hostId,
         run.hostAlias,
+        run.modelId ?? null,
+        run.modelLabel ?? null,
         run.status,
         JSON.stringify(run.steps),
+        run.resultSummary ?? null,
+        JSON.stringify(run.messages ?? []),
         run.startedAt,
         run.updatedAt,
         run.isSample ? 1 : 0

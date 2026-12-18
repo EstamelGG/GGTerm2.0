@@ -1,12 +1,7 @@
 import { getBridge } from './bridge'
+import { disposeShellTerminal } from './shell-terminals'
 
 export type ShellPaneStatus = 'idle' | 'connecting' | 'connected' | 'closed' | 'error'
-
-export interface ShellTerminalLine {
-  id: string
-  kind: 'system' | 'input' | 'output'
-  text: string
-}
 
 export interface ShellPaneSnapshot {
   paneKey: string
@@ -14,13 +9,10 @@ export interface ShellPaneSnapshot {
   sessionId: string | null
   status: ShellPaneStatus
   error: string | null
-  linesByTarget: Record<string, ShellTerminalLine[]>
-  outputLineByTarget: Record<string, string>
   selectedHostId: string
   selectedAccountId: string
   selectedRouteId: string
   selectedDir: string
-  history: string[]
 }
 
 const snapshots = new Map<string, ShellPaneSnapshot>()
@@ -54,6 +46,7 @@ export function isShellPaneClosed(paneKey: string): boolean {
 
 export async function closeShellPane(paneKey: string): Promise<void> {
   closedPaneKeys.add(paneKey)
+  disposeShellTerminal(paneKey)
   const snapshot = snapshots.get(paneKey)
   snapshots.delete(paneKey)
   if (!snapshot?.sessionId) return

@@ -12,6 +12,8 @@ import {
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
+  type ComposerPredictInput,
+  type ComposerPredictResult,
   type DataChangedScope,
   type EditAction,
   type FetchUrlTitleResult,
@@ -30,6 +32,8 @@ import {
   type ShellSessionResult,
   type ShellStartResult,
   type ShellWriteInput,
+  type SubAgentUserMessageInput,
+  type SubAgentUserMessageResult,
   type TestHostConnectionInput,
   type UpdateThreadPatch,
   type WriteLocalFileResult
@@ -64,14 +68,16 @@ import type {
   StreamCoalescedChunk,
   StreamDoneEvent,
   StreamPartUpdate,
+  SubAgentRun,
   ThemeMode,
   ThreadRecord
 } from '@shared/types'
 import type { AgentRuntime } from '../agent/runtime'
-import type { SubAgentManager } from '../agent/subagent-manager'
+import { predictNextUserMessage } from '../agent/composer-prediction'
+import type { SubAgentManager, SubAgentParentContext } from '../agent/subagent-manager'
 import type { BrowserController } from '../browser/browser-controller'
 import type { GGTermDatabase } from '../db/database'
-import { removeSessionTempDir } from '../local/default-workspace'
+import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
 import type { LocalShellManager } from '../local/local-shell-manager'
 import type { SshManager } from '../ssh/ssh-manager'
 import { IpcDeltaCoalescer } from './delta-coalescer'
@@ -578,9 +584,9 @@ export function registerIpcHandlers(
     return Math.max(0, Math.min(max, Math.round(value)))
   }
 
-  const clampShellMaxChars = (value: number | undefined, fallback = 12_000): number => {
+  const clampShellMaxChars = (value: number | undefined, fallback = 120_000): number => {
     if (typeof value !== 'number' || !Number.isFinite(value)) return fallback
-    return Math.max(200, Math.min(60_000, Math.round(value)))
+    return Math.max(200, Math.min(250_000, Math.round(value)))
   }
 
   const resolveRuntimeModel = (
@@ -589,6 +595,7 @@ export function registerIpcHandlers(
   ): {
     baseURL: string
     modelId: string
+    modelLabel?: string
     providerName?: string
     contextWindow: number
     reasoningEfforts?: ReasoningEffort[]
@@ -607,6 +614,7 @@ export function registerIpcHandlers(
       return {
         baseURL: target.baseURL || settings.apiBaseURL,
         modelId: target.modelId,
+        modelLabel: target.label,
         providerName: target.providerName,
         contextWindow: context.contextWindow,
         ...(target.reasoningEfforts?.length
@@ -627,6 +635,81 @@ export function registerIpcHandlers(
       baseURL: settings.apiBaseURL,
       modelId: fallbackModelId,
       contextWindow: context.contextWindow
+    }
+  }
+
+  const buildSubAgentFallbackParentCtx = (
+    run: SubAgentRun
+  ): SubAgentParentContext | null => {
+    const thread = db.listThreads().find((item) => item.id === run.threadId)
+    if (!thread) return null
+    const settings = db.getSettings()
+    const apiKey = readStoredApiKey().trim()
+    if (!apiKey || !settings.apiBaseURL.trim()) return null
+    const runtimeModel = resolveRuntimeModel(settings, thread.modelId || settings.selectedModelId)
+    if (!runtimeModel.modelId) return null
+    const reasoningEffort = resolveReasoningEffortForModel(
+      runtimeModel,
+      normalizeReasoningEffort(thread.reasoningEffort ?? settings.reasoningEffort)
+    )
+    const hostsById = new Map(db.listHosts().map((host) => [host.id, host]))
+    const hostIds = thread.hostIds.length > 0 ? thread.hostIds : run.hostId ? [run.hostId] : []
+    const hosts = hostIds
+      .map((id) => hostsById.get(id))
+      .filter((host): host is HostRecord => Boolean(host))
+    const parentMessage = db.listMessagesByThread(run.threadId).find((message) =>
+      message.parts.some(
+        (part) => part.type === 'subagent-summary' && part.runIds.includes(run.id)
+      )
+    )
+    const parentMessageId = parentMessage?.id ?? ''
+    const discovered = settings.discoveredModels?.find(
+      (model) => model.modelId === runtimeModel.modelId || model.id === runtimeModel.modelId
+    )
+
+    return {
+      threadId: run.threadId,
+      messageId: parentMessageId,
+      approvalGate: runtime.approvalGate,
+      sshManager,
+      localShellManager,
+      browserController,
+      approvalPolicy: settings.defaultApprovalPolicy,
+      localDirs:
+        thread.localDirs.length > 0
+          ? [...thread.localDirs]
+          : [getSessionTempDir(run.threadId)],
+      localFiles: [...thread.localFiles],
+      hosts,
+      ...(thread.hostAccountScope ? { hostAccountScope: thread.hostAccountScope } : {}),
+      modelDefaults: {
+        baseURL: runtimeModel.baseURL,
+        apiKey,
+        modelId: runtimeModel.modelId,
+        ...(discovered?.label ? { label: discovered.label } : {}),
+        ...(runtimeModel.providerName ? { providerName: runtimeModel.providerName } : {}),
+        reasoningEffort
+      },
+      upsertParentPart: (part) => {
+        if (!parentMessageId) return
+        const current = db
+          .listMessagesByThread(run.threadId)
+          .find((message) => message.id === parentMessageId)
+        if (!current) return
+        const index = current.parts.findIndex((item) => item.id === part.id)
+        const nextParts =
+          index === -1
+            ? [...current.parts, part]
+            : current.parts.map((item, idx) => (idx === index ? part : item))
+        db.upsertMessage({ ...current, parts: nextParts })
+        sendPartUpdate({ threadId: run.threadId, messageId: parentMessageId, part })
+      },
+      onAuditUpdate: (entry) => {
+        db.insertAuditLog(entry)
+        sendAuditUpdate(entry)
+      },
+      onDataChanged: sendDataChanged,
+      onOpenLocalPathRequest: sendLocalOpenRequest
     }
   }
 
@@ -692,15 +775,23 @@ export function registerIpcHandlers(
               Boolean(part.toolCallId) &&
               runtime.approvalGate.isActive(part.toolCallId!))
         )
-        const nextIsStreaming = hasLivePending ? msg.isStreaming : false
+        const nextIsStreaming = hasLivePending ? Boolean(msg.isStreaming) : false
+        const nextCompletedAt =
+          !nextIsStreaming && msg.isStreaming && msg.completedAt === undefined
+            ? Date.now()
+            : msg.completedAt
         if (nextIsStreaming !== Boolean(msg.isStreaming)) {
+          changed = true
+        }
+        if (nextCompletedAt !== msg.completedAt) {
           changed = true
         }
         if (!changed) return msg
         const updated: ChatMessage = {
           ...msg,
           parts: nextParts,
-          isStreaming: nextIsStreaming
+          isStreaming: nextIsStreaming,
+          ...(nextCompletedAt !== undefined ? { completedAt: nextCompletedAt } : {})
         }
         db.upsertMessage(updated)
         return updated
@@ -730,7 +821,7 @@ export function registerIpcHandlers(
       folders: db.listFolders(),
       threads,
       messagesByThread,
-      subAgents: db.listSubAgents(),
+      subAgents: subAgentManager.reconcileInterruptedRuns(),
       auditLogs,
       metricsByHost: {},
       settings,
@@ -969,16 +1060,12 @@ export function registerIpcHandlers(
         }
       }
       try {
-        const result = await session.write(
-          input.data,
-          clampShellWait(input.waitMs, 350),
-          clampShellMaxChars(input.maxChars)
-        )
+        session.writeInput(input.data)
         return {
           ok: true,
           sessionId: session.id,
-          output: result.output,
-          closed: result.closed
+          output: '',
+          closed: session.isClosed()
         }
       } catch (error) {
         return {
@@ -1002,7 +1089,7 @@ export function registerIpcHandlers(
         }
       }
       try {
-        const result = await session.read(
+        const result = await session.readRaw(
           clampShellWait(input.waitMs, 0),
           clampShellMaxChars(input.maxChars)
         )
@@ -1323,7 +1410,13 @@ export function registerIpcHandlers(
           (part) => part.type === 'text' && part.text === errorPart.text
         )
         const nextParts = hasSameError ? current.parts : [...current.parts, errorPart]
-        db.upsertMessage({ ...current, parts: nextParts, isStreaming: false })
+        const completedAt = Date.now()
+        db.upsertMessage({
+          ...current,
+          parts: nextParts,
+          isStreaming: false,
+          completedAt
+        })
         if (!hasSameError) {
           sendPartUpdate({
             threadId: input.threadId,
@@ -1331,7 +1424,11 @@ export function registerIpcHandlers(
             part: errorPart
           })
         }
-        sendStreamDone({ threadId: input.threadId, messageId: assistantMessage.id })
+        sendStreamDone({
+          threadId: input.threadId,
+          messageId: assistantMessage.id,
+          completedAt
+        })
       }
 
       const settings = db.getSettings()
@@ -1386,6 +1483,7 @@ export function registerIpcHandlers(
                 baseURL: runtimeModel.baseURL,
                 apiKey,
                 modelId: runtimeModel.modelId,
+                modelLabel: runtimeModel.modelLabel,
                 providerName: runtimeModel.providerName
               },
               contextWindow: runtimeModel.contextWindow,
@@ -1441,14 +1539,17 @@ export function registerIpcHandlers(
             })
 
             coalescer.flush()
+            const completedAt = Date.now()
             db.upsertMessage({
               ...assistantMessage,
               parts,
-              isStreaming: false
+              isStreaming: false,
+              completedAt
             })
             sendStreamDone({
               threadId: input.threadId,
-              messageId: input.assistantMessageId
+              messageId: input.assistantMessageId,
+              completedAt
             })
           } catch (error) {
             coalescer.flush()
@@ -1518,10 +1619,12 @@ export function registerIpcHandlers(
             return part
           })
           if (settledParts.length > 0) {
+            const completedAt = targetMessage.completedAt ?? Date.now()
             db.upsertMessage({
               ...targetMessage,
               parts: nextParts,
-              isStreaming: false
+              isStreaming: false,
+              completedAt
             })
             for (const part of settledParts) {
               sendPartUpdate({
@@ -1530,7 +1633,11 @@ export function registerIpcHandlers(
                 part
               })
             }
-            sendStreamDone({ threadId: input.threadId, messageId: input.messageId })
+            sendStreamDone({
+              threadId: input.threadId,
+              messageId: input.messageId,
+              completedAt
+            })
           }
         }
 
@@ -1569,6 +1676,150 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.SUBAGENT_TOGGLE_PAUSE, (_event, runId: string) => {
     return subAgentManager.togglePause(runId)
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.SUBAGENT_SEND_MESSAGE,
+    async (_event, input: SubAgentUserMessageInput): Promise<SubAgentUserMessageResult> => {
+      try {
+        const result = await subAgentManager.sendUserMessageToSubAgent(
+          input.runId,
+          input.message,
+          buildSubAgentFallbackParentCtx
+        )
+        if (!result.ok) {
+          return { ok: false, error: result.error ?? '发送消息失败' }
+        }
+        const run = subAgentManager.getRun(input.runId)
+        return { ok: true, ...(run ? { run } : {}) }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
+
+  const predictionCache = new Map<string, string>()
+  const predictionInFlight = new Map<string, Promise<string | null>>()
+
+  const runComposerPrediction = async (
+    key: string,
+    history: Array<{ role: 'user' | 'assistant'; content: string }>,
+    contextLabel: string,
+    modelSeed: string
+  ): Promise<string | null> => {
+    const cached = predictionCache.get(key)
+    if (cached) return cached
+    const inFlight = predictionInFlight.get(key)
+    if (inFlight) return inFlight
+    const settings = db.getSettings()
+    const apiKey = readStoredApiKey().trim()
+    if (!apiKey || !settings.apiBaseURL.trim()) return null
+    const runtimeModel = resolveRuntimeModel(settings, modelSeed || settings.selectedModelId)
+    if (!runtimeModel.modelId) return null
+    const reasoningEffort = resolveReasoningEffortForModel(runtimeModel, 'low')
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), 9_000)
+    const task = predictNextUserMessage({
+      messages: history,
+      contextLabel,
+      config: {
+        baseURL: runtimeModel.baseURL,
+        apiKey,
+        modelId: runtimeModel.modelId,
+        ...(runtimeModel.providerName ? { providerName: runtimeModel.providerName } : {}),
+        reasoningEffort
+      },
+      abortSignal: controller.signal
+    })
+      .catch(() => null)
+      .finally(() => {
+        clearTimeout(timer)
+        predictionInFlight.delete(key)
+      })
+    predictionInFlight.set(key, task)
+    const suggestion = await task
+    if (suggestion) {
+      if (predictionCache.size >= 120) {
+        const oldest = predictionCache.keys().next().value
+        if (oldest !== undefined) predictionCache.delete(oldest)
+      }
+      predictionCache.set(key, suggestion)
+    }
+    return suggestion
+  }
+
+  ipcMain.handle(
+    IPC_CHANNELS.COMPOSER_PREDICT,
+    async (_event, input: ComposerPredictInput): Promise<ComposerPredictResult> => {
+      try {
+        if (input.subagentRunId) {
+          const run = subAgentManager.getRun(input.subagentRunId)
+          if (!run) return { ok: false, error: '子代理不存在' }
+          const rawMessages = run.messages ?? []
+          const last = rawMessages[rawMessages.length - 1]
+          if (!last || last.from !== 'subagent') return { ok: true }
+          const history = rawMessages.map((message) => ({
+            role: message.from === 'subagent' ? ('assistant' as const) : ('user' as const),
+            content: message.content
+          }))
+          const key = `sub:${run.id}:${last.id}:${last.content.length}:${rawMessages.length}`
+          const suggestion = await runComposerPrediction(
+            key,
+            history,
+            `${run.title} · ${run.hostAlias}`,
+            run.modelId ?? ''
+          )
+          return suggestion ? { ok: true, suggestion } : { ok: true }
+        }
+
+        if (input.threadId) {
+          const thread = db.listThreads().find((item) => item.id === input.threadId)
+          if (!thread) return { ok: false, error: '会话不存在' }
+          const rawMessages = db.listMessagesByThread(thread.id)
+          const history = rawMessages
+            .map((message) => ({
+              role: message.role,
+              content: message.parts
+                .filter(
+                  (part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text'
+                )
+                .map((part) => part.text)
+                .join('\n')
+                .trim()
+            }))
+            .filter((message) => message.content.length > 0)
+          const lastMessage = [...rawMessages]
+            .reverse()
+            .find((message) =>
+              message.parts.some((part) => part.type === 'text' && part.text.trim())
+            )
+          if (!lastMessage || lastMessage.role !== 'assistant' || lastMessage.isStreaming) {
+            return { ok: true }
+          }
+          const lastHistory = history[history.length - 1]
+          if (!lastHistory || lastHistory.content.startsWith('> Agent 执行失败')) {
+            return { ok: true }
+          }
+          const key = `thread:${thread.id}:${lastMessage.id}:${lastHistory.content.length}:${lastMessage.parts.length}`
+          const suggestion = await runComposerPrediction(
+            key,
+            history,
+            thread.title || '当前会话',
+            thread.modelId ?? ''
+          )
+          return suggestion ? { ok: true, suggestion } : { ok: true }
+        }
+        return { ok: false, error: '缺少会话上下文' }
+      } catch (error) {
+        return {
+          ok: false,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+  )
 
   ipcMain.on('ggterm:theme:native', (_event, mode: ThemeMode) => {
     nativeTheme.themeSource = mode

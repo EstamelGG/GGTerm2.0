@@ -92,6 +92,7 @@ export function applyStreamDone(
   nextMessages[msgIndex] = {
     ...target,
     isStreaming: false,
+    completedAt: target.completedAt ?? event.completedAt ?? Date.now(),
     parts: nextParts
   }
   return nextMessages

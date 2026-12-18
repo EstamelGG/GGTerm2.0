@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { promises as fsp } from 'node:fs'
 import os from 'node:os'
@@ -21,7 +21,13 @@ import type {
 } from '@shared/ipc'
 import type { CommandOutputListener, HostRecord } from '@shared/types'
 import { ShellSessionBuffer } from '../shell/session-buffer'
-import type { ManagedShellSession, ShellSessionOutput } from '../shell/types'
+import {
+  truncateHeadTail,
+  type ManagedShellSession,
+  type ShellSessionOutput,
+  type UnifiedExecResult,
+  type UnifiedExecSessionSummary
+} from '../shell/types'
 
 export interface SshExecOptions {
   timeoutMs?: number
@@ -109,9 +115,43 @@ export interface SshShellStartOptions extends SshSftpOptions {
   ownerThreadId?: string
 }
 
+export interface SshUnifiedExecOptions extends SshExecOptions {
+  cwd?: string
+  tty?: boolean
+  cols?: number
+  rows?: number
+  term?: string
+  yieldMs?: number
+  maxChars?: number
+  ownerThreadId?: string
+}
+
+export interface SshWriteStdinOptions {
+  yieldMs?: number
+  maxChars?: number
+  onOutput?: CommandOutputListener
+}
+
 const MAX_CAPTURE_CHARS = 2_000_000
 const MAX_SFTP_LIST_ENTRIES = 500
 const MAX_SFTP_READ_BYTES = 4 * 1024 * 1024
+const SSH_POOL_IDLE_TTL_MS = 180_000
+const MAX_EXEC_SESSIONS = 32
+
+function hashSecret(value?: string): string {
+  if (!value) return ''
+  return createHash('sha256').update(value).digest('hex').slice(0, 12)
+}
+
+function quoteRemoteShellPath(dirPath: string): string {
+  const trimmed = dirPath.trim()
+  if (trimmed === '~') return '~'
+  if (trimmed.startsWith('~/')) {
+    const rest = trimmed.slice(2).replace(/'/g, `'\\''`)
+    return `~/'${rest}'`
+  }
+  return `'${trimmed.replace(/'/g, `'\\''`)}'`
+}
 
 function expandHomePath(filePath: string): string {
   if (filePath === '~') return os.homedir()
@@ -164,17 +204,560 @@ interface SshChainHandle {
   cleanup: () => void
 }
 
+interface PooledSshChain {
+  key: string
+  hostId: string
+  chain: SshChainHandle
+  activeRefs: number
+  closed: boolean
+  idleTimer: NodeJS.Timeout | null
+}
+
+interface PooledChainLease {
+  targetClient: Client
+  release: () => void
+  invalidate: () => void
+}
+
+interface RemoteExecSession {
+  readonly id: string
+  readonly hostId: string
+  readonly hostAlias: string
+  readonly command: string
+  readonly cwd?: string
+  readonly tty: boolean
+  readonly createdAt: number
+  lastActivityAt: number
+  readonly ownerThreadId?: string
+  readonly stream: ClientChannel
+  readonly lease: PooledChainLease
+  readonly ptyBuffer: ShellSessionBuffer | null
+  stdoutChunk: string
+  stderrChunk: string
+  closed: boolean
+  exitCode: number | null
+  liveOutputListener: CommandOutputListener | null
+  readonly closeWaiters: Set<() => void>
+  close: () => void
+}
+
 type OpenChainResult =
   | { ok: true; chain: SshChainHandle }
   | { ok: false; error: string }
 
+type AcquirePoolResult =
+  | { ok: true; lease: PooledChainLease }
+  | { ok: false; error: string }
+
 /**
  * Manages ssh2 connections in the Electron main process, including multi-hop
- * jump chains, one-shot exec, SFTP file operations, and interactive PTY shells.
+ * jump chains, connection pooling, unified exec (auto-yielding live sessions),
+ * SFTP file operations, and interactive PTY shells.
  */
 export class SshManager {
   private readonly activeClients = new Set<Client>()
   private readonly shellSessions = new Map<string, ManagedShellSession>()
+  private readonly execSessions = new Map<string, RemoteExecSession>()
+  private readonly connectionPool = new Map<string, PooledSshChain>()
+  private readonly pendingPoolOpens = new Map<string, Promise<OpenChainResult>>()
+
+  private buildPoolKey(host: HostRecord, opts: SshSftpOptions): string | null {
+    const { address, account, jumpChain } = resolveHostConnectionTarget(host, {
+      addressId: opts.addressId,
+      accountId: opts.accountId,
+      jumpChainId: opts.jumpChainId
+    })
+    const allHostsMap = new Map((opts.allHosts ?? []).map((item) => [item.id, item]))
+    const hopParts: string[] = []
+    for (const hopId of jumpChain?.hopHostIds ?? []) {
+      const hopHost = allHostsMap.get(hopId)
+      if (!hopHost) return null
+      const hop = buildTestHopFromHost(hopHost)
+      hopParts.push(
+        `${hop.hostname}:${hop.port}:${hop.username}:${hop.authMethod}:${hop.privateKeyPath ?? ''}:${hashSecret(hop.password)}`
+      )
+    }
+    const targetPart = `${host.id}|${address.hostname}:${address.port}|${account.username}|${account.authMethod}|${account.privateKeyPath ?? ''}|${hashSecret(account.password)}|${hashSecret(account.privateKey)}`
+    return `${hopParts.join('->')}==>${targetPart}`
+  }
+
+  private evictPooledEntry(entry: PooledSshChain): void {
+    if (entry.closed) return
+    entry.closed = true
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = null
+    }
+    if (this.connectionPool.get(entry.key) === entry) {
+      this.connectionPool.delete(entry.key)
+    }
+    entry.chain.cleanup()
+  }
+
+  private createLease(entry: PooledSshChain): PooledChainLease {
+    entry.activeRefs += 1
+    if (entry.idleTimer) {
+      clearTimeout(entry.idleTimer)
+      entry.idleTimer = null
+    }
+    let released = false
+    return {
+      targetClient: entry.chain.targetClient,
+      release: () => {
+        if (released) return
+        released = true
+        entry.activeRefs = Math.max(0, entry.activeRefs - 1)
+        if (!entry.closed && entry.activeRefs === 0) {
+          entry.idleTimer = setTimeout(() => {
+            if (entry.activeRefs === 0) {
+              this.evictPooledEntry(entry)
+            }
+          }, SSH_POOL_IDLE_TTL_MS)
+          entry.idleTimer.unref?.()
+        }
+      },
+      invalidate: () => {
+        if (!released) {
+          released = true
+          entry.activeRefs = Math.max(0, entry.activeRefs - 1)
+        }
+        this.evictPooledEntry(entry)
+      }
+    }
+  }
+
+  private async acquirePooledChain(
+    host: HostRecord,
+    opts: SshSftpOptions,
+    timeoutMs = 12_000
+  ): Promise<AcquirePoolResult> {
+    const key = this.buildPoolKey(host, opts)
+    if (!key) {
+      const opened = await this.openChain(host, opts, timeoutMs)
+      if (!opened.ok) return opened
+      return {
+        ok: true,
+        lease: {
+          targetClient: opened.chain.targetClient,
+          release: () => opened.chain.cleanup(),
+          invalidate: () => opened.chain.cleanup()
+        }
+      }
+    }
+
+    const existing = this.connectionPool.get(key)
+    if (existing && !existing.closed) {
+      return { ok: true, lease: this.createLease(existing) }
+    }
+
+    let pending = this.pendingPoolOpens.get(key)
+    if (!pending) {
+      pending = this.openChain(host, opts, timeoutMs)
+      this.pendingPoolOpens.set(key, pending)
+      void pending.finally(() => {
+        if (this.pendingPoolOpens.get(key) === pending) {
+          this.pendingPoolOpens.delete(key)
+        }
+      })
+    }
+
+    const opened = await pending
+    if (!opened.ok) return opened
+
+    const alreadyRegistered = this.connectionPool.get(key)
+    if (alreadyRegistered && !alreadyRegistered.closed) {
+      return { ok: true, lease: this.createLease(alreadyRegistered) }
+    }
+
+    const entry: PooledSshChain = {
+      key,
+      hostId: host.id,
+      chain: opened.chain,
+      activeRefs: 0,
+      closed: false,
+      idleTimer: null
+    }
+    const onDisconnect = () => this.evictPooledEntry(entry)
+    opened.chain.targetClient.once('close', onDisconnect)
+    opened.chain.targetClient.once('end', onDisconnect)
+    opened.chain.targetClient.on('error', onDisconnect)
+
+    this.connectionPool.set(key, entry)
+    return { ok: true, lease: this.createLease(entry) }
+  }
+
+  private pruneExecSessionsIfNeeded(): void {
+    for (const [id, session] of this.execSessions) {
+      if (session.closed) {
+        this.execSessions.delete(id)
+      }
+    }
+    if (this.execSessions.size < MAX_EXEC_SESSIONS) return
+    const oldest = Array.from(this.execSessions.values()).sort(
+      (a, b) => a.lastActivityAt - b.lastActivityAt
+    )
+    while (this.execSessions.size >= MAX_EXEC_SESSIONS && oldest.length > 0) {
+      const victim = oldest.shift()!
+      victim.close()
+      this.execSessions.delete(victim.id)
+    }
+  }
+
+  async execUnified(
+    host: HostRecord,
+    command: string,
+    options: SshUnifiedExecOptions = {}
+  ): Promise<UnifiedExecResult> {
+    const started = Date.now()
+    const tty = Boolean(options.tty)
+    const yieldMs = Math.max(200, Math.min(60_000, options.yieldMs ?? 8_000))
+    const maxChars = Math.max(400, Math.min(60_000, options.maxChars ?? 12_000))
+    const connectTimeout = Math.max(3_000, Math.min(20_000, options.timeoutMs ?? 12_000))
+    const finalCommand = options.cwd?.trim()
+      ? `cd ${quoteRemoteShellPath(options.cwd)} && ${command}`
+      : command
+
+    const acquired = await this.acquirePooledChain(host, options, connectTimeout)
+    if (!acquired.ok) {
+      return {
+        ok: false,
+        running: false,
+        output: '',
+        stderr: acquired.error,
+        exitCode: null,
+        durationMs: Date.now() - started,
+        tty,
+        hostId: host.id,
+        hostAlias: host.alias,
+        error: acquired.error
+      }
+    }
+
+    const { lease } = acquired
+    const execOptions = tty
+      ? {
+          pty: {
+            term: options.term ?? 'xterm-256color',
+            cols: Math.max(20, Math.min(240, options.cols ?? 120)),
+            rows: Math.max(5, Math.min(80, options.rows ?? 30))
+          }
+        }
+      : {}
+
+    const streamResult = await new Promise<
+      { ok: true; stream: ClientChannel } | { ok: false; error: string }
+    >((resolve) => {
+      lease.targetClient.exec(finalCommand, execOptions, (error, stream) => {
+        if (error) {
+          resolve({ ok: false, error: this.formatSshError(error) })
+          return
+        }
+        resolve({ ok: true, stream })
+      })
+    })
+
+    if (!streamResult.ok) {
+      lease.invalidate()
+      return {
+        ok: false,
+        running: false,
+        output: '',
+        stderr: streamResult.error,
+        exitCode: null,
+        durationMs: Date.now() - started,
+        tty,
+        hostId: host.id,
+        hostAlias: host.alias,
+        error: streamResult.error
+      }
+    }
+
+    const stream = streamResult.stream
+    const id = `remote-exec-${randomUUID().slice(0, 8)}`
+    const ptyBuffer = tty ? new ShellSessionBuffer() : null
+    const now = Date.now()
+
+    const session: RemoteExecSession = {
+      id,
+      hostId: host.id,
+      hostAlias: host.alias,
+      command,
+      cwd: options.cwd,
+      tty,
+      createdAt: now,
+      lastActivityAt: now,
+      ownerThreadId: options.ownerThreadId,
+      stream,
+      lease,
+      ptyBuffer,
+      stdoutChunk: '',
+      stderrChunk: '',
+      closed: false,
+      exitCode: null,
+      liveOutputListener: options.onOutput ?? null,
+      closeWaiters: new Set(),
+      close: () => {
+        if (session.closed) return
+        try {
+          if (!tty) {
+            stream.signal('KILL')
+          } else {
+            stream.write('\x03')
+          }
+          stream.end()
+          stream.close()
+        } catch {
+          // Ignore close errors.
+        }
+        finalizeClose(session.exitCode)
+      }
+    }
+
+    const finalizeClose = (code: number | null) => {
+      if (session.closed) return
+      session.closed = true
+      session.exitCode = code
+      session.lastActivityAt = Date.now()
+      session.liveOutputListener = null
+      ptyBuffer?.markClosed()
+      lease.release()
+      for (const waiter of Array.from(session.closeWaiters)) {
+        waiter()
+      }
+      session.closeWaiters.clear()
+    }
+
+    stream.on('data', (chunk: Buffer) => {
+      session.lastActivityAt = Date.now()
+      const text = chunk.toString('utf8')
+      if (ptyBuffer) {
+        ptyBuffer.append(chunk)
+      } else {
+        session.stdoutChunk = appendCapped(session.stdoutChunk, text)
+      }
+      session.liveOutputListener?.('stdout', text)
+    })
+
+    stream.stderr.on('data', (chunk: Buffer) => {
+      session.lastActivityAt = Date.now()
+      const text = chunk.toString('utf8')
+      if (ptyBuffer) {
+        ptyBuffer.append(chunk)
+      } else {
+        session.stderrChunk = appendCapped(session.stderrChunk, text)
+      }
+      session.liveOutputListener?.('stderr', text)
+    })
+
+    stream.on('close', (code: number | null) => {
+      finalizeClose(typeof code === 'number' ? code : null)
+    })
+
+    stream.on('error', () => {
+      finalizeClose(null)
+    })
+
+    await new Promise<void>((resolve) => {
+      if (session.closed) {
+        resolve()
+        return
+      }
+      const onDone = () => {
+        clearTimeout(timer)
+        session.closeWaiters.delete(onDone)
+        resolve()
+      }
+      const timer = setTimeout(onDone, yieldMs)
+      session.closeWaiters.add(onDone)
+    })
+
+    session.liveOutputListener = null
+    const output = ptyBuffer
+      ? ptyBuffer.take(maxChars)
+      : truncateHeadTail(session.stdoutChunk, maxChars)
+    const stderr = ptyBuffer
+      ? ''
+      : truncateHeadTail(session.stderrChunk, maxChars)
+    session.stdoutChunk = ''
+    session.stderrChunk = ''
+
+    if (session.closed) {
+      return {
+        ok: session.exitCode === 0,
+        running: false,
+        output,
+        ...(stderr ? { stderr } : {}),
+        exitCode: session.exitCode,
+        durationMs: Date.now() - started,
+        tty,
+        hostId: host.id,
+        hostAlias: host.alias
+      }
+    }
+
+    this.pruneExecSessionsIfNeeded()
+    this.execSessions.set(id, session)
+    return {
+      ok: true,
+      sessionId: id,
+      running: true,
+      output,
+      ...(stderr ? { stderr } : {}),
+      exitCode: null,
+      durationMs: Date.now() - started,
+      tty,
+      hostId: host.id,
+      hostAlias: host.alias
+    }
+  }
+
+  async writeExecStdin(
+    sessionId: string,
+    chars: string,
+    options: SshWriteStdinOptions = {}
+  ): Promise<UnifiedExecResult> {
+    const started = Date.now()
+    const session = this.execSessions.get(sessionId)
+    if (!session) {
+      return {
+        ok: false,
+        running: false,
+        output: '',
+        exitCode: null,
+        durationMs: 0,
+        tty: false,
+        hostAlias: '远程主机',
+        error: `远程执行会话不存在或已结束：${sessionId}`
+      }
+    }
+
+    const yieldMs = Math.max(100, Math.min(60_000, options.yieldMs ?? 5_000))
+    const maxChars = Math.max(400, Math.min(60_000, options.maxChars ?? 12_000))
+    session.lastActivityAt = Date.now()
+    session.liveOutputListener = options.onOutput ?? null
+
+    if (!session.closed && chars.length > 0) {
+      try {
+        if (!session.tty && chars === '\x03') {
+          session.stream.signal('INT')
+        } else {
+          session.stream.write(chars)
+        }
+      } catch (error) {
+        session.liveOutputListener = null
+        return {
+          ok: false,
+          sessionId: session.closed ? undefined : session.id,
+          running: !session.closed,
+          output: '',
+          exitCode: session.exitCode,
+          durationMs: Date.now() - started,
+          tty: session.tty,
+          hostId: session.hostId,
+          hostAlias: session.hostAlias,
+          error: error instanceof Error ? error.message : String(error)
+        }
+      }
+    }
+
+    if (!session.closed) {
+      await new Promise<void>((resolve) => {
+        const onDone = () => {
+          clearTimeout(timer)
+          session.closeWaiters.delete(onDone)
+          resolve()
+        }
+        const timer = setTimeout(onDone, yieldMs)
+        session.closeWaiters.add(onDone)
+      })
+    }
+
+    session.liveOutputListener = null
+    const output = session.ptyBuffer
+      ? session.ptyBuffer.take(maxChars)
+      : truncateHeadTail(session.stdoutChunk, maxChars)
+    const stderr = session.ptyBuffer
+      ? ''
+      : truncateHeadTail(session.stderrChunk, maxChars)
+    session.stdoutChunk = ''
+    session.stderrChunk = ''
+
+    if (session.closed) {
+      this.execSessions.delete(session.id)
+      return {
+        ok: session.exitCode === 0,
+        running: false,
+        output,
+        ...(stderr ? { stderr } : {}),
+        exitCode: session.exitCode,
+        durationMs: Date.now() - started,
+        tty: session.tty,
+        hostId: session.hostId,
+        hostAlias: session.hostAlias
+      }
+    }
+
+    return {
+      ok: true,
+      sessionId: session.id,
+      running: true,
+      output,
+      ...(stderr ? { stderr } : {}),
+      exitCode: null,
+      durationMs: Date.now() - started,
+      tty: session.tty,
+      hostId: session.hostId,
+      hostAlias: session.hostAlias
+    }
+  }
+
+  getExecSession(sessionId: string): UnifiedExecSessionSummary | null {
+    const s = this.execSessions.get(sessionId)
+    if (!s) return null
+    return {
+      sessionId: s.id,
+      kind: 'remote',
+      hostId: s.hostId,
+      hostAlias: s.hostAlias,
+      command: s.command,
+      cwd: s.cwd,
+      tty: s.tty,
+      running: !s.closed,
+      createdAt: s.createdAt,
+      lastActivityAt: s.lastActivityAt,
+      ownerThreadId: s.ownerThreadId
+    }
+  }
+
+  listExecSessions(ownerThreadId?: string): UnifiedExecSessionSummary[] {
+    const result: UnifiedExecSessionSummary[] = []
+    for (const s of this.execSessions.values()) {
+      if (s.closed) continue
+      if (ownerThreadId && s.ownerThreadId !== ownerThreadId) continue
+      result.push({
+        sessionId: s.id,
+        kind: 'remote',
+        hostId: s.hostId,
+        hostAlias: s.hostAlias,
+        command: s.command,
+        cwd: s.cwd,
+        tty: s.tty,
+        running: !s.closed,
+        createdAt: s.createdAt,
+        lastActivityAt: s.lastActivityAt,
+        ownerThreadId: s.ownerThreadId
+      })
+    }
+    return result
+  }
+
+  closeExecSession(sessionId: string): boolean {
+    const s = this.execSessions.get(sessionId)
+    if (!s) return false
+    s.close()
+    this.execSessions.delete(sessionId)
+    return true
+  }
 
   async execCommand(
     host: HostRecord,
@@ -185,19 +768,19 @@ export class SshManager {
       typeof timeoutOrOptions === 'number' ? { timeoutMs: timeoutOrOptions } : timeoutOrOptions
     const timeoutMs = opts.timeoutMs ?? 15_000
     const started = Date.now()
-    const opened = await this.openChain(host, opts, timeoutMs)
-    if (!opened.ok) {
+    const acquired = await this.acquirePooledChain(host, opts, timeoutMs)
+    if (!acquired.ok) {
       return {
         ok: false,
         stdout: '',
-        stderr: opened.error,
+        stderr: acquired.error,
         exitCode: null,
         durationMs: Date.now() - started,
-        error: opened.error
+        error: acquired.error
       }
     }
 
-    const { chain } = opened
+    const { lease } = acquired
     const remainingTimeout = Math.max(1000, timeoutMs - (Date.now() - started))
     return new Promise<SshExecResult>((resolve) => {
       let stdout = ''
@@ -205,22 +788,26 @@ export class SshManager {
       let settled = false
 
       const onClientError = (error: Error) => {
-        finish({
-          ok: false,
-          stdout,
-          stderr: stderr || error.message,
-          exitCode: null,
-          durationMs: Date.now() - started,
-          error: error.message
-        })
+        finish(
+          {
+            ok: false,
+            stdout,
+            stderr: stderr || error.message,
+            exitCode: null,
+            durationMs: Date.now() - started,
+            error: error.message
+          },
+          true
+        )
       }
 
-      const finish = (result: SshExecResult) => {
+      const finish = (result: SshExecResult, invalidate = false) => {
         if (settled) return
         settled = true
         clearTimeout(timer)
-        chain.targetClient.removeListener('error', onClientError)
-        chain.cleanup()
+        lease.targetClient.removeListener('error', onClientError)
+        if (invalidate) lease.invalidate()
+        else lease.release()
         resolve(result)
       }
 
@@ -235,17 +822,20 @@ export class SshManager {
         })
       }, remainingTimeout)
 
-      chain.targetClient.on('error', onClientError)
-      chain.targetClient.exec(command, (error, stream) => {
+      lease.targetClient.on('error', onClientError)
+      lease.targetClient.exec(command, (error, stream) => {
         if (error) {
-          finish({
-            ok: false,
-            stdout,
-            stderr: error.message,
-            exitCode: null,
-            durationMs: Date.now() - started,
-            error: error.message
-          })
+          finish(
+            {
+              ok: false,
+              stdout,
+              stderr: error.message,
+              exitCode: null,
+              durationMs: Date.now() - started,
+              error: error.message
+            },
+            true
+          )
           return
         }
 
@@ -515,14 +1105,16 @@ export class SshManager {
     opts: SshSftpOptions,
     operation: (sftp: SFTPWrapper) => Promise<T>
   ): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
-    const opened = await this.openChain(host, opts, opts.timeoutMs ?? 15_000)
-    if (!opened.ok) return opened
+    const acquired = await this.acquirePooledChain(host, opts, opts.timeoutMs ?? 15_000)
+    if (!acquired.ok) return acquired
     let sftp: SFTPWrapper | null = null
+    let failed = false
     try {
-      sftp = await this.getSftp(opened.chain.targetClient)
+      sftp = await this.getSftp(acquired.lease.targetClient)
       const value = await operation(sftp)
       return { ok: true, value }
     } catch (error) {
+      failed = true
       return { ok: false, error: this.formatSshError(error) }
     } finally {
       try {
@@ -530,7 +1122,8 @@ export class SshManager {
       } catch {
         // Ignore SFTP teardown errors.
       }
-      opened.chain.cleanup()
+      if (failed && !sftp) acquired.lease.invalidate()
+      else acquired.lease.release()
     }
   }
 
@@ -625,7 +1218,7 @@ export class SshManager {
       }
       if (stats.size > maxBytes) {
         throw new Error(
-          `文件大小 ${stats.size} 字节超过读取上限 ${maxBytes} 字节，请使用 ssh_exec 读取片段或先下载`
+          `文件大小 ${stats.size} 字节超过读取上限 ${maxBytes} 字节，请使用 exec_command 读取片段或先下载`
         )
       }
       const buffer = await new Promise<Buffer>((resolve, reject) => {
@@ -943,8 +1536,13 @@ export class SshManager {
     })
 
     const toOutput = (waitMs: number, maxChars?: number): Promise<ShellSessionOutput> =>
-      buffer.waitForOutput(waitMs).then(() => ({
+      buffer.waitForOutput(waitMs, 'agent').then(() => ({
         output: buffer.take(maxChars),
+        closed: buffer.isClosed()
+      }))
+    const toRawOutput = (waitMs: number, maxChars?: number): Promise<ShellSessionOutput> =>
+      buffer.waitForOutput(waitMs, 'terminal').then(() => ({
+        output: buffer.takeRaw(maxChars),
         closed: buffer.isClosed()
       }))
 
@@ -961,8 +1559,19 @@ export class SshManager {
         stream.write(data)
         return toOutput(waitMs, maxChars)
       },
+      writeInput(data) {
+        if (buffer.isClosed()) return
+        try {
+          stream.write(data)
+        } catch {
+          // Ignore input after the channel has closed.
+        }
+      },
       async read(waitMs = 0, maxChars = 12_000) {
         return toOutput(waitMs, maxChars)
+      },
+      async readRaw(waitMs = 0, maxChars = 200_000) {
+        return toRawOutput(waitMs, maxChars)
       },
       async interrupt(waitMs = 300, maxChars = 12_000) {
         if (buffer.isClosed()) return { output: '', closed: true }
@@ -1031,6 +1640,21 @@ export class SshManager {
       this.shellSessions.delete(sessionId)
       closed += 1
     }
+    for (const [sessionId, session] of this.execSessions) {
+      if (session.hostId !== hostId) continue
+      try {
+        session.close()
+      } catch {
+        // Ignore exec session close errors.
+      }
+      this.execSessions.delete(sessionId)
+      closed += 1
+    }
+    for (const entry of Array.from(this.connectionPool.values())) {
+      if (entry.hostId === hostId) {
+        this.evictPooledEntry(entry)
+      }
+    }
     return closed
   }
 
@@ -1044,6 +1668,16 @@ export class SshManager {
         // Ignore session close errors while removing thread sessions.
       }
       this.shellSessions.delete(sessionId)
+      closed += 1
+    }
+    for (const [sessionId, session] of this.execSessions) {
+      if (session.ownerThreadId !== threadId) continue
+      try {
+        session.close()
+      } catch {
+        // Ignore exec session close errors.
+      }
+      this.execSessions.delete(sessionId)
       closed += 1
     }
     return closed
@@ -1165,6 +1799,18 @@ export class SshManager {
   }
 
   disposeAll(): void {
+    for (const session of this.execSessions.values()) {
+      try {
+        session.close()
+      } catch {
+        // Ignore exec session close errors during shutdown.
+      }
+    }
+    this.execSessions.clear()
+    for (const entry of Array.from(this.connectionPool.values())) {
+      this.evictPooledEntry(entry)
+    }
+    this.connectionPool.clear()
     for (const session of this.shellSessions.values()) {
       try {
         session.close()

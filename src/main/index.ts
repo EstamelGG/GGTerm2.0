@@ -13,6 +13,7 @@ import { SshManager } from './ssh/ssh-manager'
 let mainWindow: BrowserWindow | null = null
 let db: GGTermDatabase | null = null
 let runtime: AgentRuntime | null = null
+let subAgentManager: SubAgentManager | null = null
 let browserController: BrowserController | null = null
 const sshManager = new SshManager()
 const localShellManager = new LocalShellManager()
@@ -76,8 +77,8 @@ app.whenReady().then(() => {
   const dbPath = join(app.getPath('userData'), 'ggterm2.db')
   db = new GGTermDatabase(dbPath)
   browserController = new BrowserController(() => mainWindow)
-  runtime = new AgentRuntime(db, sshManager, localShellManager, browserController)
-  const subAgentManager = new SubAgentManager(db)
+  subAgentManager = new SubAgentManager(db)
+  runtime = new AgentRuntime(db, sshManager, localShellManager, browserController, subAgentManager)
 
   registerIpcHandlers(
     db,
@@ -104,6 +105,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  subAgentManager?.disposeAll()
   runtime?.dispose()
   localShellManager.disposeAll()
   sshManager.disposeAll()

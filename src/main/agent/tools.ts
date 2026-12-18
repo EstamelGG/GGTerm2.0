@@ -36,10 +36,9 @@ import {
   revealLocalPath,
   writeLocalFileContent
 } from '../local/local-files'
-import type { LocalExecResult, LocalShellKind } from '../local/local-shell-manager'
+import type { LocalShellKind } from '../local/local-shell-manager'
 import { removeSessionTempDir } from '../local/default-workspace'
-import type { ManagedShellSession } from '../shell/types'
-import type { SshExecResult } from '../ssh/ssh-manager'
+import type { UnifiedExecResult, UnifiedExecSessionSummary } from '../shell/types'
 import {
   truncateText,
   type AgentToolExecutor,
@@ -47,7 +46,6 @@ import {
 } from './tool-runtime'
 
 const MAX_AGENT_TEXT_CHARS = 12_000
-const MAX_SHELL_OUTPUT_CHARS = 12_000
 
 const hostAccountSchema = z.object({
   id: z.string().optional().describe('Optional stable account ID'),
@@ -321,25 +319,26 @@ function resolveThreadModelSelection(
   }
 }
 
-function summarizeExecResult(result: SshExecResult): string {
+function summarizeUnifiedExecResult(result: UnifiedExecResult): string {
+  const combined = result.output.trim() || result.stderr?.trim() || ''
+  if (result.running) {
+    const prefix = result.sessionId
+      ? `仍在运行（sessionId: ${result.sessionId}，${result.durationMs}ms）`
+      : `仍在运行（${result.durationMs}ms）`
+    return combined ? truncateText(`${prefix}\n${combined}`, 800) : prefix
+  }
   if (result.ok) {
-    const output = result.stdout.trim() || result.stderr.trim()
-    return output
-      ? truncateText(output, 800)
+    return combined
+      ? truncateText(combined, 800)
       : `执行完成（exit ${result.exitCode ?? 0}，${result.durationMs}ms）`
   }
   return truncateText(
-    result.error || result.stderr.trim() || `命令执行失败（exit ${result.exitCode ?? 'unknown'}）`,
+    result.error ||
+      result.stderr?.trim() ||
+      result.output.trim() ||
+      `命令执行失败（exit ${result.exitCode ?? 'unknown'}）`,
     800
   )
-}
-
-function truncateExecResult<T extends { stdout: string; stderr: string }>(result: T): T {
-  return {
-    ...result,
-    stdout: truncateText(result.stdout, MAX_AGENT_TEXT_CHARS),
-    stderr: truncateText(result.stderr, MAX_AGENT_TEXT_CHARS)
-  }
 }
 
 function toToolError(error: unknown): ToolFailure {
@@ -419,18 +418,8 @@ function validateAuthorizedLocalFiles(
     : null
 }
 
-function quotePosixShell(value: string): string {
-  return `'${value.replace(/'/g, "'\\''")}'`
-}
-
-function buildShellCdCommand(rawCwd: string): string {
-  const cwd = rawCwd.trim()
-  if (cwd === '~') return 'cd ~'
-  if (cwd.startsWith('~/')) return `cd ~/${quotePosixShell(cwd.slice(2))}`
-  return `cd ${quotePosixShell(cwd)}`
-}
-
 function previewInput(data: string): string {
+  if (data === '\x03') return 'Ctrl+C'
   const trimmed = data.replace(/\r?\n/g, '\\n').trim()
   return trimmed.length > 120 ? `${trimmed.slice(0, 120)}…` : trimmed
 }
@@ -477,48 +466,43 @@ function isFailure(value: unknown): value is ToolFailure {
   )
 }
 
-function requireOwnedRemoteShellSession(
+function requireOwnedExecSession(
   executor: AgentToolExecutor,
   sessionId: string
-): ManagedShellSession | ToolFailure {
-  const session = executor.deps.sshManager.getShellSession(sessionId)
-  if (!session || session.kind !== 'remote') {
-    return { ok: false, error: `未找到远程 Shell 会话：${sessionId}` }
-  }
-  if (session.ownerThreadId !== executor.deps.threadId) {
-    return { ok: false, error: '该远程 Shell 会话不属于当前会话，无法访问' }
-  }
-  if (!executor.isHostAuthorized(session.hostId)) {
-    return {
-      ok: false,
-      error: `主机「${session.hostAlias}」尚未在当前会话中授权，无法访问该 Shell 会话`
+): UnifiedExecSessionSummary | ToolFailure {
+  const remote = executor.deps.sshManager.getExecSession(sessionId)
+  if (remote) {
+    if (remote.ownerThreadId !== executor.deps.threadId) {
+      return { ok: false, error: '该远程命令会话不属于当前会话，无法访问' }
     }
-  }
-  return session
-}
-
-function requireOwnedLocalShellSession(
-  executor: AgentToolExecutor,
-  sessionId: string
-): ManagedShellSession | ToolFailure {
-  const session = executor.deps.localShellManager.getShellSession(sessionId)
-  if (!session || session.kind !== 'local') {
-    return { ok: false, error: `未找到本地 Shell 会话：${sessionId}` }
-  }
-  if (session.ownerThreadId !== executor.deps.threadId) {
-    return { ok: false, error: '该本地 Shell 会话不属于当前会话，无法访问' }
-  }
-  if (session.cwd) {
-    try {
-      executor.resolveLocalPath(session.cwd, { kind: 'directory', mustExist: true })
-    } catch {
+    if (!executor.isHostAuthorized(remote.hostId)) {
       return {
         ok: false,
-        error: `本地 Shell 会话的工作目录未在当前会话中授权：${session.cwd}`
+        error: `主机「${remote.hostAlias}」尚未在当前会话中授权，无法访问该命令会话`
       }
     }
+    return remote
   }
-  return session
+
+  const local = executor.deps.localShellManager.getExecSession(sessionId)
+  if (local) {
+    if (local.ownerThreadId !== executor.deps.threadId) {
+      return { ok: false, error: '该本地命令会话不属于当前会话，无法访问' }
+    }
+    if (local.cwd) {
+      try {
+        executor.resolveLocalPath(local.cwd, { kind: 'directory', mustExist: true })
+      } catch {
+        return {
+          ok: false,
+          error: `本地命令会话的工作目录未在当前会话中授权：${local.cwd}`
+        }
+      }
+    }
+    return local
+  }
+
+  return { ok: false, error: `未找到命令会话：${sessionId}` }
 }
 
 function remoteOptions(executor: AgentToolExecutor, input: {
@@ -532,8 +516,15 @@ function remoteOptions(executor: AgentToolExecutor, input: {
   }
 }
 
-export function createAgentTools(executor: AgentToolExecutor): ToolSet {
-  const { sshManager, localShellManager, browserController } = executor.deps
+export interface CreateAgentToolsOptions {
+  allowSubAgents?: boolean
+}
+
+export function createAgentTools(
+  executor: AgentToolExecutor,
+  options: CreateAgentToolsOptions = {}
+): ToolSet {
+  const { sshManager, localShellManager, browserController, subAgentManager } = executor.deps
 
   const hostTools: ToolSet = {
     list_hosts: tool({
@@ -1789,534 +1780,187 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     })
   }
 
-  const remoteShellTools: ToolSet = {
-    ssh_exec: tool({
+  const execTools: ToolSet = {
+    exec_command: tool({
       description:
-        'Execute a one-shot shell command on an authorized SSH host. Before running OS- or package-manager-specific commands on a host, confirm its operating system, distribution, and package manager instead of assuming apt, yum, dnf, or apk. For REPLs, sudo prompts, or long-running interactive commands, use ssh_shell_start instead.',
+        'Execute a command on an authorized remote SSH host (when hostId is provided) or on the local machine inside an authorized local directory (when hostId is omitted). Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Set tty: true for interactive programs, REPLs, sudo prompts, or commands requiring a PTY. Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.',
       inputSchema: z.object({
-        hostId: z.string().min(1),
         command: z.string().min(1),
-        timeoutMs: z.number().int().min(500).max(1_800_000).optional(),
+        hostId: z
+          .string()
+          .min(1)
+          .optional()
+          .describe('Target authorized remote host ID. Omit to run on the local machine.'),
+        cwd: z
+          .string()
+          .optional()
+          .describe('Optional working directory. Local commands require an authorized directory.'),
+        tty: z
+          .boolean()
+          .optional()
+          .describe('Allocate a PTY (default false). Enable for interactive prompts, REPLs, or sudo.'),
+        yieldMs: z
+          .number()
+          .int()
+          .min(200)
+          .max(60_000)
+          .optional()
+          .describe('Max wait time in ms before yielding a running sessionId (default 8000).'),
+        maxChars: z
+          .number()
+          .int()
+          .min(400)
+          .max(60_000)
+          .optional()
+          .describe('Max output characters returned (head+tail truncated, default 12000).'),
+        shell: z
+          .enum(['auto', 'powershell', 'cmd', 'bash', 'sh'])
+          .optional()
+          .describe('Local shell override (ignored for remote SSH commands).'),
         reason: z.string().min(1),
         ...remoteTargetSchema
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
-        if (isFailure(host)) return host
         const category = executor.deps.approvalGate.classifyCommand(input.command)
+        if (input.hostId) {
+          const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+          if (isFailure(host)) return host
+          return executor.runGated({
+            toolName: 'exec_command',
+            toolCallId,
+            abortSignal,
+            action: input.command,
+            reason: input.reason,
+            category,
+            hostId: host.id,
+            hostAlias: host.alias,
+            execute: async (onOutput) =>
+              sshManager.execUnified(host, input.command, {
+                ...remoteOptions(executor, input),
+                cwd: input.cwd,
+                tty: input.tty,
+                yieldMs: input.yieldMs,
+                maxChars: input.maxChars,
+                ownerThreadId: executor.deps.threadId,
+                onOutput
+              }),
+            summarize: summarizeUnifiedExecResult
+          })
+        }
+
+        const cwd = resolveLocalCwd(executor, input.cwd)
+        if (isFailure(cwd)) return cwd
         return executor.runGated({
-          toolName: 'ssh_exec',
+          toolName: 'exec_command',
           toolCallId,
           abortSignal,
           action: input.command,
           reason: input.reason,
           category,
-          hostId: host.id,
-          hostAlias: host.alias,
+          hostAlias: '本机',
           execute: async (onOutput) =>
-            truncateExecResult(
-              await sshManager.execCommand(host, input.command, {
-                ...remoteOptions(executor, input),
-                timeoutMs: input.timeoutMs,
-                onOutput
-              })
-            ),
-          summarize: summarizeExecResult
+            localShellManager.execUnified(input.command, {
+              cwd,
+              tty: input.tty,
+              yieldMs: input.yieldMs,
+              maxChars: input.maxChars,
+              shell: input.shell as LocalShellKind | undefined,
+              ownerThreadId: executor.deps.threadId,
+              onOutput
+            }),
+          summarize: summarizeUnifiedExecResult
         })
       }
     }),
-    ssh_shell_start: tool({
+    write_stdin: tool({
       description:
-        'Start an interactive remote SSH shell session with a PTY. Confirm the remote operating system, distribution, and package manager before sending OS- or package-manager-specific commands. Use ssh_shell_write to send commands or input, ssh_shell_read to poll output, ssh_shell_interrupt to send Ctrl+C, and ssh_shell_close when done.',
-      inputSchema: z.object({
-        hostId: z.string().min(1),
-        cwd: z.string().optional().describe('Optional starting directory; use cd inside the shell if unsupported'),
-        cols: z.number().int().min(20).max(240).optional(),
-        rows: z.number().int().min(5).max(80).optional(),
-        term: z.string().optional(),
-        reason: z.string().min(1),
-        ...remoteTargetSchema
-      }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
-        if (isFailure(host)) return host
-        return executor.runGated({
-          toolName: 'ssh_shell_start',
-          toolCallId,
-          abortSignal,
-          action: `启动交互 Shell：${host.alias}`,
-          reason: input.reason,
-          category: 'mutation',
-          hostId: host.id,
-          hostAlias: host.alias,
-          execute: async () => {
-            try {
-              const session = await sshManager.startShellSession(host, {
-                ...remoteOptions(executor, input),
-                cols: input.cols,
-                rows: input.rows,
-                term: input.term,
-                ownerThreadId: executor.deps.threadId
-              })
-              const initial = await session.read(220, MAX_SHELL_OUTPUT_CHARS)
-              let output = initial.output
-              let closed = initial.closed
-              if (input.cwd?.trim() && !closed) {
-                const changed = await session.write(
-                  `${buildShellCdCommand(input.cwd)}\n`,
-                  220,
-                  MAX_SHELL_OUTPUT_CHARS
-                )
-                output = [output, changed.output]
-                  .filter((chunk) => chunk.trim().length > 0)
-                  .join('\n')
-                closed = changed.closed
-              }
-              return {
-                ok: true,
-                sessionId: session.id,
-                hostId: host.id,
-                hostAlias: host.alias,
-                label: session.label,
-                output,
-                closed
-              }
-            } catch (error) {
-              return {
-                ok: false,
-                error: error instanceof Error ? error.message : String(error)
-              }
-            }
-          },
-          summarize: (value) =>
-            value.ok && 'sessionId' in value
-              ? `已启动交互 Shell（${value.sessionId}）`
-              : '启动交互 Shell 失败'
-        })
-      }
-    }),
-    ssh_shell_write: tool({
-      description:
-        'Write raw input to an interactive remote SSH shell session. appendNewline defaults to true. Returns newly produced terminal output.',
+        'Write characters to a running exec_command session (local or remote), or poll for newly produced output when chars is empty. Include "\\n" to submit a line or pass "\\x03" to send Ctrl+C.',
       inputSchema: z.object({
         sessionId: z.string().min(1),
-        input: z.string(),
-        appendNewline: z.boolean().optional(),
-        waitMs: z.number().int().min(0).max(15_000).optional(),
-        maxChars: z.number().int().min(200).max(60_000).optional()
+        chars: z
+          .string()
+          .default('')
+          .describe('Input characters to send (e.g. "yes\\n" or "\\x03"). Leave empty to poll output.'),
+        yieldMs: z
+          .number()
+          .int()
+          .min(100)
+          .max(60_000)
+          .optional()
+          .describe('Max wait time in ms for output or exit (default 5000).'),
+        maxChars: z
+          .number()
+          .int()
+          .min(400)
+          .max(60_000)
+          .optional()
+          .describe('Max output characters returned (default 12000).'),
+        reason: z.string().optional()
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const session = requireOwnedRemoteShellSession(executor, input.sessionId)
+        const session = requireOwnedExecSession(executor, input.sessionId)
         if (isFailure(session)) return session
-        const payload = input.appendNewline === false ? input.input : `${input.input}\n`
-        const action = `向 ${session.label} 发送输入：${previewInput(payload)}`
+        const chars = input.chars ?? ''
+        const isPollOnly = chars.length === 0
+        const action = isPollOnly
+          ? `读取命令会话输出（${session.hostAlias} · ${session.sessionId}）`
+          : chars === '\x03'
+            ? `中断命令会话（${session.hostAlias} · ${session.sessionId}）`
+            : `向 ${session.hostAlias} 会话 ${session.sessionId} 输入：${previewInput(chars)}`
+        const reason =
+          input.reason?.trim() ||
+          (isPollOnly
+            ? '轮询运行中的命令输出'
+            : chars === '\x03'
+              ? '向运行中的命令发送 Ctrl+C'
+              : '向运行中的命令发送交互输入')
+
         return executor.runGated({
-          toolName: 'ssh_shell_write',
+          toolName: 'write_stdin',
           toolCallId,
           abortSignal,
           action,
-          reason: '向交互式远程 Shell 输入命令或响应提示',
-          category: 'mutation',
-          hostId: session.hostId,
+          reason,
+          category: isPollOnly ? 'readonly' : 'mutation',
+          ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
           hostAlias: session.hostAlias,
-          execute: async () => {
-            const result = await session.write(
-              payload,
-              clampNumber(input.waitMs, 0, 15_000, 350),
-              clampNumber(input.maxChars, 200, 60_000, MAX_SHELL_OUTPUT_CHARS)
-            )
-            return {
-              ok: true,
-              sessionId: session.id,
-              output: result.output,
-              closed: result.closed
-            }
-          },
-          summarize: (value) =>
-            value.ok && 'output' in value && typeof value.output === 'string'
-              ? value.output.trim() || '已写入交互式 Shell'
-              : '写入交互式 Shell 失败'
-        })
-      }
-    }),
-    ssh_shell_read: tool({
-      description: 'Read pending output from an interactive remote SSH shell session.',
-      inputSchema: z.object({
-        sessionId: z.string().min(1),
-        waitMs: z.number().int().min(0).max(15_000).optional(),
-        maxChars: z.number().int().min(200).max(60_000).optional()
-      }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const session = requireOwnedRemoteShellSession(executor, input.sessionId)
-        if (isFailure(session)) return session
-        return executor.runGated({
-          toolName: 'ssh_shell_read',
-          toolCallId,
-          abortSignal,
-          action: `读取交互 Shell 输出（${session.id}）`,
-          reason: '检查交互式命令输出',
-          category: 'readonly',
-          hostId: session.hostId,
-          hostAlias: session.hostAlias,
-          audit: false,
-          execute: async () => {
-            const result = await session.read(
-              clampNumber(input.waitMs, 0, 15_000, 0),
-              clampNumber(input.maxChars, 200, 60_000, MAX_SHELL_OUTPUT_CHARS)
-            )
-            return {
-              ok: true,
-              sessionId: session.id,
-              output: result.output,
-              closed: result.closed
-            }
-          },
-          summarize: (value) =>
-            value.ok && 'output' in value && typeof value.output === 'string'
-              ? value.output.trim() || '暂无新输出'
-              : '读取交互 Shell 失败'
-        })
-      }
-    }),
-    ssh_shell_interrupt: tool({
-      description: 'Send Ctrl+C to an interactive remote SSH shell session.',
-      inputSchema: z.object({
-        sessionId: z.string().min(1),
-        waitMs: z.number().int().min(0).max(10_000).optional()
-      }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const session = requireOwnedRemoteShellSession(executor, input.sessionId)
-        if (isFailure(session)) return session
-        return executor.runGated({
-          toolName: 'ssh_shell_interrupt',
-          toolCallId,
-          abortSignal,
-          action: `中断交互 Shell（${session.label}）`,
-          reason: '向当前交互式命令发送 Ctrl+C',
-          category: 'mutation',
-          hostId: session.hostId,
-          hostAlias: session.hostAlias,
-          execute: async () => {
-            const result = await session.interrupt(
-              clampNumber(input.waitMs, 0, 10_000, 300),
-              MAX_SHELL_OUTPUT_CHARS
-            )
-            return {
-              ok: true,
-              sessionId: session.id,
-              output: result.output,
-              closed: result.closed
-            }
-          },
-          summarize: (value) =>
-            value.ok && 'output' in value && typeof value.output === 'string'
-              ? value.output.trim() || '已发送 Ctrl+C'
-              : '中断交互 Shell 失败'
-        })
-      }
-    }),
-    ssh_shell_close: tool({
-      description: 'Close an interactive remote SSH shell session.',
-      inputSchema: z.object({ sessionId: z.string().min(1) }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const session = requireOwnedRemoteShellSession(executor, input.sessionId)
-        if (isFailure(session)) return session
-        return executor.runGated({
-          toolName: 'ssh_shell_close',
-          toolCallId,
-          abortSignal,
-          action: `关闭交互 Shell（${session.label}）`,
-          reason: '结束远程交互会话',
-          category: 'mutation',
-          hostId: session.hostId,
-          hostAlias: session.hostAlias,
-          execute: async () => {
-            session.close()
-            return { ok: true, sessionId: session.id }
-          },
-          summarize: (value) => (value.ok ? '交互 Shell 已关闭' : '关闭交互 Shell 失败')
-        })
-      }
-    }),
-    ssh_shell_list: tool({
-      description: 'List active remote interactive shell sessions.',
-      inputSchema: z.object({}),
-      execute: async (_input, { toolCallId, abortSignal }) => {
-        return executor.runGated({
-          toolName: 'ssh_shell_list',
-          toolCallId,
-          abortSignal,
-          action: '读取远程交互 Shell 会话列表',
-          reason: '检查正在运行的交互会话',
-          category: 'readonly',
-          hostAlias: '远程 Shell',
-          audit: false,
-          execute: async () => ({
-            ok: true,
-            sessions: sshManager
-              .listShellSessions()
-              .filter(
-                (session) =>
-                  session.ownerThreadId === executor.deps.threadId &&
-                  executor.isHostAuthorized(session.hostId)
-              )
-              .map((session) => ({
-                id: session.id,
-                hostId: session.hostId,
-                hostAlias: session.hostAlias,
-                label: session.label,
-                closed: session.isClosed(),
-                createdAt: session.createdAt
-              }))
-          }),
-          summarize: (value) => `共 ${value.sessions.length} 个远程交互会话`
-        })
-      }
-    })
-  }
-
-  const localShellTools: ToolSet = {
-    local_exec: tool({
-      description:
-        'Execute a one-shot command on the local machine inside an authorized local directory. Only use commands and syntax compatible with the local operating system described in the runtime context; do not use Windows cmd/PowerShell commands on macOS or Linux. For interactive REPLs or commands needing prompts, use local_shell_start instead.',
-      inputSchema: z.object({
-        command: z.string().min(1),
-        cwd: z.string().optional().describe('Working directory; must be inside an authorized local directory and defaults to the first authorized local directory'),
-        timeoutMs: z.number().int().min(500).max(1_800_000).optional(),
-        shell: z.enum(['auto', 'powershell', 'cmd', 'bash', 'sh']).optional(),
-        reason: z.string().min(1)
-      }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const cwd = resolveLocalCwd(executor, input.cwd)
-        if (isFailure(cwd)) return cwd
-        const category = executor.deps.approvalGate.classifyCommand(input.command)
-        return executor.runGated({
-          toolName: 'local_exec',
-          toolCallId,
-          abortSignal,
-          action: input.command,
-          reason: input.reason,
-          category,
-          hostAlias: '本机',
+          audit: !isPollOnly,
           execute: async (onOutput) =>
-            truncateExecResult(
-              await localShellManager.execCommand(input.command, {
-                cwd,
-                timeoutMs: input.timeoutMs,
-                shell: input.shell as LocalShellKind | undefined,
-                onOutput
-              })
-            ),
-          summarize: summarizeExecResult
+            session.kind === 'remote'
+              ? sshManager.writeExecStdin(session.sessionId, chars, {
+                  yieldMs: input.yieldMs,
+                  maxChars: input.maxChars,
+                  onOutput
+                })
+              : localShellManager.writeExecStdin(session.sessionId, chars, {
+                  yieldMs: input.yieldMs,
+                  maxChars: input.maxChars,
+                  onOutput
+                }),
+          summarize: summarizeUnifiedExecResult
         })
       }
     }),
-    local_shell_start: tool({
-      description:
-        'Start an interactive local shell session inside an authorized local directory. Use local_shell_write to send commands, local_shell_read to poll, local_shell_interrupt to interrupt, and local_shell_close to end it.',
-      inputSchema: z.object({
-        cwd: z.string().optional(),
-        shell: z.enum(['auto', 'powershell', 'cmd', 'bash', 'sh']).optional(),
-        reason: z.string().min(1)
-      }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const cwd = resolveLocalCwd(executor, input.cwd)
-        if (isFailure(cwd)) return cwd
-        return executor.runGated({
-          toolName: 'local_shell_start',
-          toolCallId,
-          abortSignal,
-          action: `启动本地交互 Shell（${input.shell ?? 'auto'}）`,
-          reason: input.reason,
-          category: 'mutation',
-          hostAlias: '本机',
-          execute: async () => {
-            try {
-              const session = localShellManager.startShellSession({
-                cwd,
-                shell: input.shell as LocalShellKind | undefined,
-                ownerThreadId: executor.deps.threadId
-              })
-              const initial = await session.read(350, MAX_SHELL_OUTPUT_CHARS)
-              return {
-                ok: true,
-                sessionId: session.id,
-                label: session.label,
-                output: initial.output,
-                closed: initial.closed
-              }
-            } catch (error) {
-              return {
-                ok: false,
-                error: error instanceof Error ? error.message : String(error)
-              }
-            }
-          },
-          summarize: (value) =>
-            value.ok && 'sessionId' in value
-              ? `已启动本地交互 Shell（${value.sessionId}）`
-              : '启动本地交互 Shell 失败'
-        })
-      }
-    }),
-    local_shell_write: tool({
-      description:
-        'Write raw input to an interactive local shell session. appendNewline defaults to true. Returns newly produced output.',
-      inputSchema: z.object({
-        sessionId: z.string().min(1),
-        input: z.string(),
-        appendNewline: z.boolean().optional(),
-        waitMs: z.number().int().min(0).max(15_000).optional(),
-        maxChars: z.number().int().min(200).max(60_000).optional()
-      }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const session = requireOwnedLocalShellSession(executor, input.sessionId)
-        if (isFailure(session)) return session
-        const payload = input.appendNewline === false ? input.input : `${input.input}\n`
-        return executor.runGated({
-          toolName: 'local_shell_write',
-          toolCallId,
-          abortSignal,
-          action: `向本地 Shell 发送输入：${previewInput(payload)}`,
-          reason: '向交互式本地 Shell 输入命令或响应提示',
-          category: 'mutation',
-          hostAlias: '本机',
-          execute: async () => {
-            const result = await session.write(
-              payload,
-              clampNumber(input.waitMs, 0, 15_000, 350),
-              clampNumber(input.maxChars, 200, 60_000, MAX_SHELL_OUTPUT_CHARS)
-            )
-            return {
-              ok: true,
-              sessionId: session.id,
-              output: result.output,
-              closed: result.closed
-            }
-          },
-          summarize: (value) =>
-            value.ok && 'output' in value && typeof value.output === 'string'
-              ? value.output.trim() || '已写入本地 Shell'
-              : '写入本地 Shell 失败'
-        })
-      }
-    }),
-    local_shell_read: tool({
-      description: 'Read pending output from an interactive local shell session.',
-      inputSchema: z.object({
-        sessionId: z.string().min(1),
-        waitMs: z.number().int().min(0).max(15_000).optional(),
-        maxChars: z.number().int().min(200).max(60_000).optional()
-      }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const session = requireOwnedLocalShellSession(executor, input.sessionId)
-        if (isFailure(session)) return session
-        return executor.runGated({
-          toolName: 'local_shell_read',
-          toolCallId,
-          abortSignal,
-          action: `读取本地交互 Shell 输出（${session.id}）`,
-          reason: '检查本地交互命令输出',
-          category: 'readonly',
-          hostAlias: '本机',
-          audit: false,
-          execute: async () => {
-            const result = await session.read(
-              clampNumber(input.waitMs, 0, 15_000, 0),
-              clampNumber(input.maxChars, 200, 60_000, MAX_SHELL_OUTPUT_CHARS)
-            )
-            return {
-              ok: true,
-              sessionId: session.id,
-              output: result.output,
-              closed: result.closed
-            }
-          },
-          summarize: (value) =>
-            value.ok && 'output' in value && typeof value.output === 'string'
-              ? value.output.trim() || '暂无新输出'
-              : '读取本地 Shell 失败'
-        })
-      }
-    }),
-    local_shell_interrupt: tool({
-      description:
-        'Interrupt an interactive local shell session. On Windows the shell process is terminated because Ctrl+C cannot be delivered over piped stdin.',
-      inputSchema: z.object({
-        sessionId: z.string().min(1),
-        waitMs: z.number().int().min(0).max(10_000).optional()
-      }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const session = requireOwnedLocalShellSession(executor, input.sessionId)
-        if (isFailure(session)) return session
-        return executor.runGated({
-          toolName: 'local_shell_interrupt',
-          toolCallId,
-          abortSignal,
-          action: `中断本地交互 Shell（${session.label}）`,
-          reason: '中断当前本地交互命令',
-          category: 'mutation',
-          hostAlias: '本机',
-          execute: async () => {
-            const result = await session.interrupt(
-              clampNumber(input.waitMs, 0, 10_000, 300),
-              MAX_SHELL_OUTPUT_CHARS
-            )
-            return {
-              ok: true,
-              sessionId: session.id,
-              output: result.output,
-              closed: result.closed
-            }
-          },
-          summarize: (value) =>
-            value.ok && 'output' in value && typeof value.output === 'string'
-              ? value.output.trim() || '已中断本地交互 Shell'
-              : '中断本地 Shell 失败'
-        })
-      }
-    }),
-    local_shell_close: tool({
-      description: 'Close an interactive local shell session.',
-      inputSchema: z.object({ sessionId: z.string().min(1) }),
-      execute: async (input, { toolCallId, abortSignal }) => {
-        const session = requireOwnedLocalShellSession(executor, input.sessionId)
-        if (isFailure(session)) return session
-        return executor.runGated({
-          toolName: 'local_shell_close',
-          toolCallId,
-          abortSignal,
-          action: `关闭本地交互 Shell（${session.label}）`,
-          reason: '结束本地交互会话',
-          category: 'mutation',
-          hostAlias: '本机',
-          execute: async () => {
-            session.close()
-            return { ok: true, sessionId: session.id }
-          },
-          summarize: (value) => (value.ok ? '本地交互 Shell 已关闭' : '关闭本地 Shell 失败')
-        })
-      }
-    }),
-    local_shell_list: tool({
-      description: 'List active local interactive shell sessions.',
+    list_exec_sessions: tool({
+      description: 'List active background/interactive exec_command sessions (remote and local) in this thread.',
       inputSchema: z.object({}),
       execute: async (_input, { toolCallId, abortSignal }) => {
         return executor.runGated({
-          toolName: 'local_shell_list',
+          toolName: 'list_exec_sessions',
           toolCallId,
           abortSignal,
-          action: '读取本地交互 Shell 会话列表',
-          reason: '检查正在运行的本地交互会话',
+          action: '读取运行中的命令会话列表',
+          reason: '检查当前仍在运行的远程与本地命令会话',
           category: 'readonly',
-          hostAlias: '本机',
+          hostAlias: '命令会话',
           audit: false,
-          execute: async () => ({
-            ok: true,
-            sessions: localShellManager
-              .listShellSessions()
+          execute: async () => {
+            const remoteSessions = sshManager
+              .listExecSessions(executor.deps.threadId)
+              .filter((session) => executor.isHostAuthorized(session.hostId))
+            const localSessions = localShellManager
+              .listExecSessions(executor.deps.threadId)
               .filter((session) => {
-                if (session.ownerThreadId !== executor.deps.threadId) return false
                 if (!session.cwd) return true
                 try {
                   executor.resolveLocalPath(session.cwd, {
@@ -2328,14 +1972,50 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
                   return false
                 }
               })
-              .map((session) => ({
-                id: session.id,
-                label: session.label,
-                closed: session.isClosed(),
-                createdAt: session.createdAt
-              }))
-          }),
-          summarize: (value) => `共 ${value.sessions.length} 个本地交互会话`
+            const sessions = [...remoteSessions, ...localSessions].map((session) => ({
+              sessionId: session.sessionId,
+              kind: session.kind,
+              ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
+              hostAlias: session.hostAlias,
+              command: session.command,
+              cwd: session.cwd,
+              tty: session.tty,
+              running: session.running,
+              createdAt: session.createdAt,
+              lastActivityAt: session.lastActivityAt
+            }))
+            return { ok: true, sessions }
+          },
+          summarize: (value) => `共 ${value.sessions.length} 个运行中的命令会话`
+        })
+      }
+    }),
+    close_exec_session: tool({
+      description: 'Terminate and clean up a running exec_command session (local or remote).',
+      inputSchema: z.object({
+        sessionId: z.string().min(1),
+        reason: z.string().optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const session = requireOwnedExecSession(executor, input.sessionId)
+        if (isFailure(session)) return session
+        return executor.runGated({
+          toolName: 'close_exec_session',
+          toolCallId,
+          abortSignal,
+          action: `结束命令会话（${session.hostAlias} · ${session.sessionId}）`,
+          reason: input.reason?.trim() || '关闭并清理运行中的命令会话',
+          category: 'mutation',
+          ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
+          hostAlias: session.hostAlias,
+          execute: async () => {
+            const closed =
+              session.kind === 'remote'
+                ? sshManager.closeExecSession(session.sessionId)
+                : localShellManager.closeExecSession(session.sessionId)
+            return { ok: closed, sessionId: session.sessionId }
+          },
+          summarize: (value) => (value.ok ? '命令会话已关闭' : '关闭命令会话失败')
         })
       }
     })
@@ -3344,14 +3024,172 @@ export function createAgentTools(executor: AgentToolExecutor): ToolSet {
     })
   }
 
+  const subAgentTools: ToolSet =
+    options.allowSubAgents !== false && subAgentManager
+      ? {
+          list_available_models: tool({
+            description:
+              'List available LLM models configured in GGTerm2.0 so you can choose an appropriate modelId and reasoningEffort when spawning or messaging a subagent.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              const parentCtx = executor.getSubAgentParentContext()
+              if (!parentCtx) {
+                return { ok: false, error: '当前运行环境未启用子代理模型配置' }
+              }
+              return {
+                ok: true,
+                currentMainModelId: parentCtx.modelDefaults.modelId,
+                currentReasoningEffort: parentCtx.modelDefaults.reasoningEffort,
+                models: subAgentManager.listAvailableModels(parentCtx.modelDefaults)
+              }
+            }
+          }),
+          spawn_subagent: tool({
+            description:
+              'Delegate an independent, parallelizable, or host-scoped task to a real subagent with its own tool loop and optional model override. Use mode="wait" (default) to await its result (multiple wait calls in the same step execute in parallel) or mode="background" to run asynchronously and check/message it later.',
+            inputSchema: z.object({
+              title: z.string().min(1).describe('Short Chinese title describing the subagent task.'),
+              role: z
+                .string()
+                .optional()
+                .describe('Optional job-title role, e.g. "日志排查专家" or "节点巡检代理".'),
+              task: z
+                .string()
+                .min(1)
+                .describe('Clear, self-contained task brief and expected deliverable.'),
+              hostIds: z
+                .array(z.string().min(1))
+                .optional()
+                .describe(
+                  'Optional subset of authorized session hostIds for this subagent. Defaults to all authorized session hosts.'
+                ),
+              modelId: z
+                .string()
+                .optional()
+                .describe(
+                  'Optional model ID or label (from list_available_models) to assign to this subagent. Defaults to the main agent model.'
+                ),
+              reasoningEffort: z
+                .string()
+                .optional()
+                .describe('Optional reasoning effort level for this subagent.'),
+              mode: z
+                .enum(['wait', 'background'])
+                .optional()
+                .describe(
+                  'wait (default): run until finished or asking a question; background: launch asynchronously and return runId immediately.'
+                )
+            }),
+            execute: async (input) => {
+              const parentCtx = executor.getSubAgentParentContext()
+              if (!parentCtx) {
+                return { ok: false, error: '当前运行环境未启用子代理能力' }
+              }
+              return subAgentManager.spawn(parentCtx, {
+                title: input.title,
+                role: input.role,
+                task: input.task,
+                hostIds: input.hostIds,
+                modelId: input.modelId,
+                reasoningEffort: input.reasoningEffort,
+                mode: input.mode ?? 'wait'
+              })
+            }
+          }),
+          message_subagent: tool({
+            description:
+              'Send a follow-up instruction, steering update, or answer to an existing subagent (running, waiting for reply, or completed). Continues the subagent conversation in place and optionally switches its model.',
+            inputSchema: z.object({
+              runId: z.string().min(1).describe('Target subagent runId returned by spawn_subagent.'),
+              message: z.string().min(1).describe('Instruction, context, or answer to send.'),
+              waitForReply: z
+                .boolean()
+                .optional()
+                .describe('Default true: wait for the subagent to finish its reply; false: send asynchronously.'),
+              modelId: z
+                .string()
+                .optional()
+                .describe('Optional new model ID or label to switch this subagent to.'),
+              reasoningEffort: z.string().optional()
+            }),
+            execute: async (input) => {
+              const parentCtx = executor.getSubAgentParentContext()
+              if (!parentCtx) {
+                return { ok: false, error: '当前运行环境未启用子代理能力' }
+              }
+              return subAgentManager.sendMessageToSubAgent(parentCtx, {
+                runId: input.runId,
+                message: input.message,
+                waitForReply: input.waitForReply,
+                modelId: input.modelId,
+                reasoningEffort: input.reasoningEffort
+              })
+            }
+          }),
+          list_subagents: tool({
+            description:
+              'List all subagents in the current thread along with their assigned model, status, progress steps, recent messages, and result summary.',
+            inputSchema: z.object({}),
+            execute: async () => {
+              const runs = subAgentManager.listRuns(executor.deps.threadId)
+              return {
+                ok: true,
+                count: runs.length,
+                runs: runs.map((run) => ({
+                  runId: run.id,
+                  title: run.title,
+                  role: run.role,
+                  hostAlias: run.hostAlias,
+                  modelId: run.modelId,
+                  modelLabel: run.modelLabel,
+                  status: run.status,
+                  resultSummary: run.resultSummary,
+                  steps: run.steps.slice(-8),
+                  messages: (run.messages ?? []).slice(-8)
+                }))
+              }
+            }
+          }),
+          wait_subagents: tool({
+            description:
+              'Wait for specified (or all running) background subagents in the current thread to complete or ask a question, then return their results and messages.',
+            inputSchema: z.object({
+              runIds: z.array(z.string().min(1)).optional(),
+              timeoutMs: z.number().int().min(1000).max(300000).optional()
+            }),
+            execute: async (input) => {
+              return subAgentManager.waitForSubAgents(
+                executor.deps.threadId,
+                input.runIds,
+                input.timeoutMs
+              )
+            }
+          }),
+          stop_subagent: tool({
+            description: 'Abort and stop a running or paused subagent cleanly.',
+            inputSchema: z.object({
+              runId: z.string().min(1),
+              reason: z.string().optional()
+            }),
+            execute: async (input) => {
+              return subAgentManager.stopSubAgent(
+                executor.deps.threadId,
+                input.runId,
+                input.reason
+              )
+            }
+          })
+        }
+      : {}
+
   return {
     ...hostTools,
     ...projectTools,
     ...threadTools,
-    ...remoteShellTools,
-    ...localShellTools,
+    ...execTools,
     ...sftpTools,
     ...localFileTools,
-    ...browserTools
+    ...browserTools,
+    ...subAgentTools
   }
 }

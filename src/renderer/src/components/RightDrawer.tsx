@@ -9,6 +9,7 @@ import type {
   HostRecord,
   SubAgentRun
 } from '@shared/types'
+import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
 import {
   ActivityRingIcon,
   ArrowUpIcon,
@@ -41,6 +42,7 @@ import type { PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
 import { isReducedMotion } from '../utils/motion'
 import { LocalFileTree } from './LocalFileTree'
 import { closeShellPane } from '../state/shell-sessions'
+import { SubAgentChat } from './SubAgentChat'
 
 const BrowserPane = lazy(() =>
   import('./BrowserPane').then((m) => ({ default: m.BrowserPane }))
@@ -79,6 +81,11 @@ interface RightDrawerProps {
   onToggleFullscreen: () => void
   onCollapseDrawer: () => void
   onToggleSubAgentPause: (runId: string) => void
+  onSendSubAgentMessage: (
+    runId: string,
+    message: string
+  ) => Promise<{ ok: boolean; error?: string; run?: SubAgentRun }>
+  onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
   onAddLocalDir: () => void
   onAddLocalFiles: () => void
   onRemoveLocalDir: (dirPath: string) => void
@@ -170,6 +177,8 @@ export function RightDrawer({
   onToggleFullscreen,
   onCollapseDrawer,
   onToggleSubAgentPause,
+  onSendSubAgentMessage,
+  onPredictComposer,
   onAddLocalDir,
   onAddLocalFiles,
   onRemoveLocalDir,
@@ -184,7 +193,6 @@ export function RightDrawer({
     'all'
   )
   const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({})
-  const [expandedSubAgentIds, setExpandedSubAgentIds] = useState<Record<string, boolean>>({})
   const [copiedAuditId, setCopiedAuditId] = useState<string | null>(null)
   const [remoteShellHostId, setRemoteShellHostId] = useState<string | null>(null)
   const [tabContextMenu, setTabContextMenu] = useState<DrawerTabContextMenuState | null>(null)
@@ -286,9 +294,6 @@ export function RightDrawer({
   }, [tabs, activeTabId, contextMode, sessionKey])
 
   useEffect(() => {
-    if (activeTab?.kind === 'subagents' && activeTab.subAgentId) {
-      setExpandedSubAgentIds((prev) => ({ ...prev, [activeTab.subAgentId!]: true }))
-    }
     if (activeTab?.kind === 'remote-shell' && activeTab.hostId) {
       setRemoteShellHostId(activeTab.hostId)
     }
@@ -598,7 +603,11 @@ export function RightDrawer({
         )}
 
         {activeTab?.kind !== 'browser' && (
-          <div className="relative z-10 h-full min-h-0 overflow-y-auto bg-[var(--bg-canvas)]">
+          <div
+            className={`relative z-10 h-full min-h-0 bg-[var(--bg-canvas)] ${
+              activeTab?.kind === 'subagents' ? 'overflow-hidden' : 'overflow-y-auto'
+            }`}
+          >
         {activeTab?.kind === 'new-tab' && (
           <div className="mx-auto flex h-full max-w-[380px] flex-col justify-center px-5 pb-12">
             <form
@@ -808,114 +817,29 @@ export function RightDrawer({
         )}
 
         {activeTab?.kind === 'subagents' && (
-          <div className="divide-y divide-[var(--border-hairline)]">
-            {subAgents.length === 0 ? (
-              <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                {contextMode === 'asset' ? '该主机暂无 Agent 会话' : '暂无子 Agent'}
-              </div>
-            ) : (
-              subAgents.map((run, idx) => {
-                const isExpanded = Boolean(expandedSubAgentIds[run.id])
-                const canPauseToggle = run.status === 'running' || run.status === 'paused'
-                return (
-                  <section key={run.id} className="px-3.5 py-2.5">
-                    <button
-                      type="button"
-                      aria-expanded={isExpanded}
-                      onClick={() =>
-                        setExpandedSubAgentIds((prev) => ({ ...prev, [run.id]: !prev[run.id] }))
-                      }
-                      className="flex w-full items-center justify-between gap-2 py-0.5 text-left"
-                    >
-                      <span className="inline-flex min-w-0 items-center gap-2">
-                        <SubAgentGlyph variant={idx} size={14} />
-                        <span className="truncate text-[14px] font-medium text-[var(--ink-primary)]">
-                          {run.title}
-                        </span>
-                        {contextMode === 'session' && (
-                          <span className="shrink-0 font-mono text-[12.5px] text-[var(--ink-secondary)]">
-                            {run.hostAlias}
-                          </span>
-                        )}
-                      </span>
-                      <span className="inline-flex shrink-0 items-center gap-1.5 text-[13px] text-[var(--ink-secondary)]">
-                        {run.status === 'running' && <ActivityRingIcon size={12} />}
-                        <span>{getSubAgentStatusLabel(run.status)}</span>
-                      </span>
-                    </button>
-
-                    <Collapse open={isExpanded}>
-                      <div className="mt-2 pl-6">
-                        <ul className="space-y-1">
-                          {run.steps.map((step) => (
-                            <li
-                              key={step.id}
-                              className="flex items-start gap-2 text-[13px] leading-relaxed text-[var(--ink-secondary)]"
-                            >
-                              <span className="mt-0.5 shrink-0">
-                                {step.status === 'done' ? (
-                                  <CheckIcon size={12} className="text-[var(--status-ok-dot)]" />
-                                ) : step.status === 'running' ? (
-                                  <ActivityRingIcon size={12} />
-                                ) : (
-                                  <span
-                                    aria-hidden="true"
-                                    className="mt-1 block h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-                                  />
-                                )}
-                              </span>
-                              <span className="text-[var(--ink-primary)]">{step.label}</span>
-                            </li>
-                          ))}
-                        </ul>
-
-                        <div className="mt-2.5 flex items-center gap-3 text-[13px]">
-                          {canPauseToggle && (
-                            <button
-                              type="button"
-                              onClick={() => onToggleSubAgentPause(run.id)}
-                              className="text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                            >
-                              {run.status === 'paused' ? '恢复' : '暂停'}
-                            </button>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => {
-                              setAuditHostFilter('all')
-                              onOpenToolInTab('audit')
-                            }}
-                            className="text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                          >
-                            命令
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() =>
-                              onOpenToolInTab('remote-shell', {
-                                hostId: run.hostId,
-                                title: run.hostAlias
-                              })
-                            }
-                            className="text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                          >
-                            Shell
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => onOpenToolInTab('metrics', { hostId: run.hostId })}
-                            className="text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                          >
-                            性能
-                          </button>
-                        </div>
-                      </div>
-                    </Collapse>
-                  </section>
-                )
+          <SubAgentChat
+            runs={subAgents}
+            focusRunId={activeTab.subAgentId}
+            contextMode={contextMode}
+            onTogglePause={onToggleSubAgentPause}
+            onOpenAudit={() => {
+              setAuditHostFilter('all')
+              onOpenToolInTab('audit')
+            }}
+            onOpenShell={(run) => {
+              if (!run.hostId) return
+              onOpenToolInTab('remote-shell', {
+                hostId: run.hostId,
+                title: run.hostAlias
               })
-            )}
-          </div>
+            }}
+            onOpenMetrics={(run) => {
+              if (!run.hostId) return
+              onOpenToolInTab('metrics', { hostId: run.hostId })
+            }}
+            onSendMessage={onSendSubAgentMessage}
+            onPredictComposer={onPredictComposer}
+          />
         )}
 
         {activeTab?.kind === 'audit' && (

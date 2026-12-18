@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS messages (
   role TEXT NOT NULL,
   parts_json TEXT NOT NULL,
   created_at INTEGER NOT NULL,
+  completed_at INTEGER,
+  is_streaming INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
 );
 
@@ -82,10 +84,15 @@ CREATE TABLE IF NOT EXISTS subagent_runs (
   id TEXT PRIMARY KEY,
   thread_id TEXT NOT NULL,
   title TEXT NOT NULL,
+  role TEXT,
   host_id TEXT NOT NULL,
   host_alias TEXT NOT NULL,
+  model_id TEXT,
+  model_label TEXT,
   status TEXT NOT NULL,
   steps_json TEXT NOT NULL,
+  result_summary TEXT,
+  messages_json TEXT NOT NULL DEFAULT '[]',
   started_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
   is_sample INTEGER NOT NULL DEFAULT 0,

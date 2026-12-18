@@ -4,7 +4,7 @@ import {
   getHostAccounts,
   getHostAddresses
 } from './host-utils'
-import type { HostAddress, HostRecord } from './types'
+import type { HostAddress, HostFolder, HostRecord } from './types'
 
 export type SlashCommandId =
   | 'host'
@@ -46,7 +46,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     argHint: '@主机 任务描述',
     aliases: ['ssh', 'server'],
     promptDirective:
-      '聚焦远程主机运维与排障：优先核对目标主机并调用 ssh_exec / ssh_shell_start 获取真实输出；若引用了未保存的主机且缺少账号凭据，先向用户确认登录信息，不要编造命令结果。'
+      '聚焦远程主机运维与排障：优先核对目标主机并调用 exec_command / write_stdin 获取真实输出；若引用了未保存的主机且缺少账号凭据，先向用户确认登录信息，不要编造命令结果。'
   },
   {
     id: 'inspect',
@@ -290,6 +290,30 @@ export function getSlashCommandById(id: SlashCommandId): SlashCommandDef | undef
   return SLASH_COMMANDS.find((item) => item.id === id)
 }
 
+export const COMMAND_LINK_PREFIX = 'ggterm://command/'
+const COMMAND_LINK_URI_RE = /^ggterm:\/\/command\/([a-z][a-z0-9-]*)\/?$/i
+
+export function findSlashCommandByName(name: string): SlashCommandDef | undefined {
+  const token = name.trim().replace(/^\/+/, '').toLowerCase()
+  if (!token) return undefined
+  return SLASH_COMMANDS.find(
+    (item) => item.command === token || item.aliases?.includes(token)
+  )
+}
+
+export function parseCommandLinkUrl(url: string): SlashCommandDef | null {
+  const match = url.trim().match(COMMAND_LINK_URI_RE)
+  if (!match) return null
+  return findSlashCommandByName(match[1] ?? '') ?? null
+}
+
+export function buildCommandLinkMarkdown(target: string, label?: string): string | null {
+  const def = findSlashCommandByName(target)
+  if (!def) return null
+  const rawLabel = (label ?? `/${def.command}`).replace(/[\[\]\r\n]/g, ' ').trim()
+  return `[${rawLabel || `/${def.command}`}](${COMMAND_LINK_PREFIX}${def.command})`
+}
+
 export function filterSlashCommands(query: string): SlashCommandDef[] {
   const q = query.trim().toLowerCase()
   if (!q) return SLASH_COMMANDS
@@ -525,15 +549,36 @@ function matchHostByToken(
 /**
  * Returns grouped `@` autocomplete candidates (hosts, local dirs/files, and optional ad-hoc IP/host).
  */
+function resolveHostGroupLabel(
+  host: HostRecord,
+  foldersById: ReadonlyMap<string, HostFolder>
+): string {
+  if (host.folderId) {
+    const parts: string[] = []
+    const seen = new Set<string>()
+    let current = foldersById.get(host.folderId)
+    while (current && !seen.has(current.id)) {
+      seen.add(current.id)
+      parts.unshift(current.name)
+      current = current.parentId ? foldersById.get(current.parentId) : undefined
+    }
+    if (parts.length > 0) return parts.join(' / ')
+  }
+  const legacyGroup = host.groupName?.trim()
+  return legacyGroup && legacyGroup !== '未分组' ? legacyGroup : '未分组'
+}
+
 export function getMentionCandidates(
   query: string,
   hosts: readonly HostRecord[],
   localDirs: readonly string[],
   selectedHostIds: readonly string[] = [],
-  localFiles: readonly string[] = []
+  localFiles: readonly string[] = [],
+  folders: readonly HostFolder[] = []
 ): MentionCandidate[] {
   const q = query.trim().toLowerCase()
   const selectedSet = new Set(selectedHostIds)
+  const foldersById = new Map(folders.map((folder) => [folder.id, folder]))
 
   const scoredHosts: Array<{ score: number; item: MentionHostCandidate }> = []
   for (const host of hosts) {
@@ -541,7 +586,8 @@ export function getMentionCandidates(
     const accounts = getHostAccounts(host)
     const defaultAddr = getDefaultHostAddress(host)
     const aliasLower = host.alias.toLowerCase()
-    const groupLower = host.groupName.toLowerCase()
+    const groupLabel = resolveHostGroupLabel(host, foldersById)
+    const groupLower = groupLabel.toLowerCase()
 
     const matchedAddr = q
       ? addresses.find(
@@ -579,7 +625,7 @@ export function getMentionCandidates(
         insertToken: host.alias,
         label: host.alias,
         detail: `${shownAddr.hostname}:${shownAddr.port}`,
-        meta: host.groupName || undefined,
+        meta: groupLabel,
         isSelected: selectedSet.has(host.id),
         host
       }

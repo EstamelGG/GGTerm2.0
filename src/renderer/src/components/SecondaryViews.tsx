@@ -15,6 +15,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CloseIcon,
+  ComposeIcon,
   DrawerToggleIcon,
   EditPencilIcon,
   FolderIcon,
@@ -50,6 +51,7 @@ interface SecondaryViewsProps {
   onRetryBootstrap: () => void
   onSelectHost: (hostId: string) => void
   onConnectHost: (host: HostRecord) => void
+  onCreateHostSession: (host: HostRecord) => Promise<void> | void
   onOpenCreateHost: () => void
   onOpenEditHost: (host: HostRecord) => void
   onDeleteHost: (hostId: string) => Promise<void>
@@ -130,6 +132,7 @@ export function SecondaryViews({
   onRetryBootstrap,
   onSelectHost,
   onConnectHost,
+  onCreateHostSession,
   onOpenCreateHost,
   onOpenEditHost,
   onDeleteHost,
@@ -147,6 +150,11 @@ export function SecondaryViews({
   })
   const [hostQuery, setHostQuery] = useState('')
   const [openHostMenuId, setOpenHostMenuId] = useState<string | null>(null)
+  const [hostContextMenu, setHostContextMenu] = useState<{
+    host: HostRecord
+    x: number
+    y: number
+  } | null>(null)
   const [hostTestStatus, setHostTestStatus] = useState<
     Record<string, { status: 'testing' | 'ok' | 'fail'; label: string }>
   >({})
@@ -180,23 +188,38 @@ export function SecondaryViews({
   }, [autoOpenAddHost, activeNav, onOpenCreateHost])
 
   useEffect(() => {
-    if (!openHostMenuId) return
+    if (!openHostMenuId && !hostContextMenu) return
     const onPointerDown = (e: MouseEvent) => {
       const target = e.target as HTMLElement | null
-      if (!target?.closest('[data-host-menu="true"]')) {
+      if (
+        !target?.closest('[data-host-menu="true"]') &&
+        !target?.closest('[data-host-context-menu="true"]')
+      ) {
         setOpenHostMenuId(null)
+        setHostContextMenu(null)
       }
     }
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setOpenHostMenuId(null)
+      if (e.key === 'Escape') {
+        setOpenHostMenuId(null)
+        setHostContextMenu(null)
+      }
+    }
+    const onDismiss = () => {
+      setOpenHostMenuId(null)
+      setHostContextMenu(null)
     }
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
+    window.addEventListener('scroll', onDismiss, true)
+    window.addEventListener('resize', onDismiss)
     return () => {
       document.removeEventListener('mousedown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
+      window.removeEventListener('scroll', onDismiss, true)
+      window.removeEventListener('resize', onDismiss)
     }
-  }, [openHostMenuId])
+  }, [openHostMenuId, hostContextMenu])
 
   const folderHostIdsMap = useMemo(() => {
     const map = new Map<string, string[]>()
@@ -283,6 +306,80 @@ export function SecondaryViews({
     }))
   }
 
+  const closeHostMenus = () => {
+    setOpenHostMenuId(null)
+    setHostContextMenu(null)
+  }
+
+  const renderHostMenuItems = (host: HostRecord) => (
+    <>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          closeHostMenus()
+          void onCreateHostSession(host)
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+      >
+        <ComposeIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+        <span>创建会话</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          closeHostMenus()
+          onOpenEditHost(host)
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+      >
+        <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+        <span>编辑</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          closeHostMenus()
+          void handleTestHostDefault(host)
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+      >
+        <MetricsPulseIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+        <span>测试连接</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          closeHostMenus()
+          void onToggleHostPin(host.id)
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+      >
+        {host.isPinned ? (
+          <PinOffIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+        ) : (
+          <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+        )}
+        <span>{host.isPinned ? '取消置顶' : '置顶'}</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          closeHostMenus()
+          setConfirmDeleteHost(host)
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
+      >
+        <TrashIcon size={12} className="shrink-0" />
+        <span>删除</span>
+      </button>
+    </>
+  )
+
   const handleToggleAllAssetFolders = () => {
     if (anyAssetFolderExpanded) {
       setExpandedAssetFolders({})
@@ -352,6 +449,16 @@ export function SecondaryViews({
       <Collapse key={host.id} open={!isLeaving} allowOverflowWhenOpen>
         <div
           onClick={() => onSelectHost(host.id)}
+          onContextMenu={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+            setOpenHostMenuId(null)
+            setHostContextMenu({
+              host,
+              x: Math.max(8, Math.min(event.clientX, window.innerWidth - 156)),
+              y: Math.max(8, Math.min(event.clientY, window.innerHeight - 232))
+            })
+          }}
           aria-selected={isSelected}
           className={`group relative flex h-10 cursor-pointer items-center gap-2 rounded-xl px-2 text-[13.5px] transition-colors ${
             isRoot ? 'mx-1.5' : 'mr-2'
@@ -453,61 +560,15 @@ export function SecondaryViews({
               <div
                 role="menu"
                 aria-label={`${host.alias} 操作`}
-                className="absolute right-0 top-8 z-30 flex w-28 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
+                data-host-menu="true"
+                onContextMenu={(event) => {
+                  event.preventDefault()
+                  event.stopPropagation()
+                }}
+                className="absolute right-0 top-8 z-30 flex w-32 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
                 style={{ boxShadow: 'var(--shadow-popover)' }}
               >
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpenHostMenuId(null)
-                    onOpenEditHost(host)
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <span>编辑</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpenHostMenuId(null)
-                    void handleTestHostDefault(host)
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  <MetricsPulseIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <span>测试连接</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpenHostMenuId(null)
-                    void onToggleHostPin(host.id)
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  {host.isPinned ? (
-                    <PinOffIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                  ) : (
-                    <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                  )}
-                  <span>{host.isPinned ? '取消置顶' : '置顶'}</span>
-                </button>
-                <button
-                  type="button"
-                  role="menuitem"
-                  onClick={() => {
-                    setOpenHostMenuId(null)
-                    setConfirmDeleteHost(host)
-                  }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  <TrashIcon size={12} className="shrink-0" />
-                  <span>删除</span>
-                </button>
+                {renderHostMenuItems(host)}
               </div>
             )}
           </div>
@@ -896,11 +957,19 @@ export function SecondaryViews({
                 <div key={run.id} className="p-4">
                   <div className="flex items-center justify-between gap-2">
                     <div className="min-w-0">
-                      <div className="truncate text-[14.5px] font-semibold text-[var(--ink-primary)]">
-                        {run.title}
+                      <div className="flex items-center gap-2">
+                        <span className="truncate text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                          {run.title}
+                        </span>
+                        {(run.modelLabel || run.modelId) && (
+                          <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                            {run.modelLabel || run.modelId}
+                          </span>
+                        )}
                       </div>
                       <div className="mt-0.5 font-mono text-[13px] text-[var(--ink-secondary)]">
                         {run.hostAlias}
+                        {run.role ? ` · ${run.role}` : ''}
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
@@ -1032,6 +1101,26 @@ export function SecondaryViews({
                 ))}
             </div>
           </div>
+        </div>
+      )}
+
+      {hostContextMenu && (
+        <div
+          role="menu"
+          aria-label={`${hostContextMenu.host.alias} 操作`}
+          data-host-context-menu="true"
+          onContextMenu={(event) => {
+            event.preventDefault()
+            event.stopPropagation()
+          }}
+          className="fixed z-[95] flex w-32 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
+          style={{
+            left: `${hostContextMenu.x}px`,
+            top: `${hostContextMenu.y}px`,
+            boxShadow: 'var(--shadow-popover)'
+          }}
+        >
+          {renderHostMenuItems(hostContextMenu.host)}
         </div>
       )}
 
