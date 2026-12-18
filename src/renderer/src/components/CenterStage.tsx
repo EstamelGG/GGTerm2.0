@@ -519,6 +519,7 @@ export function CenterStage({
   const [predictionDismissedKey, setPredictionDismissedKey] = useState<string | null>(null)
   const [predictionLoading, setPredictionLoading] = useState(false)
   const [stopping, setStopping] = useState(false)
+  const [pinToBottomSignal, setPinToBottomSignal] = useState(0)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
@@ -1230,6 +1231,7 @@ export function CenterStage({
       activeModes.length > 0 ? activeModes : undefined,
       pendingImages.length > 0 ? pendingImages : undefined
     )
+    setPinToBottomSignal((value) => value + 1)
     setPendingImages([])
     setImageError(null)
     setCaretPos(0)
@@ -1412,6 +1414,7 @@ export function CenterStage({
               contentClassName="max-w-[700px]"
               paddingTop={18}
               paddingBottom={28}
+              pinToBottomSignal={pinToBottomSignal}
               renderItem={(msg) => {
                 if (msg.role === 'user') {
                   const text = msg.parts

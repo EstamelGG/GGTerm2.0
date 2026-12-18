@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode
 } from 'react'
+import { isReducedMotion } from '../utils/motion'
 
 interface VirtualMessageListProps<T> {
   items: T[]
@@ -18,6 +19,7 @@ interface VirtualMessageListProps<T> {
   paddingBottom?: number
   className?: string
   contentClassName?: string
+  pinToBottomSignal?: number
 }
 
 /**
@@ -34,7 +36,8 @@ export function VirtualMessageList<T>({
   paddingTop = 16,
   paddingBottom = 24,
   className = '',
-  contentClassName = ''
+  contentClassName = '',
+  pinToBottomSignal
 }: VirtualMessageListProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null)
   const heightsRef = useRef<Map<string, number>>(new Map())
@@ -45,6 +48,9 @@ export function VirtualMessageList<T>({
   const appliedResetKeyRef = useRef(resetKey)
   const pendingThreadResetRef = useRef(false)
   const rafScrollRef = useRef<number | null>(null)
+  const bottomAnimationRef = useRef<number | null>(null)
+  const lastPinAtRef = useRef(0)
+  const prevPinSignalRef = useRef(pinToBottomSignal)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(640)
   const [, bumpTick] = useState(0)
@@ -72,7 +78,59 @@ export function VirtualMessageList<T>({
       for (const ro of observersRef.current.values()) ro.disconnect()
       observersRef.current.clear()
       if (rafScrollRef.current !== null) cancelAnimationFrame(rafScrollRef.current)
+      if (bottomAnimationRef.current !== null) {
+        cancelAnimationFrame(bottomAnimationRef.current)
+      }
     }
+  }, [])
+
+  const animateToBottom = useCallback((duration = 320) => {
+    const el = containerRef.current
+    if (!el) return
+    if (bottomAnimationRef.current !== null) {
+      cancelAnimationFrame(bottomAnimationRef.current)
+      bottomAnimationRef.current = null
+    }
+    stickBottomRef.current = true
+    const jumpToBottom = () => {
+      const node = containerRef.current
+      if (!node) return
+      node.scrollTop = node.scrollHeight
+      lastScrollTopRef.current = node.scrollTop
+      setScrollTop(node.scrollTop)
+    }
+    if (isReducedMotion()) {
+      jumpToBottom()
+      return
+    }
+    const startTop = el.scrollTop
+    const initialTarget = Math.max(0, el.scrollHeight - el.clientHeight)
+    if (initialTarget - startTop <= 1) {
+      jumpToBottom()
+      return
+    }
+    const startTime = performance.now()
+    const step = (now: number) => {
+      const node = containerRef.current
+      if (!node || !stickBottomRef.current) {
+        bottomAnimationRef.current = null
+        return
+      }
+      const progress = Math.min(1, (now - startTime) / duration)
+      const eased = 1 - Math.pow(1 - progress, 3)
+      const target = Math.max(0, node.scrollHeight - node.clientHeight)
+      const nextTop = startTop + (target - startTop) * eased
+      node.scrollTop = nextTop
+      lastScrollTopRef.current = node.scrollTop
+      setScrollTop(node.scrollTop)
+      if (progress < 1) {
+        bottomAnimationRef.current = requestAnimationFrame(step)
+      } else {
+        bottomAnimationRef.current = null
+        if (stickBottomRef.current) jumpToBottom()
+      }
+    }
+    bottomAnimationRef.current = requestAnimationFrame(step)
   }, [])
 
   const prevLengthRef = useRef(items.length)
@@ -82,6 +140,10 @@ export function VirtualMessageList<T>({
     if (!el) return
     if (pendingThreadResetRef.current) {
       pendingThreadResetRef.current = false
+      if (bottomAnimationRef.current !== null) {
+        cancelAnimationFrame(bottomAnimationRef.current)
+        bottomAnimationRef.current = null
+      }
       prevLengthRef.current = items.length
       stickBottomRef.current = true
       el.scrollTop = el.scrollHeight
@@ -90,22 +152,40 @@ export function VirtualMessageList<T>({
       return
     }
     if (items.length > prevLengthRef.current && stickBottomRef.current) {
-      requestAnimationFrame(() => {
-        const node = containerRef.current
-        if (!node || !stickBottomRef.current) return
-        node.scrollTop = node.scrollHeight
-        lastScrollTopRef.current = node.scrollTop
-        setScrollTop(node.scrollTop)
-      })
+      if (bottomAnimationRef.current === null) {
+        if (performance.now() - lastPinAtRef.current < 800) {
+          animateToBottom(300)
+        } else {
+          requestAnimationFrame(() => {
+            const node = containerRef.current
+            if (!node || !stickBottomRef.current || bottomAnimationRef.current !== null) return
+            node.scrollTop = node.scrollHeight
+            lastScrollTopRef.current = node.scrollTop
+            setScrollTop(node.scrollTop)
+          })
+        }
+      }
     }
     prevLengthRef.current = items.length
-  }, [resetKey, items.length])
+  }, [animateToBottom, resetKey, items.length])
+
+  useLayoutEffect(() => {
+    if (
+      pinToBottomSignal === undefined ||
+      pinToBottomSignal === prevPinSignalRef.current
+    ) {
+      return
+    }
+    prevPinSignalRef.current = pinToBottomSignal
+    lastPinAtRef.current = performance.now()
+    animateToBottom(340)
+  }, [animateToBottom, pinToBottomSignal])
 
   // Keep the viewport pinned to the bottom after layout/measurement updates
   // until the user scrolls away from the bottom.
   useLayoutEffect(() => {
     const el = containerRef.current
-    if (!el || !stickBottomRef.current) return
+    if (!el || !stickBottomRef.current || bottomAnimationRef.current !== null) return
     el.scrollTop = el.scrollHeight
     const nextTop = el.scrollTop
     lastScrollTopRef.current = nextTop
@@ -185,8 +265,12 @@ export function VirtualMessageList<T>({
     if (!el) return
     const nextTop = el.scrollTop
     const distanceFromBottom = el.scrollHeight - nextTop - el.clientHeight
-    if (nextTop < lastScrollTopRef.current - 1) {
-      stickBottomRef.current = false
+    if (bottomAnimationRef.current === null) {
+      if (nextTop < lastScrollTopRef.current - 1) {
+        stickBottomRef.current = false
+      } else if (distanceFromBottom <= 24) {
+        stickBottomRef.current = true
+      }
     } else if (distanceFromBottom <= 24) {
       stickBottomRef.current = true
     }

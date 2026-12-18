@@ -993,7 +993,8 @@
 
 .browser-agent-lock-ring {
   position: absolute;
-  inset: 0;
+  inset: 4px;
+  border-radius: 16px;
   pointer-events: none;
   padding: 3px;
   background: conic-gradient(
