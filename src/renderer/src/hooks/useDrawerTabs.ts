@@ -77,7 +77,13 @@ export function useDrawerTabs({
     (
       stack: 'session' | 'asset',
       kind: Exclude<DrawerTabKind, 'new-tab'>,
-      options?: { hostId?: string; subAgentId?: string; title?: string; url?: string },
+      options?: {
+        hostId?: string
+        subAgentId?: string
+        title?: string
+        url?: string
+        forceNew?: boolean
+      },
       behavior?: { revealDrawer?: boolean }
     ) => {
       if (behavior?.revealDrawer !== false) {
@@ -92,7 +98,7 @@ export function useDrawerTabs({
               ? prev.tabs.find((t) => t.kind === 'remote-shell' && t.hostId === options.hostId)
               : prev.tabs.find((t) => t.kind === 'remote-shell' && !t.hostId)
             : kind === 'browser'
-              ? options?.url
+              ? !options?.forceNew && options?.url
                 ? prev.tabs.find((t) => t.kind === 'browser' && t.url === options.url)
                 : undefined
               : prev.tabs.find((t) => t.kind === kind)
@@ -167,7 +173,13 @@ export function useDrawerTabs({
   const openDrawerTab = useCallback(
     (
       kind: Exclude<DrawerTabKind, 'new-tab'>,
-      options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
+      options?: {
+        hostId?: string
+        subAgentId?: string
+        title?: string
+        url?: string
+        forceNew?: boolean
+      }
     ) => {
       const stack = activeNav === 'hosts' ? 'asset' : 'session'
       const resolvedOptions =

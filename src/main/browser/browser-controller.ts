@@ -97,6 +97,18 @@ function isBlankUrl(url: string | undefined): boolean {
   return !normalized || normalized === 'about:blank'
 }
 
+function isCertificateErrorMessage(message: string): boolean {
+  return message.includes('ERR_CERT_') || /\(-2(?:0\d|1[0-7])\)/.test(message)
+}
+
+function formatNavigationError(error: unknown): string {
+  const message = error instanceof Error ? error.message : String(error)
+  if (isCertificateErrorMessage(message)) {
+    return `HTTPS 证书不受信任：${message}。网页标签中已显示证书确认提示，请用户在界面点击「继续访问（不安全）」后重试。`
+  }
+  return message
+}
+
 function urlsRoughlyMatch(left: string | undefined, right: string | undefined): boolean {
   if (!left || !right) return false
   const normalize = (value: string) => {
@@ -242,7 +254,7 @@ export class BrowserController {
   private pendingAgentControl: BrowserAgentControlState | null = null
   private activeTabId: string | null = null
   private pendingOpen: PendingOpen | null = null
-  private openViewPromise: Promise<WebContents> | null = null
+  private openQueue: Promise<void> = Promise.resolve()
 
   constructor(private readonly getWindow: () => BrowserWindow | null) {}
 
@@ -464,15 +476,13 @@ export class BrowserController {
     return null
   }
 
-  private requestRendererOpenTab(url: string): Promise<WebContents> {
-    if (this.openViewPromise) return this.openViewPromise
-
+  private sendRendererOpenRequest(url: string): Promise<WebContents> {
     const win = this.getWindow()
     if (!win || win.isDestroyed()) {
       return Promise.reject(new Error('主窗口不可用，无法打开内嵌网页'))
     }
 
-    this.openViewPromise = new Promise<WebContents>((resolve, reject) => {
+    return new Promise<WebContents>((resolve, reject) => {
       const requestId = randomUUID().slice(0, 8)
       const timer = setTimeout(() => {
         if (this.pendingOpen?.requestId === requestId) {
@@ -483,11 +493,17 @@ export class BrowserController {
 
       this.pendingOpen = { requestId, url, resolve, reject, timer }
       win.webContents.send(IPC_CHANNELS.BROWSER_OPEN_REQUEST, { requestId, url })
-    }).finally(() => {
-      this.openViewPromise = null
     })
+  }
 
-    return this.openViewPromise
+  private requestRendererOpenTab(url: string): Promise<WebContents> {
+    const request = () => this.sendRendererOpenRequest(url)
+    const next = this.openQueue.then(request, request)
+    this.openQueue = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
   }
 
   private async ensureWebContents(initialUrl = 'about:blank'): Promise<WebContents> {
@@ -499,7 +515,9 @@ export class BrowserController {
   private async getPageInfo(
     contents: WebContents
   ): Promise<Omit<BrowserPageInfo, 'ok'>> {
-    const entry = this.views.get(this.activeTabId ?? '')
+    const entry =
+      Array.from(this.views.values()).find((view) => view.webContentsId === contents.id) ??
+      this.views.get(this.activeTabId ?? '')
     return {
       tabId: entry?.tabId ?? this.activeTabId ?? undefined,
       url: contents.getURL(),
@@ -592,32 +610,28 @@ export class BrowserController {
     const url = normalizeBrowserUrl(rawUrl)
     if (!url) return { ok: false, error: `无效的网址：${rawUrl}` }
 
+    let contents: WebContents | null = null
     try {
-      let contents = this.getActiveWebContents()
-      if (!contents) {
-        contents = await this.requestRendererOpenTab(url)
-        const currentUrl = contents.getURL()
-        if (urlsRoughlyMatch(currentUrl, url) && !contents.isLoadingMainFrame()) {
-          return { ok: true, ...(await this.getPageInfo(contents)) }
-        }
-        if (contents.isLoading() || contents.isLoadingMainFrame()) {
-          await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
-          if (isBlankUrl(contents.getURL()) && !isBlankUrl(url)) {
-            await this.loadUrlOn(contents, url)
-          }
-        } else if (!urlsRoughlyMatch(currentUrl, url)) {
+      contents = await this.requestRendererOpenTab(url)
+      const currentUrl = contents.getURL()
+      if (urlsRoughlyMatch(currentUrl, url) && !contents.isLoadingMainFrame()) {
+        return { ok: true, ...(await this.getPageInfo(contents)) }
+      }
+      if (contents.isLoading() || contents.isLoadingMainFrame()) {
+        await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
+        if (isBlankUrl(contents.getURL()) && !isBlankUrl(url)) {
           await this.loadUrlOn(contents, url)
         }
-      } else if (urlsRoughlyMatch(contents.getURL(), url)) {
-        if (contents.isLoadingMainFrame()) {
-          await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
-        }
-      } else {
+      } else if (!urlsRoughlyMatch(currentUrl, url)) {
         await this.loadUrlOn(contents, url)
       }
       return { ok: true, ...(await this.getPageInfo(contents)) }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return {
+        ok: false,
+        error: formatNavigationError(error),
+        ...(contents && !contents.isDestroyed() ? await this.getPageInfo(contents) : {})
+      }
     }
   }
 
@@ -635,7 +649,7 @@ export class BrowserController {
       await this.loadUrlOn(contents, url)
       return { ok: true, ...(await this.getPageInfo(contents)) }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: formatNavigationError(error) }
     }
   }
 

@@ -2738,7 +2738,7 @@ export function createAgentTools(
   const browserTools: ToolSet = {
     browser_open: tool({
       description:
-        'Open a URL in the embedded browser pane only when the page is not already open or a new URL/tab is required. If the target page is already open in the current browser state, continue from it with browser_inspect instead of reopening or refreshing it.',
+        'Open a URL in a new embedded browser tab and bring it to the foreground. Use browser_navigate to reuse the active tab, or browser_inspect if the target page is already open in the current browser state.',
       inputSchema: z.object({
         url: z.string().min(1),
         reason: z.string().min(1)

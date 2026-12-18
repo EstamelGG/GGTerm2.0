@@ -43,6 +43,7 @@ import { SettingsPage, type SettingsSection } from './components/SettingsPage'
 import { TitleBar } from './components/TitleBar'
 import { TooltipLayer } from './components/TooltipLayer'
 import { getReadableInk, normalizeHexColor } from './utils/color'
+import { formatBrowserTabTitle } from './utils/browser-url'
 import {
   loadBrowserFavorites,
   loadBrowserHistory,
@@ -424,6 +425,8 @@ export function App() {
   activeProjectIdRef.current = activeProjectId
   const activeNavRef = useRef(activeNav)
   activeNavRef.current = activeNav
+  const navigateRef = useRef(navigate)
+  navigateRef.current = navigate
   const sessionKeyRef = useRef(sessionKey)
   sessionKeyRef.current = sessionKey
   const hostsRef = useRef(hosts)
@@ -780,7 +783,18 @@ export function App() {
       )
     })
     const offBrowser = bridge.onBrowserOpenRequest((request) => {
-      openDrawerTab('browser', { url: request.url })
+      if (activeNavRef.current !== 'chat') {
+        navigateRef.current({
+          nav: 'chat',
+          projectId: activeProjectIdRef.current,
+          threadId: activeThreadIdRef.current
+        })
+      }
+      openTabInStack('session', 'browser', {
+        url: request.url,
+        title: formatBrowserTabTitle(request.url),
+        forceNew: true
+      })
     })
 
     return () => {
@@ -789,7 +803,7 @@ export function App() {
       offThreadTitle()
       offBrowser()
     }
-  }, [bridge, openDrawerTab, refreshWorkspaceData])
+  }, [bridge, openTabInStack, refreshWorkspaceData])
 
   useEffect(() => {
     const onResize = () => {
