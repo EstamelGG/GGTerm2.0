@@ -1,7 +1,9 @@
 {
   "name": "ggterm",
+  "productName": "GGTerm",
   "version": "2.0.0",
   "description": "GGTerm2.0: Conversation-first SSH infrastructure operations desktop workspace",
+  "author": "EstamelGG",
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",
@@ -9,6 +11,7 @@
     "dev": "electron-vite dev",
     "dev:web": "vite --config vite.renderer.config.ts",
     "build": "electron-vite build",
+    "dist:mac": "pnpm build && electron-builder --mac dir --arm64 && codesign --force --deep --sign - dist/mac-arm64/GGTerm.app && ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm.app dist/GGTerm-$npm_package_version-arm64-mac.zip",
     "preview": "electron-vite preview",
     "postinstall": "node scripts/ensure-pty-permissions.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
@@ -37,11 +40,49 @@
     "@types/ssh2": "^1.15.6",
     "@vitejs/plugin-react": "^6.3.1",
     "electron": "^45.8.0",
+    "electron-builder": "26.18.0",
     "electron-vite": "^6.0.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "tailwindcss": "^4.3.5",
     "typescript": "^7.0.2",
     "vite": "^8.4.4"
+  },
+  "build": {
+    "appId": "com.estamelgg.ggterm",
+    "productName": "GGTerm",
+    "directories": {
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "files": [
+      "out/**/*",
+      "package.json"
+    ],
+    "asar": true,
+    "asarUnpack": [
+      "node_modules/node-pty/prebuilds/**/*"
+    ],
+    "npmRebuild": false,
+    "mac": {
+      "category": "public.app-category.developer-tools",
+      "icon": "build/icon.icns",
+      "target": [
+        {
+          "target": "dir",
+          "arch": [
+            "arm64"
+          ]
+        }
+      ],
+      "extendInfo": {
+        "CFBundleDisplayName": "GGTerm",
+        "NSAppTransportSecurity": {
+          "NSAllowsArbitraryLoads": true,
+          "NSAllowsLocalNetworking": true
+        },
+        "NSLocalNetworkUsageDescription": "GGTerm needs local network access to connect to hosts on your LAN, including local virtual machines."
+      }
+    }
   }
 }

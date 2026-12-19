@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -7,6 +8,7 @@ import {
   type ClipboardEvent,
   type ReactNode
 } from 'react'
+import { createPortal } from 'react-dom'
 import {
   Activity,
   AtSign,
@@ -99,6 +101,7 @@ import {
 import { ContextCompactionNotice } from './ContextCompactionNotice'
 import { renderComposerBackdrop } from './ComposerBackdrop'
 import { ConversationScrollbar } from './ConversationScrollbar'
+import { ExecSessionViewerModal } from './ExecSessionViewerModal'
 import { ImageLightbox, type ImageLightboxSource } from './ImageLightbox'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprovalPanel'
@@ -120,6 +123,7 @@ interface CenterStageProps {
   activeThread: ThreadRecord | null
   messages: ChatMessage[]
   contextUsageProfile: ContextUsageProfile | null
+  integratedTitleBar?: boolean
   enteringMessageId?: string | null
   hosts: HostRecord[]
   folders: HostFolder[]
@@ -452,6 +456,7 @@ export function CenterStage({
   activeThread,
   messages,
   contextUsageProfile,
+  integratedTitleBar = false,
   enteringMessageId = null,
   hosts,
   folders,
@@ -523,6 +528,7 @@ export function CenterStage({
     previousUrlMentions: DraftUrlMention[]
   } | null>(null)
   const [imagePreview, setImagePreview] = useState<ImageLightboxSource | null>(null)
+  const [execSessionViewerId, setExecSessionViewerId] = useState<string | null>(null)
   const [decidingToolCalls, setDecidingToolCalls] = useState<Set<string>>(() => new Set())
   const [pendingImages, setPendingImages] = useState<ImageAttachmentInput[]>([])
   const [imageError, setImageError] = useState<string | null>(null)
@@ -534,6 +540,7 @@ export function CenterStage({
   const [predictionLoading, setPredictionLoading] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [pinToBottomSignal, setPinToBottomSignal] = useState(0)
+  const [titleBarSlot, setTitleBarSlot] = useState<HTMLElement | null>(null)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
@@ -747,6 +754,14 @@ export function CenterStage({
 
   const activeProjectId = activeProject?.id ?? null
   const activeThreadId = activeThread?.id ?? null
+
+  useLayoutEffect(() => {
+    if (!integratedTitleBar) {
+      setTitleBarSlot(null)
+      return
+    }
+    setTitleBarSlot(document.getElementById('titlebar-content-slot'))
+  }, [integratedTitleBar])
 
   useEffect(() => {
     setPendingImages([])
@@ -1485,10 +1500,9 @@ export function CenterStage({
     decidingToolCalls.has(item.toolCallId)
   )
 
-  return (
-    <main className="@container flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
-      <header className="app-drag-region relative flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-panel)] px-2.5 @[440px]:px-3.5">
-        <div className="app-no-drag flex min-w-0 items-center gap-1.5">
+  const renderHeaderContents = () => (
+    <>
+      <div className="app-no-drag flex min-w-0 items-center gap-1.5">
           {sidebarCollapsed && (
             <button
               type="button"
@@ -1555,8 +1569,30 @@ export function CenterStage({
               )}
             </button>
           )}
-        </div>
-      </header>
+      </div>
+    </>
+  )
+
+  return (
+    <main
+      className={`@container flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)] ${
+        integratedTitleBar && !sidebarCollapsed ? 'border-l border-[var(--border-panel)]' : ''
+      }`}
+    >
+      {integratedTitleBar ? (
+        titleBarSlot
+          ? createPortal(
+              <div className="@container flex h-full min-w-0 items-center justify-between gap-2 px-2.5 @[440px]:px-3.5">
+                {renderHeaderContents()}
+              </div>,
+              titleBarSlot
+            )
+          : null
+      ) : (
+        <header className="app-drag-region relative flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-panel)] px-2.5 @[440px]:px-3.5">
+          {renderHeaderContents()}
+        </header>
+      )}
 
       {messages.length === 0 ? (
         <div className="flex-1 overflow-y-auto px-3.5 @[480px]:px-6">
@@ -1993,6 +2029,7 @@ export function CenterStage({
                           hasPendingApproval={pendingApproval}
                           parts={msg.parts}
                           onOpenAuditDrawer={onOpenAuditDrawer}
+                          onOpenExecSessionView={setExecSessionViewerId}
                         >
                           {processNodes.length > 0 ? processNodes : undefined}
                         </TaskActivity>
@@ -3059,6 +3096,10 @@ export function CenterStage({
           </div>
         </div>
       </div>
+      <ExecSessionViewerModal
+        sessionId={execSessionViewerId}
+        onClose={() => setExecSessionViewerId(null)}
+      />
       <ImageLightbox image={imagePreview} onClose={() => setImagePreview(null)} />
     </main>
   )

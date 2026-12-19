@@ -8,6 +8,8 @@ import {
   type ApprovalDecisionInput,
   type ApprovalDecisionResult,
   type AuditLogOutputResult,
+  type AuditLogOutputSearchInput,
+  type AuditLogOutputSearchResult,
   type BrowserRegisterViewInput,
   type CreateFolderInput,
   type CreateHostInput,
@@ -19,8 +21,10 @@ import {
   type EditAndResendMessageInput,
   type EditAndResendMessageResult,
   type EditAction,
+  type ExecSessionViewResult,
   type FetchUrlTitleResult,
   type LocalOpenRequestEvent,
+  type MoveThreadsToProjectInput,
   type ReadRemoteFileInput,
   type ReadRemoteFileResult,
   type RunAgentInput,
@@ -36,6 +40,7 @@ import {
   type SubAgentUserMessageInput,
   type SubAgentUserMessageResult,
   type TestHostConnectionInput,
+  type UpdateAgentApprovalPolicyInput,
   type UpdateThreadPatch
 } from '@shared/ipc'
 import {
@@ -788,6 +793,28 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(
+    IPC_CHANNELS.AUDIT_LOG_OUTPUT_SEARCH,
+    (_event, input: AuditLogOutputSearchInput): AuditLogOutputSearchResult => {
+      const query = typeof input?.query === 'string' ? input.query.trim().toLowerCase() : ''
+      if (!query) return { ok: true, ids: [] }
+      const scopeIds =
+        Array.isArray(input.entryIds) && input.entryIds.length > 0
+          ? new Set(input.entryIds.filter((id): id is string => typeof id === 'string'))
+          : null
+      const ids: string[] = []
+      for (const entry of db.listAuditLogs()) {
+        if (scopeIds && !scopeIds.has(entry.id)) continue
+        if (entry.status === 'pending' || entry.status === 'running') continue
+        const output = db.getAuditLogOutput(entry.id)
+        if (output && output.toLowerCase().includes(query)) {
+          ids.push(entry.id)
+        }
+      }
+      return { ok: true, ids }
+    }
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.SETTINGS_UPDATE,
     async (_event, patch: Partial<AppSettings> & { apiKey?: string }): Promise<AppSettings> => {
       const { apiKey, ...rest } = patch
@@ -1267,6 +1294,42 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(
+    IPC_CHANNELS.EXEC_SESSION_VIEW_GET,
+    (_event, sessionId: string, after?: number): ExecSessionViewResult => {
+      if (typeof sessionId !== 'string' || !sessionId.trim()) {
+        return { ok: false, error: '无效的 Shell 会话 ID' }
+      }
+      const view =
+        localShellManager.getExecSessionView(sessionId, after) ??
+        sshManager.getExecSessionView(sessionId, after)
+      if (view) {
+        return { ok: true, ...view }
+      }
+      const stored = db.getExecSessionHistory(sessionId)
+      if (stored) {
+        return {
+          ok: true,
+          sessionId: stored.sessionId,
+          recovered: stored.recovered,
+          kind: stored.kind,
+          hostId: stored.hostId,
+          hostAlias: stored.hostAlias,
+          command: stored.command,
+          cwd: stored.cwd,
+          tty: stored.tty,
+          // A persisted snapshot without a live process cannot produce further output.
+          running: false,
+          exitCode: stored.exitCode,
+          createdAt: stored.createdAt,
+          lastActivityAt: stored.lastActivityAt,
+          transcript: stored.transcript
+        }
+      }
+      return { ok: false, sessionId, error: '终端会话已过期或不存在' }
+    }
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.SHELL_RESIZE,
     (_event, input: ShellResizeInput): { ok: boolean; error?: string } => {
       const session = getManagedShellSession(input.sessionId)
@@ -1407,7 +1470,7 @@ export function registerIpcHandlers(
         updatedAt: now
       }
       const created = db.insertThread(thread)
-      sendDataChanged('threads')
+      sendDataChanged(created.projectId ? 'all' : 'threads')
       return created
     }
   )
@@ -1416,8 +1479,21 @@ export function registerIpcHandlers(
     IPC_CHANNELS.THREAD_UPDATE,
     (_event, threadId: string, patch: UpdateThreadPatch) => {
       const updated = db.updateThread(threadId, patch)
-      if (updated) sendDataChanged('threads')
+      if (updated) sendDataChanged(patch.projectId !== undefined ? 'all' : 'threads')
       return updated
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.THREAD_MOVE_TO_PROJECT,
+    (_event, input: MoveThreadsToProjectInput) => {
+      if (!input || !Array.isArray(input.threadIds)) return null
+      const result = db.moveThreadsToProject(
+        input.threadIds.filter((id): id is string => typeof id === 'string'),
+        typeof input.projectId === 'string' ? input.projectId : null
+      )
+      if (result) sendDataChanged('all')
+      return result
     }
   )
 
@@ -2015,6 +2091,22 @@ export function registerIpcHandlers(
         status: decision,
         summary: decision === 'approved' ? '已批准，正在后台执行' : '已拒绝本次操作'
       }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.AGENT_APPROVAL_POLICY_UPDATE,
+    (_event, input: UpdateAgentApprovalPolicyInput) => {
+      if (
+        !input ||
+        (input.approvalPolicy !== 'readonly-auto' &&
+          input.approvalPolicy !== 'confirm-all' &&
+          input.approvalPolicy !== 'full-auto')
+      ) {
+        return { ok: false }
+      }
+      runtime.updateApprovalPolicy(input.approvalPolicy)
+      return { ok: true }
     }
   )
 

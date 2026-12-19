@@ -21,6 +21,7 @@ interface MenuItemDef {
 interface TitleBarProps {
   isElectronDarwin: boolean
   settingsMode?: boolean
+  titleBarContentLeft?: number
   sidebarVisible: boolean
   canGoBack: boolean
   canGoForward: boolean
@@ -72,6 +73,7 @@ function CloseGlyph() {
 export function TitleBar({
   isElectronDarwin,
   settingsMode = false,
+  titleBarContentLeft = 184,
   sidebarVisible,
   canGoBack,
   canGoForward,
@@ -131,6 +133,12 @@ export function TitleBar({
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [aboutOpen])
 
+  useEffect(() => {
+    const showAbout = () => setAboutOpen(true)
+    window.addEventListener('ggterm:show-about', showAbout)
+    return () => window.removeEventListener('ggterm:show-about', showAbout)
+  }, [])
+
   const menus: Array<{ key: MenuKey; label: string; items: MenuItemDef[] }> = [
     {
       key: 'file',
@@ -187,15 +195,27 @@ export function TitleBar({
   return (
     <>
       <header
-        className={`app-drag-region relative z-50 flex h-10 shrink-0 items-center justify-between border-b border-[var(--border-panel)] bg-[var(--bg-sidebar)] select-none ${
-          isElectronDarwin ? 'pl-[90px]' : 'pl-2'
+        className={`app-drag-region relative z-50 flex h-10 shrink-0 items-center justify-between bg-[var(--bg-sidebar)] select-none ${
+          isElectronDarwin ? 'pl-[90px]' : 'border-b border-[var(--border-panel)] pl-2'
         } pr-0`}
         onDoubleClick={(event) => {
           if ((event.target as HTMLElement).closest('button')) return
           bridge.windowToggleMaximize()
         }}
       >
-        <div ref={menuBarRef} className="app-no-drag flex min-w-0 items-center gap-0.5">
+        {isElectronDarwin && (
+          <div
+            aria-hidden="true"
+            className={`pointer-events-none absolute inset-y-0 right-0 z-0 rounded-tl-[12px] bg-[var(--bg-canvas)] ${
+              sidebarVisible ? 'border-l border-[var(--border-panel)]' : ''
+            }`}
+            style={{ left: `${sidebarVisible ? titleBarContentLeft : 0}px` }}
+          />
+        )}
+        <div
+          ref={menuBarRef}
+          className="app-no-drag relative z-10 flex min-w-0 items-center gap-0.5"
+        >
           {!settingsMode && (
             <>
               <button
@@ -231,11 +251,12 @@ export function TitleBar({
             </>
           )}
 
-          <nav
-            aria-label="应用菜单"
-            className={`flex items-center gap-0.5 ${settingsMode ? '' : 'ml-1.5'}`}
-          >
-            {menus.map((menu) => (
+          {!isElectronDarwin && (
+            <nav
+              aria-label="应用菜单"
+              className={`flex items-center gap-0.5 ${settingsMode ? '' : 'ml-1.5'}`}
+            >
+              {menus.map((menu) => (
               <div key={menu.key} className="relative">
                 <button
                   type="button"
@@ -281,9 +302,20 @@ export function TitleBar({
                   </div>
                 )}
               </div>
-            ))}
-          </nav>
+              ))}
+            </nav>
+          )}
         </div>
+
+        {isElectronDarwin && (
+          <div
+            id="titlebar-content-slot"
+            className={`absolute inset-y-0 right-0 z-10 min-w-0 ${
+              settingsMode ? 'hidden' : 'block'
+            }`}
+            style={{ left: `${titleBarContentLeft}px` }}
+          />
+        )}
 
         {!isElectronDarwin && (
           <div className="app-no-drag flex h-full shrink-0 items-stretch">

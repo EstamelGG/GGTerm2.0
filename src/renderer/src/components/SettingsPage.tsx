@@ -1605,45 +1605,42 @@ export function SettingsPage({
           </SettingRow>
         </SettingGroup>
 
-        <div
-          aria-live="polite"
-          className="mt-3 flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-[var(--ink-secondary)]"
-        >
-          {busyLabel ? (
-            <>
-              <Loader2 size={13} className="shrink-0 animate-spin text-[var(--accent-link)]" />
-              <span>{busyLabel}</span>
-            </>
-          ) : savedFlash ? (
-            <>
-              <CheckCircle2 size={13} className="shrink-0 text-[var(--status-ok-dot)]" />
-              <span className="text-[var(--status-ok-ink)]">已自动保存</span>
-            </>
-          ) : connectionReady ? (
-            <>
-              <CheckCircle2 size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-              <span>设置会自动保存并作用于默认会话；当前会话可在输入框单独调整模型与思维强度</span>
-            </>
-          ) : (
-            <>
-              <AlertCircle size={13} className="shrink-0" />
-              <span>填写接口地址与 API Key 后，失焦会自动保存并扫描可用模型</span>
-            </>
-          )}
-          {connectionReady && (
-            <button
-              type="button"
-              onClick={() => {
-                void handleRescanModels()
-              }}
-              disabled={modelBusy}
-              className="ml-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
-            >
-              <RotateCw size={12} className={modelBusy ? 'animate-spin' : undefined} />
-              重新扫描
-            </button>
-          )}
-        </div>
+        {(busyLabel || savedFlash || connectionReady) && (
+          <div
+            aria-live="polite"
+            className="mt-3 flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-[var(--ink-secondary)]"
+          >
+            {busyLabel ? (
+              <>
+                <Loader2 size={13} className="shrink-0 animate-spin text-[var(--accent-link)]" />
+                <span>{busyLabel}</span>
+              </>
+            ) : savedFlash ? (
+              <>
+                <CheckCircle2 size={13} className="shrink-0 text-[var(--status-ok-dot)]" />
+                <span className="text-[var(--status-ok-ink)]">已自动保存</span>
+              </>
+            ) : connectionReady ? (
+              <>
+                <CheckCircle2 size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+                <span>设置会自动保存并作用于默认会话；当前会话可在输入框单独调整模型与思维强度</span>
+              </>
+            ) : null}
+            {connectionReady && (
+              <button
+                type="button"
+                onClick={() => {
+                  void handleRescanModels()
+                }}
+                disabled={modelBusy}
+                className="ml-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                <RotateCw size={12} className={modelBusy ? 'animate-spin' : undefined} />
+                重新扫描
+              </button>
+            )}
+          </div>
+        )}
       </>
     )
   }

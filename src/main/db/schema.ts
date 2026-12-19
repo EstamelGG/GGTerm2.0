@@ -136,6 +136,25 @@ CREATE TABLE IF NOT EXISTS context_summaries (
   FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
 );
 
+CREATE TABLE IF NOT EXISTS exec_sessions (
+  session_id TEXT PRIMARY KEY,
+  thread_id TEXT,
+  kind TEXT NOT NULL,
+  host_id TEXT NOT NULL DEFAULT '',
+  host_alias TEXT NOT NULL DEFAULT '',
+  command TEXT NOT NULL,
+  cwd TEXT,
+  tty INTEGER NOT NULL DEFAULT 0,
+  running INTEGER NOT NULL DEFAULT 1,
+  exit_code INTEGER,
+  transcript TEXT NOT NULL DEFAULT '',
+  created_at INTEGER NOT NULL,
+  last_activity_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_exec_sessions_created
+  ON exec_sessions(created_at DESC);
+
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL,

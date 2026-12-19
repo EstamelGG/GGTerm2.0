@@ -1,8 +1,12 @@
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
-import { app, BrowserWindow, Menu, nativeImage, nativeTheme, shell } from 'electron'
+import { readFile, rename, writeFile } from 'node:fs/promises'
+import { gzipSync, gunzipSync } from 'node:zlib'
+import { app, BrowserWindow, Menu, nativeImage, nativeTheme, net, shell } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc'
+import { configureModelsDevCatalog } from '@shared/model-catalog'
 import type { ThemeMode } from '@shared/types'
+import { installMacApplicationMenu } from './application-menu'
 import { AgentRuntime } from './agent/runtime'
 import { SubAgentManager } from './agent/subagent-manager'
 import { BrowserController } from './browser/browser-controller'
@@ -13,6 +17,7 @@ import { LocalShellManager } from './local/local-shell-manager'
 import { McpClientManager } from './plugins/mcp-client-manager'
 import { McpGatewayServer } from './plugins/mcp-gateway'
 import { seedBuiltinSkills } from './plugins/skills'
+import type { UnifiedExecSessionView } from './shell/types'
 import { SshManager } from './ssh/ssh-manager'
 
 let mainWindow: BrowserWindow | null = null
@@ -36,6 +41,13 @@ const mergedFeatures = Array.from(
 )
 if (mergedFeatures.length > 0) {
   app.commandLine.appendSwitch('enable-features', mergedFeatures.join(','))
+}
+
+if (process.platform === 'darwin') {
+  process.title = 'GGTerm'
+  const userDataPath = app.getPath('userData')
+  app.setName('GGTerm')
+  app.setPath('userData', userDataPath)
 }
 
 function resolveAppIconPath(): string | null {
@@ -103,6 +115,13 @@ app.whenReady().then(async () => {
   if (app.isPackaged && process.platform !== 'darwin') {
     Menu.setApplicationMenu(null)
   }
+  if (process.platform === 'darwin') {
+    installMacApplicationMenu((action) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.APP_MENU_ACTION, action)
+      }
+    })
+  }
 
   const browserDownloads = configureBrowserSession()
   if (process.platform === 'darwin' && app.dock) {
@@ -114,7 +133,27 @@ app.whenReady().then(async () => {
   }
 
   const dbPath = join(app.getPath('userData'), 'ggterm2.db')
+  const modelsCatalogCachePath = join(app.getPath('userData'), 'models-dev-catalog.json.gz')
+  configureModelsDevCatalog({
+    fetcher: (input, init) => net.fetch(input, init),
+    cache: {
+      read: async () => {
+        const compressed = await readFile(modelsCatalogCachePath)
+        return JSON.parse(gunzipSync(compressed).toString('utf8')) as unknown
+      },
+      write: async (payload) => {
+        const temporaryPath = `${modelsCatalogCachePath}.${process.pid}.${Date.now()}.tmp`
+        await writeFile(temporaryPath, gzipSync(Buffer.from(JSON.stringify(payload), 'utf8')))
+        await rename(temporaryPath, modelsCatalogCachePath)
+      }
+    }
+  })
   db = new GGTermDatabase(dbPath)
+  const persistExecSession = (view: UnifiedExecSessionView, threadId?: string) => {
+    db?.saveExecSessionSnapshot({ ...view, threadId })
+  }
+  sshManager.setExecSessionObserver(persistExecSession)
+  localShellManager.setExecSessionObserver(persistExecSession)
   await seedBuiltinSkills(db)
   browserController = new BrowserController(() => mainWindow)
   mcpClientManager = new McpClientManager(() => db!.getSettings().mcpClients)

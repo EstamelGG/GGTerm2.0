@@ -55,7 +55,7 @@ interface SummaryPage {
   host: string
 }
 
-const MAX_SUMMARY_COMMANDS = 10
+const MAX_SUMMARY_COMMANDS = 5
 
 function normalizeSummaryUrl(rawUrl: string): string | null {
   const normalized = parseStandaloneUrl(rawUrl)
@@ -467,7 +467,7 @@ export function SessionSummaryButton({
                         setOpen(false)
                         onOpenAudit()
                       }}
-                      className="flex w-full items-center justify-between rounded-xl px-2 py-1.5 text-left text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                      className="ml-5 flex w-[calc(100%-1.25rem)] items-center justify-between rounded-lg py-1.5 pl-2 pr-2 text-left text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                     >
                       <span>显示更多</span>
                       <ChevronRightIcon size={11} className="shrink-0" />

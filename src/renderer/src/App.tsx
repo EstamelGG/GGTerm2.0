@@ -1,5 +1,6 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Activity, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
+  AppMenuAction,
   BrowserDownloadEntry,
   ContextUsageProfile,
   CreateFolderInput,
@@ -45,6 +46,7 @@ import { SettingsPage, type SettingsSection } from './components/SettingsPage'
 import { TitleBar } from './components/TitleBar'
 import { TooltipLayer } from './components/TooltipLayer'
 import { getReadableInk, normalizeHexColor } from './utils/color'
+import { clampDrawerWidth, getDrawerLayout } from './utils/drawer-layout'
 import { formatBrowserTabTitle } from './utils/browser-url'
 import {
   loadBrowserFavorites,
@@ -108,9 +110,6 @@ const INITIAL_SETTINGS: AppSettings = {
   skillDirectories: []
 }
 
-const DRAWER_MIN_WIDTH = 280
-const DRAWER_DEFAULT_WIDTH = 340
-const DOCKED_CENTER_MIN_WIDTH = 360
 const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 64
 
 function resolveBrowserVisitContext(
@@ -148,6 +147,7 @@ export function App() {
   const [subAgents, setSubAgents] = useState<SubAgentRun[]>([])
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [auditFocusRequest, setAuditFocusRequest] = useState<AuditFocusRequest | null>(null)
+  const [auditRecordsRequestNonce, setAuditRecordsRequestNonce] = useState(0)
   const [browserHistory, setBrowserHistory] = useState<BrowserHistoryEntry[]>(() =>
     loadBrowserHistory()
   )
@@ -427,7 +427,7 @@ export function App() {
     return saved >= 200 && saved <= 480 ? saved : 256
   })
   const [isResizingSidebar, setIsResizingSidebar] = useState(false)
-  const [drawerWidth, setDrawerWidth] = useState(DRAWER_DEFAULT_WIDTH)
+  const [preferredDrawerWidth, setPreferredDrawerWidth] = useState<number | null>(null)
   const [isResizingDrawer, setIsResizingDrawer] = useState(false)
   const [selectedAssetHostId, setSelectedAssetHostId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
@@ -456,15 +456,10 @@ export function App() {
   const resizingSidebarRef = useRef(false)
   const sidebarWidthRef = useRef(sidebarWidth)
   sidebarWidthRef.current = sidebarWidth
-  const sidebarOpenRef = useRef(sidebarOpen)
-  sidebarOpenRef.current = sidebarOpen
   const activityViewRef = useRef(activityView)
   activityViewRef.current = activityView
   const auditFocusNonceRef = useRef(0)
-
-  const handleBeforeOpenDrawer = useCallback(() => {
-    if (window.innerWidth < 760) setSidebarOpen(false)
-  }, [])
+  const menuActionRef = useRef<(action: AppMenuAction) => void>(() => {})
 
   const {
     drawerOpen,
@@ -487,11 +482,22 @@ export function App() {
     bindRemoteShellTab,
     migrateSessionDrawer,
     resetSessionDrawer
-  } = useDrawerTabs({
-    activeNav,
-    sessionKey,
-    onBeforeOpenDrawer: handleBeforeOpenDrawer
-  })
+  } = useDrawerTabs({ activeNav, sessionKey })
+  const isChatView = activeNav === 'chat'
+  const isHostsView = activeNav === 'hosts'
+  const supportsRightDrawer = isChatView || isHostsView
+  const showRightDrawer = supportsRightDrawer && drawerOpen
+  const layout = getDrawerLayout(
+    viewportWidth,
+    sidebarWidth,
+    sidebarOpen,
+    showRightDrawer,
+    preferredDrawerWidth
+  )
+  const { leftVisible, sidebarWidthPx, drawerWidth: effectiveDrawerWidth } = layout
+  const isDrawerFullscreen = showRightDrawer && (drawerFullscreen || layout.compact)
+  const layoutRef = useRef(layout)
+  layoutRef.current = layout
   const handleOpenAuditEntry = useCallback(
     (entryId: string) => {
       auditFocusNonceRef.current += 1
@@ -500,6 +506,10 @@ export function App() {
     },
     [openDrawerTab]
   )
+  const openAuditRecordsTab = useCallback(() => {
+    setAuditRecordsRequestNonce((value) => value + 1)
+    openDrawerTab('audit')
+  }, [openDrawerTab])
   const activeThreadIdRef = useRef<string | null>(activeThreadId)
   activeThreadIdRef.current = activeThreadId
   const activeProjectIdRef = useRef<string | null>(activeProjectId)
@@ -662,8 +672,6 @@ export function App() {
     navigate({ nav: 'chat', projectId: null, threadId: null })
     setComposerFocusSignal((value) => value + 1)
   }, [navigate])
-  const drawerFullscreenRef = useRef(drawerFullscreen)
-  drawerFullscreenRef.current = drawerFullscreen
 
   const loadWorkspace = useCallback(async () => {
     setLoadState('loading')
@@ -734,6 +742,11 @@ export function App() {
   useEffect(() => {
     void loadWorkspace()
   }, [loadWorkspace])
+
+  useEffect(
+    () => bridge.onAppMenuAction((action) => menuActionRef.current(action)),
+    [bridge]
+  )
 
   useEffect(() => {
     const root = document.documentElement
@@ -919,10 +932,6 @@ export function App() {
     const onResize = () => {
       const w = window.innerWidth
       setViewportWidth(w)
-      if (w < 920) {
-        setDrawerOpen(false)
-        setDrawerFullscreen(false)
-      }
       if (w < 460) {
         setSidebarOpen(false)
       }
@@ -930,13 +939,7 @@ export function App() {
     const onKeyDown = (e: KeyboardEvent) => {
       if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
         e.preventDefault()
-        setSidebarOpen((open) => {
-          const next = !open
-          if (next && !drawerFullscreenRef.current && window.innerWidth < 880) {
-            setDrawerOpen(false)
-          }
-          return next
-        })
+        menuActionRef.current('toggle-sidebar')
       }
       if (
         (e.metaKey || e.ctrlKey) &&
@@ -946,12 +949,12 @@ export function App() {
         e.preventDefault()
         const next = !activityViewRef.current
         setActivityView(next)
-        if (next) setSidebarOpen(true)
+        if (next && !layoutRef.current.leftVisible) menuActionRef.current('toggle-sidebar')
       }
     }
     const onMouseMove = (e: MouseEvent) => {
       if (resizingSidebarRef.current) {
-        const maxSidebar = Math.min(480, Math.max(260, window.innerWidth * 0.5))
+        const maxSidebar = layoutRef.current.maxSidebarWidth
         const next = Math.min(maxSidebar, Math.max(200, e.clientX))
         sidebarWidthRef.current = next
         setSidebarWidth(next)
@@ -959,29 +962,24 @@ export function App() {
       }
       if (!resizingRef.current) return
       const viewport = window.innerWidth
-      const visibleSidebarWidth = sidebarOpenRef.current
-        ? Math.min(sidebarWidthRef.current, Math.max(200, Math.floor(viewport * 0.55)))
-        : 0
-      const maxDockedWidth = Math.max(
-        DRAWER_MIN_WIDTH,
-        Math.floor(viewport - visibleSidebarWidth - DOCKED_CENTER_MIN_WIDTH)
-      )
       const requestedWidth = viewport - e.clientX
+      const { maxDrawerWidth } = layoutRef.current
+      const drawerWidth = clampDrawerWidth(requestedWidth, maxDrawerWidth)
       if (dragFullscreenRef.current) {
-        if (requestedWidth <= maxDockedWidth) {
+        if (requestedWidth <= maxDrawerWidth) {
           dragFullscreenRef.current = false
           setDrawerFullscreen(false)
-          setDrawerWidth(Math.min(maxDockedWidth, Math.max(DRAWER_MIN_WIDTH, requestedWidth)))
+          setPreferredDrawerWidth(drawerWidth)
         }
         return
       }
-      if (requestedWidth >= maxDockedWidth + DRAWER_FULLSCREEN_DRAG_OVERSHOOT) {
+      if (requestedWidth >= maxDrawerWidth + DRAWER_FULLSCREEN_DRAG_OVERSHOOT) {
         dragFullscreenRef.current = true
-        setDrawerWidth(maxDockedWidth)
+        setPreferredDrawerWidth(maxDrawerWidth)
         setDrawerFullscreen(true)
         return
       }
-      setDrawerWidth(Math.min(maxDockedWidth, Math.max(DRAWER_MIN_WIDTH, requestedWidth)))
+      setPreferredDrawerWidth(drawerWidth)
     }
     const onMouseUp = () => {
       if (resizingSidebarRef.current) {
@@ -1061,12 +1059,14 @@ export function App() {
   }, [messagesByThread, subAgents])
 
   const openLeftDocked = () => {
-    if (!drawerFullscreen && window.innerWidth < 880) setDrawerOpen(false)
+    if (!layout.canShowBoth) {
+      setDrawerFullscreen(false)
+      setDrawerOpen(false)
+    }
     setSidebarOpen(true)
   }
 
   const openRightDocked = () => {
-    if (window.innerWidth < 880) setSidebarOpen(false)
     setDrawerOpen(true)
   }
 
@@ -1077,6 +1077,11 @@ export function App() {
 
   const handleToggleTheme = async () => {
     await handleChangeTheme(effectiveTheme === 'light' ? 'dark' : 'light')
+  }
+
+  const handleChangeApprovalPolicy = (policy: ApprovalPolicy) => {
+    setApprovalPolicy(policy)
+    void bridge.updateApprovalPolicy({ approvalPolicy: policy }).catch(() => {})
   }
 
   const openSettings = (section: SettingsSection = 'appearance') => {
@@ -1122,16 +1127,17 @@ export function App() {
       : null
     const created = await bridge.createProject(input)
     let attachedThread: ThreadRecord | null = null
+    let resolvedProject = created
     if (threadToMove) {
-      attachedThread = await bridge.updateThread(threadToMove.id, {
-        projectId: created.id,
-        localDirs: created.localDirs,
-        localFiles: created.localFiles,
-        hostIds: created.hostIds,
-        hostAccountScope: created.hostAccountScope ?? null
+      const moved = await bridge.moveThreadsToProject({
+        threadIds: [threadToMove.id],
+        projectId: created.id
       })
+      attachedThread = moved?.threads.find((thread) => thread.id === threadToMove.id) ?? null
+      resolvedProject =
+        moved?.projects.find((project) => project.id === created.id) ?? created
     }
-    setProjects((prev) => [created, ...prev])
+    setProjects((prev) => [resolvedProject, ...prev])
     setProjectThreadToMoveId(null)
     if (attachedThread) {
       const movedThread = attachedThread
@@ -1657,13 +1663,18 @@ export function App() {
     if (activeThreadId && idSet.has(activeThreadId)) {
       navigate({ nav: 'chat', projectId, threadId: activeThreadId })
     }
-    const updates = await Promise.all(
-      threadIds.map(async (threadId) => ({
-        id: threadId,
-        updated: await bridge.updateThread(threadId, { projectId })
-      }))
+    const result = await bridge.moveThreadsToProject({ threadIds, projectId })
+    if (!result) return
+    const updatedThreads = new Map(result.threads.map((thread) => [thread.id, thread]))
+    setThreads((prev) =>
+      prev.map((thread) => updatedThreads.get(thread.id) ?? thread)
     )
-    applyThreadUpdates(updates)
+    if (result.projects.length > 0) {
+      const updatedProjects = new Map(result.projects.map((project) => [project.id, project]))
+      setProjects((prev) =>
+        prev.map((project) => updatedProjects.get(project.id) ?? project)
+      )
+    }
   }
 
   const handleForkThread = async (threadId: string) => {
@@ -2156,19 +2167,6 @@ export function App() {
   }
 
   const activeMessages = activeThreadId ? messagesByThread[activeThreadId] ?? [] : []
-  const isChatView = activeNav === 'chat'
-  const isHostsView = activeNav === 'hosts'
-  const supportsRightDrawer = isChatView || isHostsView
-  const showRightDrawer = supportsRightDrawer && drawerOpen
-  const isDrawerFullscreen = supportsRightDrawer && drawerFullscreen
-  const leftVisible = sidebarOpen
-  const sidebarWidthPx = Math.min(sidebarWidth, Math.max(200, Math.floor(viewportWidth * 0.55)))
-  const visibleSidebarWidth = leftVisible ? sidebarWidthPx : 0
-  const maxDockedDrawerWidth = Math.max(
-    DRAWER_MIN_WIDTH,
-    Math.floor(viewportWidth - visibleSidebarWidth - DOCKED_CENTER_MIN_WIDTH)
-  )
-  const effectiveDrawerWidth = Math.min(drawerWidth, maxDockedDrawerWidth)
 
   const selectedAssetHost =
     hosts.find((h) => h.id === selectedAssetHostId) ?? hosts[0] ?? null
@@ -2325,6 +2323,42 @@ export function App() {
     return hosts.filter((host) => candidateHostIds.has(host.id))
   }, [hosts, scopedResourceAuthorizations])
 
+  menuActionRef.current = (action) => {
+    switch (action) {
+      case 'new-chat':
+        handleRequestStartTempChat()
+        break
+      case 'new-project':
+        setEditingProjectId(null)
+        setProjectThreadToMoveId(null)
+        setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
+        setProjectModalOpen(true)
+        break
+      case 'open-settings':
+        openSettings()
+        break
+      case 'toggle-sidebar':
+        if (leftVisible) setSidebarOpen(false)
+        else openLeftDocked()
+        break
+      case 'toggle-drawer':
+        if (isDrawerFullscreen) {
+          setDrawerFullscreen(false)
+          setDrawerOpen(false)
+        } else if (supportsRightDrawer) {
+          if (drawerOpen) setDrawerOpen(false)
+          else openRightDocked()
+        }
+        break
+      case 'toggle-theme':
+        void handleToggleTheme()
+        break
+      case 'about':
+        window.dispatchEvent(new Event('ggterm:show-about'))
+        break
+    }
+  }
+
   return (
     <LocalFileActionsProvider
       localDirs={selectedLocalDirs}
@@ -2337,10 +2371,15 @@ export function App() {
       onOpenHostShell={handleOpenHostShell}
       onBeforeSideEffect={ensureDraftThreadForActivity}
     >
-      <div className="flex h-dvh w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      <div
+        className={`flex h-dvh w-screen flex-col overflow-hidden text-[var(--ink-primary)] ${
+          isElectronDarwin ? 'bg-[var(--bg-sidebar)]' : 'bg-[var(--bg-canvas)]'
+        }`}
+      >
       <TitleBar
         isElectronDarwin={isElectronDarwin}
         settingsMode={settingsOpen}
+        titleBarContentLeft={leftVisible ? sidebarWidthPx : 184}
         sidebarVisible={leftVisible}
         canGoBack={canGoBack}
         canGoForward={canGoForward}
@@ -2417,6 +2456,7 @@ export function App() {
           className="h-full"
         >
           <LeftSidebar
+            integratedTitleBar={isElectronDarwin}
             activeNav={activeNav}
             activeProjectId={activeProjectId}
             activeThreadId={activeThreadId}
@@ -2490,11 +2530,12 @@ export function App() {
         </div>
       )}
 
-      {!isDrawerFullscreen &&
-        (isChatView ? (
+      <Activity mode={isDrawerFullscreen ? 'hidden' : 'visible'}>
+        {isChatView ? (
           <CenterStage
             activeProject={activeProject}
             activeThread={activeThread}
+            integratedTitleBar={isElectronDarwin}
             contextUsageProfile={
               contextUsageProfileState?.key === contextUsageKey
                 ? contextUsageProfileState.profile
@@ -2522,7 +2563,7 @@ export function App() {
             sendShortcut={settings.sendShortcut}
             spellCheck={settings.spellCheck}
             showContextUsage={settings.showContextUsage}
-            sidebarCollapsed={!sidebarOpen}
+            sidebarCollapsed={!leftVisible}
             drawerCollapsed={!drawerOpen}
             isSending={isSending}
             onStopExecution={handleStopExecution}
@@ -2539,14 +2580,14 @@ export function App() {
             onFetchUrlTitle={(url) => bridge.fetchUrlTitle(url)}
             onOpenUrl={(url) => openDrawerTab('browser', { url })}
             onOpenHostShell={handleOpenHostShell}
-            onChangeApprovalPolicy={setApprovalPolicy}
+            onChangeApprovalPolicy={handleChangeApprovalPolicy}
             onChangeModel={handleChangeModel}
             onChangeReasoningEffort={handleChangeReasoningEffort}
             onSendMessage={(contentOverride, activeModes, images, editMessageId) =>
               void handleSendMessage(contentOverride, activeModes, images, editMessageId)
             }
             onOpenSubAgentsDrawer={(subAgentId) => openDrawerTab('subagents', { subAgentId })}
-            onOpenAuditDrawer={() => openDrawerTab('audit')}
+            onOpenAuditDrawer={openAuditRecordsTab}
             onOpenAuditEntry={handleOpenAuditEntry}
             onOpenSettings={() => openSettings('models')}
             onDecideApproval={handleDecideApproval}
@@ -2555,15 +2596,18 @@ export function App() {
           />
         ) : (
           <SecondaryViews
+            integratedTitleBar={isElectronDarwin}
             activeNav={activeNav}
             hosts={hosts}
             folders={folders}
+            projects={projects}
+            threads={threads}
             selectedHostId={selectedAssetHost?.id ?? null}
             subAgents={subAgents}
             auditLogs={auditLogs}
             loadState={loadState}
             loadError={loadError}
-            sidebarCollapsed={!sidebarOpen}
+            sidebarCollapsed={!leftVisible}
             drawerCollapsed={!drawerOpen}
             autoOpenAddHost={autoOpenAddHost}
             onExpandSidebar={openLeftDocked}
@@ -2582,13 +2626,15 @@ export function App() {
             onToggleSubAgentPause={(id) => void handleToggleSubAgentPause(id)}
             onOpenThread={handleSelectThread}
           />
-        ))}
+        )}
+      </Activity>
 
       {showRightDrawer && !isDrawerFullscreen && (
         <div
           role="separator"
           aria-orientation="vertical"
           aria-label="拖动调整右侧面板宽度"
+          onDoubleClick={() => setPreferredDrawerWidth(null)}
           onMouseDown={() => {
             resizingRef.current = true
             dragFullscreenRef.current = false
@@ -2616,7 +2662,7 @@ export function App() {
             ? undefined
             : {
                 width: showRightDrawer ? `${effectiveDrawerWidth}px` : '0px',
-                transition: isResizingDrawer
+                transition: isResizingDrawer || isResizingSidebar
                   ? 'none'
                   : 'width 220ms cubic-bezier(0.22, 1, 0.36, 1)'
               }
@@ -2663,6 +2709,8 @@ export function App() {
             metricsByHost={metricsByHost}
             subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
             auditLogs={isHostsView ? assetHostAuditLogs : scopedAuditLogs}
+            messages={isHostsView ? [] : activeMessages}
+            auditRecordsRequestNonce={isHostsView ? 0 : auditRecordsRequestNonce}
             resourceAuthorizations={isHostsView ? [] : scopedResourceAuthorizations}
             auditFocusRequest={isHostsView ? null : auditFocusRequest}
             onAuditFocusRequestHandled={(nonce) =>
@@ -2681,7 +2729,10 @@ export function App() {
               bindRemoteShellTab(tabId, hostId, title)
               void touchHosts([hostId])
             }}
-            onToggleFullscreen={() => setDrawerFullscreen((f) => !f)}
+            onToggleFullscreen={() => {
+              if (layout.compact) setDrawerOpen(false)
+              setDrawerFullscreen(!isDrawerFullscreen)
+            }}
             onCollapseDrawer={() => {
               setDrawerFullscreen(false)
               setDrawerOpen(false)

@@ -33,10 +33,13 @@ export class ShellSessionBuffer {
   private readonly terminalWaiters = new Set<() => void>()
   private readonly agentWaiters = new Set<() => void>()
 
-  constructor(
-    private readonly maxTerminalChars = 1_000_000,
-    private readonly maxAgentChars = 400_000
-  ) {}
+  private readonly maxTerminalChars: number
+  private readonly maxAgentChars: number
+
+  constructor(maxTerminalChars = 1_000_000, maxAgentChars = 400_000) {
+    this.maxTerminalChars = maxTerminalChars
+    this.maxAgentChars = maxAgentChars
+  }
 
   append(chunk: string | Buffer): void {
     if (this.closed && chunk.length === 0) return
@@ -105,6 +108,13 @@ export class ShellSessionBuffer {
       return `...[已截断较早的 ${dropped} 个字符]\n${sanitized.slice(-limit)}`
     }
     return sanitized
+  }
+
+  async readRaw(waitMs = 0, maxChars = 200_000): Promise<{ output: string; closed: boolean }> {
+    await this.waitForOutput(waitMs, 'terminal')
+    const output = this.takeRaw(maxChars)
+    // A process can exit while its final output still spans several reads.
+    return { output, closed: this.closed && !this.hasPendingOutput('terminal') }
   }
 
   /** Raw PTY stream for the terminal emulator, preserving ANSI/OSC sequences. */

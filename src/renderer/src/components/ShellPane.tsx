@@ -18,7 +18,7 @@ import {
 } from '../state/shell-sessions'
 import {
   getOrCreateShellTerminal,
-  readTerminalTheme,
+  observeTerminal,
   type CachedShellTerminal
 } from '../state/shell-terminals'
 import { ActivityRingIcon, HostNodeIcon, TerminalPromptIcon } from './Icons'
@@ -364,27 +364,6 @@ export function ShellPane({
     cachedTerminalRef.current = entry
     lastPushedSizeRef.current = ''
     let disposed = false
-    let frame = 0
-
-    const applyAppearance = () => {
-      if (disposed) return
-      const probe = document.createElement('span')
-      probe.className = 'font-mono text-[13px]'
-      probe.style.cssText =
-        'position:absolute;visibility:hidden;pointer-events:none;white-space:pre;'
-      wrapper.appendChild(probe)
-      const computed = window.getComputedStyle(probe)
-      const fontSize = Number.parseFloat(computed.fontSize)
-      if (Number.isFinite(fontSize) && fontSize > 0) {
-        entry.term.options.fontSize = fontSize
-      }
-      if (computed.fontFamily) {
-        entry.term.options.fontFamily = computed.fontFamily
-      }
-      probe.remove()
-      entry.term.options.theme = readTerminalTheme()
-    }
-
     const pushSize = () => {
       const currentSessionId = sessionIdRef.current
       if (!currentSessionId || disposed) return
@@ -398,22 +377,9 @@ export function ShellPane({
         .catch(() => {})
     }
 
-    const fitNow = () => {
-      if (disposed || wrapper.clientWidth <= 0 || wrapper.clientHeight <= 0) return
-      try {
-        entry.fit.fit()
-      } catch {
-        // Fit can fail transiently while the drawer is animating.
-      }
-      pushSize()
-    }
-
-    const scheduleFit = () => {
-      cancelAnimationFrame(frame)
-      frame = requestAnimationFrame(fitNow)
-    }
-
-    applyAppearance()
+    const stopObserving = observeTerminal(entry)
+    pushSize()
+    const frame = requestAnimationFrame(() => entry.term.focus())
 
     const dataDisposable = entry.term.onData((data) => {
       const writeNow = () => {
@@ -464,43 +430,10 @@ export function ShellPane({
       return true
     })
 
-    const themeObserver = new MutationObserver(() => {
-      applyAppearance()
-      scheduleFit()
-    })
-    themeObserver.observe(document.documentElement, {
-      attributes: true,
-      attributeFilter: [
-        'class',
-        'style',
-        'data-theme',
-        'data-theme-preset',
-        'data-accent',
-        'data-font-size',
-        'data-font-family',
-        'data-custom-bg',
-        'data-custom-ink'
-      ]
-    })
-
-    scheduleFit()
-    frame = requestAnimationFrame(() => {
-      if (!disposed) {
-        fitNow()
-        entry.term.focus()
-      }
-    })
-
-    const resizeObserver = new ResizeObserver(scheduleFit)
-    resizeObserver.observe(wrapper)
-    window.addEventListener('resize', scheduleFit)
-
     return () => {
       disposed = true
       cancelAnimationFrame(frame)
-      resizeObserver.disconnect()
-      themeObserver.disconnect()
-      window.removeEventListener('resize', scheduleFit)
+      stopObserving()
       dataDisposable.dispose()
       resizeDisposable.dispose()
       if (entry.host.parentElement === wrapper) {
@@ -642,60 +575,51 @@ export function ShellPane({
   }, [bridge, isElectronRuntime, mode, targetKey])
 
   useEffect(() => {
-    if (!sessionId) return
+    const entry = cachedTerminalRef.current
+    if (!sessionId || !entry) return
     let cancelled = false
-    let timer: number | undefined
+    const active = () => !cancelled && sessionIdRef.current === sessionId
 
-    const scheduleNext = (delay: number) => {
-      if (cancelled) return
-      timer = window.setTimeout(() => void poll(), delay)
-    }
-
-    const poll = async () => {
-      if (cancelled) return
-      let hadOutput = false
+    const readOutput = async () => {
       try {
-        const result = await bridge.readShellSession({
-          sessionId,
-          waitMs: 250,
-          maxChars: 250_000
-        })
-        if (cancelled || sessionIdRef.current !== sessionId) return
-        if (!result.ok) {
-          const message = result.error ?? '读取终端输出失败'
-          sessionIdRef.current = null
-          setSessionId(null)
-          setSessionStatus('error')
-          setSessionError(message)
-          writeTerminalNotice(`终端连接已断开：${message}`, '31')
-          return
-        }
-        if (result.output) {
-          hadOutput = true
-          cachedTerminalRef.current?.term.write(result.output)
-        }
-        if (result.closed) {
-          sessionIdRef.current = null
-          setSessionId(null)
-          setSessionStatus('closed')
-          return
+        while (active()) {
+          // A read consumes bytes. Keep the in-flight read on the cached terminal
+          // so switching tabs cannot discard a chunk or start a second reader.
+          if (entry.pendingRead?.sessionId !== sessionId) {
+            entry.pendingRead = {
+              sessionId,
+              result: bridge.readShellSession({ sessionId, waitMs: 1000, maxChars: 250_000 })
+            }
+          }
+          const { ok, output, closed, error } = await entry.pendingRead.result
+          if (!active()) return
+          entry.pendingRead = undefined
+          if (!ok) throw new Error(error ?? '读取终端输出失败')
+          if (output) {
+            await new Promise<void>((resolve) => entry.term.write(output, resolve))
+          }
+          if (closed && active()) {
+            sessionIdRef.current = null
+            setSessionId(null)
+            setSessionStatus('closed')
+            return
+          }
         }
       } catch (error) {
-        if (cancelled || sessionIdRef.current !== sessionId) return
+        if (!active()) return
+        entry.pendingRead = undefined
         const message = error instanceof Error ? error.message : '读取终端输出失败'
         sessionIdRef.current = null
         setSessionId(null)
         setSessionStatus('error')
         setSessionError(message)
-        return
+        writeTerminalNotice(`终端连接已断开：${message}`, '31')
       }
-      scheduleNext(hadOutput ? 16 : 80)
     }
 
-    void poll()
+    void readOutput()
     return () => {
       cancelled = true
-      if (timer !== undefined) window.clearTimeout(timer)
     }
   }, [bridge, sessionId])
 

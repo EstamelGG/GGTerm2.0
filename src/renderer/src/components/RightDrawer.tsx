@@ -3,6 +3,7 @@ import { Minimize2 } from 'lucide-react'
 import { getHostAccounts, getHostAddresses, getHostJumpChains } from '@shared/host-utils'
 import type {
   AuditLogEntry,
+  ChatMessage,
   DrawerTab,
   DrawerTabKind,
   HostFolder,
@@ -48,10 +49,12 @@ import { Select } from './Select'
 import { getShellPaneKey, type PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
 import { isReducedMotion } from '../utils/motion'
 import { LocalFileTree } from './LocalFileTree'
+import { ReadOnlyTerminal } from './ReadOnlyTerminal'
 import { closeShellPane } from '../state/shell-sessions'
 import { getBridge } from '../state/bridge'
 import { useNow } from '../hooks/useNow'
 import { SubAgentChat } from './SubAgentChat'
+import { collectExecShellSessions } from '../utils/exec-sessions'
 
 const BrowserPane = lazy(() =>
   import('./BrowserPane').then((m) => ({ default: m.BrowserPane }))
@@ -74,6 +77,15 @@ export interface AuditFocusRequest {
 
 function getAuditOutputKey(entry: AuditLogEntry): string {
   return `${entry.status}:${entry.durationMs ?? ''}:${entry.outputSize ?? ''}`
+}
+
+function formatExecSessionTime(timestamp?: number): string {
+  if (!timestamp) return ''
+  return new Date(timestamp).toLocaleTimeString('zh-CN', {
+    hour: '2-digit',
+    minute: '2-digit',
+    hour12: false
+  })
 }
 
 interface RightDrawerProps {
@@ -99,6 +111,8 @@ interface RightDrawerProps {
   metricsByHost: Record<string, HostMetricSnapshot>
   subAgents: SubAgentRun[]
   auditLogs: AuditLogEntry[]
+  messages: ChatMessage[]
+  auditRecordsRequestNonce?: number
   resourceAuthorizations: SessionResourceAuthorization[]
   auditFocusRequest?: AuditFocusRequest | null
   onAuditFocusRequestHandled?: (nonce: number) => void
@@ -139,7 +153,7 @@ const SESSION_TILES: Array<{
   { kind: 'files', title: '资源目录', Icon: FolderIcon },
   { kind: 'browser', title: '网页', Icon: GlobeIcon },
   { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
-  { kind: 'audit', title: 'Agent 命令记录', Icon: CommandTraceIcon }
+  { kind: 'audit', title: 'Shell 会话', Icon: TerminalPromptIcon }
 ]
 
 const ASSET_TILES: Array<{
@@ -210,6 +224,8 @@ export function RightDrawer({
   metricsByHost,
   subAgents,
   auditLogs,
+  messages,
+  auditRecordsRequestNonce = 0,
   resourceAuthorizations,
   auditFocusRequest,
   onAuditFocusRequestHandled,
@@ -239,6 +255,10 @@ export function RightDrawer({
   const [auditCategoryFilter, setAuditCategoryFilter] = useState<'all' | 'readonly' | 'mutation'>(
     'all'
   )
+  const [auditViewMode, setAuditViewMode] = useState<'terminal' | 'records'>(
+    contextMode === 'session' ? 'terminal' : 'records'
+  )
+  const [shellByThread, setShellByThread] = useState<Record<string, string>>({})
   const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({})
   const [copiedAuditId, setCopiedAuditId] = useState<string | null>(null)
   const [auditOutputs, setAuditOutputs] = useState<Record<string, AuditOutputState>>({})
@@ -260,6 +280,7 @@ export function RightDrawer({
     setSearchQuery('')
     setAuditHostFilter('all')
     setAuditCategoryFilter('all')
+    setAuditViewMode(contextMode === 'session' ? 'terminal' : 'records')
     setExpandedAuditIds({})
     setAuditOutputs({})
     loadingAuditOutputIdsRef.current.clear()
@@ -429,6 +450,33 @@ export function RightDrawer({
     })
   }, [auditLogs, auditHostFilter, auditCategoryFilter])
 
+  const shellSessions = useMemo(
+    () => collectExecShellSessions(messages.map((message) => message.parts)),
+    [messages]
+  )
+
+  const selectedExecSessionId =
+    shellSessions.find((item) => item.sessionId === shellByThread[sessionKey])?.sessionId ??
+    shellSessions[0]?.sessionId
+
+  const selectExecSession = (id: string) => {
+    setShellByThread((current) => ({ ...current, [sessionKey]: id }))
+  }
+
+  useEffect(() => {
+    if (activeTab?.kind !== 'audit' || auditViewMode !== 'terminal' || !selectedExecSessionId) return
+    setShellByThread((current) =>
+      current[sessionKey] === selectedExecSessionId
+        ? current
+        : { ...current, [sessionKey]: selectedExecSessionId }
+    )
+  }, [activeTab?.kind, auditViewMode, sessionKey, selectedExecSessionId])
+
+  useEffect(() => {
+    if (auditRecordsRequestNonce <= 0) return
+    setAuditViewMode('records')
+  }, [auditRecordsRequestNonce])
+
   const loadAuditOutput = async (entry: AuditLogEntry) => {
     const key = getAuditOutputKey(entry)
     const existing = auditOutputs[entry.id]
@@ -493,6 +541,7 @@ export function RightDrawer({
       onAuditFocusRequestHandled?.(auditFocusRequest.nonce)
       return
     }
+    setAuditViewMode('records')
     setAuditHostFilter('all')
     setAuditCategoryFilter('all')
     setExpandedAuditIds((prev) => ({ ...prev, [entry.id]: true }))
@@ -563,7 +612,7 @@ export function RightDrawer({
       contextMode === 'session'
         ? activeResourceAuthorizations.length
         : sessionLocalDirs.length + sessionLocalFiles.length,
-    audit: auditLogs.length,
+    audit: contextMode === 'session' ? shellSessions.length : auditLogs.length,
     subagents: subAgents.length,
     metrics: metricHosts.length
   }
@@ -791,7 +840,9 @@ export function RightDrawer({
           <div
             ref={drawerScrollRef}
             className={`relative z-10 h-full min-h-0 bg-[var(--bg-canvas)] ${
-              activeTab?.kind === 'subagents' ? 'overflow-hidden' : 'overflow-y-auto'
+              activeTab?.kind === 'subagents' || activeTab?.kind === 'audit'
+                ? 'overflow-hidden'
+                : 'overflow-y-auto'
             }`}
           >
         {activeTab?.kind === 'new-tab' && (
@@ -931,6 +982,11 @@ export function RightDrawer({
                         key={kind}
                         type="button"
                         onClick={() => {
+                          if (kind === 'audit' && contextMode === 'session') {
+                            setAuditViewMode('terminal')
+                            onOpenToolInTab('audit', { title: 'Shell 会话' })
+                            return
+                          }
                           if (kind === 'remote-shell' && contextMode === 'session') {
                             if (scopedHosts.length === 1) {
                               const directHost = scopedHosts[0]!
@@ -1052,53 +1108,135 @@ export function RightDrawer({
         )}
 
         {activeTab?.kind === 'audit' && (
-          <div>
-            <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
-              {contextMode === 'session' && (
-                <Select
-                  id="audit-host-filter"
-                  ariaLabel="按主机筛选"
-                  value={auditHostFilter}
-                  options={[
-                    { value: 'all', label: `全部 (${auditLogs.length})` },
-                    ...auditHostOptions.map((host) => ({
-                      value: host.id,
-                      label: host.alias
-                    }))
-                  ]}
-                  onChange={setAuditHostFilter}
-                  size="xs"
-                  variant="canvas"
-                  className="h-7 min-w-0 flex-1 rounded-md text-[13px]"
-                  minMenuWidth={160}
-                />
-              )}
+          <div className="flex h-full min-h-0 flex-col">
+            {contextMode === 'session' && auditViewMode === 'terminal' ? (
+              <>
+                <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
+                  {shellSessions.length > 0 ? (
+                    <Select
+                      id="exec-session-select"
+                      ariaLabel="选择 Shell 会话"
+                      value={selectedExecSessionId ?? ''}
+                      options={shellSessions.map((session) => ({
+                        value: session.sessionId,
+                        label: `${formatExecSessionTime(session.startedAt)}${
+                          formatExecSessionTime(session.startedAt) ? ' · ' : ''
+                        }${session.hostAlias ?? '本机'} · ${session.label}`,
+                        triggerLabel: `${formatExecSessionTime(session.startedAt)}${
+                          formatExecSessionTime(session.startedAt) ? ' · ' : ''
+                        }${session.label}`,
+                        sublabel: `${session.hostAlias ?? '本机'} · ${session.sessionId.slice(-8)}`
+                      }))}
+                      onChange={selectExecSession}
+                      size="xs"
+                      variant="canvas"
+                      className="h-7 min-w-0 flex-1 rounded-md text-[12.5px]"
+                      minMenuWidth={280}
+                      menuLayout="stacked"
+                    />
+                  ) : (
+                    <span className="min-w-0 flex-1 truncate px-1 text-[12.5px] text-[var(--ink-secondary)]">
+                      暂无 Shell 会话
+                    </span>
+                  )}
+                  <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12px]">
+                    <button
+                      type="button"
+                      onClick={() => setAuditViewMode('terminal')}
+                      aria-pressed="true"
+                      className="whitespace-nowrap rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-medium text-[var(--ink-primary)]"
+                    >
+                      终端
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setAuditViewMode('records')}
+                      aria-pressed="false"
+                      className="whitespace-nowrap rounded px-2 py-0.5 text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                    >
+                      记录
+                    </button>
+                  </div>
+                </div>
 
-              <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12.5px]">
-                {(
-                  [
-                    ['all', '全部'],
-                    ['readonly', '只读'],
-                    ['mutation', '变更']
-                  ] as const
-                ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setAuditCategoryFilter(val)}
-                    aria-pressed={auditCategoryFilter === val}
-                    className={`whitespace-nowrap rounded px-2 py-0.5 transition-colors ${
-                      auditCategoryFilter === val
-                        ? 'bg-[var(--bg-elevated)] font-medium text-[var(--ink-primary)]'
-                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
+                {selectedExecSessionId ? (
+                  <ReadOnlyTerminal sessionId={selectedExecSessionId} />
+                ) : (
+                  <div className="flex flex-1 items-center justify-center gap-2 px-6 py-10 text-[13px] text-[var(--ink-secondary)]">
+                    <TerminalPromptIcon size={15} />
+                    暂无可查看的交互式 Shell 会话
+                  </div>
+                )}
+              </>
+            ) : (
+              <>
+                {contextMode === 'session' && (
+                  <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
+                    <Select
+                      id="audit-host-filter"
+                      ariaLabel="按主机筛选"
+                      value={auditHostFilter}
+                      options={[
+                        { value: 'all', label: `全部 (${auditLogs.length})` },
+                        ...auditHostOptions.map((host) => ({
+                          value: host.id,
+                          label: host.alias
+                        }))
+                      ]}
+                      onChange={setAuditHostFilter}
+                      size="xs"
+                      variant="canvas"
+                      className="h-7 min-w-0 flex-1 rounded-md text-[12.5px]"
+                      minMenuWidth={160}
+                    />
+                    <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12px]">
+                      <button
+                        type="button"
+                        onClick={() => setAuditViewMode('terminal')}
+                        aria-pressed="false"
+                        className="whitespace-nowrap rounded px-2 py-0.5 text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                      >
+                        终端
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAuditViewMode('records')}
+                        aria-pressed="true"
+                        className="whitespace-nowrap rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-medium text-[var(--ink-primary)]"
+                      >
+                        记录
+                      </button>
+                    </div>
+                  </div>
+                )}
 
+                <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
+                  <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12.5px]">
+                    {(
+                      [
+                        ['all', '全部'],
+                        ['readonly', '只读'],
+                        ['mutation', '变更']
+                      ] as const
+                    ).map(([val, label]) => (
+                      <button
+                        key={val}
+                        type="button"
+                        onClick={() => setAuditCategoryFilter(val)}
+                        aria-pressed={auditCategoryFilter === val}
+                        className={`whitespace-nowrap rounded px-2 py-0.5 transition-colors ${
+                          auditCategoryFilter === val
+                            ? 'bg-[var(--bg-elevated)] font-medium text-[var(--ink-primary)]'
+                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+
+                <div className="min-h-0 flex-1 overflow-y-auto">
             {filteredAudits.length === 0 ? (
               <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
                 暂无 Agent 命令记录
@@ -1261,6 +1399,9 @@ export function RightDrawer({
                   )
                 })}
               </div>
+            )}
+                </div>
+              </>
             )}
           </div>
         )}

@@ -23,19 +23,24 @@ import type { CommandOutputListener, HostRecord } from '@shared/types'
 import { expandHomePath } from '../local/local-files'
 import {
   appendCapped,
+  archiveExecSessionView,
   buildUnifiedExecResult,
   closeMatchingExecSessions,
   listActiveExecSessions,
   pruneExecSessions,
+  readArchivedView,
   toExecSummary,
+  toExecSessionView,
   waitForSessionYield,
   type BaseExecSession
 } from '../shell/exec-session-helpers'
+import { ExecTranscript, isPythonRepl, resolveExecTty } from '../shell/exec-transcript'
 import { ShellSessionBuffer } from '../shell/session-buffer'
 import type {
   ManagedShellSession,
   UnifiedExecResult,
-  UnifiedExecSessionSummary
+  UnifiedExecSessionSummary,
+  UnifiedExecSessionView
 } from '../shell/types'
 
 export interface SshSftpOptions {
@@ -221,8 +226,22 @@ export class SshManager {
   private readonly activeClients = new Set<Client>()
   private readonly shellSessions = new Map<string, ManagedShellSession>()
   private readonly execSessions = new Map<string, RemoteExecSession>()
+  private readonly archivedExecViews = new Map<string, UnifiedExecSessionView>()
+  private execSessionObserver:
+    | ((view: UnifiedExecSessionView, threadId?: string) => void)
+    | null = null
   private readonly connectionPool = new Map<string, PooledSshChain>()
   private readonly pendingPoolOpens = new Map<string, Promise<OpenChainResult>>()
+
+  setExecSessionObserver(
+    observer: ((view: UnifiedExecSessionView, threadId?: string) => void) | null
+  ): void {
+    this.execSessionObserver = observer
+  }
+
+  private notifyExecSession(session: RemoteExecSession): void {
+    this.execSessionObserver?.(toExecSessionView(session), session.ownerThreadId)
+  }
 
   private buildPoolKey(host: HostRecord, opts: SshSftpOptions): string | null {
     const { address, account, jumpChain } = resolveHostConnectionTarget(host, {
@@ -356,7 +375,7 @@ export class SshManager {
     options: SshUnifiedExecOptions = {}
   ): Promise<UnifiedExecResult> {
     const started = Date.now()
-    const tty = Boolean(options.tty)
+    const tty = resolveExecTty(command, options.tty)
     const yieldMs = Math.max(200, Math.min(60_000, options.yieldMs ?? 8_000))
     const maxChars = Math.max(400, Math.min(60_000, options.maxChars ?? 12_000))
     const connectTimeout = Math.max(3_000, Math.min(20_000, options.timeoutMs ?? 12_000))
@@ -456,6 +475,7 @@ export class SshManager {
       ptyBuffer,
       stdoutChunk: '',
       stderrChunk: '',
+      transcript: new ExecTranscript(command, tty),
       closed: false,
       exitCode: null,
       liveOutputListener: options.onOutput ?? null,
@@ -486,6 +506,10 @@ export class SshManager {
       session.lastActivityAt = Date.now()
       session.liveOutputListener = null
       ptyBuffer?.markClosed()
+      if (this.execSessions.has(session.id)) {
+        const view = archiveExecSessionView(this.archivedExecViews, session)
+        this.execSessionObserver?.(view, session.ownerThreadId)
+      }
       lease.release()
       for (const waiter of Array.from(session.closeWaiters)) {
         waiter()
@@ -504,22 +528,22 @@ export class SshManager {
       }
     }
 
-    stream.on('data', (chunk: Buffer) => {
+    stream.setEncoding('utf8').on('data', (text: string) => {
       session.lastActivityAt = Date.now()
-      const text = chunk.toString('utf8')
+      session.transcript.append(text, 'stdout')
       if (ptyBuffer) {
-        ptyBuffer.append(chunk)
+        ptyBuffer.append(text)
       } else {
         session.stdoutChunk = appendCapped(session.stdoutChunk, text)
       }
       session.liveOutputListener?.('stdout', text)
     })
 
-    stream.stderr.on('data', (chunk: Buffer) => {
+    stream.stderr.setEncoding('utf8').on('data', (text: string) => {
       session.lastActivityAt = Date.now()
-      const text = chunk.toString('utf8')
+      session.transcript.append(text, 'stderr')
       if (ptyBuffer) {
-        ptyBuffer.append(chunk)
+        ptyBuffer.append(text)
       } else {
         session.stderrChunk = appendCapped(session.stderrChunk, text)
       }
@@ -540,6 +564,7 @@ export class SshManager {
     if (!session.closed) {
       pruneExecSessions(this.execSessions)
       this.execSessions.set(id, session)
+      this.notifyExecSession(session)
     }
     return buildUnifiedExecResult(session, started, maxChars)
   }
@@ -568,13 +593,17 @@ export class SshManager {
     const maxChars = Math.max(400, Math.min(60_000, options.maxChars ?? 12_000))
     session.lastActivityAt = Date.now()
     session.liveOutputListener = options.onOutput ?? null
+    const before = session.transcript.offset
 
     if (!session.closed && chars.length > 0) {
       try {
         if (!session.tty && chars === '\x03') {
           session.stream.signal('INT')
+        } else if (!session.tty && chars === '\x04' && isPythonRepl(session.command)) {
+          session.stream.end()
         } else {
           session.stream.write(chars)
+          session.transcript.noteInput(chars)
         }
       } catch (error) {
         session.liveOutputListener = null
@@ -597,6 +626,8 @@ export class SshManager {
     session.liveOutputListener = null
     if (session.closed) {
       this.execSessions.delete(session.id)
+    } else if (session.transcript.offset !== before) {
+      this.notifyExecSession(session)
     }
     return buildUnifiedExecResult(session, started, maxChars)
   }
@@ -604,6 +635,16 @@ export class SshManager {
   getExecSession(sessionId: string): UnifiedExecSessionSummary | null {
     const session = this.execSessions.get(sessionId)
     return session ? toExecSummary(session) : null
+  }
+
+  getExecSessionTail(sessionId: string): string {
+    return this.execSessions.get(sessionId)?.transcript.recentOutput() ?? ''
+  }
+
+  getExecSessionView(sessionId: string, after?: number): UnifiedExecSessionView | null {
+    const session = this.execSessions.get(sessionId)
+    if (session) return toExecSessionView(session, after)
+    return readArchivedView(this.archivedExecViews.get(sessionId), after)
   }
 
   listExecSessions(ownerThreadId?: string): UnifiedExecSessionSummary[] {
@@ -1309,13 +1350,7 @@ export class SshManager {
           // Ignore input after the channel has closed.
         }
       },
-      async readRaw(waitMs = 0, maxChars = 200_000) {
-        await buffer.waitForOutput(waitMs, 'terminal')
-        return {
-          output: buffer.takeRaw(maxChars),
-          closed: buffer.isClosed()
-        }
-      },
+      readRaw: (waitMs, maxChars) => buffer.readRaw(waitMs, maxChars),
       resize(nextCols, nextRows) {
         try {
           stream.setWindow(

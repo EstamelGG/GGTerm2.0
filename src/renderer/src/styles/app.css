@@ -890,8 +890,8 @@
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.22);
 }
 
-.reasoning-slider[data-pointer-down='true'] .reasoning-slider-thumb,
-.reasoning-slider[data-pointer-down='true'] .reasoning-slider-fill {
+.reasoning-slider[data-dragging='true'] .reasoning-slider-thumb,
+.reasoning-slider[data-dragging='true'] .reasoning-slider-fill {
   transition: none;
 }
 

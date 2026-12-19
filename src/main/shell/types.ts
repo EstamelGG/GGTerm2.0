@@ -47,6 +47,12 @@ export interface UnifiedExecSessionSummary {
   ownerThreadId?: string
 }
 
+export interface UnifiedExecSessionView extends UnifiedExecSessionSummary {
+  exitCode: number | null
+  transcript: string
+  offset: number
+}
+
 /**
  * Truncates long terminal output keeping both the head (headers/context) and tail (latest status/prompt),
  * matching Codex's unified_exec output budgeting.

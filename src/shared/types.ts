@@ -186,6 +186,7 @@ export type MessagePart =
       resultSummary?: string
       startedAt?: number
       liveOutput?: string
+      execSessionId?: string
     }
   | {
       id: string
@@ -200,6 +201,7 @@ export type MessagePart =
       resultSummary?: string
       startedAt?: number
       liveOutput?: string
+      execSessionId?: string
       exitCode?: number | null
     }
   | {

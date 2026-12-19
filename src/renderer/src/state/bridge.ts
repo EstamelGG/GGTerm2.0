@@ -30,6 +30,11 @@ import { discoverAvailableModels } from '@shared/model-discovery'
 import { DEFAULT_CONTEXT_WINDOW, resolveModelContextWindow } from '@shared/context-window'
 import { normalizeReasoningEffort, resolveReasoningEffortForModel } from '@shared/reasoning-effort'
 import {
+  mergeResourceScopes,
+  removeExclusiveResources,
+  resourceScopesEqual
+} from '@shared/resource-scope'
+import {
   listPickedDirectory,
   readPickedLocalFile,
   registerPickedDirectory,
@@ -124,11 +129,132 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     }
   }
 
+  const scopeOf = (record: ProjectRecord | ThreadRecord) => ({
+    localDirs: record.localDirs,
+    localFiles: record.localFiles,
+    hostIds: record.hostIds,
+    hostAccountScope: record.hostAccountScope
+  })
+
+  const applyThreadPatch = (thread: ThreadRecord, patch: UpdateThreadPatch): ThreadRecord => {
+    const shouldTouchTime = patch.title !== undefined || patch.projectId !== undefined
+    return {
+      ...thread,
+      ...(patch.title !== undefined ? { title: patch.title.trim() || thread.title } : {}),
+      ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
+      ...(patch.localDirs !== undefined ? { localDirs: patch.localDirs } : {}),
+      ...(patch.localFiles !== undefined ? { localFiles: patch.localFiles } : {}),
+      ...(patch.hostIds !== undefined ? { hostIds: patch.hostIds } : {}),
+      ...(patch.hostAccountScope !== undefined
+        ? {
+            hostAccountScope:
+              patch.hostAccountScope && Object.keys(patch.hostAccountScope).length > 0
+                ? patch.hostAccountScope
+                : undefined
+          }
+        : {}),
+      ...(patch.modelId !== undefined ? { modelId: patch.modelId } : {}),
+      ...(patch.reasoningEffort !== undefined
+        ? { reasoningEffort: normalizeReasoningEffort(patch.reasoningEffort) }
+        : {}),
+      ...(patch.isPinned !== undefined ? { isPinned: patch.isPinned } : {}),
+      ...(patch.isUnread !== undefined ? { isUnread: patch.isUnread } : {}),
+      ...(patch.isArchived !== undefined ? { isArchived: patch.isArchived } : {}),
+      updatedAt: shouldTouchTime ? Date.now() : thread.updatedAt
+    }
+  }
+
+  const moveThreadsToProjectInternal = (
+    threadIds: readonly string[],
+    targetProjectId: string | null,
+    overrides?: ReadonlyMap<string, ThreadRecord>
+  ): { threads: ThreadRecord[]; projects: ProjectRecord[] } | null => {
+    const ids = new Set(threadIds)
+    if (
+      targetProjectId &&
+      !state.projects.some((project) => project.id === targetProjectId)
+    ) {
+      return null
+    }
+    const selected = state.threads.filter((thread) => ids.has(thread.id))
+    const moving = selected.filter((thread) => thread.projectId !== targetProjectId)
+    if (moving.length === 0) return { threads: selected, projects: [] }
+
+    const movingIds = new Set(moving.map((thread) => thread.id))
+    const remainingThreads = state.threads.filter((thread) => !movingIds.has(thread.id))
+    const changedProjects = new Map<string, ProjectRecord>()
+    const now = Date.now()
+
+    for (const sourceId of new Set(
+      moving
+        .map((thread) => thread.projectId)
+        .filter((projectId): projectId is string => Boolean(projectId))
+    )) {
+      const source = state.projects.find((project) => project.id === sourceId)
+      if (!source) continue
+      const nextScope = removeExclusiveResources(
+        scopeOf(source),
+        moving
+          .filter((thread) => thread.projectId === sourceId)
+          .map((thread) => scopeOf(thread)),
+        remainingThreads
+          .filter((thread) => thread.projectId === sourceId)
+          .map((thread) => scopeOf(thread))
+      )
+      if (!resourceScopesEqual(scopeOf(source), nextScope)) {
+        changedProjects.set(source.id, {
+          ...source,
+          ...nextScope,
+          hostAccountScope: nextScope.hostAccountScope,
+          updatedAt: now
+        })
+      }
+    }
+    if (targetProjectId) {
+      const target = state.projects.find((project) => project.id === targetProjectId)
+      if (!target) return null
+      const nextScope = mergeResourceScopes(
+        scopeOf(target),
+        moving.map((thread) => scopeOf(overrides?.get(thread.id) ?? thread))
+      )
+      if (!resourceScopesEqual(scopeOf(target), nextScope)) {
+        changedProjects.set(target.id, {
+          ...target,
+          ...nextScope,
+          hostAccountScope: nextScope.hostAccountScope,
+          updatedAt: now
+        })
+      }
+    }
+
+    state = {
+      ...state,
+      projects: state.projects.map(
+        (project) => changedProjects.get(project.id) ?? project
+      ),
+      threads: state.threads.map((thread) => {
+        if (!movingIds.has(thread.id)) return thread
+        return (
+          overrides?.get(thread.id) ?? {
+            ...thread,
+            projectId: targetProjectId,
+            updatedAt: now
+          }
+        )
+      })
+    }
+    return {
+      threads: state.threads.filter((thread) => ids.has(thread.id)),
+      projects: Array.from(changedProjects.values())
+    }
+  }
+
   return {
     bootstrap: async () => {
       applyAutoArchive()
       return structuredClone(state)
     },
+    onAppMenuAction: () => () => {},
     getContextUsageProfile: async (): Promise<ContextUsageProfile> => ({
       systemPromptTokens: 0,
       toolDefinitionTokens: 0,
@@ -433,44 +559,57 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         createdAt: now,
         updatedAt: now
       }
+      const project = thread.projectId
+        ? state.projects.find((item) => item.id === thread.projectId)
+        : null
+      const projects = project
+        ? (() => {
+            const nextScope = mergeResourceScopes(scopeOf(project), [scopeOf(thread)])
+            if (resourceScopesEqual(scopeOf(project), nextScope)) return state.projects
+            return state.projects.map((item) =>
+              item.id === project.id
+                ? {
+                    ...item,
+                    ...nextScope,
+                    hostAccountScope: nextScope.hostAccountScope,
+                    updatedAt: now
+                  }
+                : item
+            )
+          })()
+        : state.projects
       state = {
         ...state,
+        projects,
         threads: [thread, ...state.threads],
         messagesByThread: { ...state.messagesByThread, [thread.id]: [] }
       }
       return thread
     },
     updateThread: async (threadId: string, patch: UpdateThreadPatch) => {
+      const existing = state.threads.find((thread) => thread.id === threadId)
+      if (!existing) return null
+      if (patch.projectId !== undefined && patch.projectId !== existing.projectId) {
+        if (
+          patch.projectId &&
+          !state.projects.some((project) => project.id === patch.projectId)
+        ) {
+          return null
+        }
+        const nextThread = applyThreadPatch(existing, patch)
+        const result = moveThreadsToProjectInternal(
+          [threadId],
+          patch.projectId ?? null,
+          new Map([[threadId, nextThread]])
+        )
+        return result?.threads.find((thread) => thread.id === threadId) ?? null
+      }
       let target: ThreadRecord | null = null
       state = {
         ...state,
         threads: state.threads.map((t) => {
           if (t.id !== threadId) return t
-          const shouldTouchTime = patch.title !== undefined || patch.projectId !== undefined
-          target = {
-            ...t,
-            ...(patch.title !== undefined ? { title: patch.title.trim() || t.title } : {}),
-            ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
-            ...(patch.localDirs !== undefined ? { localDirs: patch.localDirs } : {}),
-            ...(patch.localFiles !== undefined ? { localFiles: patch.localFiles } : {}),
-            ...(patch.hostIds !== undefined ? { hostIds: patch.hostIds } : {}),
-            ...(patch.hostAccountScope !== undefined
-              ? {
-                  hostAccountScope:
-                    patch.hostAccountScope && Object.keys(patch.hostAccountScope).length > 0
-                      ? patch.hostAccountScope
-                      : undefined
-                }
-              : {}),
-            ...(patch.modelId !== undefined ? { modelId: patch.modelId } : {}),
-            ...(patch.reasoningEffort !== undefined
-              ? { reasoningEffort: normalizeReasoningEffort(patch.reasoningEffort) }
-              : {}),
-            ...(patch.isPinned !== undefined ? { isPinned: patch.isPinned } : {}),
-            ...(patch.isUnread !== undefined ? { isUnread: patch.isUnread } : {}),
-            ...(patch.isArchived !== undefined ? { isArchived: patch.isArchived } : {}),
-            updatedAt: shouldTouchTime ? Date.now() : t.updatedAt
-          }
+          target = applyThreadPatch(t, patch)
           return target
         })
       }
@@ -515,6 +654,9 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         messagesByThread: nextMsgs
       }
       return { deleted: true }
+    },
+    moveThreadsToProject: async (input) => {
+      return moveThreadsToProjectInternal(input.threadIds, input.projectId)
     },
     sendMessage: async (input: SendMessageInput) => {
       const now = Date.now()
@@ -826,6 +968,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         summary
       }
     },
+    updateApprovalPolicy: async () => ({ ok: true }),
     toggleSubAgentPause: async (runId: string) => {
       let updated: SubAgentRun | null = null
       state = {
@@ -895,6 +1038,21 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       }
       return { ok: true, output, truncated: false }
     },
+    searchAuditLogOutputs: async (input) => {
+      const query = input.query.trim().toLowerCase()
+      if (!query) return { ok: true, ids: [] }
+      const scope = input.entryIds?.length ? new Set(input.entryIds) : null
+      return {
+        ok: true,
+        ids: state.auditLogs
+          .filter(
+            (entry) =>
+              (!scope || scope.has(entry.id)) &&
+              (entry.output ?? entry.outputPreview ?? '').toLowerCase().includes(query)
+          )
+          .map((entry) => entry.id)
+      }
+    },
     onSubAgentUpdate: (listener) => {
       subAgentListeners.add(listener)
       return () => subAgentListeners.delete(listener)
@@ -935,6 +1093,11 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     closeShellSession: async (_sessionId: string) => ({
       ok: false,
       error: '浏览器预览模式无法关闭 Shell 会话'
+    }),
+    getExecSessionView: async (sessionId: string) => ({
+      ok: false,
+      sessionId,
+      error: '浏览器预览模式无法查看真实 Shell 会话'
     }),
     resizeShellSession: async (_input: ShellResizeInput) => ({
       ok: false,

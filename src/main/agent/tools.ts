@@ -48,6 +48,7 @@ import {
   updateManagedSkill
 } from '../plugins/skills'
 import type { UnifiedExecResult, UnifiedExecSessionSummary } from '../shell/types'
+import { prepareShellReview } from './shell-review'
 import {
   truncateText,
   type AgentToolExecutor,
@@ -515,7 +516,7 @@ function resolveValidatedScopeResources(
 
 function previewInput(data: string): string {
   if (data === '\x03') return 'Ctrl+C'
-  const trimmed = data.replace(/\r?\n/g, '\\n').trim()
+  const trimmed = JSON.stringify(data).slice(1, -1)
   return trimmed.length > 120 ? `${trimmed.slice(0, 120)}…` : trimmed
 }
 
@@ -1787,7 +1788,7 @@ export function createAgentTools(
               updatedAt: now
             }
             const created = executor.deps.db.insertThread(thread)
-            executor.notifyDataChanged('threads')
+            executor.notifyDataChanged(created.projectId ? 'all' : 'threads')
             return { ok: true, thread: summarizeThread(created) }
           },
           summarize: (value) =>
@@ -1879,7 +1880,9 @@ export function createAgentTools(
               ...(input.isArchived !== undefined ? { isArchived: input.isArchived } : {})
             })
             if (!updated) return { ok: false, error: `更新会话失败：${existing.id}` }
-            executor.notifyDataChanged('threads')
+            executor.notifyDataChanged(
+              projectId !== existing.projectId ? 'all' : 'threads'
+            )
             return { ok: true, thread: summarizeThread(updated) }
           },
           summarize: (value) =>
@@ -1985,7 +1988,7 @@ export function createAgentTools(
 
   const execTools: ToolSet = {
     exec_command: tool({
-      description: `Execute a command on an authorized remote SSH host or on the local machine inside an authorized local directory. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" for local execution, or an authorized remote host ID for SSH; never omit hostId. Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Set tty: true for interactive programs, REPLs, sudo prompts, or commands requiring a PTY. Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.`,
+      description: `Execute a command on an authorized remote SSH host or on the local machine inside an authorized local directory. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" for local execution, or an authorized remote host ID for SSH; never omit hostId. Do not default to local execution when no target host was specified: ask the user to confirm the target host or local execution first. Local and remote execution follow the same active approval policy. Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Set tty: true for interactive programs, REPLs, sudo prompts, or commands requiring a PTY. Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.`,
       inputSchema: z.object({
         command: z.string().min(1),
         summary: z
@@ -1998,7 +2001,7 @@ export function createAgentTools(
           .string()
           .trim()
           .min(1)
-          .describe(`Required target host ID. Use "${LOCAL_EXECUTION_HOST_ID}" for the local machine, or an authorized remote host ID. Never omit.`),
+          .describe(`Required target host ID. Use "${LOCAL_EXECUTION_HOST_ID}" only after the user explicitly confirms local execution, or pass an authorized remote host ID. Never omit or default to local.`),
         cwd: z
           .string()
           .optional()
@@ -2006,7 +2009,7 @@ export function createAgentTools(
         tty: z
           .boolean()
           .optional()
-          .describe('Allocate a PTY (default false). Enable for interactive prompts, REPLs, or sudo.'),
+          .describe('Allocate a PTY for interactive prompts, REPLs, or sudo. Defaults to true for standalone python -i, false otherwise.'),
         yieldMs: z
           .number()
           .int()
@@ -2037,6 +2040,21 @@ export function createAgentTools(
             error: `exec_command 必须传 hostId：本机请传 "${LOCAL_EXECUTION_HOST_ID}"，远端请传真实主机 ID`
           }
         }
+        const commandReview = (hostAlias: string) => {
+          const shellReview = prepareShellReview({
+            command: input.command,
+            hostAlias,
+            goal: executor.deps.userGoal,
+            reason: input.reason,
+            summary: input.summary
+          })
+          return {
+            shellReview,
+            action: shellReview.command,
+            summary: shellReview.summary,
+            reason: shellReview.reason
+          }
+        }
         if (hostId !== LOCAL_EXECUTION_HOST_ID) {
           const host = requireAuthorizedHost(executor, hostId, input.accountId)
           if (isFailure(host)) return host
@@ -2044,9 +2062,7 @@ export function createAgentTools(
             toolName: 'exec_command',
             toolCallId,
             abortSignal,
-            action: input.command,
-            summary: input.summary,
-            reason: input.reason,
+            ...commandReview(host.alias),
             category,
             hostId: host.id,
             hostAlias: host.alias,
@@ -2071,9 +2087,7 @@ export function createAgentTools(
           toolName: 'exec_command',
           toolCallId,
           abortSignal,
-          action: input.command,
-          summary: input.summary,
-          reason: input.reason,
+          ...commandReview('本机'),
           category,
           hostAlias: '本机',
           execute: async (onOutput) =>
@@ -2093,7 +2107,7 @@ export function createAgentTools(
     }),
     write_stdin: tool({
       description:
-        'Write characters to a running exec_command session (local or remote), or poll for newly produced output when chars is empty. Include "\\n" to submit a line or pass "\\x03" to send Ctrl+C.',
+        'Write characters to a running exec_command session (local or remote), or poll for newly produced output when chars is empty. Include "\\n" to submit a line or pass "\\x03" to send Ctrl+C. Local and remote input follow the same approval policy.',
       inputSchema: z.object({
         sessionId: z.string().min(1),
         chars: z
@@ -2121,11 +2135,6 @@ export function createAgentTools(
         if (isFailure(session)) return session
         const chars = input.chars ?? ''
         const isPollOnly = chars.length === 0
-        const action = isPollOnly
-          ? `读取命令会话输出（${session.hostAlias} · ${session.sessionId}）`
-          : chars === '\x03'
-            ? `中断命令会话（${session.hostAlias} · ${session.sessionId}）`
-            : `向 ${session.hostAlias} 会话 ${session.sessionId} 输入：${previewInput(chars)}`
         const reason =
           input.reason?.trim() ||
           (isPollOnly
@@ -2133,29 +2142,39 @@ export function createAgentTools(
             : chars === '\x03'
               ? '向运行中的命令发送 Ctrl+C'
               : '向运行中的命令发送交互输入')
+        const manager = session.kind === 'remote' ? sshManager : localShellManager
+        const shellReview = isPollOnly ? undefined : prepareShellReview({
+          command: session.command,
+          recentOutput: manager.getExecSessionTail(session.sessionId),
+          input: chars,
+          hostAlias: session.hostAlias,
+          goal: executor.deps.userGoal,
+          reason
+        })
+        const action = isPollOnly
+          ? `读取命令会话输出（${session.hostAlias} · ${session.sessionId}）`
+          : chars === '\x03'
+            ? `中断命令会话（${session.hostAlias} · ${session.sessionId}）`
+            : `向 ${session.hostAlias} 会话 ${session.sessionId} 输入：${previewInput(shellReview?.input ?? '')}`
 
         return executor.runGated({
           toolName: 'write_stdin',
           toolCallId,
           abortSignal,
           action,
-          reason,
+          shellReview,
+          reason: shellReview?.reason ?? reason,
           category: isPollOnly ? 'readonly' : 'mutation',
+          execSessionId: input.sessionId,
           ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
           hostAlias: session.hostAlias,
           audit: !isPollOnly,
           execute: async (onOutput) =>
-            session.kind === 'remote'
-              ? sshManager.writeExecStdin(session.sessionId, chars, {
-                  yieldMs: input.yieldMs,
-                  maxChars: input.maxChars,
-                  onOutput
-                })
-              : localShellManager.writeExecStdin(session.sessionId, chars, {
-                  yieldMs: input.yieldMs,
-                  maxChars: input.maxChars,
-                  onOutput
-                }),
+            manager.writeExecStdin(session.sessionId, chars, {
+              yieldMs: input.yieldMs,
+              maxChars: input.maxChars,
+              onOutput
+            }),
           summarize: summarizeUnifiedExecResult
         })
       }
@@ -2225,6 +2244,7 @@ export function createAgentTools(
           action: `结束命令会话（${session.hostAlias} · ${session.sessionId}）`,
           reason: input.reason?.trim() || '关闭并清理运行中的命令会话',
           category: 'mutation',
+          execSessionId: input.sessionId,
           ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
           hostAlias: session.hostAlias,
           execute: async () => {

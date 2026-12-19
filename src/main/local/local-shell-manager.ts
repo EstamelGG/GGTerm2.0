@@ -9,19 +9,24 @@ import type { ShellLaunchKind } from '@shared/ipc'
 import type { CommandOutputListener } from '@shared/types'
 import {
   appendCapped,
+  archiveExecSessionView,
   buildUnifiedExecResult,
   closeMatchingExecSessions,
   listActiveExecSessions,
   pruneExecSessions,
+  readArchivedView,
   toExecSummary,
+  toExecSessionView,
   waitForSessionYield,
   type BaseExecSession
 } from '../shell/exec-session-helpers'
+import { ExecTranscript, isPythonRepl, resolveExecTty } from '../shell/exec-transcript'
 import { ShellSessionBuffer } from '../shell/session-buffer'
 import type {
   ManagedShellSession,
   UnifiedExecResult,
-  UnifiedExecSessionSummary
+  UnifiedExecSessionSummary,
+  UnifiedExecSessionView
 } from '../shell/types'
 import { expandHomePath } from './local-files'
 
@@ -202,13 +207,27 @@ interface LocalExecSession extends BaseExecSession {
 export class LocalShellManager {
   private readonly sessions = new Map<string, ManagedShellSession>()
   private readonly execSessions = new Map<string, LocalExecSession>()
+  private readonly archivedExecViews = new Map<string, UnifiedExecSessionView>()
+  private execSessionObserver:
+    | ((view: UnifiedExecSessionView, threadId?: string) => void)
+    | null = null
+
+  setExecSessionObserver(
+    observer: ((view: UnifiedExecSessionView, threadId?: string) => void) | null
+  ): void {
+    this.execSessionObserver = observer
+  }
+
+  private notifyExecSession(session: LocalExecSession): void {
+    this.execSessionObserver?.(toExecSessionView(session), session.ownerThreadId)
+  }
 
   async execUnified(
     command: string,
     options: LocalUnifiedExecOptions = {}
   ): Promise<UnifiedExecResult> {
     const started = Date.now()
-    const tty = Boolean(options.tty)
+    const tty = resolveExecTty(command, options.tty)
     const yieldMs = Math.max(200, Math.min(60_000, options.yieldMs ?? 8_000))
     const maxChars = Math.max(400, Math.min(60_000, options.maxChars ?? 12_000))
 
@@ -293,6 +312,7 @@ export class LocalShellManager {
       ptyBuffer,
       stdoutChunk: '',
       stderrChunk: '',
+      transcript: new ExecTranscript(command, tty),
       closed: false,
       exitCode: null,
       liveOutputListener: options.onOutput ?? null,
@@ -327,6 +347,11 @@ export class LocalShellManager {
       session.lastActivityAt = Date.now()
       session.liveOutputListener = null
       ptyBuffer?.markClosed()
+      // Commands that finish before the first yield never expose a Shell session ID.
+      if (this.execSessions.has(session.id)) {
+        const view = archiveExecSessionView(this.archivedExecViews, session)
+        this.execSessionObserver?.(view, session.ownerThreadId)
+      }
       for (const waiter of Array.from(session.closeWaiters)) {
         waiter()
       }
@@ -347,6 +372,7 @@ export class LocalShellManager {
     if (ptyProcess && ptyBuffer) {
       ptyProcess.onData((data) => {
         session.lastActivityAt = Date.now()
+        session.transcript.append(data)
         ptyBuffer.append(data)
         session.liveOutputListener?.('stdout', data)
       })
@@ -354,19 +380,20 @@ export class LocalShellManager {
         finalizeClose(typeof exitCode === 'number' ? exitCode : null)
       })
     } else if (childProcess) {
-      childProcess.stdout?.on('data', (chunk: Buffer) => {
+      childProcess.stdout?.setEncoding('utf8').on('data', (text: string) => {
         session.lastActivityAt = Date.now()
-        const text = chunk.toString('utf8')
+        session.transcript.append(text, 'stdout')
         session.stdoutChunk = appendCapped(session.stdoutChunk, text)
         session.liveOutputListener?.('stdout', text)
       })
-      childProcess.stderr?.on('data', (chunk: Buffer) => {
+      childProcess.stderr?.setEncoding('utf8').on('data', (text: string) => {
         session.lastActivityAt = Date.now()
-        const text = chunk.toString('utf8')
+        session.transcript.append(text, 'stderr')
         session.stderrChunk = appendCapped(session.stderrChunk, text)
         session.liveOutputListener?.('stderr', text)
       })
       childProcess.on('error', (error) => {
+        session.transcript.append(error.message)
         session.stderrChunk = appendCapped(session.stderrChunk, error.message)
         finalizeClose(null)
       })
@@ -381,6 +408,7 @@ export class LocalShellManager {
     if (!session.closed) {
       pruneExecSessions(this.execSessions)
       this.execSessions.set(id, session)
+      this.notifyExecSession(session)
     }
     return buildUnifiedExecResult(session, started, maxChars)
   }
@@ -409,16 +437,23 @@ export class LocalShellManager {
     const maxChars = Math.max(400, Math.min(60_000, options.maxChars ?? 12_000))
     session.lastActivityAt = Date.now()
     session.liveOutputListener = options.onOutput ?? null
+    const before = session.transcript.offset
 
     if (!session.closed && chars.length > 0) {
       try {
         if (session.ptyProcess) {
           session.ptyProcess.write(chars)
+          session.transcript.noteInput(chars)
         } else if (session.childProcess) {
           if (chars === '\x03') {
             session.childProcess.kill('SIGINT')
           } else if (session.childProcess.stdin && !session.childProcess.stdin.destroyed) {
-            session.childProcess.stdin.write(chars)
+            if (chars === '\x04' && isPythonRepl(session.command)) {
+              session.childProcess.stdin.end()
+            } else {
+              session.childProcess.stdin.write(chars)
+              session.transcript.noteInput(chars)
+            }
           }
         }
       } catch (error) {
@@ -441,6 +476,8 @@ export class LocalShellManager {
     session.liveOutputListener = null
     if (session.closed) {
       this.execSessions.delete(session.id)
+    } else if (session.transcript.offset !== before) {
+      this.notifyExecSession(session)
     }
     return buildUnifiedExecResult(session, started, maxChars)
   }
@@ -448,6 +485,16 @@ export class LocalShellManager {
   getExecSession(sessionId: string): UnifiedExecSessionSummary | null {
     const session = this.execSessions.get(sessionId)
     return session ? toExecSummary(session) : null
+  }
+
+  getExecSessionTail(sessionId: string): string {
+    return this.execSessions.get(sessionId)?.transcript.recentOutput() ?? ''
+  }
+
+  getExecSessionView(sessionId: string, after?: number): UnifiedExecSessionView | null {
+    const session = this.execSessions.get(sessionId)
+    if (session) return toExecSessionView(session, after)
+    return readArchivedView(this.archivedExecViews.get(sessionId), after)
   }
 
   listExecSessions(ownerThreadId?: string): UnifiedExecSessionSummary[] {
@@ -493,13 +540,7 @@ export class LocalShellManager {
           // Ignore input after the PTY has exited.
         }
       },
-      async readRaw(waitMs = 0, maxChars = 200_000) {
-        await buffer.waitForOutput(waitMs, 'terminal')
-        return {
-          output: buffer.takeRaw(maxChars),
-          closed: buffer.isClosed()
-        }
-      },
+      readRaw: (waitMs, maxChars) => buffer.readRaw(waitMs, maxChars),
       resize(nextCols, nextRows) {
         try {
           ptyProcess.resize(

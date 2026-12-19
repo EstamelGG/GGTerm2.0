@@ -23,7 +23,14 @@ import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { buildFolderPath } from '@shared/host-utils'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
+import {
+  mergeResourceScopes,
+  removeExclusiveResources,
+  resourceScopesEqual,
+  type ResourceScope
+} from '@shared/resource-scope'
 import { SCHEMA_SQL } from './schema'
+import { ExecTranscript, isPythonRepl } from '../shell/exec-transcript'
 
 const LEGACY_FONT_SIZE_MAP: Record<string, AppSettings['fontSize']> = {
   compact: 'standard',
@@ -37,6 +44,22 @@ export interface ContextSummarySnapshot {
   compactedMessageCount: number
   estimatedTokens: number
   updatedAt: number
+}
+
+export interface ExecSessionSnapshotRecord {
+  sessionId: string
+  threadId?: string | null
+  kind: 'local' | 'remote'
+  hostId: string
+  hostAlias: string
+  command: string
+  cwd?: string
+  tty: boolean
+  running: boolean
+  exitCode: number | null
+  transcript: string
+  createdAt: number
+  lastActivityAt: number
 }
 
 function normalizeFontSize(value: string): AppSettings['fontSize'] {
@@ -266,6 +289,112 @@ export class GGTermDatabase {
         projectId
       )
     return updated
+  }
+
+  private projectScope(project: ProjectRecord): ResourceScope {
+    return {
+      localDirs: project.localDirs,
+      localFiles: project.localFiles,
+      hostIds: project.hostIds,
+      hostAccountScope: project.hostAccountScope
+    }
+  }
+
+  private threadScope(thread: ThreadRecord): ResourceScope {
+    return {
+      localDirs: thread.localDirs,
+      localFiles: thread.localFiles,
+      hostIds: thread.hostIds,
+      hostAccountScope: thread.hostAccountScope
+    }
+  }
+
+  private applyProjectScope(projectId: string, scope: ResourceScope): ProjectRecord | null {
+    return this.updateProject(projectId, {
+      localDirs: scope.localDirs,
+      localFiles: scope.localFiles,
+      hostIds: scope.hostIds,
+      hostAccountScope: scope.hostAccountScope ?? {}
+    })
+  }
+
+  moveThreadsToProject(
+    threadIds: readonly string[],
+    targetProjectId: string | null
+  ): { threads: ThreadRecord[]; projects: ProjectRecord[] } | null {
+    const ids = Array.from(new Set(threadIds))
+    const projects = this.listProjects()
+    if (targetProjectId && !projects.some((project) => project.id === targetProjectId)) {
+      return null
+    }
+    const allThreads = this.listThreads()
+    const selectedThreads = ids
+      .map((id) => allThreads.find((thread) => thread.id === id))
+      .filter((thread): thread is ThreadRecord => Boolean(thread))
+    const moving = selectedThreads.filter((thread) => thread.projectId !== targetProjectId)
+    if (moving.length === 0) return { threads: selectedThreads, projects: [] }
+
+    const movingIds = new Set(moving.map((thread) => thread.id))
+    const remainingThreads = allThreads.filter((thread) => !movingIds.has(thread.id))
+    const changedProjectIds = new Set<string>()
+    const sourceProjectIds = new Set(
+      moving
+        .map((thread) => thread.projectId)
+        .filter((projectId): projectId is string => Boolean(projectId))
+    )
+    const now = Date.now()
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const sourceProjectId of sourceProjectIds) {
+        const sourceProject = this.listProjects().find((project) => project.id === sourceProjectId)
+        if (!sourceProject) continue
+        const leaving = moving.filter((thread) => thread.projectId === sourceProjectId)
+        const remaining = remainingThreads.filter(
+          (thread) => thread.projectId === sourceProjectId
+        )
+        const nextScope = removeExclusiveResources(
+          this.projectScope(sourceProject),
+          leaving.map((thread) => this.threadScope(thread)),
+          remaining.map((thread) => this.threadScope(thread))
+        )
+        if (!resourceScopesEqual(this.projectScope(sourceProject), nextScope)) {
+          this.applyProjectScope(sourceProjectId, nextScope)
+          changedProjectIds.add(sourceProjectId)
+        }
+      }
+
+      if (targetProjectId) {
+        const targetProject = this.listProjects().find(
+          (project) => project.id === targetProjectId
+        )
+        if (!targetProject) throw new Error(`项目不存在：${targetProjectId}`)
+        const nextScope = mergeResourceScopes(
+          this.projectScope(targetProject),
+          moving.map((thread) => this.threadScope(thread))
+        )
+        if (!resourceScopesEqual(this.projectScope(targetProject), nextScope)) {
+          this.applyProjectScope(targetProjectId, nextScope)
+          changedProjectIds.add(targetProjectId)
+        }
+      }
+
+      const updateProjectId = this.db.prepare(
+        'UPDATE threads SET project_id = ?, updated_at = ? WHERE id = ?'
+      )
+      for (const thread of moving) {
+        updateProjectId.run(targetProjectId, now, thread.id)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+
+    return {
+      threads: this.listThreads().filter((thread) => ids.includes(thread.id)),
+      projects: this.listProjects().filter((project) => changedProjectIds.has(project.id))
+    }
   }
 
   deleteProject(projectId: string): { deleted: boolean; reason?: 'not-found' | 'not-empty' } {
@@ -592,6 +721,17 @@ export class GGTermDatabase {
         thread.createdAt,
         thread.updatedAt
       )
+    if (thread.projectId) {
+      const project = this.listProjects().find((item) => item.id === thread.projectId)
+      if (project) {
+        const nextScope = mergeResourceScopes(this.projectScope(project), [
+          this.threadScope(thread)
+        ])
+        if (!resourceScopesEqual(this.projectScope(project), nextScope)) {
+          this.applyProjectScope(project.id, nextScope)
+        }
+      }
+    }
     return thread
   }
 
@@ -613,6 +753,15 @@ export class GGTermDatabase {
   ): ThreadRecord | null {
     const existing = this.listThreads().find((t) => t.id === threadId)
     if (!existing) return null
+    const isMovingProject =
+      patch.projectId !== undefined && patch.projectId !== existing.projectId
+    if (
+      isMovingProject &&
+      patch.projectId &&
+      !this.listProjects().some((project) => project.id === patch.projectId)
+    ) {
+      return null
+    }
     const nextTitle = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title
     const nextProjectId = patch.projectId !== undefined ? patch.projectId : existing.projectId
     const nextLocalDirs = patch.localDirs !== undefined ? patch.localDirs : existing.localDirs
@@ -634,27 +783,77 @@ export class GGTermDatabase {
     const shouldTouchTime = patch.title !== undefined || patch.projectId !== undefined
     const nextUpdatedAt = shouldTouchTime ? Date.now() : existing.updatedAt
 
-    this.db
-      .prepare(
-        `UPDATE threads
-         SET title = ?, project_id = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, model_id = ?, reasoning_effort = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
-         WHERE id = ?`
-      )
-      .run(
-        nextTitle,
-        nextProjectId,
-        JSON.stringify(nextLocalDirs),
-        JSON.stringify(nextLocalFiles),
-        JSON.stringify(nextHostIds),
-        JSON.stringify(nextHostAccountScope ?? {}),
-        nextModelId ?? null,
-        nextReasoningEffort ?? null,
-        nextPinned ? 1 : 0,
-        nextUnread ? 1 : 0,
-        nextArchived ? 1 : 0,
-        nextUpdatedAt,
-        threadId
-      )
+    const persistThread = () => {
+      this.db
+        .prepare(
+          `UPDATE threads
+           SET title = ?, project_id = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, model_id = ?, reasoning_effort = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
+           WHERE id = ?`
+        )
+        .run(
+          nextTitle,
+          nextProjectId,
+          JSON.stringify(nextLocalDirs),
+          JSON.stringify(nextLocalFiles),
+          JSON.stringify(nextHostIds),
+          JSON.stringify(nextHostAccountScope ?? {}),
+          nextModelId ?? null,
+          nextReasoningEffort ?? null,
+          nextPinned ? 1 : 0,
+          nextUnread ? 1 : 0,
+          nextArchived ? 1 : 0,
+          nextUpdatedAt,
+          threadId
+        )
+    }
+
+    if (!isMovingProject) {
+      persistThread()
+      return this.listThreads().find((t) => t.id === threadId) ?? null
+    }
+
+    const nextScope: ResourceScope = {
+      localDirs: nextLocalDirs,
+      localFiles: nextLocalFiles,
+      hostIds: nextHostIds,
+      hostAccountScope: nextHostAccountScope ?? undefined
+    }
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (existing.projectId) {
+        const sourceProject = this.listProjects().find(
+          (project) => project.id === existing.projectId
+        )
+        if (sourceProject) {
+          const remaining = this.listThreads().filter(
+            (thread) => thread.projectId === existing.projectId && thread.id !== threadId
+          )
+          const sourceScope = removeExclusiveResources(
+            this.projectScope(sourceProject),
+            [this.threadScope(existing)],
+            remaining.map((thread) => this.threadScope(thread))
+          )
+          if (!resourceScopesEqual(this.projectScope(sourceProject), sourceScope)) {
+            this.applyProjectScope(sourceProject.id, sourceScope)
+          }
+        }
+      }
+      if (nextProjectId) {
+        const targetProject = this.listProjects().find(
+          (project) => project.id === nextProjectId
+        )
+        if (!targetProject) throw new Error(`项目不存在：${nextProjectId}`)
+        const targetScope = mergeResourceScopes(this.projectScope(targetProject), [nextScope])
+        if (!resourceScopesEqual(this.projectScope(targetProject), targetScope)) {
+          this.applyProjectScope(targetProject.id, targetScope)
+        }
+      }
+      persistThread()
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
     return this.listThreads().find((t) => t.id === threadId) ?? null
   }
 
@@ -671,6 +870,169 @@ export class GGTermDatabase {
       .run(round, threadId)
   }
 
+  saveExecSessionSnapshot(snapshot: ExecSessionSnapshotRecord): void {
+    // Thread deletion can precede the close event of a still-running process.
+    if (snapshot.threadId && !this.db.prepare('SELECT 1 FROM threads WHERE id = ?').get(snapshot.threadId)) {
+      return
+    }
+    this.db
+      .prepare(
+        `INSERT INTO exec_sessions (
+           session_id, thread_id, kind, host_id, host_alias, command, cwd, tty,
+           running, exit_code, transcript, created_at, last_activity_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(session_id) DO UPDATE SET
+           thread_id = excluded.thread_id,
+           kind = excluded.kind,
+           host_id = excluded.host_id,
+           host_alias = excluded.host_alias,
+           command = excluded.command,
+           cwd = excluded.cwd,
+           tty = excluded.tty,
+           running = excluded.running,
+           exit_code = excluded.exit_code,
+           transcript = excluded.transcript,
+           last_activity_at = excluded.last_activity_at`
+      )
+      .run(
+        snapshot.sessionId,
+        snapshot.threadId ?? null,
+        snapshot.kind,
+        snapshot.hostId,
+        snapshot.hostAlias,
+        snapshot.command,
+        snapshot.cwd ?? null,
+        snapshot.tty ? 1 : 0,
+        snapshot.running ? 1 : 0,
+        snapshot.exitCode,
+        snapshot.transcript,
+        snapshot.createdAt,
+        snapshot.lastActivityAt
+      )
+    // Only unowned snapshots are a cache. Attached sessions live with their conversation.
+    if (!snapshot.threadId) {
+      this.db
+        .prepare(
+          `DELETE FROM exec_sessions WHERE session_id IN (
+             SELECT session_id FROM exec_sessions WHERE thread_id IS NULL
+             ORDER BY created_at DESC LIMIT -1 OFFSET 128
+           )`
+        )
+        .run()
+    }
+  }
+
+  getExecSessionSnapshot(sessionId: string): ExecSessionSnapshotRecord | null {
+    const row = this.db
+      .prepare(
+        `SELECT session_id, thread_id, kind, host_id, host_alias, command, cwd, tty,
+                running, exit_code, CAST(transcript AS BLOB) AS transcript, created_at, last_activity_at
+         FROM exec_sessions WHERE session_id = ?`
+      )
+      .get(sessionId) as Record<string, unknown> | undefined
+    if (!row) return null
+    return {
+      sessionId: String(row.session_id),
+      threadId: row.thread_id ? String(row.thread_id) : null,
+      kind: row.kind === 'local' ? 'local' : 'remote',
+      hostId: String(row.host_id || ''),
+      hostAlias: String(row.host_alias || ''),
+      command: String(row.command || ''),
+      cwd: row.cwd ? String(row.cwd) : undefined,
+      tty: Boolean(row.tty),
+      running: Boolean(row.running),
+      exitCode:
+        row.exit_code === null || row.exit_code === undefined
+          ? null
+          : Number(row.exit_code),
+      transcript: Buffer.from(row.transcript as Uint8Array).toString('utf8'),
+      createdAt: Number(row.created_at),
+      lastActivityAt: Number(row.last_activity_at)
+    }
+  }
+
+  getExecSessionHistory(
+    sessionId: string
+  ): (ExecSessionSnapshotRecord & { recovered?: boolean }) | null {
+    const saved = this.getExecSessionSnapshot(sessionId)
+    if (saved?.transcript && (saved.tty || !isPythonRepl(saved.command))) return saved
+    const restored = this.recoverExecSession(sessionId, saved?.transcript ? saved : undefined)
+    return restored ? { ...restored, recovered: true } : saved
+  }
+
+  /** Older conversations may only have output chunks on the individual tool calls. */
+  private recoverExecSession(
+    sessionId: string,
+    saved?: ExecSessionSnapshotRecord
+  ): ExecSessionSnapshotRecord | null {
+    if (!sessionId) return null
+    const messages = this.db.prepare(
+      `SELECT id, thread_id, parts_json, created_at FROM messages
+       WHERE (? IS NULL OR thread_id = ?) AND instr(parts_json, ?) > 0 ORDER BY created_at, rowid`
+    )
+    const audit = this.db.prepare(
+      `SELECT id FROM audit_logs WHERE message_id = ? AND tool_call_id = ? AND output_gzip IS NOT NULL`
+    )
+    const log = new ExecTranscript(saved?.command)
+    let matched = 0
+    let record: ExecSessionSnapshotRecord | undefined
+    const threadId = saved?.threadId ?? null
+    for (const row of messages.iterate(threadId, threadId, sessionId)) {
+      // Forked threads may contain copies of the same sequence.
+      if (record && record.threadId !== row.thread_id) continue
+      const parts = JSON.parse(String(row.parts_json)) as MessagePart[]
+      for (const part of parts) {
+        if (part.type !== 'execution-badge' && part.type !== 'approval-request') continue
+        if (part.execSessionId !== sessionId) continue
+        const time = part.startedAt ?? Number(row.created_at)
+        record ??= {
+          sessionId,
+          threadId: String(row.thread_id),
+          kind: part.hostId ? 'remote' : 'local',
+          hostId: part.hostId ?? '',
+          hostAlias: part.hostAlias,
+          command: part.toolName === 'exec_command' ? part.command : '',
+          tty: false,
+          running: false,
+          exitCode: null,
+          createdAt: time,
+          lastActivityAt: time,
+          transcript: ''
+        }
+        record.lastActivityAt = time
+        if (part.type === 'execution-badge' && part.exitCode != null) record.exitCode = part.exitCode
+        let output = part.liveOutput
+        if (!output) continue
+        if (output.startsWith('…\n') && part.toolCallId) {
+          const match = audit.get(String(row.id), part.toolCallId)
+          if (match) output = this.getAuditLogOutput(String(match.id)) ?? output
+        }
+        if (saved) {
+          // Only augment legacy output-only Python logs when every byte matches.
+          // Never replace a newer log that already includes input or extra output.
+          if (!saved.transcript.startsWith(output, matched)) return null
+          matched += output.length
+          const marker = sessionId + ' 输入：'
+          const index = part.command.indexOf(marker)
+          if (
+            part.toolName === 'write_stdin' &&
+            index >= 0 &&
+            (part.status === 'executed' || part.status === 'completed')
+          ) {
+            const preview = part.command.slice(index + marker.length).replace(/\\n/g, '\n')
+            log.noteInput(preview.endsWith('…') ? preview + '\n' : preview)
+          }
+        }
+        log.append(output)
+      }
+    }
+    if (saved) {
+      if (matched !== saved.transcript.length || log.offset === matched) return null
+      return { ...saved, transcript: log.read().transcript }
+    }
+    return record && log.offset ? { ...record, transcript: log.read().transcript } : null
+  }
+
   setThreadAutoTitle(threadId: string, title: string, round: number): ThreadRecord | null {
     const res = this.db
       .prepare('UPDATE threads SET title = ?, title_auto_round = ? WHERE id = ?')
@@ -681,6 +1043,9 @@ export class GGTermDatabase {
 
   deleteThread(threadId: string): boolean {
     const result = this.db.prepare('DELETE FROM threads WHERE id = ?').run(threadId)
+    if (result.changes) {
+      this.db.prepare('DELETE FROM exec_sessions WHERE thread_id = ?').run(threadId)
+    }
     return Number(result.changes) > 0
   }
 

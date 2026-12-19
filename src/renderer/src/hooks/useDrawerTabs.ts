@@ -45,14 +45,9 @@ function createBlankTab(): DrawerTab {
 interface UseDrawerTabsOptions {
   activeNav: PrimaryNavKey
   sessionKey: string
-  onBeforeOpenDrawer?: () => void
 }
 
-export function useDrawerTabs({
-  activeNav,
-  sessionKey,
-  onBeforeOpenDrawer
-}: UseDrawerTabsOptions) {
+export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerFullscreen, setDrawerFullscreen] = useState(false)
   const [sessionDrawerByKey, setSessionDrawerByKey] = useState<Record<string, DrawerTabState>>({})
@@ -88,7 +83,6 @@ export function useDrawerTabs({
       behavior?: { revealDrawer?: boolean }
     ) => {
       if (behavior?.revealDrawer !== false) {
-        onBeforeOpenDrawer?.()
         setDrawerOpen(true)
       }
 
@@ -171,7 +165,7 @@ export function useDrawerTabs({
         updateSessionDrawer(applyTabOpen)
       }
     },
-    [activeAssetTabId, onBeforeOpenDrawer, updateSessionDrawer]
+    [activeAssetTabId, updateSessionDrawer]
   )
 
   const openDrawerTab = useCallback(

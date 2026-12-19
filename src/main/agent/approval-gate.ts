@@ -11,6 +11,7 @@ export interface ApprovalRequestContext {
   summary?: string
   reason: string
   category: 'readonly' | 'mutation'
+  forceApproval?: boolean
 }
 
 interface PendingApproval {
@@ -273,6 +274,18 @@ export class ApprovalGate {
     this.recordDecision(toolCallId, decision)
     pending.resolve(decision)
     return pending.context
+  }
+
+  approvePending(): number {
+    let approved = 0
+    for (const [toolCallId, pending] of this.pending) {
+      if (pending.context.forceApproval) continue
+      this.pending.delete(toolCallId)
+      this.recordDecision(toolCallId, 'approved')
+      pending.resolve('approved')
+      approved += 1
+    }
+    return approved
   }
 
   rejectAllPending(): void {

@@ -2,7 +2,27 @@ import type { ReasoningEffort } from './types'
 import { extractModelReasoningEfforts } from './reasoning-effort'
 
 const MODELS_DEV_URL = 'https://models.dev/api.json'
-const CATALOG_TIMEOUT_MS = 8_000
+const CATALOG_TIMEOUT_MS = 20_000
+const CATALOG_MAX_ATTEMPTS = 2
+const CATALOG_RETRY_DELAY_MS = 350
+
+type CatalogFetcher = (input: string, init?: RequestInit) => Promise<Response>
+
+export interface ModelsDevCatalogCache {
+  read: () => Promise<unknown | null>
+  write: (payload: unknown) => Promise<void> | void
+}
+
+let catalogFetcher: CatalogFetcher = (input, init) => fetch(input, init)
+let catalogCache: ModelsDevCatalogCache | null = null
+
+export function configureModelsDevCatalog(options: {
+  fetcher?: CatalogFetcher
+  cache?: ModelsDevCatalogCache | null
+}): void {
+  if (options.fetcher) catalogFetcher = options.fetcher
+  if (options.cache !== undefined) catalogCache = options.cache
+}
 
 export interface ModelCatalogRecord {
   contextWindow?: number
@@ -320,25 +340,63 @@ function describeCatalogError(error: unknown): string {
 }
 
 async function fetchModelsDevCatalog(): Promise<ModelContextCatalog> {
-  const controller = new AbortController()
-  const timer = setTimeout(() => controller.abort(), CATALOG_TIMEOUT_MS)
+  let lastError: unknown
+  for (let attempt = 1; attempt <= CATALOG_MAX_ATTEMPTS; attempt += 1) {
+    const controller = new AbortController()
+    const timer = setTimeout(() => controller.abort(), CATALOG_TIMEOUT_MS)
+    try {
+      const response = await catalogFetcher(MODELS_DEV_URL, {
+        method: 'GET',
+        headers: { Accept: 'application/json' },
+        signal: controller.signal
+      })
+      if (!response.ok) {
+        throw new Error(`models.dev 返回 HTTP ${response.status}`)
+      }
+      const payload = (await response.json()) as unknown
+      const catalog = parseModelsDevCatalog(payload)
+      if (catalog.byFullId.size === 0) {
+        throw new Error('models.dev 返回的数据为空或格式异常')
+      }
+      void Promise.resolve(catalogCache?.write(payload)).catch(() => {})
+      return catalog
+    } catch (error) {
+      lastError = error
+      if (attempt < CATALOG_MAX_ATTEMPTS) {
+        await new Promise((resolve) => setTimeout(resolve, CATALOG_RETRY_DELAY_MS))
+      }
+    } finally {
+      clearTimeout(timer)
+    }
+  }
+  throw lastError
+}
+
+async function loadCachedModelsDevCatalog(): Promise<ModelContextCatalog | null> {
+  if (!catalogCache) return null
   try {
-    const response = await fetch(MODELS_DEV_URL, {
-      method: 'GET',
-      headers: { Accept: 'application/json' },
-      signal: controller.signal
-    })
-    if (!response.ok) {
-      throw new Error(`models.dev 返回 HTTP ${response.status}`)
-    }
-    const payload = (await response.json()) as unknown
+    const payload = await catalogCache.read()
+    if (!payload) return null
     const catalog = parseModelsDevCatalog(payload)
-    if (catalog.byFullId.size === 0) {
-      throw new Error('models.dev 返回的数据为空或格式异常')
+    return catalog.byFullId.size > 0 ? catalog : null
+  } catch {
+    return null
+  }
+}
+
+async function refreshModelsDevCatalog(): Promise<{
+  catalog: ModelContextCatalog | null
+  error?: string
+}> {
+  try {
+    const catalog = await fetchModelsDevCatalog()
+    cachedCatalog = catalog
+    return { catalog }
+  } catch (error) {
+    return {
+      catalog: null,
+      error: describeCatalogError(error)
     }
-    return catalog
-  } finally {
-    clearTimeout(timer)
   }
 }
 
@@ -350,15 +408,15 @@ export async function getModelsDevCatalog(): Promise<{
     return { catalog: cachedCatalog }
   }
   if (!inflight) {
-    inflight = fetchModelsDevCatalog()
-      .then((catalog) => {
-        cachedCatalog = catalog
-        return { catalog }
-      })
-      .catch((error: unknown) => ({
-        catalog: null,
-        error: describeCatalogError(error)
-      }))
+    inflight = (async () => {
+      const cached = await loadCachedModelsDevCatalog()
+      if (cached) {
+        cachedCatalog = cached
+        void refreshModelsDevCatalog()
+        return { catalog: cached }
+      }
+      return refreshModelsDevCatalog()
+    })()
       .finally(() => {
         inflight = null
       })

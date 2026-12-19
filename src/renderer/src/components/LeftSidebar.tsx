@@ -52,6 +52,7 @@ const ThreadContextMenu = lazy(() =>
 )
 
 interface LeftSidebarProps {
+  integratedTitleBar?: boolean
   activeNav: PrimaryNavKey
   activeProjectId: string | null
   activeThreadId: string | null
@@ -118,6 +119,7 @@ function formatThreadRelativeTime(timestamp: number, now = Date.now()): string {
 }
 
 export function LeftSidebar({
+  integratedTitleBar = false,
   activeNav,
   activeProjectId,
   activeThreadId,
@@ -803,7 +805,13 @@ export function LeftSidebar({
     const rowKey = `${keyPrefix}:${thread.id}`
 
     return (
-      <Collapse key={`${keyPrefix}-${thread.id}`} open={!isLeaving} allowOverflowWhenOpen>
+      <Collapse
+        key={`${keyPrefix}-${thread.id}`}
+        open={!isLeaving}
+        allowOverflowWhenOpen
+        lightweight
+        durationMs={180}
+      >
         <div
           data-flip-id={flipId}
           data-thread-row-id={thread.id}
@@ -942,7 +950,13 @@ export function LeftSidebar({
     const isDragOver = dragOverProjectId === project.id
 
     return (
-      <Collapse key={project.id} open={!isLeaving} allowOverflowWhenOpen>
+      <Collapse
+        key={project.id}
+        open={!isLeaving}
+        allowOverflowWhenOpen
+        lightweight
+        durationMs={180}
+      >
         <div data-flip-id={`project:${project.id}`} className="min-w-0">
           <div
             data-project-menu="true"
@@ -1058,7 +1072,12 @@ export function LeftSidebar({
 
         </div>
 
-        <Collapse open={isExpanded} allowOverflowWhenOpen>
+        <Collapse
+          open={isExpanded}
+          allowOverflowWhenOpen
+          lightweight
+          durationMs={180}
+        >
           <div className="ml-[14px] mt-0.5 space-y-0.5 border-l border-[var(--border-hairline)] pb-1 pl-2.5">
             {isComposingDraft && (
               <div className="flex items-center rounded-lg bg-[var(--bg-active)] px-2 py-1.5 text-[13.5px] font-medium text-[var(--ink-primary)]">
@@ -1112,12 +1131,14 @@ export function LeftSidebar({
     <aside
       ref={sidebarRef}
       aria-label="主导航侧边栏"
-      className="flex h-full w-full flex-col border-r border-[var(--border-panel)] bg-[var(--bg-sidebar)] select-none"
+      className={`flex h-full w-full flex-col bg-[var(--bg-sidebar)] select-none ${
+        integratedTitleBar ? '' : 'border-r border-[var(--border-panel)]'
+      }`}
     >
       <div className="flex items-center justify-between px-3 pb-1.5 pt-2.5">
-        <div className="flex items-center gap-1.5 px-1">
-          <BrandMarkIcon size={17} />
-          <span className="text-[15.5px] font-semibold tracking-tight text-[var(--ink-primary)]">
+        <div className="flex items-center gap-2 px-1">
+          <BrandMarkIcon size={19} />
+          <span className="text-[18px] font-semibold leading-none tracking-[-0.02em] text-[var(--ink-primary)]">
             <span className="text-[var(--accent)]">GG</span>Term
           </span>
         </div>
@@ -1275,7 +1296,12 @@ export function LeftSidebar({
                   )}
                 </button>
 
-                <Collapse open={pinnedExpanded} allowOverflowWhenOpen>
+                <Collapse
+                  open={pinnedExpanded}
+                  allowOverflowWhenOpen
+                  lightweight
+                  durationMs={180}
+                >
                   <div className="space-y-0.5 pt-0.5">
                     {pinnedThreads.map((thread) =>
                       renderThreadRow(thread, 'pinned-thread')
@@ -1321,7 +1347,12 @@ export function LeftSidebar({
                 </button>
               </div>
 
-              <Collapse open={projectsExpanded} allowOverflowWhenOpen>
+              <Collapse
+                open={projectsExpanded}
+                allowOverflowWhenOpen
+                lightweight
+                durationMs={180}
+              >
                 <div className="space-y-0.5 pt-0.5">
                   {unpinnedProjects.length === 0 ? (
                     <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
@@ -1360,7 +1391,12 @@ export function LeftSidebar({
                   )}
               </button>
 
-              <Collapse open={recentExpanded} allowOverflowWhenOpen>
+              <Collapse
+                open={recentExpanded}
+                allowOverflowWhenOpen
+                lightweight
+                durationMs={180}
+              >
                 <div className="space-y-0.5 pt-0.5">
                   {recentActiveThreads.length === 0 ? (
                     <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
@@ -1398,7 +1434,12 @@ export function LeftSidebar({
                 </span>
               </button>
 
-              <Collapse open={archivedExpanded} allowOverflowWhenOpen>
+              <Collapse
+                open={archivedExpanded}
+                allowOverflowWhenOpen
+                lightweight
+                durationMs={180}
+              >
                 <div className="space-y-0.5 pt-0.5 opacity-80">
                   {filteredArchivedProjects.map((project) => renderProjectDirectory(project))}
                   {filteredArchivedThreads.map((thread) =>

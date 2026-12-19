@@ -1,12 +1,17 @@
 import { FitAddon } from '@xterm/addon-fit'
 import { Terminal, type ITheme } from '@xterm/xterm'
+import type { ShellSessionResult } from '@shared/ipc'
 import '@xterm/xterm/css/xterm.css'
 
-export interface CachedShellTerminal {
-  paneKey: string
+interface TerminalSurface {
   host: HTMLDivElement
   term: Terminal
   fit: FitAddon
+}
+
+export interface CachedShellTerminal extends TerminalSurface {
+  paneKey: string
+  pendingRead?: { sessionId: string; result: Promise<ShellSessionResult> }
 }
 
 const terminals = new Map<string, CachedShellTerminal>()
@@ -30,7 +35,7 @@ function isLightRgb(color: string): boolean {
   return (r * 299 + g * 587 + b * 114) / 1000 > 150
 }
 
-export function readTerminalTheme(): ITheme {
+function readTerminalTheme(): ITheme {
   const background = resolveCssColor('--term-bg', 'rgb(20, 20, 23)')
   const foreground = resolveCssColor('--term-ink', 'rgb(229, 231, 235)')
   const accent = resolveCssColor('--term-prompt', 'rgb(96, 165, 250)')
@@ -90,16 +95,71 @@ export function readTerminalTheme(): ITheme {
   }
 }
 
-function readMonoFontFamily(): string {
-  if (typeof document === 'undefined') {
-    return 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
+function readTerminalFont(host: HTMLElement) {
+  const probe = document.createElement('span')
+  probe.className = 'font-mono text-[13px]'
+  probe.style.cssText = 'position:absolute;visibility:hidden;pointer-events:none'
+  host.appendChild(probe)
+  const style = getComputedStyle(probe)
+  const font = { fontSize: parseFloat(style.fontSize) || 13, fontFamily: style.fontFamily }
+  probe.remove()
+  return font
+}
+
+export function openTerminal(host: HTMLDivElement, readOnly: boolean): TerminalSurface {
+  const term = new Terminal({
+    cols: 120,
+    rows: 30,
+    disableStdin: readOnly,
+    cursorBlink: !readOnly,
+    cursorInactiveStyle: readOnly ? 'none' : 'outline',
+    ...readTerminalFont(host),
+    lineHeight: 1.3,
+    scrollback: 8000,
+    macOptionIsMeta: true,
+    theme: readTerminalTheme()
+  })
+  const fit = new FitAddon()
+  term.loadAddon(fit)
+  term.open(host)
+  return { host, term, fit }
+}
+
+/** Observe only while mounted. Interactive terminals can outlive their tab's DOM. */
+export function observeTerminal({ host, term, fit }: TerminalSurface): () => void {
+  let frame = 0
+  let appearanceChanged = true
+  const update = () => {
+    frame = 0
+    if (!host.isConnected || !host.clientWidth || !host.clientHeight) return
+    if (appearanceChanged) {
+      appearanceChanged = false
+      term.options = { ...readTerminalFont(host), theme: readTerminalTheme() }
+    }
+    fit.fit()
   }
-  return (
-    window
-      .getComputedStyle(document.documentElement)
-      .getPropertyValue('--font-family-mono')
-      .trim() || 'ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace'
-  )
+  const schedule = () => {
+    if (!frame) frame = requestAnimationFrame(update)
+  }
+  const resize = new ResizeObserver(schedule)
+  resize.observe(host)
+  const theme = new MutationObserver(() => {
+    appearanceChanged = true
+    schedule()
+  })
+  theme.observe(document.documentElement, {
+    attributes: true,
+    attributeFilter: [
+      'class', 'style', 'data-theme', 'data-theme-preset', 'data-accent',
+      'data-font-size', 'data-font-family', 'data-custom-bg', 'data-custom-ink'
+    ]
+  })
+  update()
+  return () => {
+    cancelAnimationFrame(frame)
+    resize.disconnect()
+    theme.disconnect()
+  }
 }
 
 export function getOrCreateShellTerminal(
@@ -119,23 +179,7 @@ export function getOrCreateShellTerminal(
   host.dataset.shellTerminalHost = paneKey
   parent?.appendChild(host)
 
-  const term = new Terminal({
-    cols: 120,
-    rows: 30,
-    convertEol: false,
-    cursorBlink: true,
-    fontFamily: readMonoFontFamily(),
-    fontSize: 13,
-    lineHeight: 1.25,
-    scrollback: 8000,
-    macOptionIsMeta: true,
-    theme: readTerminalTheme()
-  })
-  const fit = new FitAddon()
-  term.loadAddon(fit)
-  term.open(host)
-
-  const entry: CachedShellTerminal = { paneKey, host, term, fit }
+  const entry = { paneKey, ...openTerminal(host, false) }
   terminals.set(paneKey, entry)
   return entry
 }

@@ -1,12 +1,15 @@
 import type { ShellSessionBuffer } from './session-buffer'
+import type { ExecTranscript } from './exec-transcript'
 import {
   truncateHeadTail,
   type UnifiedExecResult,
-  type UnifiedExecSessionSummary
+  type UnifiedExecSessionSummary,
+  type UnifiedExecSessionView
 } from './types'
 
 export const MAX_CAPTURE_CHARS = 240_000
 export const MAX_EXEC_SESSIONS = 32
+export const MAX_ARCHIVED_EXEC_SESSIONS = 32
 
 export interface BaseExecSession {
   readonly id: string
@@ -22,6 +25,7 @@ export interface BaseExecSession {
   readonly ptyBuffer: ShellSessionBuffer | null
   stdoutChunk: string
   stderrChunk: string
+  readonly transcript: ExecTranscript
   closed: boolean
   exitCode: number | null
   readonly closeWaiters: Set<() => void>
@@ -129,6 +133,43 @@ export function toExecSummary(session: BaseExecSession): UnifiedExecSessionSumma
     lastActivityAt: session.lastActivityAt,
     ownerThreadId: session.ownerThreadId
   }
+}
+
+export function toExecSessionView(session: BaseExecSession, after?: number): UnifiedExecSessionView {
+  return {
+    ...toExecSummary(session),
+    exitCode: session.exitCode,
+    ...session.transcript.read(after)
+  }
+}
+
+export function archiveExecSessionView(
+  archive: Map<string, UnifiedExecSessionView>,
+  session: BaseExecSession,
+  maxSessions = MAX_ARCHIVED_EXEC_SESSIONS
+): UnifiedExecSessionView {
+  session.transcript.finish()
+  const view = toExecSessionView(session)
+  archive.delete(session.id)
+  archive.set(session.id, view)
+  while (archive.size > maxSessions) {
+    const oldestId = archive.keys().next().value
+    if (oldestId === undefined) break
+    archive.delete(oldestId)
+  }
+  return view
+}
+
+export function readArchivedView(
+  view: UnifiedExecSessionView | undefined,
+  after?: number
+): UnifiedExecSessionView | null {
+  if (!view) return null
+  const start = view.offset - view.transcript.length
+  if (after === undefined || !Number.isSafeInteger(after) || after < start || after > view.offset) {
+    return view
+  }
+  return { ...view, transcript: view.transcript.slice(after - start) }
 }
 
 export function listActiveExecSessions<T extends BaseExecSession>(

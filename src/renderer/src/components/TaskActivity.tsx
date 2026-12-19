@@ -1,7 +1,7 @@
 import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import type { MessagePart } from '@shared/types'
 import { Collapse } from './Collapse'
-import { ActivityRingIcon, ChevronRightIcon } from './Icons'
+import { ActivityRingIcon, ChevronRightIcon, TerminalPromptIcon } from './Icons'
 import {
   getProcessCategory,
   getProcessCategoryIcon,
@@ -82,6 +82,7 @@ interface TaskActivityProps {
   parts: MessagePart[]
   children?: ReactNode
   onOpenAuditDrawer: (hostId?: string) => void
+  onOpenExecSessionView: (sessionId: string) => void
 }
 
 export function TaskActivity({
@@ -91,12 +92,14 @@ export function TaskActivity({
   hasPendingApproval,
   parts,
   children,
-  onOpenAuditDrawer
+  onOpenAuditDrawer,
+  onOpenExecSessionView
 }: TaskActivityProps) {
   const [expanded, setExpanded] = useState(false)
   const [expandedCategories, setExpandedCategories] = useState<
     Partial<Record<ProcessCategory, boolean>>
   >({})
+  const [shellSessionsOpen, setShellSessionsOpen] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const contentId = useId()
 
@@ -133,6 +136,32 @@ export function TaskActivity({
       const list = grouped.get(category)
       return list && list.length > 0 ? [[category, list] as const] : []
     })
+  }, [entries])
+  const interactiveShellSessions = useMemo(() => {
+    const sessions = new Map<
+      string,
+      { sessionId: string; label: string; hostAlias?: string; primary: boolean }
+    >()
+    for (const entry of entries) {
+      const sessionId = entry.part.execSessionId
+      if (!sessionId) continue
+      const toolName = entry.part.toolName ?? ''
+      const isPrimary =
+        toolName !== 'write_stdin' &&
+        toolName !== 'close_exec_session' &&
+        toolName !== 'list_exec_sessions'
+      const label = (entry.part.summary?.trim() || entry.part.command).replace(/\s+/g, ' ')
+      const existing = sessions.get(sessionId)
+      if (!existing || (isPrimary && !existing.primary)) {
+        sessions.set(sessionId, {
+          sessionId,
+          label,
+          hostAlias: entry.part.hostAlias,
+          primary: isPrimary
+        })
+      }
+    }
+    return Array.from(sessions.values())
   }, [entries])
   const failedCount = entries.filter((entry) =>
     entry.kind === 'execution'
@@ -230,6 +259,61 @@ export function TaskActivity({
                 </div>
               )
             })}
+            {interactiveShellSessions.length > 0 && (
+              <div>
+                <button
+                  type="button"
+                  onClick={() => setShellSessionsOpen((previous) => !previous)}
+                  aria-expanded={shellSessionsOpen}
+                  className="flex w-full items-center gap-2 rounded-md py-1 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                >
+                  <TerminalPromptIcon
+                    size={13}
+                    strokeWidth={1.75}
+                    className="shrink-0 text-[var(--ink-secondary)]"
+                  />
+                  <span className="min-w-0 flex-1 truncate tabular-nums">
+                    交互式 Shell · {interactiveShellSessions.length} 个会话
+                  </span>
+                  <ChevronRightIcon
+                    size={11}
+                    className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      shellSessionsOpen ? 'rotate-90' : ''
+                    }`}
+                  />
+                </button>
+                <Collapse open={shellSessionsOpen} lightweight unmountWhenClosed>
+                  <div className="space-y-0.5 pb-1 pl-5">
+                    {interactiveShellSessions.map((session) => (
+                      <button
+                        key={session.sessionId}
+                        type="button"
+                        onClick={() => onOpenExecSessionView(session.sessionId)}
+                        title={`只读查看终端：${session.label}`}
+                        className="group flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        <TerminalPromptIcon size={11} className="shrink-0" />
+                        <span className="min-w-0 flex-1 truncate">{session.label}</span>
+                        {session.hostAlias &&
+                          session.hostAlias !== '本机' &&
+                          session.hostAlias !== '工作区' && (
+                            <span className="shrink-0 font-mono text-[11px] opacity-70">
+                              {session.hostAlias}
+                            </span>
+                          )}
+                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums opacity-55">
+                          {session.sessionId.slice(-8)}
+                        </span>
+                        <ChevronRightIcon
+                          size={10}
+                          className="shrink-0 opacity-60 transition-transform group-hover:translate-x-0.5"
+                        />
+                      </button>
+                    ))}
+                  </div>
+                </Collapse>
+              </div>
+            )}
             {children}
           </div>
         </div>

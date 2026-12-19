@@ -1,13 +1,20 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
-import { buildTestHopFromHost, resolveHostConnectionTarget } from '@shared/host-utils'
+import {
+  buildTestHopFromHost,
+  getDefaultHostAccount,
+  getDefaultHostAddress,
+  resolveHostConnectionTarget
+} from '@shared/host-utils'
 import type { CreateFolderInput } from '@shared/ipc'
 import type {
   AuditLogEntry,
   HostFolder,
   HostRecord,
   PrimaryNavKey,
+  ProjectRecord,
   SubAgentRun,
+  ThreadRecord,
   ViewLoadState
 } from '@shared/types'
 import { getBridge } from '../state/bridge'
@@ -20,6 +27,7 @@ import {
   CopyIcon,
   DrawerToggleIcon,
   EditPencilIcon,
+  EyeIcon,
   FolderIcon,
   FolderOpenIcon,
   HostNodeIcon,
@@ -32,15 +40,26 @@ import {
   SidebarToggleIcon,
   SubAgentTreeIcon,
   TerminalPromptIcon,
+  ThreadChatIcon,
   TrashIcon
 } from './Icons'
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
+import {
+  AUDIT_GROUP_OPTIONS,
+  groupAuditLogs,
+  type AuditGroupMode
+} from '../utils/audit-groups'
+
+const AUDIT_PAGE_SIZE = 20
 
 interface SecondaryViewsProps {
+  integratedTitleBar?: boolean
   activeNav: Exclude<PrimaryNavKey, 'chat'>
   hosts: HostRecord[]
   folders: HostFolder[]
+  projects: ProjectRecord[]
+  threads: ThreadRecord[]
   selectedHostId: string | null
   subAgents: SubAgentRun[]
   auditLogs: AuditLogEntry[]
@@ -118,184 +137,386 @@ function buildDeleteFolderDescription(
   return `${scope}将被永久删除，无法恢复。`
 }
 
-const AUDIT_OUTPUT_PREVIEW_CHARS = 1_600
-
 interface AuditOutputLoadState {
   key: string
-  status: 'ready' | 'error'
+  status: 'loading' | 'ready' | 'error'
   content?: string
   error?: string
-  truncated?: boolean
+}
+
+function CopyTextButton({
+  text,
+  label,
+  className = ''
+}: {
+  text: string
+  label: string
+  className?: string
+}) {
+  const [copied, setCopied] = useState(false)
+  const timerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  const handleCopy = () => {
+    if (!navigator.clipboard) return
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopied(true)
+        if (timerRef.current !== null) window.clearTimeout(timerRef.current)
+        timerRef.current = window.setTimeout(() => {
+          setCopied(false)
+          timerRef.current = null
+        }, 1500)
+      })
+      .catch(() => {})
+  }
+
+  return (
+    <button
+      type="button"
+      onClick={handleCopy}
+      aria-label={copied ? '已复制' : label}
+      title={copied ? '已复制' : label}
+      className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${className}`}
+    >
+      {copied ? (
+        <CheckIcon size={12} className="text-[var(--status-ok-dot)]" />
+      ) : (
+        <CopyIcon size={11} />
+      )}
+    </button>
+  )
 }
 
 function AuditLogOutputView({ entry }: { entry: AuditLogEntry }) {
-  const containerRef = useRef<HTMLDivElement>(null)
-  const [visible, setVisible] = useState(false)
   const [expanded, setExpanded] = useState(false)
-  const [loadingFull, setLoadingFull] = useState(false)
-  const [previewState, setPreviewState] = useState<AuditOutputLoadState | null>(null)
-  const [fullState, setFullState] = useState<AuditOutputLoadState | null>(null)
+  const [copying, setCopying] = useState(false)
+  const [copied, setCopied] = useState(false)
+  const [copyFailed, setCopyFailed] = useState(false)
+  const [outputState, setOutputState] = useState<AuditOutputLoadState | null>(null)
+  const loadPromiseRef = useRef<{ key: string; promise: Promise<string> } | null>(null)
+  const copyFeedbackTimerRef = useRef<number | null>(null)
   const outputKey = `${entry.id}:${entry.status}:${entry.outputSize ?? ''}:${entry.outputPreview ?? ''}`
-  const preview = previewState?.key === outputKey ? previewState : null
-  const full = fullState?.key === outputKey ? fullState : null
+  const currentState = outputState?.key === outputKey ? outputState : null
 
   useEffect(() => {
-    const node = containerRef.current
-    if (!node || visible) return
-    if (typeof IntersectionObserver === 'undefined') {
-      setVisible(true)
-      return
+    return () => {
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current)
+      }
     }
-    const observer = new IntersectionObserver(
-      (records) => {
-        if (!records.some((record) => record.isIntersecting)) return
-        setVisible(true)
-        observer.disconnect()
-      },
-      { rootMargin: '160px 0px' }
-    )
-    observer.observe(node)
-    return () => observer.disconnect()
-  }, [visible])
+  }, [])
 
   useEffect(() => {
     setExpanded(false)
-    setFullState(null)
-    setLoadingFull(false)
+    setOutputState(null)
+    setCopying(false)
+    setCopied(false)
+    setCopyFailed(false)
+    loadPromiseRef.current = null
   }, [outputKey])
 
-  useEffect(() => {
-    if (!visible || preview) return
-    let cancelled = false
-    void getBridge()
-      .getAuditLogOutput(entry.id, AUDIT_OUTPUT_PREVIEW_CHARS)
+  const loadOutput = (): Promise<string> => {
+    if (currentState?.status === 'ready') return Promise.resolve(currentState.content ?? '')
+    if (loadPromiseRef.current?.key === outputKey) return loadPromiseRef.current.promise
+    setOutputState({ key: outputKey, status: 'loading' })
+    const promise = getBridge()
+      .getAuditLogOutput(entry.id)
       .then((result) => {
-        if (cancelled) return
         if (!result.ok) throw new Error(result.error ?? '无法读取命令输出')
-        setPreviewState({
-          key: outputKey,
-          status: 'ready',
-          content: result.output ?? '',
-          truncated: Boolean(result.truncated)
-        })
+        const content = result.output ?? ''
+        setOutputState({ key: outputKey, status: 'ready', content })
+        return content
       })
       .catch((error) => {
-        if (cancelled) return
-        setPreviewState({
+        setOutputState({
           key: outputKey,
           status: 'error',
           error: error instanceof Error ? error.message : '无法读取命令输出'
         })
+        throw error
       })
-    return () => {
-      cancelled = true
-    }
-  }, [entry.id, outputKey, preview, visible])
+      .finally(() => {
+        if (loadPromiseRef.current?.promise === promise) loadPromiseRef.current = null
+      })
+    loadPromiseRef.current = { key: outputKey, promise }
+    return promise
+  }
 
-  const toggleFullOutput = () => {
+  const toggleExpanded = () => {
     if (expanded) {
       setExpanded(false)
       return
     }
-    if (full?.status === 'ready') {
-      setExpanded(true)
-      return
-    }
     setExpanded(true)
-    setLoadingFull(true)
-    void getBridge()
-      .getAuditLogOutput(entry.id)
-      .then((result) => {
-        if (!result.ok) throw new Error(result.error ?? '无法读取完整输出')
-        setFullState({
-          key: outputKey,
-          status: 'ready',
-          content: result.output ?? ''
-        })
-      })
-      .catch((error) => {
-        setFullState({
-          key: outputKey,
-          status: 'error',
-          error: error instanceof Error ? error.message : '无法读取完整输出'
-        })
-      })
-      .finally(() => setLoadingFull(false))
+    if (currentState?.status === 'loading' || currentState?.status === 'ready') return
+    void loadOutput().catch(() => {})
   }
 
-  const hasMore =
-    preview?.status === 'ready' &&
-    (preview.truncated || (entry.outputSize ?? 0) > AUDIT_OUTPUT_PREVIEW_CHARS)
-  const activeState = expanded && full?.status === 'ready' ? full : preview
-  const displayedOutput = activeState?.status === 'ready' ? activeState.content ?? '' : ''
+  const copyOutput = async () => {
+    if (copying) return
+    setCopying(true)
+    setCopyFailed(false)
+    try {
+      const content = await loadOutput()
+      if (!navigator.clipboard) throw new Error('剪贴板不可用')
+      await navigator.clipboard.writeText(content)
+      setCopied(true)
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current)
+      }
+      copyFeedbackTimerRef.current = window.setTimeout(() => {
+        setCopied(false)
+        copyFeedbackTimerRef.current = null
+      }, 1500)
+    } catch {
+      setCopyFailed(true)
+      setExpanded(true)
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current)
+      }
+      copyFeedbackTimerRef.current = window.setTimeout(() => {
+        setCopyFailed(false)
+        copyFeedbackTimerRef.current = null
+      }, 1800)
+    } finally {
+      setCopying(false)
+    }
+  }
+
+  const displayedOutput = currentState?.status === 'ready' ? currentState.content ?? '' : ''
 
   return (
-    <div
-      ref={containerRef}
-      className="mt-1.5 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-    >
-      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] text-[var(--ink-secondary)]">
-        <span className="inline-flex min-w-0 items-center gap-1.5">
-          <TerminalPromptIcon size={10} className="shrink-0" />
-          <span className="font-medium text-[var(--ink-primary)]">命令输出</span>
+    <div className="mt-2">
+      <div className="flex items-center justify-between gap-2">
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={toggleExpanded}
+          className="-ml-2 inline-flex h-7 min-w-0 items-center gap-2 rounded-lg px-2 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+        >
+          <TerminalPromptIcon size={11} className="shrink-0" />
+          <span className="font-medium">输出</span>
           {entry.outputSize !== undefined && entry.outputSize > 0 && (
-            <span className="truncate tabular-nums opacity-75">
+            <span className="truncate tabular-nums opacity-65">
               · {entry.outputSize.toLocaleString('zh-CN')} 字符
             </span>
           )}
+          <ChevronRightIcon
+            size={10}
+            className={`shrink-0 transition-transform duration-200 ${expanded ? 'rotate-90' : ''}`}
+          />
+        </button>
+        <button
+          type="button"
+          onClick={() => void copyOutput()}
+          disabled={copying}
+          aria-label={
+            copied
+              ? '已复制命令输出'
+              : copyFailed
+                ? '复制命令输出失败'
+                : '复制命令输出'
+          }
+          title={
+            copied
+              ? '已复制命令输出'
+              : copyFailed
+                ? '复制命令输出失败'
+                : '复制命令输出'
+          }
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] opacity-60 transition-[color,background-color,opacity] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] hover:opacity-100 disabled:opacity-40"
+        >
+          {copying ? (
+            <ActivityRingIcon size={10} />
+          ) : copied ? (
+            <CheckIcon size={12} className="text-[var(--status-ok-dot)]" />
+          ) : copyFailed ? (
+            <CloseIcon size={10} className="text-[var(--status-err-ink)]" />
+          ) : (
+            <CopyIcon size={11} />
+          )}
+        </button>
+      </div>
+      {expanded && (
+        <div className="mt-2 overflow-hidden rounded-xl bg-[var(--bg-subtle)] ring-1 ring-[var(--border-hairline)]">
+          {!currentState || currentState.status === 'loading' ? (
+            <div className="inline-flex items-center gap-2 px-3.5 py-3 text-[12px] text-[var(--ink-secondary)]">
+              <ActivityRingIcon size={9} />
+              <span>正在加载命令输出…</span>
+            </div>
+          ) : currentState.status === 'error' ? (
+            <div className="px-3.5 py-3 text-[12px] text-[var(--status-err-ink)]">
+              读取输出失败：{currentState.error}
+            </div>
+          ) : displayedOutput.trim().length > 0 ? (
+            <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-[12px] leading-[1.7] text-[var(--ink-primary)]">
+              {displayedOutput}
+            </pre>
+          ) : (
+            <div className="px-3.5 py-3 text-[12px] text-[var(--ink-secondary)]">无输出</div>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function AuditLogEntryRow({
+  entry,
+  hostIdentity,
+  contextLabel = null,
+  onDecideAuditApproval
+}: {
+  entry: AuditLogEntry
+  hostIdentity: string
+  contextLabel?: string | null
+  onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject') => void
+}) {
+  const statusLabel =
+    entry.status === 'pending'
+      ? '待确认'
+      : entry.status === 'running'
+        ? '执行中'
+        : entry.status === 'rejected'
+          ? '已拒绝'
+          : entry.status === 'failed'
+            ? '失败'
+            : entry.status === 'completed' && entry.category === 'mutation'
+              ? '已完成'
+              : entry.status === 'completed'
+                ? '只读'
+                : '已中断'
+  const statusColor =
+    entry.status === 'pending'
+      ? 'var(--status-warn-text)'
+      : entry.status === 'running'
+        ? 'var(--accent-link)'
+        : entry.status === 'rejected' || entry.status === 'failed'
+          ? 'var(--status-err-ink)'
+          : entry.status === 'completed' && entry.category === 'mutation'
+            ? 'var(--status-ok-dot)'
+            : 'var(--ink-secondary)'
+  const statusBackground =
+    entry.status === 'pending'
+      ? 'var(--status-warn-bg)'
+      : entry.status === 'running'
+        ? 'var(--accent-soft-bg)'
+        : entry.status === 'rejected' || entry.status === 'failed'
+          ? 'var(--status-err-bg)'
+          : entry.status === 'completed' && entry.category === 'mutation'
+            ? 'var(--status-ok-bg)'
+            : 'var(--bg-subtle)'
+
+  return (
+    <div className="group/audit px-4 py-3 transition-colors hover:bg-[var(--bg-subtle)]">
+      <div className="flex items-start justify-between gap-3">
+        <div className="min-w-0 flex-1">
+          <div className="truncate text-[13.5px] font-medium leading-5 text-[var(--ink-primary)]">
+            {entry.summary}
+          </div>
+          <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[11.5px] leading-4 text-[var(--ink-secondary)]">
+            <span className="shrink-0 tabular-nums">{entry.timestamp}</span>
+            {contextLabel && (
+              <>
+                <span className="opacity-40">·</span>
+                <span
+                  title={contextLabel}
+                  className="inline-flex min-w-0 items-center gap-1"
+                >
+                  <FolderIcon size={9} className="shrink-0 opacity-70" />
+                  <span className="truncate">{contextLabel}</span>
+                </span>
+              </>
+            )}
+            <span className="opacity-40">·</span>
+            <span className="truncate font-mono" title={hostIdentity}>
+              {hostIdentity}
+            </span>
+            {entry.durationMs !== undefined && entry.durationMs > 0 && (
+              <>
+                <span className="opacity-40">·</span>
+                <span className="shrink-0 tabular-nums">{entry.durationMs}ms</span>
+              </>
+            )}
+          </div>
+        </div>
+        <span
+          role="img"
+          aria-label={statusLabel}
+          title={statusLabel}
+          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
+          style={{ color: statusColor, backgroundColor: statusBackground }}
+        >
+          {entry.status === 'pending' ? (
+            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
+          ) : entry.status === 'running' ? (
+            <ActivityRingIcon size={11} />
+          ) : entry.status === 'completed' && entry.category === 'mutation' ? (
+            <CheckIcon size={11} />
+          ) : entry.status === 'completed' ? (
+            <EyeIcon size={11} />
+          ) : entry.status === 'rejected' || entry.status === 'failed' ? (
+            <CloseIcon size={9} />
+          ) : (
+            <CloseIcon size={9} />
+          )}
         </span>
-        {(hasMore || expanded) && (
+      </div>
+      <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
+        <span aria-hidden="true" className="shrink-0 font-mono text-[12px] leading-5 text-[var(--ink-secondary)] opacity-50">
+          $
+        </span>
+        <code
+          title={entry.command}
+          className="no-scrollbar min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[12px] leading-5 text-[var(--ink-secondary)] transition-colors group-hover/audit:text-[var(--ink-primary)]"
+        >
+          {entry.command}
+        </code>
+        <CopyTextButton
+          text={entry.command}
+          label="复制命令"
+          className="-my-0.5 opacity-55 transition-[color,background-color,opacity] group-hover/audit:opacity-100 focus-visible:opacity-100"
+        />
+      </div>
+      {entry.status !== 'pending' && entry.status !== 'running' && (
+        <AuditLogOutputView entry={entry} />
+      )}
+      {entry.status === 'pending' && (
+        <div className="mt-2.5 flex items-center gap-1.5">
           <button
             type="button"
-            onClick={toggleFullOutput}
-            disabled={loadingFull}
-            className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-60"
+            onClick={() => onDecideAuditApproval(entry, 'approve')}
+            className="inline-flex h-7 items-center whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
           >
-            {loadingFull && <ActivityRingIcon size={9} />}
-            <span>{loadingFull ? '加载中…' : expanded ? '收起' : '展开全部'}</span>
-            {!loadingFull && (
-              <ChevronRightIcon
-                size={10}
-                className={`transition-transform duration-200 ${expanded ? 'rotate-90' : ''}`}
-              />
-            )}
+            批准
           </button>
-        )}
-      </div>
-      {!preview && !visible ? (
-        <div className="px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">滚动到此处加载输出</div>
-      ) : preview?.status === 'error' ? (
-        <div className="px-2.5 py-2 text-[12px] text-[var(--status-err-ink)]">
-          读取输出失败：{preview.error}
+          <button
+            type="button"
+            onClick={() => onDecideAuditApproval(entry, 'reject')}
+            className="inline-flex h-7 items-center whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            拒绝
+          </button>
         </div>
-      ) : expanded && full?.status === 'error' ? (
-        <div className="px-2.5 py-2 text-[12px] text-[var(--status-err-ink)]">
-          读取完整输出失败：{full.error}
-        </div>
-      ) : !activeState ? (
-        <div className="inline-flex items-center gap-1.5 px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
-          <ActivityRingIcon size={9} />
-          <span>正在加载命令输出…</span>
-        </div>
-      ) : displayedOutput.trim().length > 0 ? (
-        <pre
-          className={`overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-[12.5px] leading-relaxed text-[var(--ink-primary)] ${
-            expanded ? 'max-h-[360px]' : 'max-h-[220px]'
-          }`}
-        >
-          {displayedOutput}
-        </pre>
-      ) : (
-        <div className="px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">无输出</div>
       )}
     </div>
   )
 }
 
 export function SecondaryViews({
+  integratedTitleBar = false,
   activeNav,
   hosts,
   folders,
+  projects,
+  threads,
   selectedHostId,
   subAgents,
   auditLogs,
@@ -357,6 +578,117 @@ export function SecondaryViews({
   }, [])
 
   const [auditQuery, setAuditQuery] = useState('')
+  const [auditGroupMode, setAuditGroupMode] = useState<AuditGroupMode>('none')
+  const [expandedAuditGroupKeys, setExpandedAuditGroupKeys] = useState<Record<string, boolean>>({})
+  const [auditVisibleCounts, setAuditVisibleCounts] = useState<Record<string, number>>({})
+  const [auditOutputMatchIds, setAuditOutputMatchIds] = useState<Set<string> | null>(null)
+  const [auditOutputSearching, setAuditOutputSearching] = useState(false)
+  const normalizedAuditQuery = auditQuery.trim().toLowerCase()
+
+  useEffect(() => {
+    setExpandedAuditGroupKeys({})
+    setAuditVisibleCounts({})
+  }, [auditGroupMode])
+
+  useEffect(() => {
+    setAuditVisibleCounts({})
+  }, [normalizedAuditQuery])
+
+  useEffect(() => {
+    if (!normalizedAuditQuery) {
+      setAuditOutputMatchIds(null)
+      setAuditOutputSearching(false)
+      return
+    }
+    let cancelled = false
+    setAuditOutputMatchIds(null)
+    setAuditOutputSearching(true)
+    const timer = window.setTimeout(() => {
+      void getBridge()
+        .searchAuditLogOutputs({
+          query: normalizedAuditQuery,
+          entryIds: auditLogs.map((entry) => entry.id)
+        })
+        .then((result) => {
+          if (cancelled) return
+          setAuditOutputMatchIds(new Set(result.ok ? result.ids : []))
+        })
+        .catch(() => {
+          if (!cancelled) setAuditOutputMatchIds(new Set())
+        })
+        .finally(() => {
+          if (!cancelled) setAuditOutputSearching(false)
+        })
+    }, 160)
+    return () => {
+      cancelled = true
+      window.clearTimeout(timer)
+    }
+  }, [normalizedAuditQuery, auditLogs])
+
+  const filteredAuditLogs = useMemo(
+    () =>
+      auditLogs.filter((item) => {
+        if (!normalizedAuditQuery) return true
+        return (
+          item.hostAlias.toLowerCase().includes(normalizedAuditQuery) ||
+          item.command.toLowerCase().includes(normalizedAuditQuery) ||
+          item.summary.toLowerCase().includes(normalizedAuditQuery) ||
+          auditOutputMatchIds?.has(item.id) === true
+        )
+      }),
+    [auditLogs, normalizedAuditQuery, auditOutputMatchIds]
+  )
+  const auditGroups = useMemo(
+    () => groupAuditLogs(filteredAuditLogs, auditGroupMode, threads, projects),
+    [filteredAuditLogs, auditGroupMode, threads, projects]
+  )
+  const auditHostsById = useMemo(
+    () => new Map(hosts.map((host) => [host.id, host])),
+    [hosts]
+  )
+  const auditThreadsById = useMemo(
+    () => new Map(threads.map((thread) => [thread.id, thread])),
+    [threads]
+  )
+  const auditProjectsById = useMemo(
+    () => new Map(projects.map((project) => [project.id, project])),
+    [projects]
+  )
+
+  const formatHostAddress = (hostname: string, port?: number) =>
+    port && port !== 22 ? `${hostname}:${port}` : hostname
+
+  const resolveAuditHostIdentity = (entry: AuditLogEntry) => {
+    const host = entry.hostId ? auditHostsById.get(entry.hostId) : undefined
+    if (!host) return entry.hostAlias || '未知主机'
+    const address = getDefaultHostAddress(host)
+    const account = getDefaultHostAccount(host)
+    return `${account.username}@${formatHostAddress(address.hostname, address.port)}`
+  }
+
+  const renderAuditShowMore = (groupKey: string, shown: number, total: number) => {
+    const remaining = total - shown
+    if (remaining <= 0) return null
+    return (
+      <button
+        type="button"
+        aria-label={`显示更多，还剩 ${remaining} 条`}
+        onClick={() =>
+          setAuditVisibleCounts((prev) => ({
+            ...prev,
+            [groupKey]: Math.min(total, (prev[groupKey] ?? AUDIT_PAGE_SIZE) + AUDIT_PAGE_SIZE)
+          }))
+        }
+        className="flex h-10 w-full items-center justify-center gap-1.5 bg-[var(--bg-subtle)]/35 px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+      >
+        <span>显示更多</span>
+        <span className="font-mono text-[11.5px] tabular-nums opacity-70">
+          剩余 {remaining}
+        </span>
+      </button>
+    )
+  }
 
   useEffect(() => {
     if (autoOpenAddHost && activeNav === 'hosts') {
@@ -970,7 +1302,11 @@ export function SecondaryViews({
     : searchFilter.matchedFolders.size > 0 || searchFilter.matchedHosts.size > 0
 
   return (
-    <main className="@container flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)]">
+    <main
+      className={`@container flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)] ${
+        integratedTitleBar && !sidebarCollapsed ? 'border-l border-[var(--border-panel)]' : ''
+      }`}
+    >
       <header className="app-drag-region flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-3.5">
         <div className="app-no-drag flex min-w-0 items-center gap-2 overflow-hidden">
           {sidebarCollapsed && (
@@ -1249,104 +1585,199 @@ export function SecondaryViews({
       )}
 
       {loadState === 'ready' && activeNav === 'audit' && (
-        <div className="flex-1 overflow-y-auto px-5 py-5">
+        <div className="flex-1 overflow-y-auto px-5 py-5 [overflow-anchor:none] [scrollbar-gutter:stable]">
           <div className="mx-auto max-w-[780px] space-y-3">
-            <div>
+            <div className="flex flex-wrap items-center gap-2.5">
               <label htmlFor="full-audit-search" className="sr-only">
-                搜索命令或主机
+                搜索主机、摘要、命令行或输出
               </label>
               <input
                 id="full-audit-search"
                 type="search"
                 value={auditQuery}
                 onChange={(e) => setAuditQuery(e.target.value)}
-                placeholder="搜索命令或主机"
-                className="h-8 w-full max-w-xs rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
+                placeholder="搜索主机、命令或输出"
+                className="h-8 min-w-[180px] flex-1 max-w-xs rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
               />
+              {normalizedAuditQuery && auditOutputSearching && (
+                <span
+                  role="status"
+                  className="inline-flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--ink-secondary)]"
+                >
+                  <ActivityRingIcon size={9} />
+                  <span>正在搜索输出…</span>
+                </span>
+              )}
+              <div className="ml-auto flex shrink-0 items-center gap-2">
+                <span className="text-[12px] text-[var(--ink-secondary)]">分组</span>
+                <div
+                  role="group"
+                  aria-label="审计分组方式"
+                  className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5"
+                >
+                  {AUDIT_GROUP_OPTIONS.map((option) => {
+                    const active = auditGroupMode === option.value
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        aria-pressed={active}
+                        onClick={() => setAuditGroupMode(option.value)}
+                        className={`h-7 rounded-md px-2.5 text-[12px] font-medium transition-[color,background-color,box-shadow] duration-150 ${
+                          active
+                            ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
             </div>
 
-            <div className="divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-              {auditLogs
-                .filter((item) => {
-                  const q = auditQuery.trim().toLowerCase()
-                  if (!q) return true
-                  return (
-                    item.hostAlias.toLowerCase().includes(q) ||
-                    item.command.toLowerCase().includes(q) ||
-                    item.summary.toLowerCase().includes(q)
-                  )
-                })
-                .map((entry) => (
-                  <div key={entry.id} className="p-3.5">
-                    <div className="flex items-center justify-between gap-2 text-[13px]">
-                      <div className="flex min-w-0 items-center gap-2 text-[var(--ink-secondary)]">
-                        <span className="shrink-0 tabular-nums">{entry.timestamp}</span>
-                        <span className="shrink-0 font-mono text-[var(--ink-primary)]">
-                          {entry.hostAlias}
-                        </span>
-                        <span className="truncate">{entry.summary}</span>
-                      </div>
-                      <span
-                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12.5px]"
-                        style={{
-                          color:
-                            entry.status === 'pending'
-                              ? 'var(--status-warn-text)'
-                              : entry.status === 'running'
-                                ? 'var(--accent-link)'
-                                : entry.status === 'rejected' || entry.status === 'failed'
-                                  ? 'var(--status-err-ink)'
-                                  : entry.category === 'mutation' &&
-                                      entry.status === 'completed'
-                                    ? 'var(--status-ok-ink)'
-                                    : 'var(--ink-secondary)'
-                        }}
-                      >
-                        {entry.status === 'running' && <ActivityRingIcon size={10} />}
-                        <span>
-                          {entry.status === 'pending'
-                            ? '待确认'
-                            : entry.status === 'running'
-                              ? '执行中'
-                              : entry.status === 'rejected'
-                                ? '已拒绝'
-                                : entry.status === 'failed'
-                                  ? '失败'
-                                  : entry.status === 'completed' && entry.category === 'mutation'
-                                    ? '已完成'
-                                    : entry.status === 'completed'
-                                      ? '只读'
-                                      : '已中断'}
-                        </span>
-                      </span>
-                    </div>
-                    <pre className="mt-1.5 overflow-x-auto rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 font-mono text-[13px] text-[var(--ink-primary)]">
-                      <code>$ {entry.command}</code>
-                    </pre>
-                    {entry.status !== 'pending' && entry.status !== 'running' && (
-                      <AuditLogOutputView entry={entry} />
-                    )}
-                    {entry.status === 'pending' && (
-                      <div className="mt-2 flex items-center gap-1.5">
-                        <button
-                          type="button"
-                          onClick={() => onDecideAuditApproval(entry, 'approve')}
-                          className="inline-flex h-7 items-center whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                        >
-                          批准
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => onDecideAuditApproval(entry, 'reject')}
-                          className="inline-flex h-7 items-center whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                        >
-                          拒绝
-                        </button>
-                      </div>
-                    )}
+            {auditGroups.length === 0 ? (
+              <div className="rounded-xl border border-[var(--border-hairline)] px-4 py-10 text-center text-[13.5px] text-[var(--ink-secondary)]">
+                {normalizedAuditQuery ? '未找到匹配的审计记录' : '暂无操作审计记录'}
+              </div>
+            ) : auditGroupMode === 'none' ? (
+              (() => {
+                const group = auditGroups[0]!
+                const shown = Math.min(
+                  group.entries.length,
+                  auditVisibleCounts[group.key] ?? AUDIT_PAGE_SIZE
+                )
+                return (
+                  <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
+                    {group.entries.slice(0, shown).map((entry) => (
+                      <AuditLogEntryRow
+                        key={entry.id}
+                        entry={entry}
+                        hostIdentity={resolveAuditHostIdentity(entry)}
+                        onDecideAuditApproval={onDecideAuditApproval}
+                      />
+                    ))}
+                    {renderAuditShowMore(group.key, shown, group.entries.length)}
                   </div>
-                ))}
-            </div>
+                )
+              })()
+            ) : (
+              <div className="space-y-3">
+                {auditGroups.map((group) => {
+                  const GroupIcon =
+                    auditGroupMode === 'host'
+                      ? HostNodeIcon
+                      : auditGroupMode === 'project'
+                        ? FolderIcon
+                        : ThreadChatIcon
+                  const isExpanded = Boolean(expandedAuditGroupKeys[group.key])
+                  const shown = Math.min(
+                    group.entries.length,
+                    auditVisibleCounts[group.key] ?? AUDIT_PAGE_SIZE
+                  )
+                  const groupHost =
+                    auditGroupMode === 'host' && group.entries[0]?.hostId
+                      ? auditHostsById.get(group.entries[0].hostId)
+                      : undefined
+                  const groupFolderPath = groupHost
+                    ? groupHost.folderId
+                      ? buildFolderPath(folders, groupHost.folderId) ||
+                        groupHost.groupName ||
+                        '未分组'
+                      : groupHost.groupName?.trim() || '未分组'
+                    : null
+                  const groupAddress = groupHost ? getDefaultHostAddress(groupHost) : null
+                  const groupEndpoint = groupAddress
+                    ? formatHostAddress(groupAddress.hostname, groupAddress.port)
+                    : null
+                  return (
+                    <section
+                      key={group.key}
+                      className="overflow-hidden rounded-xl border border-[var(--border-hairline)]"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={isExpanded}
+                        onClick={() =>
+                          setExpandedAuditGroupKeys((prev) => ({
+                            ...prev,
+                            [group.key]: !prev[group.key]
+                          }))
+                        }
+                        className="flex w-full items-center justify-between gap-3 bg-[var(--bg-subtle)] px-3.5 py-2 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                      >
+                        <span className="inline-flex min-w-0 flex-1 items-center gap-2">
+                          <ChevronRightIcon
+                            size={11}
+                            className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ${
+                              isExpanded ? 'rotate-90' : ''
+                            }`}
+                          />
+                          <GroupIcon
+                            size={13}
+                            className="shrink-0 text-[var(--ink-secondary)]"
+                          />
+                          <span className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
+                            {group.label}
+                          </span>
+                          {groupFolderPath && (
+                            <span
+                              title={`所属分组：${groupFolderPath}`}
+                              className="inline-flex min-w-0 max-w-[190px] shrink-0 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] ring-1 ring-[var(--border-hairline)]"
+                            >
+                              <FolderIcon size={9} className="shrink-0" />
+                              <span className="truncate">{groupFolderPath}</span>
+                            </span>
+                          )}
+                          {groupEndpoint && (
+                            <span
+                              title={groupEndpoint}
+                              className="min-w-0 truncate font-mono text-[11.5px] text-[var(--ink-secondary)]"
+                            >
+                              {groupEndpoint}
+                            </span>
+                          )}
+                        </span>
+                        <span className="shrink-0 text-[12px] tabular-nums text-[var(--ink-secondary)]">
+                          {group.entries.length} 条
+                        </span>
+                      </button>
+                      <Collapse open={isExpanded}>
+                        <div className="divide-y divide-[var(--border-hairline)]">
+                          {group.entries.slice(0, shown).map((entry) => {
+                            const thread = entry.threadId
+                              ? auditThreadsById.get(entry.threadId)
+                              : undefined
+                            const project = thread?.projectId
+                              ? auditProjectsById.get(thread.projectId)
+                              : undefined
+                            const contextLabel =
+                              auditGroupMode === 'host'
+                                ? thread
+                                  ? `${project?.name ?? '临时对话'} / ${
+                                      thread.title || '未命名会话'
+                                    }`
+                                  : '未关联会话'
+                                : null
+                            return (
+                              <AuditLogEntryRow
+                                key={entry.id}
+                                entry={entry}
+                                hostIdentity={resolveAuditHostIdentity(entry)}
+                                contextLabel={contextLabel}
+                                onDecideAuditApproval={onDecideAuditApproval}
+                              />
+                            )
+                          })}
+                          {renderAuditShowMore(group.key, shown, group.entries.length)}
+                        </div>
+                      </Collapse>
+                    </section>
+                  )
+                })}
+              </div>
+            )}
           </div>
         </div>
       )}

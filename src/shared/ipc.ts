@@ -33,6 +33,7 @@ import type {
 
 export const IPC_CHANNELS = {
   APP_BOOTSTRAP: 'ggterm:app:bootstrap',
+  APP_MENU_ACTION: 'ggterm:app:menu-action',
   CONTEXT_USAGE_GET: 'ggterm:context:usage-get',
   SETTINGS_UPDATE: 'ggterm:settings:update',
   MODELS_DISCOVER: 'ggterm:models:discover',
@@ -62,11 +63,13 @@ export const IPC_CHANNELS = {
   THREAD_TITLE_UPDATED: 'ggterm:thread:title-updated',
   THREAD_FORK: 'ggterm:thread:fork',
   THREAD_DELETE: 'ggterm:thread:delete',
+  THREAD_MOVE_TO_PROJECT: 'ggterm:thread:move-to-project',
   THREAD_SEND_MESSAGE: 'ggterm:thread:send-message',
   THREAD_EDIT_AND_RESEND: 'ggterm:thread:edit-and-resend',
   THREAD_RUN_AGENT: 'ggterm:thread:run-agent',
   THREAD_STOP_AGENT: 'ggterm:thread:stop-agent',
   APPROVAL_DECIDE: 'ggterm:approval:decide',
+  AGENT_APPROVAL_POLICY_UPDATE: 'ggterm:agent:approval-policy-update',
   SUBAGENT_TOGGLE_PAUSE: 'ggterm:subagent:toggle-pause',
   SUBAGENT_SEND_MESSAGE: 'ggterm:subagent:send-message',
   COMPOSER_PREDICT: 'ggterm:composer:predict',
@@ -75,6 +78,7 @@ export const IPC_CHANNELS = {
   STREAM_DONE: 'ggterm:stream:done',
   AUDIT_LOG_UPDATE: 'ggterm:audit:log-update',
   AUDIT_LOG_OUTPUT_GET: 'ggterm:audit:output-get',
+  AUDIT_LOG_OUTPUT_SEARCH: 'ggterm:audit:output-search',
   SUBAGENT_UPDATE: 'ggterm:subagent:update',
   DATA_CHANGED: 'ggterm:data:changed',
   BROWSER_REGISTER_VIEW: 'ggterm:browser:register-view',
@@ -93,6 +97,7 @@ export const IPC_CHANNELS = {
   SHELL_READ: 'ggterm:shell:read',
   SHELL_CLOSE: 'ggterm:shell:close',
   SHELL_RESIZE: 'ggterm:shell:resize',
+  EXEC_SESSION_VIEW_GET: 'ggterm:exec-session:view-get',
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'ggterm:window:toggle-maximize',
   WINDOW_CLOSE: 'ggterm:window:close',
@@ -380,6 +385,16 @@ export interface UpdateThreadPatch {
   isArchived?: boolean
 }
 
+export interface MoveThreadsToProjectInput {
+  threadIds: string[]
+  projectId: string | null
+}
+
+export interface MoveThreadsToProjectResult {
+  threads: ThreadRecord[]
+  projects: ProjectRecord[]
+}
+
 export interface SendMessageInput {
   threadId: string
   content: string
@@ -440,12 +455,56 @@ export interface ApprovalDecisionResult {
   summary: string
 }
 
+export interface UpdateAgentApprovalPolicyInput {
+  approvalPolicy: ApprovalPolicy
+}
+
+export interface ExecSessionViewResult {
+  ok: boolean
+  sessionId?: string
+  kind?: 'local' | 'remote'
+  hostId?: string
+  hostAlias?: string
+  command?: string
+  cwd?: string
+  tty?: boolean
+  running?: boolean
+  exitCode?: number | null
+  createdAt?: number
+  lastActivityAt?: number
+  transcript?: string
+  recovered?: boolean
+  /** End offset. A non-contiguous response replaces the current terminal buffer. */
+  offset?: number
+  error?: string
+}
+
 export interface AuditLogOutputResult {
   ok: boolean
   output?: string
   error?: string
   truncated?: boolean
 }
+
+export interface AuditLogOutputSearchInput {
+  query: string
+  entryIds?: string[]
+}
+
+export interface AuditLogOutputSearchResult {
+  ok: boolean
+  ids: string[]
+  error?: string
+}
+
+export type AppMenuAction =
+  | 'new-chat'
+  | 'new-project'
+  | 'open-settings'
+  | 'toggle-sidebar'
+  | 'toggle-drawer'
+  | 'toggle-theme'
+  | 'about'
 
 export interface DeleteProjectResult {
   deleted: boolean
@@ -469,6 +528,7 @@ export interface ContextUsageProfile {
 
 export interface GGTermBridgeAPI {
   bootstrap: () => Promise<BootstrapPayload>
+  onAppMenuAction: (listener: (action: AppMenuAction) => void) => () => void
   getContextUsageProfile: (query: ContextUsageQuery) => Promise<ContextUsageProfile>
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<AppSettings>
   discoverModels: (input: DiscoverModelsInput) => Promise<ModelDiscoveryResult>
@@ -509,6 +569,9 @@ export interface GGTermBridgeAPI {
   updateThread: (threadId: string, patch: UpdateThreadPatch) => Promise<ThreadRecord | null>
   forkThread: (threadId: string) => Promise<{ thread: ThreadRecord; messages: ChatMessage[] } | null>
   deleteThread: (threadId: string) => Promise<{ deleted: boolean }>
+  moveThreadsToProject: (
+    input: MoveThreadsToProjectInput
+  ) => Promise<MoveThreadsToProjectResult | null>
   sendMessage: (input: SendMessageInput) => Promise<SendMessageResult>
   editAndResendMessage: (
     input: EditAndResendMessageInput
@@ -516,6 +579,9 @@ export interface GGTermBridgeAPI {
   runAgent: (input: RunAgentInput) => Promise<{ started: boolean; error?: string }>
   stopAgent: (input: AbortAgentInput) => Promise<AgentAbortResult>
   decideApproval: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>
+  updateApprovalPolicy: (
+    input: UpdateAgentApprovalPolicyInput
+  ) => Promise<{ ok: boolean }>
   toggleSubAgentPause: (runId: string) => Promise<SubAgentRun | null>
   sendSubAgentMessage: (input: SubAgentUserMessageInput) => Promise<SubAgentUserMessageResult>
   predictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
@@ -524,6 +590,9 @@ export interface GGTermBridgeAPI {
   onStreamDone: (listener: (event: StreamDoneEvent) => void) => () => void
   onAuditLogUpdate: (listener: (entry: AuditLogEntry) => void) => () => void
   getAuditLogOutput: (entryId: string, maxChars?: number) => Promise<AuditLogOutputResult>
+  searchAuditLogOutputs: (
+    input: AuditLogOutputSearchInput
+  ) => Promise<AuditLogOutputSearchResult>
   onSubAgentUpdate: (listener: (run: SubAgentRun) => void) => () => void
   registerBrowserView: (input: BrowserRegisterViewInput) => Promise<BrowserRegisterViewResult>
   unregisterBrowserView: (tabId: string) => void
@@ -542,6 +611,7 @@ export interface GGTermBridgeAPI {
   writeShellSession: (input: ShellWriteInput) => Promise<ShellSessionResult>
   readShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>
   closeShellSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
+  getExecSessionView: (sessionId: string, after?: number) => Promise<ExecSessionViewResult>
   resizeShellSession: (input: ShellResizeInput) => Promise<{ ok: boolean; error?: string }>
   windowMinimize: () => void
   windowToggleMaximize: () => void

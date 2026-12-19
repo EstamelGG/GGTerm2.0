@@ -4,11 +4,14 @@ import {
   type AbortAgentInput,
   type ApprovalDecisionInput,
   type AuditLogOutputResult,
+  type AuditLogOutputSearchInput,
+  type AuditLogOutputSearchResult,
   type BrowserRegisterViewInput,
   type ComposerPredictInput,
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
+  type ExecSessionViewResult,
   type EditAndResendMessageInput,
   type EditAction,
   type GGTermBridgeAPI,
@@ -22,6 +25,7 @@ import {
   type ShellWriteInput,
   type SubAgentUserMessageInput,
   type TestHostConnectionInput,
+  type UpdateAgentApprovalPolicyInput,
   type UpdateThreadPatch
 } from '@shared/ipc'
 import type {
@@ -43,6 +47,7 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 
 const bridge: GGTermBridgeAPI = {
   bootstrap: () => ipcRenderer.invoke(IPC_CHANNELS.APP_BOOTSTRAP),
+  onAppMenuAction: (listener) => subscribe(IPC_CHANNELS.APP_MENU_ACTION, listener),
   getContextUsageProfile: (query) =>
     ipcRenderer.invoke(IPC_CHANNELS.CONTEXT_USAGE_GET, query),
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) =>
@@ -84,6 +89,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_UPDATE, threadId, patch),
   forkThread: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_FORK, threadId),
   deleteThread: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_DELETE, threadId),
+  moveThreadsToProject: (input) =>
+    ipcRenderer.invoke(IPC_CHANNELS.THREAD_MOVE_TO_PROJECT, input),
   sendMessage: (input: SendMessageInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_SEND_MESSAGE, input),
   editAndResendMessage: (input: EditAndResendMessageInput) =>
@@ -94,6 +101,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_STOP_AGENT, input),
   decideApproval: (input: ApprovalDecisionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.APPROVAL_DECIDE, input),
+  updateApprovalPolicy: (input: UpdateAgentApprovalPolicyInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.AGENT_APPROVAL_POLICY_UPDATE, input),
   toggleSubAgentPause: (runId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.SUBAGENT_TOGGLE_PAUSE, runId),
   sendSubAgentMessage: (input: SubAgentUserMessageInput) =>
@@ -106,6 +115,10 @@ const bridge: GGTermBridgeAPI = {
   onAuditLogUpdate: (listener) => subscribe(IPC_CHANNELS.AUDIT_LOG_UPDATE, listener),
   getAuditLogOutput: (entryId: string, maxChars?: number): Promise<AuditLogOutputResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET, entryId, maxChars),
+  searchAuditLogOutputs: (
+    input: AuditLogOutputSearchInput
+  ): Promise<AuditLogOutputSearchResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AUDIT_LOG_OUTPUT_SEARCH, input),
   onSubAgentUpdate: (listener) => subscribe(IPC_CHANNELS.SUBAGENT_UPDATE, listener),
   registerBrowserView: (input: BrowserRegisterViewInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_REGISTER_VIEW, input),
@@ -136,6 +149,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_READ, input),
   closeShellSession: (sessionId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_CLOSE, sessionId),
+  getExecSessionView: (sessionId: string, after?: number): Promise<ExecSessionViewResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.EXEC_SESSION_VIEW_GET, sessionId, after),
   resizeShellSession: (input: ShellResizeInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_RESIZE, input),
   windowMinimize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_MINIMIZE),
