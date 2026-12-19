@@ -1,7 +1,42 @@
 import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { loadModules } from './load-modules.mjs'
+
+test('macOS local terminal loads the login profile before interactive zsh configuration', {
+  skip: process.platform !== 'darwin', timeout: 10_000
+}, async t => {
+  const load = await loadModules(t)
+  const { LocalShellManager } = await load('/src/main/local/local-shell-manager.ts')
+  const manager = new LocalShellManager()
+  const dir = mkdtempSync(join(tmpdir(), 'ggterm-zsh-'))
+  t.after(() => {
+    manager.disposeAll()
+    rmSync(dir, { recursive: true, force: true })
+  })
+  writeFileSync(join(dir, '.zprofile'), 'export PATH="$ZDOTDIR:$PATH"\n')
+  writeFileSync(join(dir, 'brew'), '#!/bin/sh\necho profile-brew-ok\n', { mode: 0o755 })
+  writeFileSync(join(dir, '.zshrc'), 'brew --prefix mysql-client\nexit\n')
+  const env = process.env
+  let session
+  try {
+    process.env = { ...env, SHELL: '/bin/zsh', ZDOTDIR: dir, PATH: '/usr/bin:/bin:/usr/sbin:/sbin' }
+    session = manager.startShellSession({ cwd: dir })
+  } finally {
+    process.env = env
+  }
+  let output = ''
+  for (;;) {
+    const chunk = await session.readRaw(500)
+    output += chunk.output
+    if (chunk.closed) break
+  }
+  assert.match(output, /profile-brew-ok/)
+  assert.doesNotMatch(output, /command not found/)
+})
 
 test('local pipe yields, accepts input, drains both streams and archives once', {
   skip: process.platform === 'win32'

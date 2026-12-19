@@ -89,6 +89,16 @@ function spawnLocalPty(
   })
 }
 
+function resolveUnixShell(shell: ShellLaunchKind): string {
+  if (shell === 'sh') return '/bin/sh'
+  if (shell === 'auto') {
+    const preferred = process.env.SHELL?.trim() ||
+      (process.platform === 'darwin' ? os.userInfo().shell : undefined)
+    if (preferred) return preferred
+  }
+  return fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'
+}
+
 function buildOneShotCommand(
   command: string,
   shell: ShellLaunchKind
@@ -106,14 +116,7 @@ function buildOneShotCommand(
     }
   }
 
-  if (shell === 'sh') {
-    return { file: '/bin/sh', args: ['-lc', command] }
-  }
-  const preferred = process.env.SHELL?.trim()
-  if (shell === 'auto' && preferred) {
-    return { file: preferred, args: ['-lc', command] }
-  }
-  return { file: fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh', args: ['-lc', command] }
+  return { file: resolveUnixShell(shell), args: ['-lc', command] }
 }
 
 function buildInteractiveCommand(shell: ShellLaunchKind): { file: string; args: string[] } {
@@ -127,16 +130,11 @@ function buildInteractiveCommand(shell: ShellLaunchKind): { file: string; args: 
     return { file: 'powershell.exe', args: ['-NoLogo', '-NoProfile', '-Command', '-'] }
   }
 
-  if (shell === 'sh') {
-    return { file: '/bin/sh', args: ['-i'] }
-  }
-  if (shell === 'bash') {
-    return { file: fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh', args: ['-i'] }
-  }
-  return {
-    file: process.env.SHELL?.trim() || (fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'),
-    args: ['-i']
-  }
+  const file = resolveUnixShell(shell)
+  // Finder launches with a minimal PATH. Load the login profile before interactive startup.
+  const login = process.platform === 'darwin' && shell === 'auto' &&
+    ['zsh', 'bash', 'sh', 'ksh', 'fish'].includes(path.basename(file))
+  return { file, args: login ? ['-l', '-i'] : ['-i'] }
 }
 
 function terminateChildProcess(child: ChildProcess): void {
