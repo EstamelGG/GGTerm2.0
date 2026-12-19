@@ -1444,7 +1444,7 @@ export function CenterStage({
       <header className={`app-drag-region relative flex shrink-0 items-center justify-between px-2.5 @[440px]:px-3.5 ${
         integratedTitleBar ? 'mac-pane-title h-10 gap-2' : 'h-11'
       } ${drawerCollapsed ? '' : 'border-b border-[var(--border-panel)]'}`}>
-        <div className="app-no-drag flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 items-center gap-1.5">
           {sidebarCollapsed && !integratedTitleBar && (
             <button
               type="button"

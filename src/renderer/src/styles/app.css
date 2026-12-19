@@ -458,7 +458,7 @@
 }
 
 .mac-pane-title {
-  /* Padding is part of Electron's drag region. Keep it clear of the window controls. */
+  /* Leave the sidebar controls outside the pane's draggable header. */
   --controls-inset: max(0px, var(--window-controls-width) - var(--sidebar-width));
   position: relative;
   margin-left: var(--controls-inset);
@@ -477,8 +477,11 @@
 
 .app-drag-region {
   -webkit-app-region: drag;
+  user-select: none;
 }
 
+.mac-window .app-drag-region,
+.app-drag-region button,
 .app-no-drag {
   -webkit-app-region: no-drag;
 }

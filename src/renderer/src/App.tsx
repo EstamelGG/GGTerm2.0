@@ -52,6 +52,7 @@ import { WorkspaceLayout } from './components/WorkspaceLayout'
 import { TooltipLayer } from './components/TooltipLayer'
 import { getReadableInk, normalizeHexColor } from './utils/color'
 import { clampDrawerWidth, getDrawerLayout } from './utils/drawer-layout'
+import { startWindowDrag, windowDragRegion } from './utils/window-drag'
 import { formatBrowserTabTitle } from '@shared/browser-url'
 import {
   loadBrowserFavorites,
@@ -2307,13 +2308,12 @@ export function App() {
       onBeforeSideEffect={ensureDraftThreadForActivity}
     >
       <div
+        onPointerDown={isElectronDarwin ? startWindowDrag : undefined}
         onDoubleClick={(event) => {
-          const target = event.target as HTMLElement
-          if (!target.closest('.app-drag-region') || target.closest('button, [role="dialog"], [role="tab"]')) return
-          bridge.windowToggleMaximize()
+          if (windowDragRegion(event.target)) bridge.windowToggleMaximize()
         }}
         className={`flex h-dvh w-screen flex-col overflow-hidden text-[var(--ink-primary)] ${
-          isElectronDarwin ? 'bg-[var(--bg-sidebar)]' : 'bg-[var(--bg-canvas)]'
+          isElectronDarwin ? 'mac-window bg-[var(--bg-sidebar)]' : 'bg-[var(--bg-canvas)]'
         }`}
       >
         <WorkspaceLayout

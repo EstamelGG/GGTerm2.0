@@ -1293,7 +1293,7 @@ export function SecondaryViews({
       <header className={`app-drag-region flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-3.5 ${
         integratedTitleBar ? 'mac-pane-title h-10' : 'h-11'
       }`}>
-        <div className="app-no-drag flex min-w-0 items-center gap-2 overflow-hidden">
+        <div className="flex min-w-0 items-center gap-2 overflow-hidden">
           {sidebarCollapsed && !integratedTitleBar && (
             <button
               type="button"
