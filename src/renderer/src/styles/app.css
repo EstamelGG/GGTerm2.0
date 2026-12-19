@@ -441,6 +441,40 @@
   }
 }
 
+/* The sidebar, canvas edge and title inset share one animated measurement. */
+@property --sidebar-width {
+  syntax: '<length>';
+  inherits: true;
+  initial-value: 0px;
+}
+
+:root {
+  --window-controls-width: 184px;
+}
+
+.mac-workspace {
+  border-left: min(1px, var(--sidebar-width)) solid var(--border-panel);
+  border-radius: min(12px, var(--sidebar-width)) 0 0 min(12px, var(--sidebar-width));
+}
+
+.mac-pane-title {
+  /* Padding is part of Electron's drag region. Keep it clear of the window controls. */
+  --controls-inset: max(0px, var(--window-controls-width) - var(--sidebar-width));
+  position: relative;
+  margin-left: var(--controls-inset);
+}
+
+/* Continue only the divider beneath the controls. */
+.mac-pane-title::before {
+  content: '';
+  position: absolute;
+  right: 100%;
+  top: 100%;
+  width: var(--controls-inset);
+  border-bottom: inherit;
+  pointer-events: none;
+}
+
 .app-drag-region {
   -webkit-app-region: drag;
 }

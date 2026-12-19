@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { generateText, type LanguageModel } from 'ai'
 import { errorMessage } from '@shared/error-message'
-import { getApprovalPolicyLabel } from '@shared/approval-policy'
+import { getApprovalPolicyLabel, rejectionSummary } from '@shared/approval-policy'
 import { getHostAccounts } from '@shared/host-utils'
 import type {
   ApprovalPolicy,
@@ -561,7 +561,7 @@ export class AgentToolExecutor {
   ): Promise<T | ToolFailure> {
     const cached = this.deps.approvalGate.getCachedDecision(options.toolCallId)
     if (cached === 'rejected') {
-      return { ok: false, status: 'rejected', error: '用户已拒绝执行该操作' }
+      return { ok: false, status: 'rejected', error: rejectionSummary() }
     }
     this.deps.approvalGate.markActive(options.toolCallId)
     try {
@@ -638,7 +638,7 @@ export class AgentToolExecutor {
         )
       }
 
-      const decision = await this.deps.approvalGate.waitForDecision(
+      const outcome = await this.deps.approvalGate.waitForDecision(
         {
           threadId: this.deps.threadId,
           messageId: this.deps.messageId,
@@ -654,24 +654,15 @@ export class AgentToolExecutor {
         },
         options.abortSignal
       )
-      if (decision === 'rejected') {
-        this.deps.upsertPart({
-          ...approvalPart,
-          status: 'rejected',
-          resultSummary: '用户已拒绝执行此操作'
-        })
+      if (outcome.decision === 'rejected') {
+        const resultSummary = rejectionSummary(outcome.rejectionReason)
+        this.deps.upsertPart({ ...approvalPart, status: 'rejected', resultSummary })
         if (shouldAudit) {
           this.deps.onAuditUpdate?.(
-            this.buildAuditEntry(
-              options,
-              auditId,
-              'rejected',
-              { preview: '用户已拒绝执行此操作' },
-              undefined
-            )
+            this.buildAuditEntry(options, auditId, 'rejected', { preview: resultSummary })
           )
         }
-        return { ok: false, status: 'rejected', error: '用户已拒绝执行该操作' }
+        return { ok: false, status: 'rejected', error: resultSummary }
       }
 
     }

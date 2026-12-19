@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink } from 'lucide-react'
 import { getBridge } from '../state/bridge'
@@ -19,10 +19,8 @@ interface MenuItemDef {
 }
 
 interface TitleBarProps {
-  children: ReactNode
   isElectronDarwin: boolean
   settingsMode?: boolean
-  titleBarContentLeft?: number
   sidebarVisible: boolean
   canGoBack: boolean
   canGoForward: boolean
@@ -72,10 +70,8 @@ function CloseGlyph() {
 }
 
 export function TitleBar({
-  children,
   isElectronDarwin,
   settingsMode = false,
-  titleBarContentLeft = 184,
   sidebarVisible,
   canGoBack,
   canGoForward,
@@ -197,23 +193,12 @@ export function TitleBar({
   return (
     <>
       <header
-        className={`app-drag-region relative z-50 flex h-10 shrink-0 items-center justify-between bg-[var(--bg-sidebar)] select-none ${
-          isElectronDarwin ? 'pl-[90px]' : 'border-b border-[var(--border-panel)] pl-2'
+        className={`app-drag-region relative z-50 flex h-10 shrink-0 items-center justify-between select-none ${
+          isElectronDarwin
+            ? 'min-w-[var(--window-controls-width)] pl-[90px]'
+            : 'border-b border-[var(--border-panel)] bg-[var(--bg-sidebar)] pl-2'
         } pr-0`}
-        onDoubleClick={(event) => {
-          if ((event.target as HTMLElement).closest('button')) return
-          bridge.windowToggleMaximize()
-        }}
       >
-        {isElectronDarwin && (
-          <div
-            aria-hidden="true"
-            className={`pointer-events-none absolute inset-y-0 right-0 z-0 rounded-tl-[12px] bg-[var(--bg-canvas)] ${
-              sidebarVisible ? 'border-l border-[var(--border-panel)]' : ''
-            } ${drawerOpen && !settingsMode ? 'border-b border-[var(--border-panel)]' : ''}`}
-            style={{ left: `${sidebarVisible ? titleBarContentLeft : 0}px` }}
-          />
-        )}
         <div
           ref={menuBarRef}
           className="app-no-drag relative z-10 flex min-w-0 items-center gap-0.5"
@@ -308,17 +293,6 @@ export function TitleBar({
             </nav>
           )}
         </div>
-
-        {isElectronDarwin && (
-          <div
-            className={`absolute inset-y-0 right-0 z-10 min-w-0 ${
-              settingsMode ? 'hidden' : 'flex'
-            }`}
-            style={{ left: `${titleBarContentLeft}px` }}
-          >
-            {children}
-          </div>
-        )}
 
         {!isElectronDarwin && (
           <div className="app-no-drag flex h-full shrink-0 items-stretch">

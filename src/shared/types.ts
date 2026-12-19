@@ -158,7 +158,20 @@ export interface ImageAttachmentInput {
   name?: string
 }
 
+export interface PendingMessage {
+  id: string
+  mode: 'steer' | 'queue' | 'paused'
+  content: string
+  imageCount: number
+}
+
 export type MessagePart =
+  | {
+      id: string
+      type: 'steering'
+      text: string
+      images?: ImageAttachmentInput[]
+    }
   | {
       id: string
       type: 'text'
@@ -533,6 +546,7 @@ export interface BootstrapPayload {
   folders: HostFolder[]
   threads: ThreadRecord[]
   messagesByThread: Record<string, ChatMessage[]>
+  pendingByThread?: Record<string, PendingMessage[]>
   subAgents: SubAgentRun[]
   auditLogs: AuditLogEntry[]
   resourceAuthorizations: SessionResourceAuthorization[]

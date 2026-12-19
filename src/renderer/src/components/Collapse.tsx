@@ -11,6 +11,7 @@ interface CollapseProps {
   lightweight?: boolean
   className?: string
   durationMs?: number
+  collapseDown?: boolean
 }
 
 export function Collapse({
@@ -20,6 +21,7 @@ export function Collapse({
   unmountWhenClosed = false,
   lightweight = false,
   className = '',
+  collapseDown = false,
   durationMs = 300
 }: CollapseProps) {
   const containerRef = useRef<HTMLDivElement>(null)
@@ -82,7 +84,7 @@ export function Collapse({
           lightweight
             ? '[contain:layout_style]'
             : `origin-top transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                open ? 'translate-y-0' : '-translate-y-1'
+                open ? 'translate-y-0' : collapseDown ? 'translate-y-3' : '-translate-y-1'
               }`
         }`}
       >

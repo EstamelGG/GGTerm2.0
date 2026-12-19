@@ -15,6 +15,7 @@ import {
 } from '@shared/composer-directives'
 import { formatBrowserTabTitle } from '@shared/browser-url'
 import { useDismissable } from '../hooks/useDismissable'
+import { Collapse } from './Collapse'
 import {
   ChevronRightIcon,
   CommandTraceIcon,
@@ -298,13 +299,17 @@ export function SessionSummaryButton({
         <ListStatusIcon size={15} />
       </button>
 
-      {open && (
+      <Collapse
+        open={open}
+        unmountWhenClosed
+        durationMs={220}
+        className="absolute right-0 top-[calc(100%+8px)] z-50 w-[min(344px,calc(100vw-24px))]! overflow-hidden rounded-2xl shadow-[var(--shadow-popover)]"
+      >
         <div
           id={panelId}
           role="dialog"
           aria-label="会话摘要"
-          className="absolute right-0 top-[calc(100%+8px)] z-50 w-[min(344px,calc(100vw-24px))] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5"
-          style={{ boxShadow: 'var(--shadow-popover)' }}
+          className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5"
         >
           <div className="flex items-center justify-between px-1.5 pb-1.5">
             <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
@@ -500,7 +505,7 @@ export function SessionSummaryButton({
             </div>
           )}
         </div>
-      )}
+      </Collapse>
     </div>
   )
 }

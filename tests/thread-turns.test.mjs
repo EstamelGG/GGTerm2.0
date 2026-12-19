@@ -1,0 +1,114 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { loadModules } from './load-modules.mjs'
+
+const input = (content, mode, threadId = 'a') => ({ threadId, content, mode })
+
+test('one main run per thread, independent threads and cancellable FIFO turns', async t => {
+  const load = await loadModules(t)
+  const { ThreadTurns } = await load('/src/main/agent/thread-turns.ts')
+  const turns = new ThreadTurns(() => {})
+  turns.begin('a')
+  assert.throws(() => turns.begin('a'), /已有任务/)
+  turns.begin('b')
+  for (const text of ['first', 'remove', 'last']) turns.defer(input(text, 'queue'), text)
+  const [, second] = turns.pending('a')
+  turns.remove('a', second.id, false)
+  assert.deepEqual(turns.pending('b'), [])
+  assert.equal(turns.finish('a', false).content, 'first')
+  turns.begin('a')
+  assert.equal(turns.finish('a', false).content, 'last')
+  assert.equal(turns.has('b'), true)
+  assert.deepEqual(turns.pending('a'), [])
+})
+
+test('stop or failure pauses undelivered input and never auto-runs it', async t => {
+  const load = await loadModules(t)
+  const { ThreadTurns } = await load('/src/main/agent/thread-turns.ts')
+  for (const failed of [false, true]) {
+    const turns = new ThreadTurns(() => {})
+    const run = turns.begin('a')
+    turns.defer(input('update'), 'update')
+    turns.defer(input('later', 'queue'), 'later')
+    if (!failed) {
+      assert.equal(turns.stop('a'), true)
+      assert.equal(run.controller.signal.aborted, true)
+      assert.throws(() => turns.begin('a'))
+    }
+    assert.equal(turns.finish('a', failed), undefined)
+    const paused = turns.pending('a')
+    assert.deepEqual(paused.map(item => item.mode), ['paused', 'paused'])
+    turns.begin('a')
+    assert.equal(turns.finish('a', false), undefined)
+    assert.equal(turns.remove('a', paused[1].id, true).content, 'later')
+    assert.equal(turns.remove('a', paused[1].id, true), undefined)
+    turns.clear('a')
+    assert.deepEqual(turns.pending('a'), [])
+  }
+})
+
+test('only unconsumed steering falls back to the next turn before the queue', async t => {
+  const load = await loadModules(t)
+  const { ThreadTurns } = await load('/src/main/agent/thread-turns.ts')
+  const turns = new ThreadTurns(() => {})
+  turns.begin('a')
+  turns.defer(input('queued', 'queue'), 'queued')
+  turns.defer(input('delivered'), 'delivered')
+  turns.defer(input('late'), 'late')
+  const [, delivered] = turns.pending('a')
+  assert.equal(turns.accept('a', delivered.id).text, 'delivered')
+  assert.equal(turns.accept('a', delivered.id), undefined)
+  assert.equal(turns.finish('a', false).content, 'late')
+  assert.deepEqual(turns.pending('a').map(item => item.content), ['queued'])
+})
+
+test('the runtime records accepted steering in order and replays it as user input only once', async t => {
+  const load = await loadModules(t)
+  const { app } = await load('electron')
+  const dir = mkdtempSync(join(tmpdir(), 'ggterm-steer-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  app.getPath = () => dir
+  const { AgentRuntime } = await load('/src/main/agent/runtime.ts')
+  const { ThreadTurns } = await load('/src/main/agent/thread-turns.ts')
+  const turns = new ThreadTurns(() => {})
+  const { steering } = turns.begin('a')
+  const images = [{ data: 'AQID', mediaType: 'image/png' }]
+  turns.defer({ ...input('new goal'), images }, 'new goal')
+  const [item] = turns.pending('a')
+  const runtime = new AgentRuntime({ getSettings: () => ({}) })
+  runtime.createAgent = () => ({
+    stream: async options => {
+      assert.equal(options.experimental_steering, steering)
+      return { fullStream: (async function* () {
+        yield { type: 'text-delta', id: 't', text: 'before' }
+        yield { type: 'finish-step', usage: {} }
+        yield { type: 'steering-message', id: item.id }
+        yield { type: 'text-delta', id: 't', text: 'after' }
+      })() }
+    }
+  })
+  const params = {
+    threadId: 'a', config: { baseURL: 'http://localhost', modelId: 'test', apiKey: 'test' },
+    localDirs: [dir], localFiles: [], hosts: [], history: [], onPartUpdate() {}, onDelta() {},
+    steering, acceptSteering: id => turns.accept('a', id)
+  }
+  const parts = await runtime.run(params)
+  assert.deepEqual(parts.map(p => p.text), ['before', 'new goal', 'after'])
+  assert.equal(turns.finish('a', false), undefined)
+  const { messages } = await runtime.prepareModelMessages({
+    ...params, history: [
+      { id: 'one', role: 'assistant', parts },
+      { id: 'two', role: 'user', parts: [{ type: 'text', text: 'next' }] }
+    ]
+  }, null, () => {})
+  assert.deepEqual(messages.map(m => m.role), ['assistant', 'user', 'assistant', 'user'])
+  assert.equal(messages[1].content[1].data.data, images[0].data)
+  assert.equal(JSON.stringify(messages).split('new goal').length, 2)
+  const { getTaskActivityLayout } = await load('/src/renderer/src/components/TaskActivity.tsx')
+  const layout = getTaskActivityLayout(parts)
+  assert.deepEqual(layout.steps.map(s => s.type), ['text', 'steering'])
+  assert.deepEqual(layout.answer.map(p => p.text), ['after'])
+})

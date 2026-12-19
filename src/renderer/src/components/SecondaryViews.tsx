@@ -47,6 +47,7 @@ import {
   ThreadChatIcon,
   TrashIcon
 } from './Icons'
+import { RejectionForm } from './RejectionForm'
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
 import {
@@ -84,7 +85,7 @@ interface SecondaryViewsProps {
   onToggleHostPin: (hostId: string) => Promise<void>
   onCreateFolder: (input: CreateFolderInput) => Promise<HostFolder>
   onDeleteFolder: (folderId: string) => Promise<void>
-  onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject') => void
+  onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject', reason?: string) => Promise<void>
   onToggleSubAgentPause: (runId: string) => void
   onOpenThread: (threadId: string) => void
 }
@@ -344,8 +345,19 @@ function AuditLogEntryRow({
   entry: AuditLogEntry
   hostIdentity: string
   contextLabel?: string | null
-  onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject') => void
+  onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject', reason?: string) => Promise<void>
 }) {
+  const [rejecting, setRejecting] = useState(false)
+  const [deciding, setDeciding] = useState(false)
+  const decide = async (decision: 'approve' | 'reject', reason?: string) => {
+    if (deciding) return
+    setDeciding(true)
+    try {
+      await onDecideAuditApproval(entry, decision, reason)
+    } finally {
+      setDeciding(false)
+    }
+  }
   const statusLabel =
     entry.status === 'pending'
       ? '待确认'
@@ -455,24 +467,34 @@ function AuditLogEntryRow({
       {entry.status !== 'pending' && entry.status !== 'running' && (
         <AuditLogOutputView entry={entry} />
       )}
-      {entry.status === 'pending' && (
-        <div className="mt-2.5 flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={() => onDecideAuditApproval(entry, 'approve')}
-            className="inline-flex h-7 items-center whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-          >
-            批准
-          </button>
-          <button
-            type="button"
-            onClick={() => onDecideAuditApproval(entry, 'reject')}
-            className="inline-flex h-7 items-center whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-          >
-            拒绝
-          </button>
-        </div>
-      )}
+      <Collapse open={entry.status === 'pending'} collapseDown durationMs={240} unmountWhenClosed>
+        <RejectionForm
+          open={rejecting}
+          disabled={deciding}
+          onCancel={() => setRejecting(false)}
+          onConfirm={reason => void decide('reject', reason)}
+        />
+        {!rejecting && (
+          <div className="mt-2.5 flex items-center gap-1.5">
+            <button
+              type="button"
+              disabled={deciding}
+              onClick={() => void decide('approve')}
+              className="inline-flex h-7 items-center whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+            >
+              批准
+            </button>
+            <button
+              type="button"
+              disabled={deciding}
+              onClick={() => setRejecting(true)}
+              className="inline-flex h-7 items-center whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              拒绝
+            </button>
+          </div>
+        )}
+      </Collapse>
     </div>
   )
 }
@@ -1267,14 +1289,12 @@ export function SecondaryViews({
     : searchFilter.matchedFolders.size > 0 || searchFilter.matchedHosts.size > 0
 
   return (
-    <main
-      className={`@container flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)] ${
-        integratedTitleBar && !sidebarCollapsed ? 'border-l border-[var(--border-panel)]' : ''
-      }`}
-    >
-      <header className="app-drag-region flex h-11 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-3.5">
+    <main className="@container flex min-w-0 flex-1 flex-col">
+      <header className={`app-drag-region flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-3.5 ${
+        integratedTitleBar ? 'mac-pane-title h-10' : 'h-11'
+      }`}>
         <div className="app-no-drag flex min-w-0 items-center gap-2 overflow-hidden">
-          {sidebarCollapsed && (
+          {sidebarCollapsed && !integratedTitleBar && (
             <button
               type="button"
               onClick={onExpandSidebar}

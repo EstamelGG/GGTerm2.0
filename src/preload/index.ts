@@ -16,7 +16,6 @@ import {
   type EditAction,
   type GGTermBridgeAPI,
   type ReadRemoteFileInput,
-  type RunAgentInput,
   type SendMessageInput,
   type ShellLocalStartInput,
   type ShellRemoteStartInput,
@@ -95,8 +94,9 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_SEND_MESSAGE, input),
   editAndResendMessage: (input: EditAndResendMessageInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_EDIT_AND_RESEND, input),
-  runAgent: (input: RunAgentInput) =>
-    ipcRenderer.invoke(IPC_CHANNELS.THREAD_RUN_AGENT, input),
+  pendingAction: (threadId, id, action) =>
+    ipcRenderer.invoke(IPC_CHANNELS.THREAD_PENDING_ACTION, threadId, id, action),
+  onTurnUpdate: (listener) => subscribe(IPC_CHANNELS.THREAD_TURN_UPDATE, listener),
   stopAgent: (input: AbortAgentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_STOP_AGENT, input),
   decideApproval: (input: ApprovalDecisionInput) =>

@@ -64,6 +64,7 @@ import { ExtensionsSettings } from './ExtensionsSettings'
 import { normalizeHexColor } from '../utils/color'
 
 interface SettingsPageProps {
+  integratedTitleBar: boolean
   settings: AppSettings
   effectiveTheme: 'light' | 'dark'
   models: ModelPreset[]
@@ -502,6 +503,7 @@ function ColorPill({
 }
 
 export function SettingsPage({
+  integratedTitleBar,
   settings,
   effectiveTheme,
   models,
@@ -1673,6 +1675,7 @@ export function SettingsPage({
   return (
     <div className="flex h-full min-h-0 w-full bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       <aside className="flex h-full w-52 shrink-0 flex-col border-r border-[var(--border-panel)] bg-[var(--bg-sidebar)] sm:w-60">
+        {integratedTitleBar && <div className="app-drag-region h-10 shrink-0" />}
         <div className="flex h-12 shrink-0 items-center px-2">
           <button
             type="button"
@@ -1757,29 +1760,32 @@ export function SettingsPage({
         </nav>
       </aside>
 
-      <main ref={mainRef} className="min-w-0 flex-1 overflow-y-auto">
-        <div className="mx-auto w-full max-w-[780px] px-5 py-8 sm:px-8 sm:py-9">
-          {activeSection === 'appearance' && renderAppearance()}
-          {activeSection === 'editor' && renderEditor()}
-          {activeSection === 'approval' && renderApproval()}
-          {activeSection === 'models' && renderModels()}
-          {activeSection === 'extensions' && (
-            <ExtensionsSettings
-              settings={settings}
-              onSave={onSave}
-              onScanSkills={onScanSkills}
-              onCreateSkill={onCreateSkill}
-              onUpdateSkill={onUpdateSkill}
-              onReadSkill={onReadSkill}
-              onTestMcpServer={onTestMcpServer}
-              onGetMcpGatewayStatus={onGetMcpGatewayStatus}
-              onPickDirectory={onPickDirectory}
-            />
-          )}
-          {activeSection === 'general' && renderGeneral()}
-          {activeSection === 'about' && renderAbout()}
-        </div>
-      </main>
+      <div className="flex min-w-0 flex-1 flex-col">
+        {integratedTitleBar && <div className="app-drag-region h-10 shrink-0" />}
+        <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto">
+          <div className="mx-auto w-full max-w-[780px] px-5 py-8 sm:px-8 sm:py-9">
+            {activeSection === 'appearance' && renderAppearance()}
+            {activeSection === 'editor' && renderEditor()}
+            {activeSection === 'approval' && renderApproval()}
+            {activeSection === 'models' && renderModels()}
+            {activeSection === 'extensions' && (
+              <ExtensionsSettings
+                settings={settings}
+                onSave={onSave}
+                onScanSkills={onScanSkills}
+                onCreateSkill={onCreateSkill}
+                onUpdateSkill={onUpdateSkill}
+                onReadSkill={onReadSkill}
+                onTestMcpServer={onTestMcpServer}
+                onGetMcpGatewayStatus={onGetMcpGatewayStatus}
+                onPickDirectory={onPickDirectory}
+              />
+            )}
+            {activeSection === 'general' && renderGeneral()}
+            {activeSection === 'about' && renderAbout()}
+          </div>
+        </main>
+      </div>
     </div>
   )
 }

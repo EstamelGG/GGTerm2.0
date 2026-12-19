@@ -17,6 +17,7 @@ import type {
   McpServerConnectionTestResult,
   ModelDiscoveryResult,
   ProjectRecord,
+  PendingMessage,
   ReasoningEffort,
   ResourceScope,
   SkillScanResult,
@@ -68,7 +69,8 @@ export const IPC_CHANNELS = {
   THREAD_MOVE_TO_PROJECT: 'ggterm:thread:move-to-project',
   THREAD_SEND_MESSAGE: 'ggterm:thread:send-message',
   THREAD_EDIT_AND_RESEND: 'ggterm:thread:edit-and-resend',
-  THREAD_RUN_AGENT: 'ggterm:thread:run-agent',
+  THREAD_PENDING_ACTION: 'ggterm:thread:pending-action',
+  THREAD_TURN_UPDATE: 'ggterm:thread:turn-update',
   THREAD_STOP_AGENT: 'ggterm:thread:stop-agent',
   APPROVAL_DECIDE: 'ggterm:approval:decide',
   AGENT_APPROVAL_POLICY_UPDATE: 'ggterm:agent:approval-policy-update',
@@ -409,11 +411,14 @@ export interface SendMessageInput extends ResourceScope {
   modelId: string
   reasoningEffort: ReasoningEffort
   activeModes?: ComposerMode[]
+  mode?: 'steer' | 'queue'
   resume?: boolean
 }
 
-export interface RunAgentInput extends SendMessageInput {
-  assistantMessageId: string
+export interface TurnUpdate {
+  threadId: string
+  pending: PendingMessage[]
+  started?: ChatMessage[]
 }
 
 export interface AbortAgentInput {
@@ -428,7 +433,6 @@ export interface AgentAbortResult {
 export interface SendMessageResult {
   userMessage: ChatMessage
   assistantMessage: ChatMessage
-  shouldRun: boolean
   resumed?: boolean
 }
 
@@ -441,7 +445,6 @@ export interface EditAndResendMessageResult {
   messages: ChatMessage[]
   userMessage: ChatMessage
   assistantMessage: ChatMessage
-  shouldRun: boolean
 }
 
 export interface ApprovalDecisionInput {
@@ -449,6 +452,7 @@ export interface ApprovalDecisionInput {
   messageId: string
   toolCallId: string
   decision: 'approve' | 'reject'
+  rejectionReason?: string
 }
 
 export interface ApprovalDecisionResult {
@@ -565,11 +569,12 @@ export interface GGTermBridgeAPI {
   moveThreadsToProject: (
     input: MoveThreadsToProjectInput
   ) => Promise<MoveThreadsToProjectResult | null>
-  sendMessage: (input: SendMessageInput) => Promise<SendMessageResult>
+  sendMessage: (input: SendMessageInput) => Promise<SendMessageResult | { pending: true }>
   editAndResendMessage: (
     input: EditAndResendMessageInput
   ) => Promise<EditAndResendMessageResult>
-  runAgent: (input: RunAgentInput) => Promise<{ started: boolean; error?: string }>
+  pendingAction: (threadId: string, id: string, action: 'remove' | 'resend') => Promise<void>
+  onTurnUpdate: (listener: (update: TurnUpdate) => void) => () => void
   stopAgent: (input: AbortAgentInput) => Promise<AgentAbortResult>
   decideApproval: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>
   updateApprovalPolicy: (

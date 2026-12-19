@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import {
   ToolLoopAgent,
+  type experimental_createSteering,
   asSchema,
   generateText,
   stepCountIs,
@@ -53,7 +54,7 @@ import type { SshManager } from '../ssh/ssh-manager'
 import { createExternalMcpTools } from '../plugins/mcp-agent-tools'
 import type { McpClientManager, McpToolBinding } from '../plugins/mcp-client-manager'
 import { formatEnabledSkillLines, getEnabledSkills } from '../plugins/skills'
-import { ApprovalGate, type ApprovalRequestContext } from './approval-gate'
+import { ApprovalGate } from './approval-gate'
 import { ContextCompactor, type CompactableMessage } from './context-compactor'
 import {
   buildReasoningProviderOptions,
@@ -63,6 +64,7 @@ import {
   formatAuthorizedHostLines
 } from './llm-helpers'
 import type { SubAgentManager } from './subagent-manager'
+import { userModelMessage, type SteeringPart } from './thread-turns'
 import { AgentToolExecutor, truncateText } from './tool-runtime'
 import { createAgentTools } from './tools'
 
@@ -127,6 +129,9 @@ export interface AgentRunParams {
   history: ChatMessage[]
   contextSummary?: ContextSummarySnapshot | null
   userGoalOverride?: string
+  steering?: ReturnType<typeof experimental_createSteering>
+  acceptSteering?: (id: string) => SteeringPart | undefined
+  onFailure?: () => void
   abortSignal?: AbortSignal
   onDelta: (kind: 'text-delta' | 'reasoning-delta', partId: string, delta: string) => void
   onPartUpdate: (part: MessagePart, snapshot: readonly MessagePart[]) => void
@@ -301,10 +306,10 @@ function formatMessagePartsForContext(parts: readonly MessagePart[]): string {
 function buildCompactableMessages(history: readonly ChatMessage[]): CompactableMessage[] {
   const compact: CompactableMessage[] = []
 
-  for (const message of history) {
-    const content = formatMessagePartsForContext(message.parts)
-    if (!content) continue
-    const images = message.parts
+  function append(message: ChatMessage, parts: MessagePart[]) {
+    const content = formatMessagePartsForContext(parts)
+    if (!content) return
+    const images = parts
       .filter(
         (part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image'
       )
@@ -332,6 +337,20 @@ function buildCompactableMessages(history: readonly ChatMessage[]): CompactableM
     }
   }
 
+  // Rehydrate accepted steering at its original position and with the user role.
+  for (const message of history) {
+    let start = 0
+    message.parts.forEach((part, index) => {
+      if (part.type !== 'steering') return
+      append(message, message.parts.slice(start, index))
+      append({ ...message, role: 'user' }, [
+        { type: 'text', id: part.id, text: part.text },
+        ...(part.images ?? []).map(image => ({ ...image, type: 'image' as const, id: part.id }))
+      ])
+      start = index + 1
+    })
+    append(message, start ? message.parts.slice(start) : message.parts)
+  }
   return compact
 }
 
@@ -402,25 +421,10 @@ function buildModelMessages(
     compact.push({ id: 'scope', role: 'user', content: scope })
   }
 
-  return compact.map((message) => {
-    if (message.role === 'user' && message.images && message.images.length > 0) {
-      return {
-        role: 'user',
-        content: [
-          { type: 'text', text: message.content },
-          ...message.images.map((image) => ({
-            type: 'file' as const,
-            data: { type: 'data' as const, data: image.data },
-            mediaType: image.mediaType
-          }))
-        ]
-      }
-    }
-    return {
-      role: message.role,
-      content: message.content
-    }
-  }) as ModelMessage[]
+  return compact.map(message => message.role === 'user'
+    ? userModelMessage(message.content, message.images)
+    : { role: 'assistant', content: message.content }
+  )
 }
 
 function buildCompactionPrompt(
@@ -610,14 +614,6 @@ export class AgentRuntime {
       historySummaryTokens,
       compactedMessageIds
     }
-  }
-
-  decideApproval(
-    toolCallId: string,
-    decision: 'approved' | 'rejected',
-    scope?: { threadId?: string; messageId?: string }
-  ): ApprovalRequestContext | null {
-    return this.approvalGate.decide(toolCallId, decision, scope)
   }
 
   updateApprovalPolicy(policy: ApprovalPolicy): void {
@@ -922,6 +918,7 @@ export class AgentRuntime {
     const appendErrorOnce = (message: string) => {
       if (params.abortSignal?.aborted) return
       if (errorText !== null) return
+      params.onFailure?.()
       errorText = message
       const errorPart: MessagePart = {
         id: `part-error-${randomUUID().slice(0, 8)}`,
@@ -980,12 +977,18 @@ export class AgentRuntime {
 
       const stream = await agent.stream({
         messages: prepared.messages,
+        experimental_steering: params.steering,
         ...buildReasoningProviderOptions(params.reasoningEffort),
         abortSignal: params.abortSignal
       })
 
       for await (const chunk of stream.fullStream) {
         switch (chunk.type) {
+          case 'steering-message': {
+            const part = params.acceptSteering?.(chunk.id)
+            if (part) upsertPart(part)
+            break
+          }
           case 'text-delta':
             appendDelta('text-delta', chunk.id, chunk.text)
             break
@@ -1077,6 +1080,7 @@ export class AgentRuntime {
         text: USER_STOPPED_TEXT
       })
     } else if (!hasText && errorText === null) {
+      params.onFailure?.()
       const emptyPart: MessagePart = {
         id: `part-${randomUUID().slice(0, 8)}`,
         type: 'text',

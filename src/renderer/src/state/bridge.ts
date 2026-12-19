@@ -1,3 +1,4 @@
+import { rejectionSummary } from '@shared/approval-policy'
 import type {
   ApprovalDecisionInput,
   BrowserOpenRequestEvent,
@@ -12,7 +13,6 @@ import type {
   GGTermBridgeAPI,
   LocalOpenRequestEvent,
   ReadRemoteFileInput,
-  RunAgentInput,
   SendMessageInput,
   ShellLocalStartInput,
   ShellResizeInput,
@@ -578,7 +578,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             [input.threadId]: [...prevList, userMessage, assistantMessage]
           }
         }
-        return { userMessage, assistantMessage, shouldRun: false }
+        return { userMessage, assistantMessage }
       }
 
       const reply =
@@ -623,7 +623,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         }, 18 * (idx + 1))
       })
 
-      return { userMessage, assistantMessage: placeholder, shouldRun: false }
+      return { userMessage, assistantMessage: placeholder }
     },
     editAndResendMessage: async (input: EditAndResendMessageInput) => {
       const source = state.threads.find((thread) => thread.id === input.threadId)
@@ -755,16 +755,11 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         thread: updatedThread,
         messages,
         userMessage,
-        assistantMessage,
-        shouldRun: false
+        assistantMessage
       }
     },
-    runAgent: async (_input: RunAgentInput) => {
-      return {
-        started: false,
-        error: '当前处于浏览器预览模式，真实 Agent 运行时仅在 Electron 桌面端可用'
-      }
-    },
+    pendingAction: async () => {},
+    onTurnUpdate: () => () => {},
     stopAgent: async () => ({
       ok: false,
       error: '当前处于浏览器预览模式，无法停止 Agent'
@@ -775,7 +770,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       const summary =
         status === 'executed'
           ? '浏览器预览模式下已记录批准（未执行真实 SSH）'
-          : '已拒绝执行该变更命令'
+          : rejectionSummary(input.rejectionReason)
       const list = state.messagesByThread[input.threadId] ?? []
       let updatedPart: MessagePart | null = null
       const nextMessage = list.find((msg) => msg.id === input.messageId)

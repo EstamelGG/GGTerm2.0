@@ -1,4 +1,4 @@
-import { Activity, Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AppMenuAction,
   BrowserDownloadEntry,
@@ -12,6 +12,7 @@ import {
   parseComposerInput,
   type ComposerMode
 } from '@shared/composer-directives'
+import { rejectionSummary } from '@shared/approval-policy'
 import { applyStreamDelta, applyStreamDone, applyStreamPartUpdate } from '@shared/streaming'
 import { recordModelChange, resolveModelPreset } from '@shared/model-selection'
 import { mergeModelPresets } from '@shared/model-discovery'
@@ -30,6 +31,7 @@ import type {
   ImageAttachmentInput,
   MessagePart,
   ModelPreset,
+  PendingMessage,
   ProjectRecord,
   ReasoningEffort,
   SessionResourceAuthorization,
@@ -46,6 +48,7 @@ import { RightDrawer, type AuditFocusRequest } from './components/RightDrawer'
 import { SecondaryViews } from './components/SecondaryViews'
 import { SettingsPage, type SettingsSection } from './components/SettingsPage'
 import { TitleBar } from './components/TitleBar'
+import { WorkspaceLayout } from './components/WorkspaceLayout'
 import { TooltipLayer } from './components/TooltipLayer'
 import { getReadableInk, normalizeHexColor } from './utils/color'
 import { clampDrawerWidth, getDrawerLayout } from './utils/drawer-layout'
@@ -111,6 +114,7 @@ export function App() {
   const [hosts, setHosts] = useState<HostRecord[]>([])
   const [folders, setFolders] = useState<HostFolder[]>([])
   const [threads, setThreads] = useState<ThreadRecord[]>([])
+  const [pendingByThread, setPendingByThread] = useState<Record<string, PendingMessage[]>>({})
   const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>({})
   const [enteringMessageId, setEnteringMessageId] = useState<string | null>(null)
   const [subAgents, setSubAgents] = useState<SubAgentRun[]>([])
@@ -394,8 +398,6 @@ export function App() {
   const [isResizingSidebar, setIsResizingSidebar] = useState(false)
   const [preferredDrawerWidth, setPreferredDrawerWidth] = useState<number | null>(null)
   const [isResizingDrawer, setIsResizingDrawer] = useState(false)
-  const [chatTitleSlot, setChatTitleSlot] = useState<HTMLDivElement | null>(null)
-  const [drawerTitleSlot, setDrawerTitleSlot] = useState<HTMLDivElement | null>(null)
   const [selectedAssetHostId, setSelectedAssetHostId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
@@ -461,32 +463,8 @@ export function App() {
     showRightDrawer,
     preferredDrawerWidth
   )
-  const { leftVisible, sidebarWidthPx, drawerWidth: effectiveDrawerWidth } = layout
+  const { leftVisible } = layout
   const isDrawerFullscreen = showRightDrawer && (drawerFullscreen || layout.compact)
-  const drawerFrameProps = {
-    'aria-hidden': !showRightDrawer,
-    inert: !showRightDrawer,
-    className: `h-full overflow-hidden ${
-      isDrawerFullscreen ? 'min-w-0 flex-1' : 'shrink-0 will-change-[width]'
-    }`,
-    style: isDrawerFullscreen ? undefined : {
-      width: showRightDrawer ? effectiveDrawerWidth : 0,
-      transition: isResizingDrawer || isResizingSidebar
-        ? 'none'
-        : 'width 220ms cubic-bezier(0.22, 1, 0.36, 1)'
-    }
-  }
-  const drawerContentProps = {
-    className: isDrawerFullscreen ? 'h-full w-full' : 'h-full',
-    style: isDrawerFullscreen ? undefined : {
-      width: effectiveDrawerWidth,
-      opacity: showRightDrawer ? 1 : 0,
-      transform: showRightDrawer ? 'translateX(0)' : 'translateX(12px)',
-      transition: isResizingDrawer
-        ? 'none'
-        : 'opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
-    }
-  }
   const layoutRef = useRef(layout)
   layoutRef.current = layout
   const handleOpenAuditEntry = useCallback(
@@ -677,6 +655,7 @@ export function App() {
       setFolders(data.folders)
       setThreads(data.threads)
       setMessagesByThread(data.messagesByThread)
+      setPendingByThread(data.pendingByThread ?? {})
       setSubAgents(data.subAgents)
       setAuditLogs(data.auditLogs)
       setResourceAuthorizations(data.resourceAuthorizations)
@@ -798,6 +777,16 @@ export function App() {
   ])
 
   useEffect(() => {
+    const offTurn = bridge.onTurnUpdate?.(({ threadId, pending, started }) => {
+      setPendingByThread(prev => ({ ...prev, [threadId]: pending }))
+      if (started) {
+        setMessagesByThread(prev => {
+          const list = prev[threadId] ?? []
+          const added = started.filter(item => !list.some(msg => msg.id === item.id))
+          return added.length ? { ...prev, [threadId]: [...list, ...added] } : prev
+        })
+      }
+    })
     const offDelta = bridge.onStreamDelta((chunk) => {
       setMessagesByThread((prev) => {
         const list = prev[chunk.threadId]
@@ -860,6 +849,7 @@ export function App() {
       })
     })
     return () => {
+      offTurn?.()
       offDelta()
       offPart()
       offDone()
@@ -1810,69 +1800,12 @@ export function App() {
     })
   }
 
-  const beginAgentRun = (params: {
-    threadId: string
-    assistantMessageId: string
-    content: string
-    images?: ImageAttachmentInput[]
-    activeModes?: ComposerMode[]
-    localDirs: string[]
-    localFiles: string[]
-    hostIds: string[]
-    hostAccountScope?: Record<string, string[]>
-    resume?: boolean
-  }) => {
-    const failAssistant = (message: string) => {
-      const errorPart = {
-        id: `part-error-${Date.now()}`,
-        type: 'text' as const,
-        text: `> Agent 执行失败：${message}`
-      }
-      setMessagesByThread((prev) => {
-        const list = prev[params.threadId] ?? []
-        const withError = applyStreamPartUpdate(list, {
-          threadId: params.threadId,
-          messageId: params.assistantMessageId,
-          part: errorPart
-        })
-        const nextList = applyStreamDone(withError, {
-          threadId: params.threadId,
-          messageId: params.assistantMessageId
-        })
-        return nextList === list ? prev : { ...prev, [params.threadId]: nextList }
-      })
-    }
-
-    void bridge
-      .runAgent({
-        threadId: params.threadId,
-        assistantMessageId: params.assistantMessageId,
-        content: params.content,
-        images: params.images,
-        localDirs: params.localDirs,
-        localFiles: params.localFiles,
-        hostIds: params.hostIds,
-        hostAccountScope: params.hostAccountScope,
-        approvalPolicy,
-        modelId: selectedModelId,
-        reasoningEffort: selectedReasoningEffort,
-        activeModes: params.activeModes,
-        ...(params.resume ? { resume: true } : {})
-      })
-      .then((result) => {
-        if (result.started || !result.error) return
-        failAssistant(result.error)
-      })
-      .catch((error) => {
-        failAssistant(error instanceof Error ? error.message : '无法启动 Agent')
-      })
-  }
-
   const handleSendMessage = async (
     contentOverride?: string,
     activeModes?: ComposerMode[],
     images?: ImageAttachmentInput[],
-    editMessageId?: string
+    editMessageId?: string,
+    mode?: 'steer' | 'queue'
   ) => {
     const trimmed = (contentOverride ?? composerDraft).trim()
     const messageImages = images ?? []
@@ -1927,19 +1860,6 @@ export function App() {
           ...prev,
           [edited.thread.id]: edited.messages
         }))
-        if (edited.shouldRun) {
-          beginAgentRun({
-            threadId: edited.thread.id,
-            assistantMessageId: edited.assistantMessage.id,
-            content: trimmed,
-            images: messageImages.length > 0 ? messageImages : undefined,
-            activeModes,
-            localDirs: selectedLocalDirs,
-            localFiles: effectiveLocalFiles,
-            hostIds: effectiveHostIds,
-            hostAccountScope: effectiveHostAccountScope
-          })
-        }
         return
       }
       let threadId = activeThreadId
@@ -1982,7 +1902,8 @@ export function App() {
       }
 
       const targetThreadId = threadId
-      const { userMessage, assistantMessage, shouldRun } = await bridge.sendMessage({
+      const sent = await bridge.sendMessage({
+        mode,
         threadId,
         content: trimmed,
         images: messageImages.length > 0 ? messageImages : undefined,
@@ -1996,6 +1917,8 @@ export function App() {
         activeModes
       })
 
+      if ('pending' in sent) return
+      const { userMessage, assistantMessage } = sent
       setMessagesByThread((prev) => ({
         ...prev,
         [targetThreadId]: [...(prev[targetThreadId] ?? []), userMessage, assistantMessage]
@@ -2004,20 +1927,6 @@ export function App() {
       window.setTimeout(() => {
         setEnteringMessageId((current) => (current === userMessage.id ? null : current))
       }, 320)
-
-      if (shouldRun) {
-        beginAgentRun({
-          threadId: targetThreadId,
-          assistantMessageId: assistantMessage.id,
-          content: trimmed,
-          images: messageImages.length > 0 ? messageImages : undefined,
-          activeModes,
-          localDirs: selectedLocalDirs,
-          localFiles: effectiveLocalFiles,
-          hostIds: effectiveHostIds,
-          hostAccountScope: effectiveHostAccountScope
-        })
-      }
     } finally {
       setIsSending(false)
     }
@@ -2044,7 +1953,7 @@ export function App() {
 
     setIsSending(true)
     try {
-      const { assistantMessage, shouldRun, resumed } = await bridge.sendMessage({
+      const sent = await bridge.sendMessage({
         threadId: targetThreadId,
         content: lastUserContent,
         localDirs: selectedLocalDirs,
@@ -2057,24 +1966,12 @@ export function App() {
         activeModes,
         resume: true
       })
-      if (!resumed) return
+      if ('pending' in sent || !sent.resumed) return
+      const { assistantMessage } = sent
       setMessagesByThread((prev) => ({
         ...prev,
         [targetThreadId]: [...(prev[targetThreadId] ?? []), assistantMessage]
       }))
-      if (shouldRun) {
-        beginAgentRun({
-          threadId: targetThreadId,
-          assistantMessageId: assistantMessage.id,
-          content: lastUserContent,
-          activeModes,
-          localDirs: selectedLocalDirs,
-          localFiles: selectedLocalFiles,
-          hostIds: selectedHostIds,
-          hostAccountScope: effectiveHostAccountScope,
-          resume: true
-        })
-      }
     } finally {
       setIsSending(false)
     }
@@ -2084,6 +1981,7 @@ export function App() {
     messageId: string,
     toolCallId: string,
     decision: 'approve' | 'reject',
+    rejectionReason?: string,
     overrideThreadId?: string
   ) => {
     const targetThreadId = overrideThreadId ?? activeThreadId
@@ -2092,29 +1990,32 @@ export function App() {
       threadId: targetThreadId,
       messageId,
       toolCallId,
-      decision
+      decision,
+      rejectionReason
     })
     if (!result.accepted) return
   }
 
   const handleDecideApprovals = async (
     items: Array<{ messageId: string; toolCallId: string }>,
-    decision: 'approve' | 'reject'
+    decision: 'approve' | 'reject',
+    rejectionReason?: string
   ) => {
     if (!activeThreadId || items.length === 0) return
     await Promise.all(
       items.map((item) =>
-        handleDecideApproval(item.messageId, item.toolCallId, decision, activeThreadId)
+        handleDecideApproval(item.messageId, item.toolCallId, decision, rejectionReason, activeThreadId)
       )
     )
   }
 
   const handleDecideAuditApproval = async (
     entry: AuditLogEntry,
-    decision: 'approve' | 'reject'
+    decision: 'approve' | 'reject',
+    rejectionReason?: string
   ) => {
     if (entry.threadId && entry.messageId && entry.toolCallId) {
-      await handleDecideApproval(entry.messageId, entry.toolCallId, decision, entry.threadId)
+      await handleDecideApproval(entry.messageId, entry.toolCallId, decision, rejectionReason, entry.threadId)
       return
     }
     const nowTime = new Date().toTimeString().slice(0, 5)
@@ -2129,7 +2030,7 @@ export function App() {
               outputPreview:
                 decision === 'approve'
                   ? '已批准并在后台完成执行。'
-                  : '已拒绝执行该变更命令。'
+                  : rejectionSummary(rejectionReason)
             }
           : item
       )
@@ -2357,6 +2258,42 @@ export function App() {
     }
   }
 
+  const titleBar = (
+    <TitleBar
+      isElectronDarwin={isElectronDarwin}
+      settingsMode={settingsOpen}
+      sidebarVisible={leftVisible}
+      canGoBack={canGoBack}
+      canGoForward={canGoForward}
+      onGoBack={() => applyHistoryIndex(historyIndex - 1)}
+      onGoForward={() => applyHistoryIndex(historyIndex + 1)}
+      onToggleSidebar={() => {
+        if (leftVisible) setSidebarOpen(false)
+        else openLeftDocked()
+      }}
+      onNewChat={handleRequestStartTempChat}
+      onNewProject={() => {
+        setEditingProjectId(null)
+        setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
+        setProjectModalOpen(true)
+      }}
+      onOpenSettings={() => openSettings()}
+      theme={effectiveTheme}
+      onToggleTheme={() => void handleToggleTheme()}
+      drawerOpen={showRightDrawer}
+      onToggleDrawer={() => {
+        if (isDrawerFullscreen) {
+          setDrawerFullscreen(false)
+          setDrawerOpen(false)
+          return
+        }
+        if (!supportsRightDrawer) return
+        if (drawerOpen) setDrawerOpen(false)
+        else openRightDocked()
+      }}
+    />
+  )
+
   return (
     <LocalFileActionsProvider
       localDirs={selectedLocalDirs}
@@ -2370,360 +2307,264 @@ export function App() {
       onBeforeSideEffect={ensureDraftThreadForActivity}
     >
       <div
+        onDoubleClick={(event) => {
+          const target = event.target as HTMLElement
+          if (!target.closest('.app-drag-region') || target.closest('button, [role="dialog"], [role="tab"]')) return
+          bridge.windowToggleMaximize()
+        }}
         className={`flex h-dvh w-screen flex-col overflow-hidden text-[var(--ink-primary)] ${
           isElectronDarwin ? 'bg-[var(--bg-sidebar)]' : 'bg-[var(--bg-canvas)]'
         }`}
       >
-      <TitleBar
-        isElectronDarwin={isElectronDarwin}
-        settingsMode={settingsOpen}
-        titleBarContentLeft={leftVisible ? sidebarWidthPx : 184}
-        sidebarVisible={leftVisible}
-        canGoBack={canGoBack}
-        canGoForward={canGoForward}
-        onGoBack={() => applyHistoryIndex(historyIndex - 1)}
-        onGoForward={() => applyHistoryIndex(historyIndex + 1)}
-        onToggleSidebar={() => {
-          if (leftVisible) setSidebarOpen(false)
-          else openLeftDocked()
-        }}
-        onNewChat={handleRequestStartTempChat}
-        onNewProject={() => {
-          setEditingProjectId(null)
-          setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
-          setProjectModalOpen(true)
-        }}
-        onOpenSettings={() => openSettings()}
-        theme={effectiveTheme}
-        onToggleTheme={() => void handleToggleTheme()}
-        drawerOpen={showRightDrawer}
-        onToggleDrawer={() => {
-          if (isDrawerFullscreen) {
-            setDrawerFullscreen(false)
-            setDrawerOpen(false)
-            return
-          }
-          if (!supportsRightDrawer) return
-          if (drawerOpen) setDrawerOpen(false)
-          else openRightDocked()
-        }}
-      >
-        <div ref={setChatTitleSlot} className={isDrawerFullscreen ? 'hidden' : 'min-w-0 flex-1'} />
-        <div {...drawerFrameProps}>
-          <div ref={setDrawerTitleSlot} {...drawerContentProps} />
-        </div>
-      </TitleBar>
-
-      <div className="relative flex min-h-0 flex-1 overflow-hidden">
-      {settingsOpen && (
-        <div className="absolute inset-0 z-30 flex min-h-0 flex-1 overflow-hidden bg-[var(--bg-canvas)]">
-          <SettingsPage
-            settings={settings}
-            effectiveTheme={effectiveTheme}
-            models={modelPresets}
-            initialSection={settingsSection}
-            onClose={() => setSettingsOpen(false)}
-            onSave={handleSaveSettings}
-            onDiscoverModels={(input) => bridge.discoverModels(input)}
-            onScanSkills={() => bridge.scanSkills()}
-            onCreateSkill={(input) => bridge.createSkill(input)}
-            onUpdateSkill={(input) => bridge.updateSkill(input)}
-            onReadSkill={(path) => bridge.readSkill(path)}
-            onTestMcpServer={(config) => bridge.testMcpServer(config)}
-            onGetMcpGatewayStatus={() => bridge.getMcpGatewayStatus()}
-            onPickDirectory={() => bridge.pickLocalDirectory()}
-          />
-        </div>
-      )}
-      <div
-        aria-hidden={settingsOpen}
-        inert={settingsOpen}
-        className={`flex min-h-0 flex-1 overflow-hidden ${settingsOpen ? 'pointer-events-none invisible' : ''}`}
-      >
-      <div
-        aria-hidden={!leftVisible}
-        inert={!leftVisible}
-        style={{
-          width: leftVisible ? `${sidebarWidthPx}px` : '0px',
-          transition: isResizingSidebar ? 'none' : 'width 220ms cubic-bezier(0.22, 1, 0.36, 1)'
-        }}
-        className="h-full shrink-0 overflow-hidden will-change-[width]"
-      >
-        <div
-          style={{
-            width: `${sidebarWidthPx}px`,
-            opacity: leftVisible ? 1 : 0,
-            transform: leftVisible ? 'translateX(0)' : 'translateX(-12px)',
-            transition: 'opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
-          }}
-          className="h-full"
-        >
-          <LeftSidebar
-            integratedTitleBar={isElectronDarwin}
-            activeNav={activeNav}
-            activeProjectId={activeProjectId}
-            activeThreadId={activeThreadId}
-            projects={projects}
-            threads={threads}
-            pendingApprovalProjectIds={pendingApprovalProjectIds}
-            pendingApprovalThreadIds={pendingApprovalThreadIds}
-            runningThreadIds={runningThreadIds}
-            activityView={activityView}
-            theme={settings.theme}
-            onSelectNav={(nav) => {
-              setAutoOpenAddHost(false)
-              setDrawerFullscreen(false)
-              navigate({ nav, projectId: activeProjectId, threadId: activeThreadId })
-            }}
-            onStartTempChat={handleRequestStartTempChat}
-            onNewProjectThread={handleNewProjectThread}
-            onEditProject={(projectId) => {
-              setEditingProjectId(projectId)
-              setProjectThreadToMoveId(null)
-              setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
-              setProjectModalOpen(true)
-            }}
-            onOpenCreateProject={() => {
-              setEditingProjectId(null)
-              setProjectThreadToMoveId(null)
-              setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
-              setProjectModalOpen(true)
-            }}
-            onToggleProjectPin={(id) => void handleToggleProjectPin(id)}
-            onSetProjectArchived={(id, archived) => void handleSetProjectArchived(id, archived)}
-            onDeleteProject={handleDeleteProject}
-            onSelectThread={handleSelectThread}
-            onRenameThread={(id, title) => void handleRenameThread(id, title)}
-            onSetThreadsPinned={(ids, pinned) => void handleSetThreadsPinned(ids, pinned)}
-            onSetThreadsUnread={(ids, unread) => void handleSetThreadsUnread(ids, unread)}
-            onMoveThreadsToProject={(ids, pid) => void handleMoveThreadsToProject(ids, pid)}
-            onForkThread={(id) => void handleForkThread(id)}
-            onCopyThreadTitle={handleCopyThreadTitle}
-            onCopyThreadTranscript={handleCopyThreadTranscript}
-            onSetThreadsArchived={(ids, archived) => void handleSetThreadsArchived(ids, archived)}
-            onDeleteThreads={(ids) => void handleDeleteThreads(ids)}
-            onToggleActivityView={() => setActivityView((prev) => !prev)}
-            onChangeTheme={(theme) => void handleChangeTheme(theme)}
-            onOpenSettings={() => openSettings()}
-          />
-        </div>
-      </div>
-
-      {leftVisible && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="拖动调整左侧边栏宽度"
-          onMouseDown={(e) => {
-            e.preventDefault()
+        <WorkspaceLayout
+          integratedTitleBar={isElectronDarwin}
+          layout={layout}
+          drawerOpen={showRightDrawer}
+          drawerFullscreen={isDrawerFullscreen}
+          resizingSidebar={isResizingSidebar}
+          resizingDrawer={isResizingDrawer}
+          onResizeSidebar={() => {
             resizingSidebarRef.current = true
             setIsResizingSidebar(true)
-            document.body.style.cursor = 'col-resize'
-            document.body.style.userSelect = 'none'
           }}
-          className="group relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize"
-        >
-          <span
-            className={`pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 transition-colors ${
-              isResizingSidebar
-                ? 'bg-[var(--accent)]'
-                : 'bg-transparent group-hover:bg-[var(--border-hairline)]'
-            }`}
-          />
-        </div>
-      )}
-
-      <Activity mode={isDrawerFullscreen ? 'hidden' : 'visible'}>
-        {isChatView ? (
-          <CenterStage
-            activeProject={activeProject}
-            activeThread={activeThread}
-            titleBarSlot={chatTitleSlot}
-            contextUsageProfile={
-              contextUsageProfileState?.key === contextUsageKey
-                ? contextUsageProfileState.profile
-                : null
-            }
-            messages={activeMessages}
-            enteringMessageId={enteringMessageId}
-            hosts={hosts}
-            folders={folders}
-            sessionTabs={activeDrawerTabs}
-            subAgents={scopedSubAgents}
-            auditLogs={scopedAuditLogs}
-            hasPendingApproval={
-              activeThreadId ? pendingApprovalThreadIds.has(activeThreadId) : false
-            }
-            selectedLocalDirs={selectedLocalDirs}
-            selectedLocalFiles={selectedLocalFiles}
-            selectedHostIds={selectedHostIds}
-            approvalPolicy={approvalPolicy}
-            models={models}
-            selectionChanges={activeThread?.modelChanges ?? draftModelSelection?.modelChanges}
-            selectedModelId={selectedModelId}
-            reasoningEffort={selectedReasoningEffort}
-            composerDraft={composerDraft}
-            composerFocusSignal={composerFocusSignal}
-            sendShortcut={settings.sendShortcut}
-            spellCheck={settings.spellCheck}
-            showContextUsage={settings.showContextUsage}
-            sidebarCollapsed={!leftVisible}
-            drawerCollapsed={!drawerOpen}
-            isSending={isSending}
-            onStopExecution={handleStopExecution}
-            onResumeExecution={handleResumeExecution}
-            onExpandSidebar={openLeftDocked}
-            onToggleDrawer={openRightDocked}
-            onOpenSaveAsProject={handleOpenSaveAsProject}
-            onComposerDraftChange={setComposerDraft}
-            onAddLocalDir={handleAddLocalDir}
-            onAddLocalFiles={handleAddLocalFiles}
-            onPickLocalDir={() => bridge.pickLocalDirectory()}
-            onPickLocalFiles={() => bridge.pickLocalFiles()}
-            onOpenHostPicker={openSessionHostPicker}
-            onFetchUrlTitle={(url) => bridge.fetchUrlTitle(url)}
-            onOpenUrl={(url) => openDrawerTab('browser', { url })}
-            onOpenHostShell={handleOpenHostShell}
-            onChangeApprovalPolicy={handleChangeApprovalPolicy}
-            onChangeModel={handleChangeModel}
-            onChangeReasoningEffort={handleChangeReasoningEffort}
-            onSendMessage={(contentOverride, activeModes, images, editMessageId) =>
-              void handleSendMessage(contentOverride, activeModes, images, editMessageId)
-            }
-            onOpenSubAgentsDrawer={(subAgentId) => openDrawerTab('subagents', { subAgentId })}
-            onOpenAuditDrawer={openAuditRecordsTab}
-            onOpenAuditEntry={handleOpenAuditEntry}
-            onOpenSettings={() => openSettings('models')}
-            onDecideApproval={handleDecideApproval}
-            onDecideApprovals={handleDecideApprovals}
-            onPredictComposer={(input) => bridge.predictComposer(input)}
-          />
-        ) : (
-          <SecondaryViews
-            integratedTitleBar={isElectronDarwin}
-            activeNav={activeNav}
-            hosts={hosts}
-            folders={folders}
-            projects={projects}
-            threads={threads}
-            selectedHostId={selectedAssetHost?.id ?? null}
-            subAgents={subAgents}
-            auditLogs={auditLogs}
-            loadState={loadState}
-            loadError={loadError}
-            sidebarCollapsed={!leftVisible}
-            drawerCollapsed={!drawerOpen}
-            autoOpenAddHost={autoOpenAddHost}
-            onExpandSidebar={openLeftDocked}
-            onExpandDrawer={openRightDocked}
-            onRetryBootstrap={() => void loadWorkspace()}
-            onSelectHost={handleSelectAssetHost}
-            onConnectHost={handleConnectAssetHost}
-            onCreateHostSession={handleCreateHostSession}
-            onOpenCreateHost={handleOpenCreateHost}
-            onOpenEditHost={handleOpenEditHost}
-            onDeleteHost={handleDeleteHost}
-            onToggleHostPin={handleToggleHostPin}
-            onCreateFolder={handleCreateFolder}
-            onDeleteFolder={handleDeleteFolder}
-            onDecideAuditApproval={(entry, dec) => void handleDecideAuditApproval(entry, dec)}
-            onToggleSubAgentPause={(id) => void handleToggleSubAgentPause(id)}
-            onOpenThread={handleSelectThread}
-          />
-        )}
-      </Activity>
-
-      {showRightDrawer && !isDrawerFullscreen && (
-        <div
-          role="separator"
-          aria-orientation="vertical"
-          aria-label="拖动调整右侧面板宽度"
-          onDoubleClick={() => setPreferredDrawerWidth(null)}
-          onMouseDown={() => {
+          onResizeDrawer={() => {
             resizingRef.current = true
             dragFullscreenRef.current = false
             setIsResizingDrawer(true)
-            document.body.style.cursor = 'col-resize'
-            document.body.style.userSelect = 'none'
           }}
-          className="group relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize"
+          onResetDrawer={() => setPreferredDrawerWidth(null)}
+          titleBar={titleBar}
+          settings={settingsOpen && (
+            <SettingsPage
+              integratedTitleBar={isElectronDarwin}
+              settings={settings}
+              effectiveTheme={effectiveTheme}
+              models={modelPresets}
+              initialSection={settingsSection}
+              onClose={() => setSettingsOpen(false)}
+              onSave={handleSaveSettings}
+              onDiscoverModels={(input) => bridge.discoverModels(input)}
+              onScanSkills={() => bridge.scanSkills()}
+              onCreateSkill={(input) => bridge.createSkill(input)}
+              onUpdateSkill={(input) => bridge.updateSkill(input)}
+              onReadSkill={(path) => bridge.readSkill(path)}
+              onTestMcpServer={(config) => bridge.testMcpServer(config)}
+              onGetMcpGatewayStatus={() => bridge.getMcpGatewayStatus()}
+              onPickDirectory={() => bridge.pickLocalDirectory()}
+            />
+          )}
+          sidebar={
+            <LeftSidebar
+              integratedTitleBar={isElectronDarwin}
+              activeNav={activeNav}
+              activeProjectId={activeProjectId}
+              activeThreadId={activeThreadId}
+              projects={projects}
+              threads={threads}
+              pendingApprovalProjectIds={pendingApprovalProjectIds}
+              pendingApprovalThreadIds={pendingApprovalThreadIds}
+              runningThreadIds={runningThreadIds}
+              activityView={activityView}
+              theme={settings.theme}
+              onSelectNav={(nav) => {
+                setAutoOpenAddHost(false)
+                setDrawerFullscreen(false)
+                navigate({ nav, projectId: activeProjectId, threadId: activeThreadId })
+              }}
+              onStartTempChat={handleRequestStartTempChat}
+              onNewProjectThread={handleNewProjectThread}
+              onEditProject={(projectId) => {
+                setEditingProjectId(projectId)
+                setProjectThreadToMoveId(null)
+                setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
+                setProjectModalOpen(true)
+              }}
+              onOpenCreateProject={() => {
+                setEditingProjectId(null)
+                setProjectThreadToMoveId(null)
+                setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
+                setProjectModalOpen(true)
+              }}
+              onToggleProjectPin={(id) => void handleToggleProjectPin(id)}
+              onSetProjectArchived={(id, archived) => void handleSetProjectArchived(id, archived)}
+              onDeleteProject={handleDeleteProject}
+              onSelectThread={handleSelectThread}
+              onRenameThread={(id, title) => void handleRenameThread(id, title)}
+              onSetThreadsPinned={(ids, pinned) => void handleSetThreadsPinned(ids, pinned)}
+              onSetThreadsUnread={(ids, unread) => void handleSetThreadsUnread(ids, unread)}
+              onMoveThreadsToProject={(ids, pid) => void handleMoveThreadsToProject(ids, pid)}
+              onForkThread={(id) => void handleForkThread(id)}
+              onCopyThreadTitle={handleCopyThreadTitle}
+              onCopyThreadTranscript={handleCopyThreadTranscript}
+              onSetThreadsArchived={(ids, archived) => void handleSetThreadsArchived(ids, archived)}
+              onDeleteThreads={(ids) => void handleDeleteThreads(ids)}
+              onToggleActivityView={() => setActivityView((prev) => !prev)}
+              onChangeTheme={(theme) => void handleChangeTheme(theme)}
+              onOpenSettings={() => openSettings()}
+            />
+          }
+          drawer={
+            <RightDrawer
+              integratedTitleBar={isElectronDarwin}
+              contextMode={isHostsView ? 'asset' : 'session'}
+              sessionKey={isHostsView ? `asset:${selectedAssetHost?.id ?? 'none'}` : sessionKey}
+              tabs={activeDrawerTabs}
+              activeTabId={activeDrawerTabId}
+              allBrowserTabs={allBrowserTabs}
+              recentBrowserUrls={recentBrowserUrls}
+              browserHistory={browserHistory}
+              browserFavorites={browserFavorites}
+              browserDownloads={browserDownloads}
+              onToggleBrowserFavorite={handleToggleBrowserFavorite}
+              onClearBrowserHistory={handleClearBrowserHistory}
+              isFullscreen={isDrawerFullscreen}
+              sessionLocalDirs={selectedLocalDirs}
+              sessionLocalFiles={selectedLocalFiles}
+              scopedHosts={isHostsView ? hosts : scopedSessionHosts}
+              allHosts={hosts}
+              folders={folders}
+              hostAccountScope={effectiveHostAccountScope}
+              selectedAssetHost={selectedAssetHost}
+              metricsByHost={metricsByHost}
+              subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
+              auditLogs={isHostsView ? assetHostAuditLogs : scopedAuditLogs}
+              messages={isHostsView ? [] : activeMessages}
+              auditRecordsRequestNonce={isHostsView ? 0 : auditRecordsRequestNonce}
+              resourceAuthorizations={isHostsView ? [] : scopedResourceAuthorizations}
+              auditFocusRequest={isHostsView ? null : auditFocusRequest}
+              onAuditFocusRequestHandled={(nonce) =>
+                setAuditFocusRequest((prev) => (prev?.nonce === nonce ? null : prev))
+              }
+              onBeforeSideEffect={ensureDraftThreadForActivity}
+              onSelectTab={handleSelectDrawerTab}
+              onCloseTab={handleCloseTab}
+              onCloseOtherTabs={handleCloseOtherDrawerTabs}
+              onCloseTabsToRight={handleCloseDrawerTabsToRight}
+              onCloseAllTabs={handleCloseAllDrawerTabs}
+              onAddNewTab={handleAddNewTab}
+              onOpenToolInTab={openDrawerTab}
+              onUpdateTabUrl={handleUpdateTabUrl}
+              onBindRemoteShellHost={(tabId, hostId, title) => {
+                bindRemoteShellTab(tabId, hostId, title)
+                void touchHosts([hostId])
+              }}
+              onToggleFullscreen={() => {
+                if (layout.compact) setDrawerOpen(false)
+                setDrawerFullscreen(!isDrawerFullscreen)
+              }}
+              onCollapseDrawer={() => {
+                setDrawerFullscreen(false)
+                setDrawerOpen(false)
+              }}
+              onSendSubAgentMessage={handleSendSubAgentMessage}
+              onPredictComposer={(input) => bridge.predictComposer(input)}
+              onAddLocalDir={() => void handleAddLocalDirFromDrawer()}
+              onAddLocalFiles={() => void handleAddLocalFilesFromDrawer()}
+              onRemoveLocalDir={handleRemoveLocalDir}
+              onRemoveLocalFile={handleRemoveLocalFile}
+              onOpenHostPicker={openSessionHostPicker}
+            />
+          }
         >
-          <span
-            className={`pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 transition-colors ${
-              isResizingDrawer
-                ? 'bg-[var(--accent)]'
-                : 'bg-transparent group-hover:bg-[var(--border-hairline)]'
-            }`}
-          />
-        </div>
-      )}
-
-      <div {...drawerFrameProps}>
-        <div {...drawerContentProps}>
-          <RightDrawer
-            titleBarSlot={drawerTitleSlot}
-            contextMode={isHostsView ? 'asset' : 'session'}
-            sessionKey={isHostsView ? `asset:${selectedAssetHost?.id ?? 'none'}` : sessionKey}
-            tabs={activeDrawerTabs}
-            activeTabId={activeDrawerTabId}
-            allBrowserTabs={allBrowserTabs}
-            recentBrowserUrls={recentBrowserUrls}
-            browserHistory={browserHistory}
-            browserFavorites={browserFavorites}
-            browserDownloads={browserDownloads}
-            onToggleBrowserFavorite={handleToggleBrowserFavorite}
-            onClearBrowserHistory={handleClearBrowserHistory}
-            isFullscreen={isDrawerFullscreen}
-            sessionLocalDirs={selectedLocalDirs}
-            sessionLocalFiles={selectedLocalFiles}
-            scopedHosts={isHostsView ? hosts : scopedSessionHosts}
-            allHosts={hosts}
-            folders={folders}
-            hostAccountScope={effectiveHostAccountScope}
-            selectedAssetHost={selectedAssetHost}
-            metricsByHost={metricsByHost}
-            subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
-            auditLogs={isHostsView ? assetHostAuditLogs : scopedAuditLogs}
-            messages={isHostsView ? [] : activeMessages}
-            auditRecordsRequestNonce={isHostsView ? 0 : auditRecordsRequestNonce}
-            resourceAuthorizations={isHostsView ? [] : scopedResourceAuthorizations}
-            auditFocusRequest={isHostsView ? null : auditFocusRequest}
-            onAuditFocusRequestHandled={(nonce) =>
-              setAuditFocusRequest((prev) => (prev?.nonce === nonce ? null : prev))
-            }
-            onBeforeSideEffect={ensureDraftThreadForActivity}
-            onSelectTab={handleSelectDrawerTab}
-            onCloseTab={handleCloseTab}
-            onCloseOtherTabs={handleCloseOtherDrawerTabs}
-            onCloseTabsToRight={handleCloseDrawerTabsToRight}
-            onCloseAllTabs={handleCloseAllDrawerTabs}
-            onAddNewTab={handleAddNewTab}
-            onOpenToolInTab={openDrawerTab}
-            onUpdateTabUrl={handleUpdateTabUrl}
-            onBindRemoteShellHost={(tabId, hostId, title) => {
-              bindRemoteShellTab(tabId, hostId, title)
-              void touchHosts([hostId])
-            }}
-            onToggleFullscreen={() => {
-              if (layout.compact) setDrawerOpen(false)
-              setDrawerFullscreen(!isDrawerFullscreen)
-            }}
-            onCollapseDrawer={() => {
-              setDrawerFullscreen(false)
-              setDrawerOpen(false)
-            }}
-            onSendSubAgentMessage={handleSendSubAgentMessage}
-            onPredictComposer={(input) => bridge.predictComposer(input)}
-            onAddLocalDir={() => void handleAddLocalDirFromDrawer()}
-            onAddLocalFiles={() => void handleAddLocalFilesFromDrawer()}
-            onRemoveLocalDir={handleRemoveLocalDir}
-            onRemoveLocalFile={handleRemoveLocalFile}
-            onOpenHostPicker={openSessionHostPicker}
-          />
-        </div>
-      </div>
-      </div>
-      </div>
+          {isChatView ? (
+            <CenterStage
+              activeProject={activeProject}
+              activeThread={activeThread}
+              integratedTitleBar={isElectronDarwin}
+              contextUsageProfile={
+                contextUsageProfileState?.key === contextUsageKey
+                  ? contextUsageProfileState.profile
+                  : null
+              }
+              messages={activeMessages}
+              enteringMessageId={enteringMessageId}
+              hosts={hosts}
+              folders={folders}
+              sessionTabs={activeDrawerTabs}
+              subAgents={scopedSubAgents}
+              auditLogs={scopedAuditLogs}
+              hasPendingApproval={
+                activeThreadId ? pendingApprovalThreadIds.has(activeThreadId) : false
+              }
+              selectedLocalDirs={selectedLocalDirs}
+              selectedLocalFiles={selectedLocalFiles}
+              selectedHostIds={selectedHostIds}
+              approvalPolicy={approvalPolicy}
+              models={models}
+              selectionChanges={activeThread?.modelChanges ?? draftModelSelection?.modelChanges}
+              selectedModelId={selectedModelId}
+              reasoningEffort={selectedReasoningEffort}
+              composerDraft={composerDraft}
+              composerFocusSignal={composerFocusSignal}
+              sendShortcut={settings.sendShortcut}
+              spellCheck={settings.spellCheck}
+              showContextUsage={settings.showContextUsage}
+              sidebarCollapsed={!leftVisible}
+              drawerCollapsed={!drawerOpen}
+              isSending={isSending}
+              onStopExecution={handleStopExecution}
+              onResumeExecution={handleResumeExecution}
+              onExpandSidebar={openLeftDocked}
+              onToggleDrawer={openRightDocked}
+              onOpenSaveAsProject={handleOpenSaveAsProject}
+              onComposerDraftChange={setComposerDraft}
+              onAddLocalDir={handleAddLocalDir}
+              onAddLocalFiles={handleAddLocalFiles}
+              onPickLocalDir={() => bridge.pickLocalDirectory()}
+              onPickLocalFiles={() => bridge.pickLocalFiles()}
+              onOpenHostPicker={openSessionHostPicker}
+              onFetchUrlTitle={(url) => bridge.fetchUrlTitle(url)}
+              onOpenUrl={(url) => openDrawerTab('browser', { url })}
+              onOpenHostShell={handleOpenHostShell}
+              onChangeApprovalPolicy={handleChangeApprovalPolicy}
+              onChangeModel={handleChangeModel}
+              onChangeReasoningEffort={handleChangeReasoningEffort}
+              pendingMessages={activeThreadId ? pendingByThread[activeThreadId] : undefined}
+              onPendingAction={(id, action) => {
+                if (activeThreadId) void bridge.pendingAction(activeThreadId, id, action)
+              }}
+              onSendMessage={handleSendMessage}
+              onOpenSubAgentsDrawer={(subAgentId) => openDrawerTab('subagents', { subAgentId })}
+              onOpenAuditDrawer={openAuditRecordsTab}
+              onOpenAuditEntry={handleOpenAuditEntry}
+              onOpenSettings={() => openSettings('models')}
+              onDecideApprovals={handleDecideApprovals}
+              onPredictComposer={(input) => bridge.predictComposer(input)}
+            />
+          ) : (
+            <SecondaryViews
+              integratedTitleBar={isElectronDarwin}
+              activeNav={activeNav}
+              hosts={hosts}
+              folders={folders}
+              projects={projects}
+              threads={threads}
+              selectedHostId={selectedAssetHost?.id ?? null}
+              subAgents={subAgents}
+              auditLogs={auditLogs}
+              loadState={loadState}
+              loadError={loadError}
+              sidebarCollapsed={!leftVisible}
+              drawerCollapsed={!drawerOpen}
+              autoOpenAddHost={autoOpenAddHost}
+              onExpandSidebar={openLeftDocked}
+              onExpandDrawer={openRightDocked}
+              onRetryBootstrap={() => void loadWorkspace()}
+              onSelectHost={handleSelectAssetHost}
+              onConnectHost={handleConnectAssetHost}
+              onCreateHostSession={handleCreateHostSession}
+              onOpenCreateHost={handleOpenCreateHost}
+              onOpenEditHost={handleOpenEditHost}
+              onDeleteHost={handleDeleteHost}
+              onToggleHostPin={handleToggleHostPin}
+              onCreateFolder={handleCreateFolder}
+              onDeleteFolder={handleDeleteFolder}
+              onDecideAuditApproval={handleDecideAuditApproval}
+              onToggleSubAgentPause={(id) => void handleToggleSubAgentPause(id)}
+              onOpenThread={handleSelectThread}
+            />
+          )}
+        </WorkspaceLayout>
 
       {hostPickerOpen && (
         <Suspense fallback={null}>

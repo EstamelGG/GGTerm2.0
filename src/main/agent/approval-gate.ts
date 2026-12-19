@@ -14,9 +14,13 @@ export interface ApprovalRequestContext {
   forceApproval?: boolean
 }
 
+type ApprovalOutcome =
+  | { decision: 'approved' }
+  | { decision: 'rejected'; rejectionReason?: string }
+
 interface PendingApproval {
   context: ApprovalRequestContext
-  resolve: (decision: 'approved' | 'rejected') => void
+  resolve: (outcome: ApprovalOutcome) => void
   cleanup: () => void
 }
 
@@ -213,12 +217,12 @@ export class ApprovalGate {
   waitForDecision(
     context: ApprovalRequestContext,
     abortSignal?: AbortSignal
-  ): Promise<'approved' | 'rejected'> {
+  ): Promise<ApprovalOutcome> {
     const cached = this.decisionCache.get(context.toolCallId)
-    if (cached) return Promise.resolve(cached)
+    if (cached) return Promise.resolve({ decision: cached })
     if (abortSignal?.aborted) {
       this.recordDecision(context.toolCallId, 'rejected')
-      return Promise.resolve('rejected')
+      return Promise.resolve({ decision: 'rejected' })
     }
 
     return new Promise((resolve) => {
@@ -243,7 +247,7 @@ export class ApprovalGate {
           if (!this.pending.has(context.toolCallId)) return
           this.pending.delete(context.toolCallId)
           this.recordDecision(context.toolCallId, 'rejected')
-          pending.resolve('rejected')
+          pending.resolve({ decision: 'rejected' })
         }
         abortSignal.addEventListener('abort', abortHandler, { once: true })
       }
@@ -255,7 +259,8 @@ export class ApprovalGate {
   decide(
     toolCallId: string,
     decision: 'approved' | 'rejected',
-    scope?: { threadId?: string; messageId?: string }
+    scope?: { threadId?: string; messageId?: string },
+    rejectionReason?: string
   ): ApprovalRequestContext | null {
     const pending = this.pending.get(toolCallId)
     if (!pending) return null
@@ -264,7 +269,7 @@ export class ApprovalGate {
 
     this.pending.delete(toolCallId)
     this.recordDecision(toolCallId, decision)
-    pending.resolve(decision)
+    pending.resolve(decision === 'approved' ? { decision } : { decision, rejectionReason })
     return pending.context
   }
 
@@ -274,7 +279,7 @@ export class ApprovalGate {
       if (pending.context.forceApproval) continue
       this.pending.delete(toolCallId)
       this.recordDecision(toolCallId, 'approved')
-      pending.resolve('approved')
+      pending.resolve({ decision: 'approved' })
       approved += 1
     }
     return approved
@@ -284,7 +289,7 @@ export class ApprovalGate {
     for (const [toolCallId, pending] of this.pending) {
       this.pending.delete(toolCallId)
       this.recordDecision(toolCallId, 'rejected')
-      pending.resolve('rejected')
+      pending.resolve({ decision: 'rejected' })
     }
   }
 }

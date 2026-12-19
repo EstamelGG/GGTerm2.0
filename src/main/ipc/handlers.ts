@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { TextDecoder } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage } from 'electron'
+import { rejectionSummary } from '@shared/approval-policy'
 import { errorMessage } from '@shared/error-message'
 import {
   IPC_CHANNELS,
@@ -29,7 +30,7 @@ import {
   type MoveThreadsToProjectInput,
   type ReadRemoteFileInput,
   type ReadRemoteFileResult,
-  type RunAgentInput,
+  type TurnUpdate,
   type SendMessageInput,
   type SendMessageResult,
   type ShellLocalStartInput,
@@ -46,6 +47,7 @@ import {
   type UpdateThreadPatch
 } from '@shared/ipc'
 import {
+  buildTurnDirectiveLines,
   formatFallbackUrlTitle,
   parseComposerInput,
   parseStandaloneUrl,
@@ -92,6 +94,7 @@ import type {
   ThreadRecord
 } from '@shared/types'
 import type { AgentRuntime } from '../agent/runtime'
+import { ThreadTurns } from '../agent/thread-turns'
 import { predictNextUserMessage } from '../agent/composer-prediction'
 import { summarizeThreadTitle } from '../agent/thread-title'
 import type { SubAgentManager, SubAgentParentContext } from '../agent/subagent-manager'
@@ -342,7 +345,11 @@ export function registerIpcHandlers(
   const sendLocalOpenRequest = (request: LocalOpenRequestEvent): void =>
     sendToWindow(IPC_CHANNELS.LOCAL_OPEN_REQUEST, request)
 
-  const activeAgentRuns = new Map<string, Set<AbortController>>()
+  const publishTurn = (threadId: string, started?: ChatMessage[]): void =>
+    sendToWindow(IPC_CHANNELS.THREAD_TURN_UPDATE, {
+      threadId, pending: turns.pending(threadId), started
+    } satisfies TurnUpdate)
+  const turns = new ThreadTurns(publishTurn)
 
   const getManagedShellSession = (sessionId: string) =>
     localShellManager.getShellSession(sessionId) ?? sshManager.getShellSession(sessionId)
@@ -592,7 +599,7 @@ export function registerIpcHandlers(
     const messagesByThread: Record<string, ChatMessage[]> = {}
     for (const thread of threads) {
       const rawMessages = db.listMessagesByThread(thread.id)
-      if (activeAgentRuns.has(thread.id)) {
+      if (turns.has(thread.id)) {
         messagesByThread[thread.id] = rawMessages
         continue
       }
@@ -753,6 +760,7 @@ export function registerIpcHandlers(
       folders: db.listFolders(),
       threads,
       messagesByThread,
+      pendingByThread: Object.fromEntries(threads.map(t => [t.id, turns.pending(t.id)])),
       subAgents: subAgentManager.reconcileInterruptedRuns(),
       auditLogs,
       resourceAuthorizations,
@@ -1392,6 +1400,7 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.THREAD_DELETE, (_event, threadId: string) => {
     const deleted = db.deleteThread(threadId)
     if (deleted) {
+      turns.clear(threadId)
       sshManager.closeShellSessionsForThread(threadId)
       localShellManager.closeShellSessionsForThread(threadId)
       runtime.approvalGate.clearThread(threadId)
@@ -1401,93 +1410,130 @@ export function registerIpcHandlers(
     return { deleted }
   })
 
-  ipcMain.handle(
-    IPC_CHANNELS.THREAD_SEND_MESSAGE,
-    (_event, input: SendMessageInput): SendMessageResult => {
-      const now = Date.now()
-      const settings = db.getSettings()
-      const apiKey = readStoredApiKey().trim()
-      const shouldRun = Boolean(apiKey && settings.apiBaseURL.trim())
-      const createAssistantMessage = (
-        streaming: boolean,
-        fallbackText = '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
-      ): ChatMessage => ({
-        id: `msg-${randomUUID().slice(0, 8)}`,
-        threadId: input.threadId,
-        role: 'assistant',
-        createdAt: now + 1,
-        parts: streaming
-          ? []
-          : [
-              {
-                id: `part-${randomUUID().slice(0, 8)}`,
-                type: 'text',
-                text: fallbackText
-              }
-            ],
-        isStreaming: streaming,
-        ...(streaming ? {} : { completedAt: now + 1 })
-      })
+  // Accept and reserve a turn synchronously, before another IPC send can arrive.
+  function sendMessage(input: SendMessageInput): SendMessageResult {
+    const now = Date.now()
+    const settings = db.getSettings()
+    const apiKey = readStoredApiKey().trim()
+    const shouldRun = Boolean(apiKey && settings.apiBaseURL.trim())
+    const createAssistantMessage = (
+      streaming: boolean,
+      fallbackText = '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+    ): ChatMessage => ({
+      id: `msg-${randomUUID().slice(0, 8)}`,
+      threadId: input.threadId,
+      role: 'assistant',
+      createdAt: now + 1,
+      parts: streaming
+        ? []
+        : [
+            {
+              id: `part-${randomUUID().slice(0, 8)}`,
+              type: 'text',
+              text: fallbackText
+            }
+          ],
+      isStreaming: streaming,
+      ...(streaming ? {} : { completedAt: now + 1 })
+    })
 
-      if (input.resume) {
-        const existingMessages = db.listMessagesByThread(input.threadId)
-        const lastMessage = existingMessages[existingMessages.length - 1]
-        const lastUserMessage = [...existingMessages]
-          .reverse()
-          .find((message) => message.role === 'user')
-        if (!lastUserMessage || !isUserStoppedAssistantMessage(lastMessage)) {
-          const assistantMessage = createAssistantMessage(
-            false,
-            '无法继续：当前没有可恢复的已停止指令。'
-          )
-          db.upsertMessage(assistantMessage)
-          const fallbackUserMessage: ChatMessage = lastUserMessage ?? {
-            id: `msg-${randomUUID().slice(0, 8)}`,
-            threadId: input.threadId,
-            role: 'user',
-            createdAt: now,
-            parts: [
-              {
-                id: `part-${randomUUID().slice(0, 8)}`,
-                type: 'text',
-                text: input.content
-              }
-            ]
-          }
-          return {
-            userMessage: fallbackUserMessage,
-            assistantMessage,
-            shouldRun: false,
-            resumed: true
-          }
-        }
-        const assistantMessage = createAssistantMessage(shouldRun)
+    if (input.resume) {
+      const existingMessages = db.listMessagesByThread(input.threadId)
+      const lastMessage = existingMessages[existingMessages.length - 1]
+      const lastUserMessage = [...existingMessages]
+        .reverse()
+        .find((message) => message.role === 'user')
+      if (!lastUserMessage || !isUserStoppedAssistantMessage(lastMessage)) {
+        const assistantMessage = createAssistantMessage(
+          false,
+          '无法继续：当前没有可恢复的已停止指令。'
+        )
         db.upsertMessage(assistantMessage)
+        const fallbackUserMessage: ChatMessage = lastUserMessage ?? {
+          id: `msg-${randomUUID().slice(0, 8)}`,
+          threadId: input.threadId,
+          role: 'user',
+          createdAt: now,
+          parts: [
+            {
+              id: `part-${randomUUID().slice(0, 8)}`,
+              type: 'text',
+              text: input.content
+            }
+          ]
+        }
         return {
-          userMessage: lastUserMessage,
+          userMessage: fallbackUserMessage,
           assistantMessage,
-          shouldRun,
           resumed: true
         }
       }
-
-      const userMessage: ChatMessage = {
-        id: `msg-${randomUUID().slice(0, 8)}`,
-        threadId: input.threadId,
-        role: 'user',
-        createdAt: now,
-        parts: [
-          { id: `part-${randomUUID().slice(0, 8)}`, type: 'text', text: input.content },
-          ...createUserImageParts(input.images)
-        ]
-      }
-      db.upsertMessage(userMessage)
-
       const assistantMessage = createAssistantMessage(shouldRun)
       db.upsertMessage(assistantMessage)
-      void maybeAutoSummarizeThreadTitle(input.threadId)
+      if (shouldRun) startAgentRun(input, assistantMessage)
+      return {
+        userMessage: lastUserMessage,
+        assistantMessage,
+        resumed: true
+      }
+    }
 
-      return { userMessage, assistantMessage, shouldRun }
+    const userMessage: ChatMessage = {
+      id: `msg-${randomUUID().slice(0, 8)}`,
+      threadId: input.threadId,
+      role: 'user',
+      createdAt: now,
+      parts: [
+        { id: `part-${randomUUID().slice(0, 8)}`, type: 'text', text: input.content },
+        ...createUserImageParts(input.images)
+      ]
+    }
+    db.upsertMessage(userMessage)
+
+    const assistantMessage = createAssistantMessage(shouldRun)
+    db.upsertMessage(assistantMessage)
+    void maybeAutoSummarizeThreadTitle(input.threadId)
+
+    if (shouldRun) startAgentRun(input, assistantMessage)
+    return { userMessage, assistantMessage }
+  }
+
+  function startWaiting(input: SendMessageInput) {
+    const thread = db.listThreads().find(t => t.id === input.threadId)
+    if (!thread) return
+    const result = sendMessage({
+      ...input,
+      modelId: thread.modelId ?? input.modelId,
+      reasoningEffort: thread.reasoningEffort ?? input.reasoningEffort
+    })
+    if (!result.assistantMessage.isStreaming) turns.pause(input.threadId)
+    publishTurn(input.threadId, [result.userMessage, result.assistantMessage])
+  }
+
+  ipcMain.handle(IPC_CHANNELS.THREAD_SEND_MESSAGE, (_event, input: SendMessageInput) => {
+    if (!turns.has(input.threadId)) return sendMessage(input)
+    if (input.resume) return { pending: true }
+    const hosts = db.listHosts()
+    const parsed = parseComposerInput(
+      input.content, hosts, input.localDirs, input.activeModes, [], input.localFiles
+    )
+    const directives = buildTurnDirectiveLines(parsed, new Map(hosts.map(host => [host.id, host])))
+    const prompt = [...directives, input.content].join('\n')
+    // /compact must run during history preparation, before a fresh turn.
+    turns.defer({
+      ...input,
+      mode: parsed.slashCommand?.forceCompaction || input.mode === 'queue' ? 'queue' : 'steer',
+      images: createUserImageParts(input.images)
+    }, prompt)
+    return { pending: true }
+  })
+
+  ipcMain.handle(
+    IPC_CHANNELS.THREAD_PENDING_ACTION,
+    (_event, threadId: string, id: string, action: 'remove' | 'resend') => {
+      if (action !== 'remove' && action !== 'resend') return
+      const next = turns.remove(threadId, id, action === 'resend')
+      if (next) startWaiting(next)
     }
   )
 
@@ -1501,7 +1547,7 @@ export function registerIpcHandlers(
       if (!sourceThread) {
         throw new Error('会话不存在')
       }
-      if ((activeAgentRuns.get(input.threadId)?.size ?? 0) > 0) {
+      if (turns.has(input.threadId)) {
         throw new Error('当前任务仍在执行，请先停止后再编辑')
       }
 
@@ -1578,304 +1624,280 @@ export function registerIpcHandlers(
         edited.messages.find((message) => message.id === assistantMessage.id) ??
         assistantMessage
 
+      if (shouldRun) startAgentRun(input, persistedAssistantMessage)
       sendDataChanged('threads')
       void maybeAutoSummarizeThreadTitle(edited.thread.id)
       return {
         thread: edited.thread,
         messages: edited.messages,
         userMessage: persistedUserMessage,
-        assistantMessage: persistedAssistantMessage,
-        shouldRun
+        assistantMessage: persistedAssistantMessage
       }
     }
   )
 
-  ipcMain.handle(
-    IPC_CHANNELS.THREAD_RUN_AGENT,
-    (_event, input: RunAgentInput): { started: boolean; error?: string } => {
-      const thread = db.listThreads().find((item) => item.id === input.threadId)
-      if (!thread) {
-        return { started: false, error: '会话不存在' }
-      }
+  function startAgentRun(input: SendMessageInput, assistantMessage: ChatMessage) {
+    const thread = db.listThreads().find((item) => item.id === input.threadId)
+    if (!thread) throw new Error('会话不存在')
 
-      const existingMessages = db.listMessagesByThread(input.threadId)
-      const assistantMessage = existingMessages.find((msg) => msg.id === input.assistantMessageId)
-      if (!assistantMessage || assistantMessage.role !== 'assistant') {
-        return { started: false, error: '目标助手消息不存在' }
+    const finishWithError = (message: string) => {
+      const current = db
+        .listMessagesByThread(input.threadId)
+        .find((msg) => msg.id === assistantMessage.id) ?? assistantMessage
+      const errorPart: MessagePart = {
+        id: `part-error-${randomUUID().slice(0, 8)}`,
+        type: 'text',
+        text: `> Agent 执行失败：${message}`
       }
-
-      const finishWithError = (message: string) => {
-        const current = db
-          .listMessagesByThread(input.threadId)
-          .find((msg) => msg.id === input.assistantMessageId) ?? assistantMessage
-        const errorPart: MessagePart = {
-          id: `part-error-${randomUUID().slice(0, 8)}`,
-          type: 'text',
-          text: `> Agent 执行失败：${message}`
-        }
-        const hasSameError = current.parts.some(
-          (part) => part.type === 'text' && part.text === errorPart.text
-        )
-        const nextParts = hasSameError ? current.parts : [...current.parts, errorPart]
-        const completedAt = Date.now()
-        db.upsertMessage({
-          ...current,
-          parts: nextParts,
-          isStreaming: false,
-          completedAt
-        })
-        if (!hasSameError) {
-          sendPartUpdate({
-            threadId: input.threadId,
-            messageId: assistantMessage.id,
-            part: errorPart
-          })
-        }
-        sendStreamDone({
+      const hasSameError = current.parts.some(
+        (part) => part.type === 'text' && part.text === errorPart.text
+      )
+      const nextParts = hasSameError ? current.parts : [...current.parts, errorPart]
+      const completedAt = Date.now()
+      // Preflight errors can precede the IPC response, so return the settled message too.
+      Object.assign(assistantMessage, { parts: nextParts, isStreaming: false, completedAt })
+      db.upsertMessage(assistantMessage)
+      if (!hasSameError) {
+        sendPartUpdate({
           threadId: input.threadId,
           messageId: assistantMessage.id,
-          completedAt
+          part: errorPart
         })
-        void maybeAutoSummarizeThreadTitle(input.threadId)
       }
-
-      const settings = db.getSettings()
-      const apiKey = readStoredApiKey().trim()
-      if (!apiKey || !settings.apiBaseURL.trim()) {
-        finishWithError('尚未配置模型接口地址或 API Key')
-        return { started: false, error: '尚未配置模型接口地址或 API Key' }
-      }
-
-      const runtimeModel = resolveRuntimeModel(
-        settings,
-        input.modelId || thread.modelId || settings.selectedModelId
-      )
-      if (!runtimeModel.modelId) {
-        finishWithError('当前没有可用模型，请先在「设置 → 模型与接口」中扫描并选择模型')
-        return { started: false, error: '当前没有可用模型' }
-      }
-
-      const rawHistory = db.listMessagesByThread(input.threadId)
-      const resumeTargetAssistant = input.resume
-        ? [...rawHistory]
-            .reverse()
-            .find(
-              (message) =>
-                message.id !== input.assistantMessageId && message.role === 'assistant'
-            )
-        : null
-      const resumeOriginalUser = input.resume
-        ? [...rawHistory]
-            .reverse()
-            .find(
-              (message) => message.id !== input.assistantMessageId && message.role === 'user'
-            )
-        : null
-      if (
-        input.resume &&
-        (!resumeOriginalUser || !isUserStoppedAssistantMessage(resumeTargetAssistant))
-      ) {
-        finishWithError('当前没有可继续的已停止指令')
-        return { started: false, error: '当前没有可继续的已停止指令' }
-      }
-      const resumeOriginalContent = resumeOriginalUser
-        ? getMessageTextContent(resumeOriginalUser)
-        : ''
-      const effectiveContent = input.resume ? resumeOriginalContent : input.content
-
-      const allHosts = db.listHosts()
-      const hostsById = new Map(allHosts.map((host) => [host.id, host]))
-      const parsedDirective = parseComposerInput(
-        effectiveContent,
-        allHosts,
-        input.localDirs,
-        input.activeModes ?? [],
-        [],
-        input.localFiles
-      )
-      const effectiveHostIds = getHostIdsWithJumpDependencies(
-        allHosts,
-        new Set([...input.hostIds, ...parsedDirective.mentionedHostIds])
-      )
-      const scopedHosts = effectiveHostIds
-        .map((hostId) => hostsById.get(hostId))
-        .filter((host): host is HostRecord => Boolean(host))
-      const temporaryHostIds = runtime.approvalGate.getTemporarilyAuthorizedHostIds(
-        input.threadId
-      )
-      const temporaryLocalDirs = runtime.approvalGate.getTemporarilyAuthorizedLocalDirs(
-        input.threadId
-      )
-      const temporaryLocalFiles = runtime.approvalGate.getTemporarilyAuthorizedLocalFiles(
-        input.threadId
-      )
-      const baseLocalDirs =
-        input.localDirs.length > 0 ? input.localDirs : [getSessionTempDir(input.threadId)]
-      const effectiveLocalDirs = Array.from(
-        new Set([...baseLocalDirs, ...temporaryLocalDirs])
-      )
-      const effectiveLocalFiles = Array.from(
-        new Set([...input.localFiles, ...temporaryLocalFiles])
-      )
-      const contextHostIds =
-        temporaryHostIds.length > 0
-          ? getHostIdsWithJumpDependencies(
-              allHosts,
-              new Set([...effectiveHostIds, ...temporaryHostIds])
-            )
-          : effectiveHostIds
-      const contextHosts = contextHostIds
-        .map((hostId) => hostsById.get(hostId))
-        .filter((host): host is HostRecord => Boolean(host))
-      const continuationMessage: ChatMessage = {
-        id: `msg-resume-${randomUUID().slice(0, 8)}`,
+      sendStreamDone({
         threadId: input.threadId,
-        role: 'user',
-        createdAt: Date.now(),
-        parts: [
-          {
-            id: `part-resume-${randomUUID().slice(0, 8)}`,
-            type: 'text',
-            text: '[续跑请求] 用户主动停止了上一轮执行。请继续完成上一条用户指令，结合已有进度和工具结果继续推进，不要重复已完成的工作。'
-          }
-        ]
-      }
-      const history = input.resume
-        ? [
-            ...rawHistory.filter((message) => message.id !== input.assistantMessageId),
-            continuationMessage
-          ]
-        : rawHistory
-      const contextSummary = db.getContextSummary(input.threadId)
-      const requestedReasoningEffort = normalizeReasoningEffort(
-        input.reasoningEffort ?? thread.reasoningEffort ?? settings.reasoningEffort
-      )
-      const reasoningEffort = resolveReasoningEffortForModel(
-        runtimeModel,
-        requestedReasoningEffort
-      )
-
-      const abortController = new AbortController()
-      let threadControllers = activeAgentRuns.get(input.threadId)
-      if (!threadControllers) {
-        threadControllers = new Set()
-        activeAgentRuns.set(input.threadId, threadControllers)
-      }
-      threadControllers.add(abortController)
-      const cleanupActiveRun = () => {
-        const controllers = activeAgentRuns.get(input.threadId)
-        if (!controllers) return
-        controllers.delete(abortController)
-        if (controllers.size === 0) activeAgentRuns.delete(input.threadId)
-      }
-
-      setImmediate(() => {
-        void (async () => {
-          try {
-            const parts = await runtime.run({
-              threadId: input.threadId,
-              messageId: input.assistantMessageId,
-              config: {
-                baseURL: runtimeModel.baseURL,
-                apiKey,
-                modelId: runtimeModel.modelId,
-                modelLabel: runtimeModel.modelLabel,
-                providerName: runtimeModel.providerName
-              },
-              contextWindow: runtimeModel.contextWindow,
-              reasoningEffort,
-              approvalPolicy: input.approvalPolicy,
-              localDirs: effectiveLocalDirs,
-              localFiles: effectiveLocalFiles,
-              hosts: scopedHosts,
-              scopeHosts: contextHosts,
-              browserPages: browserController.listOpenPages(browserOwnerKeyForThread(input.threadId)),
-              hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
-              parsedDirective,
-              history,
-              contextSummary,
-              ...(input.resume ? { userGoalOverride: resumeOriginalContent } : {}),
-              abortSignal: abortController.signal,
-              onDelta: (kind, partId, delta) => {
-                coalescer.push({
-                  threadId: input.threadId,
-                  messageId: input.assistantMessageId,
-                  partId,
-                  kind,
-                  delta
-                })
-              },
-              onPartUpdate: (part, snapshot) => {
-                coalescer.flush()
-                const current = db
-                  .listMessagesByThread(input.threadId)
-                  .find((msg) => msg.id === input.assistantMessageId)
-                db.upsertMessage({
-                  ...(current ?? assistantMessage),
-                  parts: [...snapshot],
-                  isStreaming: true
-                })
-                sendPartUpdate({
-                  threadId: input.threadId,
-                  messageId: input.assistantMessageId,
-                  part
-                })
-              },
-              onAuditUpdate: (entry) => {
-                db.insertAuditLog(entry)
-                sendAuditUpdate(entry)
-              },
-              onContextSummary: (summary) => {
-                db.saveContextSummary(
-                  input.threadId,
-                  summary.prefixHash,
-                  summary.summaryText,
-                  summary.compactedMessageCount,
-                  summary.estimatedTokens
-                )
-              },
-              onDataChanged: sendDataChanged,
-              onOpenLocalPathRequest: sendLocalOpenRequest
-            })
-
-            coalescer.flush()
-            const completedAt = Date.now()
-            db.upsertMessage({
-              ...assistantMessage,
-              parts,
-              isStreaming: false,
-              completedAt
-            })
-            sendStreamDone({
-              threadId: input.threadId,
-              messageId: input.assistantMessageId,
-              completedAt
-            })
-            if (!abortController.signal.aborted) {
-              void maybeAutoSummarizeThreadTitle(input.threadId)
-            }
-          } catch (error) {
-            coalescer.flush()
-            finishWithError(error instanceof Error ? error.message : '未知错误')
-          } finally {
-            browserController.releaseAgentControlForThread(input.threadId)
-            cleanupActiveRun()
-          }
-        })()
+        messageId: assistantMessage.id,
+        completedAt
       })
-
-      return { started: true }
+      void maybeAutoSummarizeThreadTitle(input.threadId)
     }
-  )
+
+    const settings = db.getSettings()
+    const apiKey = readStoredApiKey().trim()
+    if (!apiKey || !settings.apiBaseURL.trim()) {
+      finishWithError('尚未配置模型接口地址或 API Key')
+      return
+    }
+
+    const runtimeModel = resolveRuntimeModel(
+      settings,
+      input.modelId || thread.modelId || settings.selectedModelId
+    )
+    if (!runtimeModel.modelId) {
+      finishWithError('当前没有可用模型，请先在「设置 → 模型与接口」中扫描并选择模型')
+      return
+    }
+
+    const rawHistory = db.listMessagesByThread(input.threadId)
+    const resumeTargetAssistant = input.resume
+      ? [...rawHistory]
+          .reverse()
+          .find(
+            (message) =>
+              message.id !== assistantMessage.id && message.role === 'assistant'
+          )
+      : null
+    const resumeOriginalUser = input.resume
+      ? [...rawHistory]
+          .reverse()
+          .find(
+            (message) => message.id !== assistantMessage.id && message.role === 'user'
+          )
+      : null
+    if (
+      input.resume &&
+      (!resumeOriginalUser || !isUserStoppedAssistantMessage(resumeTargetAssistant))
+    ) {
+      finishWithError('当前没有可继续的已停止指令')
+      return
+    }
+    const resumeOriginalContent = resumeOriginalUser
+      ? getMessageTextContent(resumeOriginalUser)
+      : ''
+    const effectiveContent = input.resume ? resumeOriginalContent : input.content
+
+    const allHosts = db.listHosts()
+    const hostsById = new Map(allHosts.map((host) => [host.id, host]))
+    const parsedDirective = parseComposerInput(
+      effectiveContent,
+      allHosts,
+      input.localDirs,
+      input.activeModes ?? [],
+      [],
+      input.localFiles
+    )
+    const effectiveHostIds = getHostIdsWithJumpDependencies(
+      allHosts,
+      new Set([...input.hostIds, ...parsedDirective.mentionedHostIds])
+    )
+    const scopedHosts = effectiveHostIds
+      .map((hostId) => hostsById.get(hostId))
+      .filter((host): host is HostRecord => Boolean(host))
+    const temporaryHostIds = runtime.approvalGate.getTemporarilyAuthorizedHostIds(
+      input.threadId
+    )
+    const temporaryLocalDirs = runtime.approvalGate.getTemporarilyAuthorizedLocalDirs(
+      input.threadId
+    )
+    const temporaryLocalFiles = runtime.approvalGate.getTemporarilyAuthorizedLocalFiles(
+      input.threadId
+    )
+    const baseLocalDirs =
+      input.localDirs.length > 0 ? input.localDirs : [getSessionTempDir(input.threadId)]
+    const effectiveLocalDirs = Array.from(
+      new Set([...baseLocalDirs, ...temporaryLocalDirs])
+    )
+    const effectiveLocalFiles = Array.from(
+      new Set([...input.localFiles, ...temporaryLocalFiles])
+    )
+    const contextHostIds =
+      temporaryHostIds.length > 0
+        ? getHostIdsWithJumpDependencies(
+            allHosts,
+            new Set([...effectiveHostIds, ...temporaryHostIds])
+          )
+        : effectiveHostIds
+    const contextHosts = contextHostIds
+      .map((hostId) => hostsById.get(hostId))
+      .filter((host): host is HostRecord => Boolean(host))
+    const continuationMessage: ChatMessage = {
+      id: `msg-resume-${randomUUID().slice(0, 8)}`,
+      threadId: input.threadId,
+      role: 'user',
+      createdAt: Date.now(),
+      parts: [
+        {
+          id: `part-resume-${randomUUID().slice(0, 8)}`,
+          type: 'text',
+          text: '[续跑请求] 用户主动停止了上一轮执行。请继续完成上一条用户指令，结合已有进度和工具结果继续推进，不要重复已完成的工作。'
+        }
+      ]
+    }
+    const history = input.resume
+      ? [
+          ...rawHistory.filter((message) => message.id !== assistantMessage.id),
+          continuationMessage
+        ]
+      : rawHistory
+    const contextSummary = db.getContextSummary(input.threadId)
+    const requestedReasoningEffort = normalizeReasoningEffort(
+      input.reasoningEffort ?? thread.reasoningEffort ?? settings.reasoningEffort
+    )
+    const reasoningEffort = resolveReasoningEffortForModel(
+      runtimeModel,
+      requestedReasoningEffort
+    )
+
+    const { controller: abortController, steering } = turns.begin(input.threadId)
+    setImmediate(() => {
+      void (async () => {
+        let failed = false
+        try {
+          const parts = await runtime.run({
+            threadId: input.threadId,
+            messageId: assistantMessage.id,
+            config: {
+              baseURL: runtimeModel.baseURL,
+              apiKey,
+              modelId: runtimeModel.modelId,
+              modelLabel: runtimeModel.modelLabel,
+              providerName: runtimeModel.providerName
+            },
+            contextWindow: runtimeModel.contextWindow,
+            reasoningEffort,
+            approvalPolicy: input.approvalPolicy,
+            localDirs: effectiveLocalDirs,
+            localFiles: effectiveLocalFiles,
+            hosts: scopedHosts,
+            scopeHosts: contextHosts,
+            browserPages: browserController.listOpenPages(browserOwnerKeyForThread(input.threadId)),
+            hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
+            parsedDirective,
+            history,
+            contextSummary,
+            ...(input.resume ? { userGoalOverride: resumeOriginalContent } : {}),
+            abortSignal: abortController.signal,
+            steering,
+            acceptSteering: id => turns.accept(input.threadId, id),
+            onFailure: () => { failed = true },
+            onDelta: (kind, partId, delta) => {
+              coalescer.push({
+                threadId: input.threadId,
+                messageId: assistantMessage.id,
+                partId,
+                kind,
+                delta
+              })
+            },
+            onPartUpdate: (part, snapshot) => {
+              coalescer.flush()
+              const current = db
+                .listMessagesByThread(input.threadId)
+                .find((msg) => msg.id === assistantMessage.id)
+              db.upsertMessage({
+                ...(current ?? assistantMessage),
+                parts: [...snapshot],
+                isStreaming: true
+              })
+              sendPartUpdate({
+                threadId: input.threadId,
+                messageId: assistantMessage.id,
+                part
+              })
+            },
+            onAuditUpdate: (entry) => {
+              db.insertAuditLog(entry)
+              sendAuditUpdate(entry)
+            },
+            onContextSummary: (summary) => {
+              db.saveContextSummary(
+                input.threadId,
+                summary.prefixHash,
+                summary.summaryText,
+                summary.compactedMessageCount,
+                summary.estimatedTokens
+              )
+            },
+            onDataChanged: sendDataChanged,
+            onOpenLocalPathRequest: sendLocalOpenRequest
+          })
+
+          coalescer.flush()
+          const completedAt = Date.now()
+          db.upsertMessage({
+            ...assistantMessage,
+            parts,
+            isStreaming: false,
+            completedAt
+          })
+          sendStreamDone({
+            threadId: input.threadId,
+            messageId: assistantMessage.id,
+            completedAt
+          })
+          if (!abortController.signal.aborted) {
+            void maybeAutoSummarizeThreadTitle(input.threadId)
+          }
+        } catch (error) {
+          failed = true
+          coalescer.flush()
+          finishWithError(error instanceof Error ? error.message : '未知错误')
+        } finally {
+          const next = turns.finish(input.threadId, failed)
+          browserController.releaseAgentControlForThread(input.threadId)
+          if (next) startWaiting(next)
+        }
+      })()
+    })
+  }
 
   ipcMain.handle(
     IPC_CHANNELS.APPROVAL_DECIDE,
     (_event, input: ApprovalDecisionInput): ApprovalDecisionResult => {
       const decision = input.decision === 'approve' ? 'approved' : 'rejected'
-      const context = runtime.decideApproval(input.toolCallId, decision, {
-        threadId: input.threadId,
-        messageId: input.messageId
-      })
+      const context = runtime.approvalGate.decide(
+        input.toolCallId, decision, input, input.rejectionReason
+      )
       if (!context) {
         const cachedDecision = runtime.approvalGate.getCachedDecision(input.toolCallId)
         if (cachedDecision) {
@@ -1974,7 +1996,7 @@ export function registerIpcHandlers(
       return {
         accepted: true,
         status: decision,
-        summary: decision === 'approved' ? '已批准，正在后台执行' : '已拒绝本次操作'
+        summary: decision === 'approved' ? '已批准，正在后台执行' : rejectionSummary(input.rejectionReason)
       }
     }
   )
@@ -1990,6 +2012,7 @@ export function registerIpcHandlers(
       ) {
         return { ok: false }
       }
+      turns.updateApprovalPolicy(input.approvalPolicy)
       runtime.updateApprovalPolicy(input.approvalPolicy)
       return { ok: true }
     }
@@ -2002,12 +2025,8 @@ export function registerIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.THREAD_STOP_AGENT,
     (_event, input: AbortAgentInput): AgentAbortResult => {
-      const controllers = activeAgentRuns.get(input.threadId)
-      if (!controllers || controllers.size === 0) {
+      if (!turns.stop(input.threadId)) {
         return { ok: false, error: '当前会话没有正在执行的任务' }
-      }
-      for (const controller of Array.from(controllers)) {
-        controller.abort()
       }
       sshManager.closeShellSessionsForThread(input.threadId)
       localShellManager.closeShellSessionsForThread(input.threadId)

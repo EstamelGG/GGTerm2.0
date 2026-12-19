@@ -24,7 +24,8 @@ interface ProcessGroup {
   entries: ProcessTraceEntry[]
   running: number
 }
-type Step = TextPart | SubAgentPart | Extract<MessagePart, { type: 'context-compaction' }> | ProcessGroup
+type SteeringPart = Extract<MessagePart, { type: 'steering' }>
+type Step = TextPart | SteeringPart | SubAgentPart | Extract<MessagePart, { type: 'context-compaction' }> | ProcessGroup
 
 /** Group only adjacent operations. A public update always starts a new section. */
 export function getTaskActivityLayout(parts: readonly MessagePart[]) {
@@ -55,6 +56,10 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
     steps.push(...answer)
     answer = []
     thinking = true
+    if (part.type === 'steering') {
+      steps.push(part)
+      continue
+    }
     if (part.type === 'subagent-summary' || part.type === 'context-compaction') {
       steps.push(part)
       if (part.type === 'context-compaction' && part.status === 'failed') failedCount++
@@ -105,6 +110,7 @@ export function formatTaskDuration(milliseconds: number): string {
 interface TaskActivityProps {
   message: ChatMessage
   onSelectCommand: (command: SlashCommandDef) => void
+  renderSteering: (part: SteeringPart) => ReactNode
   renderSubAgents: (part: SubAgentPart) => ReactNode
   onOpenAuditDrawer: (hostId?: string) => void
   onOpenExecSessionView: (sessionId: string) => void
@@ -145,6 +151,7 @@ function ProcessGroupRow({
 export function TaskActivity({
   message,
   onSelectCommand,
+  renderSteering,
   renderSubAgents,
   onOpenAuditDrawer,
   onOpenExecSessionView
@@ -193,6 +200,8 @@ export function TaskActivity({
                 switch (step.type) {
                   case 'text':
                     return renderText(step)
+                  case 'steering':
+                    return renderSteering(step)
                   case 'subagent-summary':
                     return renderSubAgents(step)
                   case 'context-compaction':
@@ -260,6 +269,7 @@ export function TaskActivity({
           </Collapse>
         </div>
       )}
+      {!isStreaming && !expanded && steps.map(step => step.type === 'steering' ? renderSteering(step) : null)}
       {answer.map(renderText)}
       {isStreaming && status && (
         <div role="status" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-[13px] text-[var(--ink-secondary)]">

@@ -7,7 +7,6 @@ import {
   type ClipboardEvent,
   type ReactNode
 } from 'react'
-import { createPortal } from 'react-dom'
 import {
   Activity,
   AtSign,
@@ -15,6 +14,7 @@ import {
   FolderPlus,
   Globe,
   Lightbulb,
+  ListPlus,
   Minimize2,
   Rocket,
   RotateCcw,
@@ -34,6 +34,7 @@ import type {
   ImageAttachmentInput,
   MessagePart,
   ModelPreset,
+  PendingMessage,
   ProjectRecord,
   ReasoningEffort,
   SendShortcut,
@@ -121,7 +122,7 @@ interface CenterStageProps {
   activeThread: ThreadRecord | null
   messages: ChatMessage[]
   contextUsageProfile: ContextUsageProfile | null
-  titleBarSlot: HTMLElement | null
+  integratedTitleBar: boolean
   enteringMessageId?: string | null
   hosts: HostRecord[]
   folders: HostFolder[]
@@ -162,24 +163,23 @@ interface CenterStageProps {
   onChangeApprovalPolicy: (policy: ApprovalPolicy) => void
   onChangeModel: (modelId: string) => void
   onChangeReasoningEffort: (effort: ReasoningEffort) => void
+  pendingMessages?: PendingMessage[]
+  onPendingAction: (id: string, action: 'remove' | 'resend') => void
   onSendMessage: (
     contentOverride?: string,
     activeModes?: ComposerMode[],
     images?: ImageAttachmentInput[],
-    editMessageId?: string
+    editMessageId?: string,
+    mode?: 'steer' | 'queue'
   ) => void
   onOpenSubAgentsDrawer: (subAgentId?: string) => void
   onOpenAuditDrawer: (hostId?: string) => void
   onOpenAuditEntry: (entryId: string) => void
   onOpenSettings: () => void
-  onDecideApproval: (
-    messageId: string,
-    toolCallId: string,
-    decision: 'approve' | 'reject'
-  ) => Promise<void> | void
   onDecideApprovals: (
     items: Array<{ messageId: string; toolCallId: string }>,
-    decision: 'approve' | 'reject'
+    decision: 'approve' | 'reject',
+    rejectionReason?: string
   ) => Promise<void> | void
   onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
 }
@@ -394,7 +394,7 @@ export function CenterStage({
   activeThread,
   messages,
   contextUsageProfile,
-  titleBarSlot,
+  integratedTitleBar,
   enteringMessageId = null,
   hosts,
   folders,
@@ -435,12 +435,13 @@ export function CenterStage({
   onChangeApprovalPolicy,
   onChangeModel,
   onChangeReasoningEffort,
+  pendingMessages = [],
+  onPendingAction,
   onSendMessage,
   onOpenSubAgentsDrawer,
   onOpenAuditDrawer,
   onOpenAuditEntry,
   onOpenSettings,
-  onDecideApproval,
   onDecideApprovals,
   onPredictComposer
 }: CenterStageProps) {
@@ -759,7 +760,9 @@ export function CenterStage({
   const popoverEffortKey = previewEffort ?? reasoningEffort
   const popoverHasExplicitEffort = previewEffort !== undefined || hasExplicitEffort
   const showEffortInTrigger = reasoningEfforts.length > 0 || reasoningEffort !== 'default'
-  const canSend = (composerDraft.trim().length > 0 || pendingImages.length > 0) && !isSending
+  // A hot-reloaded renderer can still be attached to the old two-call preload.
+  const needsRestart = window.ggterm && !window.ggterm.onTurnUpdate
+  const canSend = (composerDraft.trim().length > 0 || pendingImages.length > 0) && !isSending && !needsRestart
   const isAgentRunning =
     messages.some((message) => Boolean(message.isStreaming)) ||
     (isSending && Boolean(activeThread?.id))
@@ -773,6 +776,7 @@ export function CenterStage({
   const isEditingHistory =
     editingMessage !== null && editingMessage.threadId === activeThread?.id
   const canResumeStopped =
+    !needsRestart &&
     isUserStoppedAssistantMessage(lastAssistantMessage) &&
     !isAgentRunning &&
     !hasActiveSubAgent &&
@@ -832,8 +836,9 @@ export function CenterStage({
     for (const message of messages) {
       if (compactedMessageIds.has(message.id)) continue
       for (const part of message.parts) {
-        if (part.type === 'text') {
+        if (part.type === 'text' || part.type === 'steering') {
           buckets.conversation += estimateTextTokens(part.text)
+          if (part.type === 'steering') buckets.conversation += (part.images?.length ?? 0) * 1024
         } else if (part.type === 'image') {
           buckets.conversation += 1024
         } else if (part.type === 'execution-badge') {
@@ -1320,7 +1325,7 @@ export function CenterStage({
     focusComposerAt(previousDraft.length)
   }
 
-  const handleSubmitMessage = () => {
+  const handleSubmitMessage = (mode: 'steer' | 'queue' = 'steer') => {
     if (!canSend) return
     setSlashDismissed(true)
     setMentionDismissed(true)
@@ -1331,7 +1336,8 @@ export function CenterStage({
       expanded,
       activeModes.length > 0 ? activeModes : undefined,
       pendingImages.length > 0 ? pendingImages : undefined,
-      editMessageId
+      editMessageId,
+      mode
     )
     setEditingMessage(null)
     setPinToBottomSignal((value) => value + 1)
@@ -1340,35 +1346,20 @@ export function CenterStage({
     setCaretPos(0)
   }
 
-  const handleSingleApproval = async (
-    messageId: string,
-    toolCallId: string,
-    decision: 'approve' | 'reject'
+  const handleApproval = async (
+    items: PendingApprovalItem[],
+    decision: 'approve' | 'reject',
+    rejectionReason?: string
   ) => {
-    if (decidingToolCalls.has(toolCallId)) return
-    setDecidingToolCalls((prev) => new Set(prev).add(toolCallId))
-    try {
-      await onDecideApproval(messageId, toolCallId, decision)
-    } finally {
-      setDecidingToolCalls((prev) => {
-        const next = new Set(prev)
-        next.delete(toolCallId)
-        return next
-      })
-    }
-  }
-
-  const handleBatchApproval = async (decision: 'approve' | 'reject') => {
-    const actionable = pendingApprovals.filter(
-      (item) => !decidingToolCalls.has(item.toolCallId)
-    )
+    const actionable = items.filter(item => !decidingToolCalls.has(item.toolCallId))
     if (actionable.length === 0) return
     const ids = new Set(actionable.map((item) => item.toolCallId))
     setDecidingToolCalls((prev) => new Set([...prev, ...ids]))
     try {
       await onDecideApprovals(
         actionable.map(({ messageId, toolCallId }) => ({ messageId, toolCallId })),
-        decision
+        decision,
+        rejectionReason
       )
     } finally {
       setDecidingToolCalls((prev) => {
@@ -1386,6 +1377,56 @@ export function CenterStage({
       : '临时对话'
   const messageListResetKey =
     activeThread?.id ?? (activeProject?.id ? `draft:${activeProject.id}` : 'draft:temp')
+  const renderUserContent = (text: string, userImages: ImageAttachmentInput[] = []) => (
+    <>
+      {userImages.length > 0 && (
+        <div className="flex w-full max-w-[82%] flex-nowrap items-center justify-end gap-2 overflow-x-auto pb-0.5">
+          {userImages.map((image, index) => {
+            const src = `data:${image.mediaType};base64,${image.data}`
+            const alt = image.name ?? '图片附件'
+            return (
+              <button
+                key={index}
+                type="button"
+                onClick={() => setImagePreview({ src, alt })}
+                title="点击查看大图"
+                aria-label={`查看大图：${alt}`}
+                className="shrink-0 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              >
+                <img
+                  src={src}
+                  alt={alt}
+                  draggable={false}
+                  className="h-20 w-28 object-contain"
+                />
+              </button>
+            )
+          })}
+        </div>
+      )}
+      {text.length > 0 && (
+        <div className="flex w-full justify-end">
+          <div className="max-w-[82%] select-text break-words rounded-2xl bg-[var(--bg-bubble)] px-4 py-2 text-[14px] leading-[1.6] text-[var(--ink-primary)]">
+            <MarkdownBlocks
+              content={text}
+              renderPlainText={(segment, keyPrefix) =>
+                renderHighlightedUserMessage(
+                  segment,
+                  hosts,
+                  selectedLocalDirs,
+                  selectedLocalFiles,
+                  onOpenHostShell,
+                  onOpenUrl,
+                  keyPrefix
+                )
+              }
+            />
+          </div>
+        </div>
+      )}
+    </>
+  )
+
   const modelChanges = useMemo(
     () => new Map(selectionChanges?.map((change) => [change.after, change])),
     [selectionChanges]
@@ -1397,14 +1438,14 @@ export function CenterStage({
   const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages])
 
   const canOfferSaveAsProject = !activeProject
-  const batchApprovalDeciding = pendingApprovals.some((item) =>
-    decidingToolCalls.has(item.toolCallId)
-  )
 
-  const renderHeaderContents = () => (
-    <>
-      <div className="app-no-drag flex min-w-0 items-center gap-1.5">
-          {sidebarCollapsed && !titleBarSlot && (
+  return (
+    <main className="@container flex min-w-0 flex-1 flex-col">
+      <header className={`app-drag-region relative flex shrink-0 items-center justify-between px-2.5 @[440px]:px-3.5 ${
+        integratedTitleBar ? 'mac-pane-title h-10 gap-2' : 'h-11'
+      } ${drawerCollapsed ? '' : 'border-b border-[var(--border-panel)]'}`}>
+        <div className="app-no-drag flex min-w-0 items-center gap-1.5">
+          {sidebarCollapsed && !integratedTitleBar && (
             <button
               type="button"
               onClick={onExpandSidebar}
@@ -1470,30 +1511,8 @@ export function CenterStage({
               )}
             </button>
           )}
-      </div>
-    </>
-  )
-
-  return (
-    <main
-      className={`@container flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)] ${
-        titleBarSlot && !sidebarCollapsed ? 'border-l border-[var(--border-panel)]' : ''
-      }`}
-    >
-      {titleBarSlot ? (
-        createPortal(
-          <div className="@container flex h-full min-w-0 items-center justify-between gap-2 px-2.5 @[440px]:px-3.5">
-            {renderHeaderContents()}
-          </div>,
-          titleBarSlot
-        )
-      ) : (
-        <header className={`app-drag-region relative flex h-11 shrink-0 items-center justify-between px-2.5 @[440px]:px-3.5 ${
-          drawerCollapsed ? '' : 'border-b border-[var(--border-panel)]'
-        }`}>
-          {renderHeaderContents()}
-        </header>
-      )}
+        </div>
+      </header>
 
       {messages.length === 0 ? (
         <div className="flex-1 overflow-y-auto px-3.5 @[480px]:px-6">
@@ -1602,51 +1621,7 @@ export function CenterStage({
                       }`}
                     >
                       {index === 0 && initialNotice}
-                      {userImages.length > 0 && (
-                        <div className="flex w-full max-w-[82%] flex-nowrap items-center justify-end gap-2 overflow-x-auto pb-0.5">
-                          {userImages.map((image) => {
-                            const src = `data:${image.mediaType};base64,${image.data}`
-                            const alt = image.name ?? '图片附件'
-                            return (
-                              <button
-                                key={image.id}
-                                type="button"
-                                onClick={() => setImagePreview({ src, alt })}
-                                title="点击查看大图"
-                                aria-label={`查看大图：${alt}`}
-                                className="shrink-0 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                              >
-                                <img
-                                  src={src}
-                                  alt={alt}
-                                  draggable={false}
-                                  className="h-20 w-28 object-contain"
-                                />
-                              </button>
-                            )
-                          })}
-                        </div>
-                      )}
-                      {text.length > 0 && (
-                        <div className="flex w-full justify-end">
-                          <div className="max-w-[82%] select-text break-words rounded-2xl bg-[var(--bg-bubble)] px-4 py-2 text-[14px] leading-[1.6] text-[var(--ink-primary)]">
-                            <MarkdownBlocks
-                              content={text}
-                              renderPlainText={(segment, keyPrefix) =>
-                                renderHighlightedUserMessage(
-                                  segment,
-                                  hosts,
-                                  selectedLocalDirs,
-                                  selectedLocalFiles,
-                                  onOpenHostShell,
-                                  onOpenUrl,
-                                  keyPrefix
-                                )
-                              }
-                            />
-                          </div>
-                        </div>
-                      )}
+                      {renderUserContent(text, userImages)}
                       {(text.length > 0 || userImages.length > 0) && (
                         <div className="flex w-full items-center justify-end gap-1.5">
                           {isLatestUserMessage && (
@@ -1722,6 +1697,12 @@ export function CenterStage({
                     onSelectCommand={insertSlashCommand}
                     onOpenAuditDrawer={onOpenAuditDrawer}
                     onOpenExecSessionView={setExecSessionViewerId}
+                    renderSteering={(part) => (
+                      <div key={part.id} className="flex flex-col items-end gap-1.5">
+                        {renderUserContent(part.text, part.images)}
+                        <span className="text-[11px] text-[var(--ink-secondary)]">已引导当前任务</span>
+                      </div>
+                    )}
                     renderSubAgents={(part) => {
                       const partRuns =
                         part.runIds.length > 0
@@ -1801,12 +1782,11 @@ export function CenterStage({
       )}
 
       <PendingApprovalPanel
+        key={`approvals-${activeThread?.id}`}
         approvals={pendingApprovals}
         decidingToolCalls={decidingToolCalls}
-        batchDeciding={batchApprovalDeciding}
         copiedId={copiedId}
-        onSingleDecide={handleSingleApproval}
-        onBatchDecide={handleBatchApproval}
+        onDecide={handleApproval}
         onCopyCommand={handleCopyCommand}
         onOpenHostShell={onOpenHostShell}
       />
@@ -1814,6 +1794,35 @@ export function CenterStage({
       {/* Clean Codex floating composer without upper host/folder shelf */}
       <div className="shrink-0 px-3 pb-3 pt-1.5 @[480px]:px-6 @[480px]:pb-4" ref={composerAreaRef}>
         <div className="relative mx-auto max-w-[700px]">
+          {needsRestart && (
+            <p role="status" className="mb-2 text-center text-[13px] text-[var(--ink-secondary)]">
+              发送方式已更新，请在当前任务结束后重启 GGTerm 开发版。
+            </p>
+          )}
+          {pendingMessages.length > 0 && (
+            <div aria-label="待处理消息" aria-live="polite" className="mb-2 max-h-32 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
+              {pendingMessages.map(item => (
+                <div key={item.id} className="flex items-center gap-2 px-2 py-1 text-[13px]">
+                  <span className="shrink-0 text-[var(--ink-secondary)]">
+                    {{ steer: '等待引导', queue: '已排队', paused: '已暂停' }[item.mode]}
+                  </span>
+                  <span className="min-w-0 flex-1 truncate" title={item.content}>{item.content}</span>
+                  {item.imageCount > 0 && <span className="shrink-0">{item.imageCount} 张图片</span>}
+                  {item.mode === 'paused' && !isAgentRunning && (
+                    <button type="button" className="shrink-0 text-[var(--accent-link)]" onClick={() => onPendingAction(item.id, 'resend')}>
+                      重新发送
+                    </button>
+                  )}
+                  {item.mode !== 'steer' && (
+                    <button type="button" aria-label="移除待处理消息" title="移除" onClick={() => onPendingAction(item.id, 'remove')}
+                      className="shrink-0 rounded p-1 text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]">
+                      <CloseIcon size={13} />
+                    </button>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
           {plusMenuOpen && (
             <div
               role="menu"
@@ -2304,6 +2313,11 @@ export function CenterStage({
                   }
 
                   if (e.key !== 'Enter') return
+                  if (isAgentRunning && e.altKey && !e.shiftKey) {
+                    e.preventDefault()
+                    handleSubmitMessage('queue')
+                    return
+                  }
                   const modifierPressed = e.metaKey || e.ctrlKey
                   const shouldSend =
                     sendShortcut === 'mod-enter' ? modifierPressed : !e.shiftKey
@@ -2328,7 +2342,9 @@ export function CenterStage({
                     ? ''
                     : isEditingHistory
                       ? '修改消息后重新发送'
-                      : '输入任务，/ 选择指令，@ 引用主机、目录或文件'
+                      : isAgentRunning
+                        ? '发送以引导当前任务，或按 Alt/⌥ + Enter 排队'
+                        : '输入任务，/ 选择指令，@ 引用主机、目录或文件'
                 }
                 style={{ caretColor: 'var(--ink-primary)' }}
                 className={`relative z-10 block max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[14px] leading-relaxed placeholder:text-[var(--ink-secondary)] focus:outline-none ${
@@ -2772,7 +2788,19 @@ export function CenterStage({
                   )}
                 </div>
 
-                {isAgentRunning ? (
+                {isAgentRunning && canSend && (
+                  <button
+                    type="button"
+                    aria-label="排队发送"
+                    title="当前任务完成后发送 (Alt/⌥ + Enter)"
+                    onClick={() => handleSubmitMessage('queue')}
+                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
+                  >
+                    <ListPlus size={16} />
+                    <span className="hidden @[480px]:inline">排队</span>
+                  </button>
+                )}
+                {isAgentRunning && (
                   <button
                     type="button"
                     onClick={() => void handleStopExecution()}
@@ -2790,7 +2818,8 @@ export function CenterStage({
                       />
                     )}
                   </button>
-                ) : canResumeStopped ? (
+                )}
+                {canResumeStopped ? (
                   <button
                     type="button"
                     onClick={handleResumeExecution}
@@ -2800,21 +2829,13 @@ export function CenterStage({
                   >
                     <PlayIcon size={14} />
                   </button>
-                ) : (
+                ) : (!isAgentRunning || canSend) && (
                   <button
                     type="button"
-                    onClick={handleSubmitMessage}
+                    onClick={() => handleSubmitMessage()}
                     disabled={!canSend}
-                    aria-label={isEditingHistory ? '编辑并重新发送' : '发送消息'}
-                    title={
-                      isEditingHistory
-                        ? sendShortcut === 'mod-enter'
-                          ? '编辑并重新发送 (Ctrl/⌘ + Enter)'
-                          : '编辑并重新发送 (Enter)'
-                        : sendShortcut === 'mod-enter'
-                          ? '发送 (Ctrl/⌘ + Enter)'
-                          : '发送 (Enter)'
-                    }
+                    aria-label={isAgentRunning ? '引导当前任务' : isEditingHistory ? '编辑并重新发送' : '发送消息'}
+                    title={`${isAgentRunning ? '引导当前任务' : isEditingHistory ? '编辑并重新发送' : '发送'} (${sendShortcut === 'mod-enter' ? 'Ctrl/⌘ + Enter' : 'Enter'})`}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-hover)] disabled:text-[var(--ink-secondary)]"
                   >
                     <ArrowUpIcon size={14} />

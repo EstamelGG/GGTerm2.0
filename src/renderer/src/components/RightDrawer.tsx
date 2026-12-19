@@ -1,5 +1,4 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { Minimize2 } from 'lucide-react'
 import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import { getHostAccounts, getHostAddresses, getHostJumpChains } from '@shared/host-utils'
@@ -91,7 +90,7 @@ function formatExecSessionTime(timestamp?: number): string {
 }
 
 interface RightDrawerProps {
-  titleBarSlot: HTMLElement | null
+  integratedTitleBar: boolean
   contextMode: 'session' | 'asset'
   sessionKey: string
   tabs: DrawerTab[]
@@ -190,7 +189,7 @@ function buildSparkPath(values: number[], width: number, height: number): string
 }
 
 export function RightDrawer({
-  titleBarSlot,
+  integratedTitleBar,
   contextMode,
   sessionKey,
   tabs,
@@ -294,7 +293,7 @@ export function RightDrawer({
     const observer = new ResizeObserver(updateWidth)
     observer.observe(scrollEl)
     return () => observer.disconnect()
-  }, [titleBarSlot])
+  }, [])
 
   useEffect(() => {
     if (tabContextMenu && !tabs.some((tab) => tab.id === tabContextMenu.tab.id)) {
@@ -646,12 +645,16 @@ export function RightDrawer({
     closeTimersRef.current.push(timer)
   }
 
-  const tabBar = (
-      <div className={`app-drag-region flex shrink-0 items-center justify-between gap-1 border-[var(--border-panel)] px-2 ${
-        titleBarSlot ? 'h-full' : 'h-11 border-b'
-      } ${
-        titleBarSlot && !isFullscreen ? 'border-l' : ''
-      }`}>
+  return (
+    <aside
+      aria-label={contextMode === 'asset' ? '右侧主机观察台' : '右侧会话观察台'}
+      className={`flex h-full w-full flex-col border-[var(--border-panel)] bg-[var(--bg-canvas)] ${
+        integratedTitleBar && isFullscreen ? '' : 'border-l'
+      }`}
+    >
+      <header className={`app-drag-region flex shrink-0 items-center justify-between gap-1 border-b border-[var(--border-panel)] px-2 ${
+        integratedTitleBar ? 'h-10' : 'h-11'
+      } ${integratedTitleBar && isFullscreen ? 'mac-pane-title' : ''}`}>
         <div className="flex min-w-0 flex-1 items-center gap-0.5">
           <HoverAutoScroll
             scrollRef={tabsScrollRef}
@@ -768,15 +771,7 @@ export function RightDrawer({
             </button>
           )}
         </div>
-      </div>
-  )
-
-  return (
-    <aside
-      aria-label={contextMode === 'asset' ? '右侧主机观察台' : '右侧会话观察台'}
-      className="flex h-full w-full flex-col border-l border-[var(--border-panel)] bg-[var(--bg-canvas)]"
-    >
-      {titleBarSlot ? createPortal(tabBar, titleBarSlot) : tabBar}
+      </header>
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {allBrowserTabs.length > 0 && (
           <Suspense fallback={<div className="h-full bg-[var(--bg-canvas)]" />}>

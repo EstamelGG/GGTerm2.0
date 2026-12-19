@@ -73,7 +73,7 @@ test('agent shell policy and review payload', async (t) => {
   const gate = new ApprovalGate()
   gate.waitForDecision = async (request) => {
     approvals.push(request)
-    return 'rejected'
+    return { decision: 'rejected' }
   }
   const result = { ok: true, exitCode: 0, output: '', durationMs: 1 }
   const manager = (kind) => ({
