@@ -200,6 +200,7 @@ export type MessagePart =
       resultSummary?: string
       startedAt?: number
       liveOutput?: string
+      exitCode?: number | null
     }
   | {
       id: string
@@ -265,7 +266,7 @@ export interface AuditLogEntry {
   command: string
   summary: string
   category: 'readonly' | 'mutation'
-  status: 'completed' | 'pending' | 'rejected' | 'failed'
+  status: 'completed' | 'pending' | 'running' | 'rejected' | 'failed'
   outputPreview?: string
   /** Full output text. Persisted compressed in SQLite and stripped before list IPC. */
   output?: string
@@ -338,6 +339,120 @@ export interface ModelDiscoveryResult {
   catalogError?: string
 }
 
+export type McpTransport = 'http' | 'sse' | 'stdio'
+
+export interface McpServerConfig {
+  id: string
+  name: string
+  enabled: boolean
+  transport: McpTransport
+  url?: string
+  headers?: Record<string, string>
+  command?: string
+  args?: string[]
+  env?: Record<string, string>
+}
+
+export interface McpGatewayConfig {
+  enabled: boolean
+  host: string
+  port: number
+  authToken: string
+}
+
+export interface McpGatewayStatus {
+  running: boolean
+  host: string
+  port: number
+  url?: string
+  error?: string
+  sessions?: number
+}
+
+export interface McpServerConnectionTestResult {
+  ok: boolean
+  tools?: Array<{
+    name: string
+    description?: string
+    readOnly?: boolean
+  }>
+  serverInfo?: {
+    name: string
+    version?: string
+  }
+  error?: string
+}
+
+export type SkillSourceKind =
+  | 'codex'
+  | 'claude'
+  | 'agents'
+  | 'cursor'
+  | 'opencode'
+  | 'ggterm'
+  | 'builtin'
+  | 'custom'
+  | 'imported'
+
+export interface SkillReference {
+  path: string
+  enabled: boolean
+}
+
+export interface SkillDescriptor {
+  id: string
+  name: string
+  description: string
+  path: string
+  filePath: string
+  rootPath: string
+  source: SkillSourceKind
+  sourceLabel: string
+  imported: boolean
+  enabled: boolean
+  managed: boolean
+}
+
+export interface SkillCreateInput {
+  name: string
+  description: string
+  content: string
+}
+
+export interface SkillUpdateInput extends SkillCreateInput {
+  path: string
+}
+
+export interface SkillEditResult {
+  ok: boolean
+  path?: string
+  name?: string
+  description?: string
+  content?: string
+  error?: string
+}
+
+export interface SkillMutationResult {
+  ok: boolean
+  path?: string
+  error?: string
+}
+
+export interface SkillScanRoot {
+  path: string
+  label: string
+  source: SkillSourceKind
+  exists: boolean
+  skillCount: number
+}
+
+export interface SkillScanResult {
+  ok: boolean
+  skills: SkillDescriptor[]
+  roots: SkillScanRoot[]
+  error?: string
+}
+
 export interface AppSettings {
   theme: ThemeMode
   themePreset: ThemePreset
@@ -360,6 +475,11 @@ export interface AppSettings {
   spellCheck: boolean
   showContextUsage: boolean
   autoArchiveInactiveDays: AutoArchiveDays
+  mcpClients: McpServerConfig[]
+  mcpGateway: McpGatewayConfig
+  skills: SkillReference[]
+  skillDirectories: string[]
+  builtinSkillsVersion?: number
 }
 
 export interface DrawerTab {

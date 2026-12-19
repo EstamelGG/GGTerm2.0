@@ -1,0 +1,658 @@
+import { randomUUID, timingSafeEqual } from 'node:crypto'
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
+import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
+import { z } from 'zod'
+import { describeHostForAgent } from '@shared/host-utils'
+import type {
+  HostRecord,
+  McpGatewayConfig,
+  McpGatewayStatus
+} from '@shared/types'
+import type { GGTermDatabase } from '../db/database'
+import type { SshManager } from '../ssh/ssh-manager'
+import { getEnabledSkills, readSkillContent } from './skills'
+
+const GATEWAY_PATH = '/mcp'
+const MAX_GATEWAY_OUTPUT_CHARS = 24_000
+
+interface GatewaySession {
+  transport: StreamableHTTPServerTransport
+  server: McpServer
+}
+
+function formatError(error: unknown): string {
+  return error instanceof Error && error.message ? error.message : String(error)
+}
+
+function jsonResult(value: unknown) {
+  return {
+    content: [
+      {
+        type: 'text' as const,
+        text: JSON.stringify(value, null, 2)
+      }
+    ]
+  }
+}
+
+function errorResult(error: unknown) {
+  return {
+    isError: true,
+    content: [
+      {
+        type: 'text' as const,
+        text: formatError(error)
+      }
+    ]
+  }
+}
+
+function safeStringEqual(left: string, right: string): boolean {
+  const leftBuffer = Buffer.from(left, 'utf8')
+  const rightBuffer = Buffer.from(right, 'utf8')
+  if (leftBuffer.length !== rightBuffer.length) return false
+  return timingSafeEqual(leftBuffer, rightBuffer)
+}
+
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return (
+    normalized === '127.0.0.1' ||
+    normalized === 'localhost' ||
+    normalized === '::1'
+  )
+}
+
+function gatewayUrl(config: McpGatewayConfig): string {
+  const host = config.host.trim() || '127.0.0.1'
+  const displayHost =
+    host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
+  const formattedHost = displayHost.includes(':') ? `[${displayHost}]` : displayHost
+  return `http://${formattedHost}:${config.port}${GATEWAY_PATH}`
+}
+
+function normalizeConfig(config: McpGatewayConfig): McpGatewayConfig {
+  return {
+    enabled: Boolean(config.enabled),
+    host: config.host.trim() || '127.0.0.1',
+    port: Number.isInteger(config.port) && config.port > 0 && config.port <= 65535
+      ? config.port
+      : 3927,
+    authToken: config.authToken.trim()
+  }
+}
+
+function configSignature(config: McpGatewayConfig): string {
+  return JSON.stringify(config)
+}
+
+function findHost(hosts: HostRecord[], hostId: string): HostRecord | null {
+  return hosts.find((host) => host.id === hostId.trim()) ?? null
+}
+
+export class McpGatewayServer {
+  private httpServer: Server | null = null
+  private sessions = new Map<string, GatewaySession>()
+  private config: McpGatewayConfig | null = null
+  private status: McpGatewayStatus = {
+    running: false,
+    host: '127.0.0.1',
+    port: 3927
+  }
+  private operation: Promise<void> = Promise.resolve()
+
+  constructor(
+    private readonly db: GGTermDatabase,
+    private readonly sshManager: SshManager
+  ) {}
+
+  getStatus(): McpGatewayStatus {
+    return {
+      ...this.status,
+      sessions: this.sessions.size
+    }
+  }
+
+  restart(config: McpGatewayConfig): Promise<McpGatewayStatus> {
+    const normalized = normalizeConfig(config)
+    this.operation = this.operation
+      .catch(() => {})
+      .then(() => this.applyConfig(normalized))
+      .catch((error) => {
+        this.status = {
+          running: false,
+          host: normalized.host,
+          port: normalized.port,
+          error: `MCP 服务启动失败：${formatError(error)}`
+        }
+      })
+    return this.operation.then(() => this.getStatus())
+  }
+
+  async dispose(): Promise<void> {
+    this.config = null
+    await this.operation.catch(() => {})
+    await this.stopListening()
+    this.status = {
+      running: false,
+      host: this.status.host,
+      port: this.status.port
+    }
+  }
+
+  private async applyConfig(config: McpGatewayConfig): Promise<void> {
+    if (
+      this.config &&
+      configSignature(this.config) === configSignature(config) &&
+      (this.httpServer || !config.enabled)
+    ) {
+      return
+    }
+
+    await this.stopListening()
+    this.config = config
+    if (!config.enabled) {
+      this.status = {
+        running: false,
+        host: config.host,
+        port: config.port
+      }
+      return
+    }
+    if (!isLoopbackHost(config.host) && !config.authToken) {
+      this.status = {
+        running: false,
+        host: config.host,
+        port: config.port,
+        error: '监听非本机地址时必须设置访问令牌'
+      }
+      return
+    }
+
+    await new Promise<void>((resolve) => {
+      let settled = false
+      const finish = () => {
+        if (settled) return
+        settled = true
+        resolve()
+      }
+      const server = createServer((req, res) => {
+        void this.handleHttpRequest(req, res)
+      })
+      server.once('error', (error) => {
+        this.httpServer = null
+        this.status = {
+          running: false,
+          host: config.host,
+          port: config.port,
+          error: `MCP 服务启动失败：${formatError(error)}`
+        }
+        finish()
+      })
+      server.listen(config.port, config.host, () => {
+        this.httpServer = server
+        this.status = {
+          running: true,
+          host: config.host,
+          port: config.port,
+          url: gatewayUrl(config)
+        }
+        finish()
+      })
+    })
+  }
+
+  private async stopListening(): Promise<void> {
+    const server = this.httpServer
+    this.httpServer = null
+    const sessions = Array.from(this.sessions.values())
+    this.sessions.clear()
+    await Promise.all(
+      sessions.map(async (session) => {
+        await session.transport.close().catch(() => {})
+        await session.server.close().catch(() => {})
+      })
+    )
+    if (!server) return
+    await new Promise<void>((resolve) => {
+      server.close(() => resolve())
+      server.closeAllConnections?.()
+    })
+  }
+
+  private isAuthorized(req: IncomingMessage): boolean {
+    const token = this.config?.authToken.trim() ?? ''
+    if (!token) return true
+    const authorization = req.headers.authorization
+    const bearer =
+      typeof authorization === 'string' && authorization.toLowerCase().startsWith('bearer ')
+        ? authorization.slice(7).trim()
+        : ''
+    if (bearer && safeStringEqual(bearer, token)) return true
+    const direct = req.headers['x-ggterm-token']
+    if (typeof direct === 'string' && safeStringEqual(direct.trim(), token)) return true
+    return false
+  }
+
+  private async handleHttpRequest(
+    req: IncomingMessage,
+    res: ServerResponse
+  ): Promise<void> {
+    try {
+      res.setHeader('Access-Control-Allow-Origin', '*')
+      res.setHeader(
+        'Access-Control-Expose-Headers',
+        'Mcp-Session-Id, Mcp-Protocol-Version'
+      )
+      if (req.method === 'OPTIONS') {
+        res.writeHead(204, {
+          'Access-Control-Allow-Headers': 'Content-Type, Authorization, Mcp-Session-Id, Mcp-Protocol-Version',
+          'Access-Control-Allow-Methods': 'GET, POST, DELETE, OPTIONS'
+        })
+        res.end()
+        return
+      }
+
+      const pathname = new URL(req.url ?? '/', 'http://localhost').pathname
+      if (pathname !== GATEWAY_PATH) {
+        res.writeHead(404, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Not found' }))
+        return
+      }
+      if (!this.isAuthorized(req)) {
+        res.writeHead(401, { 'content-type': 'application/json' })
+        res.end(JSON.stringify({ error: 'Unauthorized' }))
+        return
+      }
+
+      const rawSessionId = req.headers['mcp-session-id']
+      const sessionId = typeof rawSessionId === 'string' ? rawSessionId : undefined
+
+      if (req.method === 'POST') {
+        if (sessionId) {
+          const entry = this.sessions.get(sessionId)
+          if (!entry) {
+            res.writeHead(404, { 'content-type': 'application/json' })
+            res.end(JSON.stringify({ error: 'MCP session not found' }))
+            return
+          }
+          await entry.transport.handleRequest(req, res)
+          return
+        }
+
+        let server: McpServer | null = null
+        const transport = new StreamableHTTPServerTransport({
+          sessionIdGenerator: () => randomUUID(),
+          enableJsonResponse: true,
+          onsessioninitialized: (id) => {
+            if (server) this.sessions.set(id, { transport, server })
+          },
+          onsessionclosed: (id) => {
+            const closed = this.sessions.get(id)
+            this.sessions.delete(id)
+            if (closed) void closed.server.close().catch(() => {})
+          }
+        })
+        server = this.createMcpServer()
+        transport.onclose = () => {
+          const id = transport.sessionId
+          if (id) this.sessions.delete(id)
+        }
+        await server.connect(transport)
+        await transport.handleRequest(req, res)
+        return
+      }
+
+      if (req.method === 'GET' || req.method === 'DELETE') {
+        if (!sessionId) {
+          res.writeHead(400, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'Missing Mcp-Session-Id header' }))
+          return
+        }
+        const entry = this.sessions.get(sessionId)
+        if (!entry) {
+          res.writeHead(404, { 'content-type': 'application/json' })
+          res.end(JSON.stringify({ error: 'MCP session not found' }))
+          return
+        }
+        await entry.transport.handleRequest(req, res)
+        return
+      }
+
+      res.writeHead(405, {
+        Allow: 'GET, POST, DELETE, OPTIONS',
+        'content-type': 'application/json'
+      })
+      res.end(JSON.stringify({ error: 'Method not allowed' }))
+    } catch (error) {
+      if (!res.headersSent) {
+        res.writeHead(500, { 'content-type': 'application/json' })
+      }
+      res.end(
+        JSON.stringify({
+          error: `MCP 请求处理失败：${formatError(error)}`
+        })
+      )
+    }
+  }
+
+  private createMcpServer(): McpServer {
+    const server = new McpServer({ name: 'ggterm', version: '2.0.0' })
+    const db = this.db
+    const sshManager = this.sshManager
+
+    server.registerTool(
+      'list_hosts',
+      {
+        title: 'List hosts',
+        description:
+          'List configured SSH hosts with addresses, accounts (without secrets), jump chains, folders, and role metadata.',
+        inputSchema: {},
+        annotations: { readOnlyHint: true }
+      },
+      async () => {
+        try {
+          const allHosts = db.listHosts()
+          return jsonResult({
+            ok: true,
+            hosts: allHosts.map((host) => ({
+              ...describeHostForAgent(host, allHosts),
+              folderId: host.folderId,
+              groupName: host.groupName,
+              isPinned: host.isPinned
+            }))
+          })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'list_projects',
+      {
+        title: 'List projects',
+        description: 'List GGTerm workspace projects and their attached resources.',
+        inputSchema: {},
+        annotations: { readOnlyHint: true }
+      },
+      async () => {
+        try {
+          return jsonResult({ ok: true, projects: db.listProjects() })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'list_threads',
+      {
+        title: 'List threads',
+        description: 'List GGTerm conversation threads with basic metadata.',
+        inputSchema: {
+          projectId: z.string().optional(),
+          limit: z.number().int().min(1).max(200).optional()
+        },
+        annotations: { readOnlyHint: true }
+      },
+      async (input) => {
+        try {
+          const limit = input.limit ?? 50
+          const threads = db
+            .listThreads()
+            .filter((thread) => !input.projectId || thread.projectId === input.projectId)
+            .slice(0, limit)
+            .map((thread) => ({
+              id: thread.id,
+              title: thread.title,
+              projectId: thread.projectId,
+              hostIds: thread.hostIds,
+              localDirs: thread.localDirs,
+              localFiles: thread.localFiles,
+              isPinned: thread.isPinned,
+              isArchived: Boolean(thread.isArchived),
+              updatedAt: thread.updatedAt
+            }))
+          return jsonResult({ ok: true, threads })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'get_thread',
+      {
+        title: 'Get thread',
+        description:
+          'Read a GGTerm conversation thread and its recent text messages.',
+        inputSchema: {
+          threadId: z.string().min(1),
+          messageLimit: z.number().int().min(1).max(100).optional()
+        },
+        annotations: { readOnlyHint: true }
+      },
+      async (input) => {
+        try {
+          const thread = db.listThreads().find((item) => item.id === input.threadId)
+          if (!thread) return errorResult(`会话不存在：${input.threadId}`)
+          const limit = input.messageLimit ?? 20
+          const messages = db
+            .listMessagesByThread(thread.id)
+            .slice(-limit)
+            .map((message) => ({
+              id: message.id,
+              role: message.role,
+              createdAt: message.createdAt,
+              text: message.parts
+                .filter((part) => part.type === 'text')
+                .map((part) => part.text)
+                .join('\n')
+                .trim()
+            }))
+            .filter((message) => message.text)
+          return jsonResult({
+            ok: true,
+            thread: {
+              id: thread.id,
+              title: thread.title,
+              projectId: thread.projectId,
+              hostIds: thread.hostIds,
+              localDirs: thread.localDirs,
+              localFiles: thread.localFiles,
+              updatedAt: thread.updatedAt
+            },
+            messages
+          })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'exec_remote_command',
+      {
+        title: 'Execute remote command',
+        description:
+          'Execute one command on a configured remote host over SSH. Returns output, exit code, and a sessionId when the command is still running.',
+        inputSchema: {
+          hostId: z.string().min(1),
+          command: z.string().min(1),
+          cwd: z.string().optional(),
+          yieldMs: z.number().int().min(200).max(60_000).optional()
+        },
+        annotations: { readOnlyHint: false }
+      },
+      async (input) => {
+        try {
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(`主机不存在：${input.hostId}`)
+          const result = await sshManager.execUnified(host, input.command, {
+            cwd: input.cwd,
+            yieldMs: input.yieldMs ?? 15_000,
+            maxChars: MAX_GATEWAY_OUTPUT_CHARS,
+            allHosts
+          })
+          return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'remote_session_input',
+      {
+        title: 'Interact with remote command session',
+        description:
+          'Write stdin to or poll a remote command session created by exec_remote_command.',
+        inputSchema: {
+          sessionId: z.string().min(1),
+          chars: z.string().optional(),
+          yieldMs: z.number().int().min(100).max(60_000).optional()
+        },
+        annotations: { readOnlyHint: false }
+      },
+      async (input) => {
+        try {
+          const result = await sshManager.writeExecStdin(
+            input.sessionId,
+            input.chars ?? '',
+            {
+              yieldMs: input.yieldMs ?? 5_000,
+              maxChars: MAX_GATEWAY_OUTPUT_CHARS
+            }
+          )
+          return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'close_remote_session',
+      {
+        title: 'Close remote command session',
+        description: 'Close a remote command session created by exec_remote_command.',
+        inputSchema: {
+          sessionId: z.string().min(1)
+        },
+        annotations: { readOnlyHint: false }
+      },
+      async (input) => {
+        try {
+          const closed = sshManager.closeExecSession(input.sessionId)
+          return jsonResult({ ok: closed, sessionId: input.sessionId })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'sftp_list',
+      {
+        title: 'List remote directory',
+        description: 'List a remote directory over SFTP on a configured host.',
+        inputSchema: {
+          hostId: z.string().min(1),
+          path: z.string().min(1)
+        },
+        annotations: { readOnlyHint: true }
+      },
+      async (input) => {
+        try {
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(`主机不存在：${input.hostId}`)
+          const result = await sshManager.listDirectory(host, input.path, { allHosts })
+          return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'sftp_read',
+      {
+        title: 'Read remote file',
+        description: 'Read a remote file over SFTP on a configured host.',
+        inputSchema: {
+          hostId: z.string().min(1),
+          path: z.string().min(1),
+          maxBytes: z.number().int().min(1024).max(4 * 1024 * 1024).optional()
+        },
+        annotations: { readOnlyHint: true }
+      },
+      async (input) => {
+        try {
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(`主机不存在：${input.hostId}`)
+          const result = await sshManager.readFile(host, input.path, 'auto', {
+            allHosts,
+            maxBytes: input.maxBytes ?? 512 * 1024
+          })
+          return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'list_skills',
+      {
+        title: 'List enabled skills',
+        description: 'List skills enabled in GGTerm.',
+        inputSchema: {},
+        annotations: { readOnlyHint: true }
+      },
+      async () => {
+        try {
+          const skills = await getEnabledSkills(db.getSettings())
+          return jsonResult({
+            ok: true,
+            skills: skills.map((skill) => ({
+              name: skill.name,
+              description: skill.description,
+              path: skill.path
+            }))
+          })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'read_skill',
+      {
+        title: 'Read skill',
+        description:
+          'Read the SKILL.md of an enabled skill, or a relative reference file inside that skill directory.',
+        inputSchema: {
+          name: z.string().min(1),
+          file: z.string().optional()
+        },
+        annotations: { readOnlyHint: true }
+      },
+      async (input) => {
+        try {
+          const result = await readSkillContent(db.getSettings(), input.name, input.file)
+          return result.ok ? jsonResult(result) : errorResult(result.error ?? '读取技能失败')
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    return server
+  }
+}

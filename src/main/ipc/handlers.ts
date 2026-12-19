@@ -15,9 +15,13 @@ import {
   type ComposerPredictInput,
   type ComposerPredictResult,
   type DataChangedScope,
+  type EditAndResendMessageInput,
+  type EditAndResendMessageResult,
   type EditAction,
   type FetchUrlTitleResult,
   type LocalOpenRequestEvent,
+  type ReadRemoteFileInput,
+  type ReadRemoteFileResult,
   type RunAgentInput,
   type SendMessageInput,
   type SendMessageResult,
@@ -41,6 +45,7 @@ import {
 } from '@shared/composer-directives'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { getAllowedHostAccounts, getHostIdsWithJumpDependencies } from '@shared/host-utils'
+import { getLocalFileMediaFormat } from '@shared/local-file-format'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import {
   normalizeReasoningEffort,
@@ -56,11 +61,14 @@ import type {
   HostFolder,
   HostRecord,
   ImageAttachmentInput,
+  McpServerConfig,
   MessagePart,
   ModelDiscoveryResult,
   ProjectRecord,
   ReasoningEffort,
   SessionResourceAuthorization,
+  SkillCreateInput,
+  SkillUpdateInput,
   StreamCoalescedChunk,
   StreamDoneEvent,
   StreamPartUpdate,
@@ -88,13 +96,22 @@ import {
   writeLocalFile
 } from '../local/local-files'
 import type { LocalShellManager } from '../local/local-shell-manager'
-import type { SshManager } from '../ssh/ssh-manager'
+import { testMcpServerConnection, type McpClientManager } from '../plugins/mcp-client-manager'
+import type { McpGatewayServer } from '../plugins/mcp-gateway'
+import {
+  createManagedSkill,
+  readManagedSkill,
+  scanSkills,
+  updateManagedSkill
+} from '../plugins/skills'
+import type { SshManager, SshSftpReadResult } from '../ssh/ssh-manager'
 import { IpcDeltaCoalescer } from './delta-coalescer'
 
 const MAX_URL_TITLE_BYTES = 65_536
 const URL_TITLE_TIMEOUT_MS = 4_000
 const MAX_MESSAGE_IMAGE_COUNT = 6
 const MAX_MESSAGE_IMAGE_BASE64_CHARS = 16 * 1024 * 1024
+const MAX_REMOTE_PREVIEW_BYTES = 4 * 1024 * 1024
 const ALLOWED_MESSAGE_IMAGE_TYPES = new Set([
   'image/png',
   'image/jpeg',
@@ -135,6 +152,13 @@ function getMessageTextContent(message: ChatMessage): string {
     .map((part) => part.text)
     .join('\n')
     .trim()
+}
+
+function toArrayBuffer(buffer: Buffer): ArrayBuffer {
+  return buffer.buffer.slice(
+    buffer.byteOffset,
+    buffer.byteOffset + buffer.byteLength
+  ) as ArrayBuffer
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -236,7 +260,9 @@ export function registerIpcHandlers(
   localShellManager: LocalShellManager,
   browserController: BrowserController,
   browserDownloads: BrowserDownloadTracker,
-  getWindow: () => BrowserWindow | null
+  getWindow: () => BrowserWindow | null,
+  mcpClientManager: McpClientManager,
+  mcpGateway: McpGatewayServer
 ): void {
   const API_KEY_SECRET = 'model_api_key'
 
@@ -637,13 +663,16 @@ export function registerIpcHandlers(
 
     const auditLogs = db.listAuditLogs().map((entry) => {
       if (
-        entry.status === 'pending' &&
+        (entry.status === 'pending' || entry.status === 'running') &&
         (!entry.toolCallId || !runtime.approvalGate.isActive(entry.toolCallId))
       ) {
+        const wasPending = entry.status === 'pending'
         const updated: AuditLogEntry = {
           ...entry,
-          status: 'rejected',
-          outputPreview: '会话已中断，该审批已失效'
+          status: wasPending ? 'rejected' : 'failed',
+          outputPreview: wasPending
+            ? '会话已中断，该审批已失效'
+            : '会话已中断，命令可能未完成'
         }
         db.insertAuditLog(updated)
         return updated
@@ -747,7 +776,7 @@ export function registerIpcHandlers(
 
   ipcMain.handle(
     IPC_CHANNELS.SETTINGS_UPDATE,
-    (_event, patch: Partial<AppSettings> & { apiKey?: string }): AppSettings => {
+    async (_event, patch: Partial<AppSettings> & { apiKey?: string }): Promise<AppSettings> => {
       const { apiKey, ...rest } = patch
       const currentSettings = db.getSettings()
       const normalizedKey = apiKey?.trim() ?? ''
@@ -767,7 +796,14 @@ export function registerIpcHandlers(
       if (rest.theme) {
         nativeTheme.themeSource = rest.theme
       }
-      return db.saveSettings(nextPatch)
+      const saved = db.saveSettings(nextPatch)
+      if (rest.mcpClients !== undefined) {
+        mcpClientManager.syncConfigs(saved.mcpClients)
+      }
+      if (rest.mcpGateway !== undefined) {
+        await mcpGateway.restart(saved.mcpGateway)
+      }
+      return saved
     }
   )
 
@@ -781,6 +817,29 @@ export function registerIpcHandlers(
       })
     }
   )
+
+  ipcMain.handle(IPC_CHANNELS.SKILLS_SCAN, () => scanSkills(db.getSettings()))
+
+  ipcMain.handle(
+    IPC_CHANNELS.SKILL_CREATE,
+    (_event, input: SkillCreateInput) => createManagedSkill(input)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.SKILL_UPDATE,
+    (_event, input: SkillUpdateInput) => updateManagedSkill(input)
+  )
+
+  ipcMain.handle(IPC_CHANNELS.SKILL_READ, (_event, skillPath: string) =>
+    readManagedSkill(skillPath)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.MCP_SERVER_TEST,
+    (_event, config: McpServerConfig) => testMcpServerConnection(config)
+  )
+
+  ipcMain.handle(IPC_CHANNELS.MCP_GATEWAY_STATUS, () => mcpGateway.getStatus())
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_CREATE, (_event, input: CreateProjectInput): ProjectRecord => {
     const now = Date.now()
@@ -812,9 +871,9 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_DELETE, (_event, projectId: string) => {
-    const deleted = db.deleteProject(projectId)
-    if (deleted) sendDataChanged('all')
-    return { deleted }
+    const result = db.deleteProject(projectId)
+    if (result.deleted) sendDataChanged('all')
+    return result
   })
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_TOGGLE_PIN, (_event, projectId: string) => {
@@ -864,6 +923,138 @@ export function registerIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.FILE_READ,
     (_event, targetPath: string, baseDir?: string) => readLocalFile(targetPath, baseDir)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_READ_REMOTE,
+    async (_event, input: ReadRemoteFileInput): Promise<ReadRemoteFileResult> => {
+      const hostId = typeof input?.hostId === 'string' ? input.hostId.trim() : ''
+      const remotePath = typeof input?.path === 'string' ? input.path.trim() : ''
+      if (!hostId || !remotePath) {
+        return {
+          ok: false,
+          hostId: hostId || undefined,
+          path: remotePath || undefined,
+          error: '主机和远程路径不能为空'
+        }
+      }
+
+      const allHosts = db.listHosts()
+      const host = allHosts.find((item) => item.id === hostId)
+      if (!host) {
+        return {
+          ok: false,
+          hostId,
+          path: remotePath,
+          error: `主机不存在：${hostId}`
+        }
+      }
+
+      let accountScope = input.hostAccountScope
+      if (typeof input.threadId === 'string' && input.threadId.trim()) {
+        const thread = db.listThreads().find((item) => item.id === input.threadId)
+        if (!thread) {
+          return {
+            ok: false,
+            hostId: host.id,
+            hostAlias: host.alias,
+            path: remotePath,
+            error: '当前会话不存在或已被删除'
+          }
+        }
+        const authorizedHostIds = getHostIdsWithJumpDependencies(
+          allHosts,
+          new Set([
+            ...thread.hostIds,
+            ...runtime.approvalGate.getTemporarilyAuthorizedHostIds(thread.id)
+          ])
+        )
+        if (!authorizedHostIds.includes(host.id)) {
+          return {
+            ok: false,
+            hostId: host.id,
+            hostAlias: host.alias,
+            path: remotePath,
+            error: `主机「${host.alias}」尚未在当前会话中授权`
+          }
+        }
+        accountScope = thread.hostAccountScope ?? input.hostAccountScope
+      }
+
+      const allowedAccounts = accountScope
+        ? getAllowedHostAccounts(host, accountScope)
+        : host.accounts
+      const scopedHost =
+        allowedAccounts && allowedAccounts.length > 0
+          ? { ...host, accounts: allowedAccounts }
+          : host
+
+      let result: SshSftpReadResult
+      try {
+        result = await sshManager.readFile(scopedHost, remotePath, 'auto', {
+          allHosts,
+          maxBytes: MAX_REMOTE_PREVIEW_BYTES
+        })
+      } catch (error) {
+        return {
+          ok: false,
+          hostId: host.id,
+          hostAlias: host.alias,
+          path: remotePath,
+          error: error instanceof Error ? error.message : '读取远程文件失败'
+        }
+      }
+
+      const base = {
+        hostId: host.id,
+        hostAlias: host.alias,
+        path: result.path || remotePath
+      }
+      if (!result.ok) {
+        if (result.error?.includes('目标是目录')) {
+          return { ...base, ok: true, kind: 'directory' }
+        }
+        if (result.error?.startsWith('文件大小')) {
+          return { ...base, ok: true, kind: 'too-large', error: result.error }
+        }
+        return {
+          ...base,
+          ok: false,
+          error: result.error ?? '读取远程文件失败'
+        }
+      }
+
+      const mediaFormat = getLocalFileMediaFormat(remotePath)
+      if (mediaFormat) {
+        const buffer =
+          result.encoding === 'base64'
+            ? Buffer.from(result.content ?? '', 'base64')
+            : Buffer.from(result.content ?? '', 'utf8')
+        return {
+          ...base,
+          ok: true,
+          kind: mediaFormat.kind,
+          data: toArrayBuffer(buffer),
+          mimeType: mediaFormat.mimeType,
+          size: buffer.length
+        }
+      }
+      if (result.binary) {
+        return {
+          ...base,
+          ok: true,
+          kind: 'binary',
+          size: result.size
+        }
+      }
+      return {
+        ...base,
+        ok: true,
+        kind: 'text',
+        content: result.content ?? '',
+        size: result.size
+      }
+    }
   )
 
   ipcMain.handle(
@@ -1260,7 +1451,8 @@ export function registerIpcHandlers(
                 text: fallbackText
               }
             ],
-        isStreaming: streaming
+        isStreaming: streaming,
+        ...(streaming ? {} : { completedAt: now + 1 })
       })
 
       if (input.resume) {
@@ -1322,6 +1514,105 @@ export function registerIpcHandlers(
       void maybeAutoSummarizeThreadTitle(input.threadId)
 
       return { userMessage, assistantMessage, shouldRun }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.THREAD_EDIT_AND_RESEND,
+    (
+      _event,
+      input: EditAndResendMessageInput
+    ): EditAndResendMessageResult => {
+      const sourceThread = db.listThreads().find((thread) => thread.id === input.threadId)
+      if (!sourceThread) {
+        throw new Error('会话不存在')
+      }
+      if ((activeAgentRuns.get(input.threadId)?.size ?? 0) > 0) {
+        throw new Error('当前任务仍在执行，请先停止后再编辑')
+      }
+
+      const existingMessages = db.listMessagesByThread(input.threadId)
+      const targetIndex = existingMessages.findIndex(
+        (message) => message.id === input.messageId
+      )
+      if (
+        targetIndex === -1 ||
+        existingMessages[targetIndex]?.role !== 'user'
+      ) {
+        throw new Error('只能编辑用户消息')
+      }
+      const lastUserIndex = existingMessages.reduce(
+        (latest, message, index) => (message.role === 'user' ? index : latest),
+        -1
+      )
+      if (targetIndex !== lastUserIndex) {
+        throw new Error('仅支持编辑最近一条用户消息')
+      }
+
+      const now = Date.now()
+      const imageParts = createUserImageParts(input.images)
+      if (!input.content.trim() && imageParts.length === 0) {
+        throw new Error('消息内容不能为空')
+      }
+
+      const settings = db.getSettings()
+      const apiKey = readStoredApiKey().trim()
+      const shouldRun = Boolean(apiKey && settings.apiBaseURL.trim())
+      const userMessage: ChatMessage = {
+        id: `msg-${randomUUID().slice(0, 8)}`,
+        threadId: input.threadId,
+        role: 'user',
+        createdAt: now,
+        parts: [
+          {
+            id: `part-${randomUUID().slice(0, 8)}`,
+            type: 'text',
+            text: input.content
+          },
+          ...imageParts
+        ]
+      }
+      const assistantMessage: ChatMessage = {
+        id: `msg-${randomUUID().slice(0, 8)}`,
+        threadId: input.threadId,
+        role: 'assistant',
+        createdAt: now + 1,
+        parts: shouldRun
+          ? []
+          : [
+              {
+                id: `part-${randomUUID().slice(0, 8)}`,
+                type: 'text',
+                text: '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+              }
+            ],
+        isStreaming: shouldRun,
+        ...(shouldRun ? {} : { completedAt: now + 1 })
+      }
+
+      const edited = db.replaceLastUserMessageForEdit(input.threadId, input.messageId, [
+        userMessage,
+        assistantMessage
+      ])
+      if (!edited) {
+        throw new Error('无法更新上一条消息')
+      }
+
+      const persistedUserMessage =
+        edited.messages.find((message) => message.id === userMessage.id) ?? userMessage
+      const persistedAssistantMessage =
+        edited.messages.find((message) => message.id === assistantMessage.id) ??
+        assistantMessage
+
+      sendDataChanged('threads')
+      void maybeAutoSummarizeThreadTitle(edited.thread.id)
+      return {
+        thread: edited.thread,
+        messages: edited.messages,
+        userMessage: persistedUserMessage,
+        assistantMessage: persistedAssistantMessage,
+        shouldRun
+      }
     }
   )
 

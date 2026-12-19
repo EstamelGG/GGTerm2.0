@@ -1,4 +1,6 @@
-import { CheckIcon, CopyIcon, PolicyOctagonIcon } from './Icons'
+import { useEffect, useId, useState } from 'react'
+import { CheckIcon, ChevronDownIcon, CopyIcon, PolicyOctagonIcon } from './Icons'
+import { Collapse } from './Collapse'
 
 export interface PendingApprovalItem {
   partId: string
@@ -36,8 +38,39 @@ export function PendingApprovalPanel({
   onCopyCommand,
   onOpenHostShell
 }: PendingApprovalPanelProps) {
+  const [collapsed, setCollapsed] = useState(false)
+  const contentId = useId()
+
+  useEffect(() => {
+    if (approvals.length === 0) setCollapsed(false)
+  }, [approvals.length])
+
   if (approvals.length === 0) return null
   const hasMultiple = approvals.length > 1
+  const firstApproval = approvals[0]
+  const firstApprovalDeciding =
+    firstApproval !== undefined &&
+    (decidingToolCalls.has(firstApproval.toolCallId) || batchDeciding)
+  const collapsedHint =
+    firstApproval?.summary?.trim() || firstApproval?.command.trim() || ''
+  const collapseButton = (
+    <button
+      type="button"
+      onClick={() => setCollapsed((value) => !value)}
+      aria-expanded={!collapsed}
+      aria-controls={contentId}
+      aria-label={collapsed ? '展开审批卡' : '折叠审批卡'}
+      title={collapsed ? '展开审批卡' : '折叠审批卡'}
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+    >
+      <ChevronDownIcon
+        size={14}
+        className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          collapsed ? '-rotate-90' : ''
+        }`}
+      />
+    </button>
+  )
 
   return (
     <div className="shrink-0 px-3 pb-2 @[480px]:px-6">
@@ -77,37 +110,85 @@ export function PendingApprovalPanel({
               >
                 全部批准（{approvals.length}）
               </button>
+              {collapseButton}
             </div>
           </div>
         ) : (
-          <div className="flex items-center justify-between gap-2 pb-2">
-            <div className="flex items-center gap-2">
+          <div className="flex min-h-7 items-center justify-between gap-2 pb-2">
+            <div className="flex min-w-0 flex-1 items-center gap-2">
               <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--warning-bg)] text-[var(--warning-ink)]">
                 <PolicyOctagonIcon size={13} />
               </span>
-              <span className="text-[13px] font-medium text-[var(--ink-primary)]">
+              <span className="shrink-0 text-[13px] font-medium text-[var(--ink-primary)]">
                 需要你的批准
               </span>
+              {collapsed && collapsedHint && (
+                <span
+                  className="min-w-0 truncate text-[12px] text-[var(--ink-secondary)]"
+                  title={collapsedHint}
+                >
+                  {collapsedHint}
+                </span>
+              )}
             </div>
-            <span className="text-[11.5px] text-[var(--ink-secondary)]">
-              确认后将执行该操作
-            </span>
+            <div className="flex shrink-0 items-center gap-1.5">
+              {!collapsed && (
+                <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                  确认后将执行该操作
+                </span>
+              )}
+              {collapsed && firstApproval && (
+                <>
+                  <button
+                    type="button"
+                    disabled={firstApprovalDeciding}
+                    onClick={() =>
+                      void onSingleDecide(
+                        firstApproval.messageId,
+                        firstApproval.toolCallId,
+                        'reject'
+                      )
+                    }
+                    className="inline-flex h-7 items-center whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
+                  >
+                    拒绝
+                  </button>
+                  <button
+                    type="button"
+                    disabled={firstApprovalDeciding}
+                    onClick={() =>
+                      void onSingleDecide(
+                        firstApproval.messageId,
+                        firstApproval.toolCallId,
+                        'approve'
+                      )
+                    }
+                    className="inline-flex h-7 items-center whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[12px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
+                  >
+                    批准
+                  </button>
+                </>
+              )}
+              {collapseButton}
+            </div>
           </div>
         )}
 
-        <div
-          className={`space-y-2 ${
-            hasMultiple ? 'max-h-[min(38vh,360px)] overflow-y-auto pr-1' : ''
-          }`}
-        >
-          {approvals.map((approval) => {
-            const isDeciding =
-              decidingToolCalls.has(approval.toolCallId) || batchDeciding
-            return (
-              <div
-                key={approval.toolCallId}
-                className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 p-3"
-              >
+        <Collapse open={!collapsed} durationMs={300}>
+          <div
+            id={contentId}
+            className={`space-y-2 ${
+              hasMultiple ? 'max-h-[min(38vh,360px)] overflow-y-auto pr-1' : ''
+            }`}
+          >
+            {approvals.map((approval) => {
+              const isDeciding =
+                decidingToolCalls.has(approval.toolCallId) || batchDeciding
+              return (
+                <div
+                  key={approval.toolCallId}
+                  className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 p-3"
+                >
                 <div className="flex items-center justify-between gap-2">
                   <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
                     <span
@@ -197,10 +278,11 @@ export function PendingApprovalPanel({
                     批准
                   </button>
                 </div>
-              </div>
-            )
-          })}
-        </div>
+                </div>
+              )
+            })}
+          </div>
+        </Collapse>
       </div>
     </div>
   )

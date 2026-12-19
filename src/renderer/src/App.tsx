@@ -94,7 +94,16 @@ const INITIAL_SETTINGS: AppSettings = {
   sendShortcut: 'enter',
   spellCheck: true,
   showContextUsage: true,
-  autoArchiveInactiveDays: 0
+  autoArchiveInactiveDays: 0,
+  mcpClients: [],
+  mcpGateway: {
+    enabled: false,
+    host: '127.0.0.1',
+    port: 3927,
+    authToken: ''
+  },
+  skills: [],
+  skillDirectories: []
 }
 
 const DRAWER_MIN_WIDTH = 280
@@ -133,6 +142,7 @@ export function App() {
   const [folders, setFolders] = useState<HostFolder[]>([])
   const [threads, setThreads] = useState<ThreadRecord[]>([])
   const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>({})
+  const [enteringMessageId, setEnteringMessageId] = useState<string | null>(null)
   const [subAgents, setSubAgents] = useState<SubAgentRun[]>([])
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [auditFocusRequest, setAuditFocusRequest] = useState<AuditFocusRequest | null>(null)
@@ -364,6 +374,7 @@ export function App() {
     localFiles: string[]
     hostIds: string[]
   }>({ localDirs: [], localFiles: [], hostIds: [] })
+  const [projectThreadToMoveId, setProjectThreadToMoveId] = useState<string | null>(null)
   const [pendingProjectHostIds, setPendingProjectHostIds] = useState<string[] | null>(null)
   const [hostEditorOpen, setHostEditorOpen] = useState(false)
   const [editingHostId, setEditingHostId] = useState<string | null>(null)
@@ -738,6 +749,21 @@ export function App() {
         if (nextList === list) return prev
         return { ...prev, [event.threadId]: nextList }
       })
+      const focused =
+        activeNavRef.current === 'chat' &&
+        activeThreadIdRef.current === event.threadId &&
+        document.hasFocus()
+      if (!focused) {
+        const target = threadsRef.current.find((thread) => thread.id === event.threadId)
+        if (target && !target.isUnread) {
+          setThreads((prev) =>
+            prev.map((thread) =>
+              thread.id === event.threadId ? { ...thread, isUnread: true } : thread
+            )
+          )
+          void bridge.updateThread(event.threadId, { isUnread: true }).catch(() => {})
+        }
+      }
     })
     const offAudit = bridge.onAuditLogUpdate((entry) => {
       setAuditLogs((prev) => {
@@ -765,6 +791,24 @@ export function App() {
       offAudit()
       offSub()
     }
+  }, [bridge])
+
+  useEffect(() => {
+    const clearActiveThreadUnread = () => {
+      if (activeNavRef.current !== 'chat') return
+      const threadId = activeThreadIdRef.current
+      if (!threadId) return
+      const target = threadsRef.current.find((thread) => thread.id === threadId)
+      if (!target?.isUnread) return
+      setThreads((prev) =>
+        prev.map((thread) =>
+          thread.id === threadId ? { ...thread, isUnread: false } : thread
+        )
+      )
+      void bridge.updateThread(threadId, { isUnread: false }).catch(() => {})
+    }
+    window.addEventListener('focus', clearActiveThreadUnread)
+    return () => window.removeEventListener('focus', clearActiveThreadUnread)
   }, [bridge])
 
   useEffect(() => {
@@ -936,6 +980,17 @@ export function App() {
     return { pendingApprovalThreadIds: threadIds, pendingApprovalProjectIds: projectIds }
   }, [messagesByThread, auditLogs, threads])
 
+  const runningThreadIds = useMemo(() => {
+    const ids = new Set<string>()
+    for (const [threadId, msgs] of Object.entries(messagesByThread)) {
+      if (msgs.some((message) => message.isStreaming)) ids.add(threadId)
+    }
+    for (const run of subAgents) {
+      if (run.status === 'running') ids.add(run.threadId)
+    }
+    return ids
+  }, [messagesByThread, subAgents])
+
   const openLeftDocked = () => {
     if (!drawerFullscreen && window.innerWidth < 880) setDrawerOpen(false)
     setSidebarOpen(true)
@@ -991,8 +1046,35 @@ export function App() {
   }
 
   const handleCreateProject = async (input: CreateProjectInput) => {
+    const threadToMove = projectThreadToMoveId
+      ? threads.find(
+          (thread) => thread.id === projectThreadToMoveId && thread.projectId === null
+        ) ?? null
+      : null
     const created = await bridge.createProject(input)
+    let attachedThread: ThreadRecord | null = null
+    if (threadToMove) {
+      attachedThread = await bridge.updateThread(threadToMove.id, {
+        projectId: created.id,
+        localDirs: created.localDirs,
+        localFiles: created.localFiles,
+        hostIds: created.hostIds,
+        hostAccountScope: created.hostAccountScope ?? null
+      })
+    }
     setProjects((prev) => [created, ...prev])
+    setProjectThreadToMoveId(null)
+    if (attachedThread) {
+      const movedThread = attachedThread
+      setThreads((prev) =>
+        prev.map((thread) => (thread.id === movedThread.id ? movedThread : thread))
+      )
+      setSelectedLocalDirs(movedThread.localDirs)
+      setSelectedLocalFiles(movedThread.localFiles)
+      setSelectedHostIds(movedThread.hostIds)
+      navigate({ nav: 'chat', projectId: created.id, threadId: movedThread.id })
+      return
+    }
     setSelectedLocalDirs(created.localDirs)
     setSelectedLocalFiles(created.localFiles)
     setSelectedHostIds(created.hostIds)
@@ -1001,6 +1083,9 @@ export function App() {
 
   const handleOpenSaveAsProject = () => {
     setEditingProjectId(null)
+    setProjectThreadToMoveId(
+      activeThread && activeThread.projectId === null ? activeThread.id : null
+    )
     setProjectModalSeed({
       localDirs: [...selectedLocalDirs],
       localFiles: [...selectedLocalFiles],
@@ -1050,14 +1135,13 @@ export function App() {
   }
 
   const handleDeleteProject = async (projectId: string) => {
-    await bridge.deleteProject(projectId)
+    const result = await bridge.deleteProject(projectId)
+    if (!result.deleted) return result
     setProjects((prev) => prev.filter((p) => p.id !== projectId))
-    setThreads((prev) =>
-      prev.map((t) => (t.projectId === projectId ? { ...t, projectId: null } : t))
-    )
     if (activeProjectId === projectId) {
       navigate({ nav: 'chat', projectId: null, threadId: activeThreadId })
     }
+    return result
   }
 
   const openSessionHostPicker = (onConfirmed?: (pickedAliases: string[]) => void) => {
@@ -1708,7 +1792,8 @@ export function App() {
   const handleSendMessage = async (
     contentOverride?: string,
     activeModes?: ComposerMode[],
-    images?: ImageAttachmentInput[]
+    images?: ImageAttachmentInput[],
+    editMessageId?: string
   ) => {
     const trimmed = (contentOverride ?? composerDraft).trim()
     const messageImages = images ?? []
@@ -1733,6 +1818,50 @@ export function App() {
       )
       if (effectiveHostIds.length > 0) {
         void touchHosts(effectiveHostIds)
+      }
+      if (editMessageId) {
+        if (!activeThreadId) return
+        const edited = await bridge.editAndResendMessage({
+          threadId: activeThreadId,
+          messageId: editMessageId,
+          content: trimmed,
+          images: messageImages.length > 0 ? messageImages : undefined,
+          localDirs: selectedLocalDirs,
+          localFiles: effectiveLocalFiles,
+          hostIds: effectiveHostIds,
+          hostAccountScope: effectiveHostAccountScope,
+          approvalPolicy,
+          modelId: selectedModelId,
+          reasoningEffort: selectedReasoningEffort,
+          activeModes
+        })
+        setThreads((prev) =>
+          prev.map((thread) => (thread.id === edited.thread.id ? edited.thread : thread))
+        )
+        setEnteringMessageId(edited.userMessage.id)
+        window.setTimeout(() => {
+          setEnteringMessageId((current) =>
+            current === edited.userMessage.id ? null : current
+          )
+        }, 320)
+        setMessagesByThread((prev) => ({
+          ...prev,
+          [edited.thread.id]: edited.messages
+        }))
+        if (edited.shouldRun) {
+          beginAgentRun({
+            threadId: edited.thread.id,
+            assistantMessageId: edited.assistantMessage.id,
+            content: trimmed,
+            images: messageImages.length > 0 ? messageImages : undefined,
+            activeModes,
+            localDirs: selectedLocalDirs,
+            localFiles: effectiveLocalFiles,
+            hostIds: effectiveHostIds,
+            hostAccountScope: effectiveHostAccountScope
+          })
+        }
+        return
       }
       let threadId = activeThreadId
       if (!threadId) {
@@ -1793,6 +1922,10 @@ export function App() {
         ...prev,
         [targetThreadId]: [...(prev[targetThreadId] ?? []), userMessage, assistantMessage]
       }))
+      setEnteringMessageId(userMessage.id)
+      window.setTimeout(() => {
+        setEnteringMessageId((current) => (current === userMessage.id ? null : current))
+      }, 320)
 
       if (shouldRun) {
         beginAgentRun({
@@ -2104,10 +2237,35 @@ export function App() {
     return hosts.filter((h) => selectedHostIds.includes(h.id))
   }, [hosts, selectedHostIds])
 
+  const scopedRemoteHosts = useMemo(() => {
+    const now = Date.now()
+    const activeHostAuthorizations = scopedResourceAuthorizations.filter(
+      (entry) =>
+        entry.kind === 'host' &&
+        (entry.expiresAt === undefined || entry.expiresAt > now)
+    )
+    const primaryHostIds = new Set(
+      activeHostAuthorizations
+        .filter((entry) => entry.source !== 'jump-dependency')
+        .map((entry) => entry.resourceId)
+    )
+    const candidateHostIds =
+      primaryHostIds.size > 0
+        ? primaryHostIds
+        : new Set(activeHostAuthorizations.map((entry) => entry.resourceId))
+    return hosts.filter((host) => candidateHostIds.has(host.id))
+  }, [hosts, scopedResourceAuthorizations])
+
   return (
     <LocalFileActionsProvider
       localDirs={selectedLocalDirs}
+      localFiles={selectedLocalFiles}
       sessionTempDir={sessionTempDir}
+      remoteHosts={scopedRemoteHosts}
+      knownHosts={hosts}
+      remoteThreadId={activeThreadId}
+      hostAccountScope={effectiveHostAccountScope}
+      onOpenHostShell={handleOpenHostShell}
       onBeforeSideEffect={ensureDraftThreadForActivity}
     >
       <div className="flex h-dvh w-screen flex-col overflow-hidden bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
@@ -2156,6 +2314,13 @@ export function App() {
             onClose={() => setSettingsOpen(false)}
             onSave={handleSaveSettings}
             onDiscoverModels={(input) => bridge.discoverModels(input)}
+            onScanSkills={() => bridge.scanSkills()}
+            onCreateSkill={(input) => bridge.createSkill(input)}
+            onUpdateSkill={(input) => bridge.updateSkill(input)}
+            onReadSkill={(path) => bridge.readSkill(path)}
+            onTestMcpServer={(config) => bridge.testMcpServer(config)}
+            onGetMcpGatewayStatus={() => bridge.getMcpGatewayStatus()}
+            onPickDirectory={() => bridge.pickLocalDirectory()}
           />
         </div>
       )}
@@ -2190,6 +2355,7 @@ export function App() {
             threads={threads}
             pendingApprovalProjectIds={pendingApprovalProjectIds}
             pendingApprovalThreadIds={pendingApprovalThreadIds}
+            runningThreadIds={runningThreadIds}
             activityView={activityView}
             theme={settings.theme}
             onSelectNav={(nav) => {
@@ -2201,16 +2367,19 @@ export function App() {
             onNewProjectThread={handleNewProjectThread}
             onEditProject={(projectId) => {
               setEditingProjectId(projectId)
+              setProjectThreadToMoveId(null)
               setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
               setProjectModalOpen(true)
             }}
             onOpenCreateProject={() => {
               setEditingProjectId(null)
+              setProjectThreadToMoveId(null)
               setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
               setProjectModalOpen(true)
             }}
             onToggleProjectPin={(id) => void handleToggleProjectPin(id)}
             onSetProjectArchived={(id, archived) => void handleSetProjectArchived(id, archived)}
+            onDeleteProject={handleDeleteProject}
             onSelectThread={handleSelectThread}
             onRenameThread={(id, title) => void handleRenameThread(id, title)}
             onSetThreadsPinned={(ids, pinned) => void handleSetThreadsPinned(ids, pinned)}
@@ -2258,6 +2427,7 @@ export function App() {
             activeProject={activeProject}
             activeThread={activeThread}
             messages={activeMessages}
+            enteringMessageId={enteringMessageId}
             hosts={hosts}
             folders={folders}
             sessionTabs={activeDrawerTabs}
@@ -2298,8 +2468,8 @@ export function App() {
             onChangeApprovalPolicy={setApprovalPolicy}
             onChangeModel={handleChangeModel}
             onChangeReasoningEffort={handleChangeReasoningEffort}
-            onSendMessage={(contentOverride, activeModes, images) =>
-              void handleSendMessage(contentOverride, activeModes, images)
+            onSendMessage={(contentOverride, activeModes, images, editMessageId) =>
+              void handleSendMessage(contentOverride, activeModes, images, editMessageId)
             }
             onOpenSubAgentsDrawer={(subAgentId) => openDrawerTab('subagents', { subAgentId })}
             onOpenAuditDrawer={() => openDrawerTab('audit')}
@@ -2442,7 +2612,6 @@ export function App() {
               setDrawerFullscreen(false)
               setDrawerOpen(false)
             }}
-            onToggleSubAgentPause={(id) => void handleToggleSubAgentPause(id)}
             onSendSubAgentMessage={handleSendSubAgentMessage}
             onPredictComposer={(input) => bridge.predictComposer(input)}
             onAddLocalDir={() => void handleAddLocalDirFromDrawer()}
@@ -2491,12 +2660,18 @@ export function App() {
             onClose={() => {
               setProjectModalOpen(false)
               setEditingProjectId(null)
+              setProjectThreadToMoveId(null)
               setProjectModalSeed({ localDirs: [], localFiles: [], hostIds: [] })
             }}
             onPickLocalDir={() => bridge.pickLocalDirectory()}
             onPickLocalFiles={() => bridge.pickLocalFiles()}
             onOpenHostPickerForProject={openProjectHostPicker}
             onDelete={handleDeleteProject}
+            projectThreadCount={
+              editingProjectId
+                ? threads.filter((thread) => thread.projectId === editingProjectId).length
+                : 0
+            }
             onCreate={handleCreateProject}
             onSave={handleSaveProjectSettings}
           />

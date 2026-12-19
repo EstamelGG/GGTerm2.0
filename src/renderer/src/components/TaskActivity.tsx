@@ -1,7 +1,16 @@
-import { useEffect, useId, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
 import type { MessagePart } from '@shared/types'
 import { Collapse } from './Collapse'
 import { ActivityRingIcon, ChevronRightIcon } from './Icons'
+import {
+  getProcessCategory,
+  getProcessCategoryIcon,
+  getProcessCategoryLabel,
+  PROCESS_CATEGORY_ORDER,
+  ProcessTrace,
+  type ProcessCategory,
+  type ProcessTraceEntry
+} from './ProcessTrace'
 
 function isTaskWorkPart(part: MessagePart): boolean {
   return (
@@ -56,14 +65,23 @@ export function formatTaskDuration(milliseconds: number): string {
   return `${seconds}秒`
 }
 
+const CATEGORY_RUNNING_LABELS: Record<ProcessCategory, string> = {
+  read: '正在读取文件',
+  search: '正在搜索文件',
+  write: '正在修改文件',
+  command: '正在执行命令',
+  browser: '正在操作浏览器',
+  other: '正在处理任务'
+}
+
 interface TaskActivityProps {
   startedAt: number
   completedAt?: number
   isStreaming: boolean
   hasPendingApproval: boolean
-  commandCount?: number
-  failedCommandCount?: number
-  children: ReactNode
+  parts: MessagePart[]
+  children?: ReactNode
+  onOpenAuditDrawer: (hostId?: string) => void
 }
 
 export function TaskActivity({
@@ -71,12 +89,14 @@ export function TaskActivity({
   completedAt,
   isStreaming,
   hasPendingApproval,
-  commandCount = 0,
-  failedCommandCount = 0,
-  children
+  parts,
+  children,
+  onOpenAuditDrawer
 }: TaskActivityProps) {
-  const [expanded, setExpanded] = useState(() => isStreaming || hasPendingApproval)
-  const [userToggled, setUserToggled] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [expandedCategories, setExpandedCategories] = useState<
+    Partial<Record<ProcessCategory, boolean>>
+  >({})
   const [now, setNow] = useState(() => Date.now())
   const contentId = useId()
 
@@ -87,32 +107,69 @@ export function TaskActivity({
     return () => window.clearInterval(timer)
   }, [isStreaming])
 
-  useEffect(() => {
-    if (userToggled) return
-    setExpanded(isStreaming || hasPendingApproval)
-  }, [isStreaming, hasPendingApproval, userToggled])
-
   const open = hasPendingApproval || expanded
   const endTime = isStreaming ? now : completedAt
   const duration = endTime !== undefined ? formatTaskDuration(endTime - startedAt) : null
-  const commandSummary =
-    commandCount > 0
-      ? failedCommandCount > 0
-        ? ` · ${commandCount} 条命令（${failedCommandCount} 失败）`
-        : ` · ${commandCount} 条命令`
-      : ''
+  const entries = useMemo<ProcessTraceEntry[]>(() => {
+    const result: ProcessTraceEntry[] = []
+    for (const part of parts) {
+      if (part.type === 'execution-badge') {
+        result.push({ kind: 'execution', part })
+      } else if (part.type === 'approval-request' && part.status !== 'pending') {
+        result.push({ kind: 'approval', part })
+      }
+    }
+    return result
+  }, [parts])
+  const groupedEntries = useMemo(() => {
+    const grouped = new Map<ProcessCategory, ProcessTraceEntry[]>()
+    for (const entry of entries) {
+      const category = getProcessCategory(entry)
+      const list = grouped.get(category)
+      if (list) list.push(entry)
+      else grouped.set(category, [entry])
+    }
+    return PROCESS_CATEGORY_ORDER.flatMap((category) => {
+      const list = grouped.get(category)
+      return list && list.length > 0 ? [[category, list] as const] : []
+    })
+  }, [entries])
+  const failedCount = entries.filter((entry) =>
+    entry.kind === 'execution'
+      ? entry.part.status === 'failed'
+      : entry.part.status === 'failed' || entry.part.status === 'rejected'
+  ).length
+  const activeEntry = [...entries]
+    .reverse()
+    .find((entry) =>
+      entry.kind === 'execution'
+        ? entry.part.status === 'running'
+        : entry.part.status === 'approved'
+    )
+  const lastPart = parts[parts.length - 1]
+  const latestActivityLabel = hasPendingApproval
+    ? '等待确认'
+    : activeEntry
+      ? CATEGORY_RUNNING_LABELS[getProcessCategory(activeEntry)]
+      : lastPart?.type === 'reasoning' && !lastPart.isComplete
+        ? '正在思考问题'
+        : lastPart?.type === 'context-compaction' && lastPart.status === 'running'
+          ? '正在整理上下文'
+          : lastPart?.type === 'text' && lastPart.text.trim().length > 0
+            ? '正在生成回复'
+            : '正在思考问题'
+  const elapsed = duration ?? formatTaskDuration(now - startedAt)
   const label = isStreaming
-    ? `${hasPendingApproval ? '等待确认' : '正在执行'} · 已用时 ${duration ?? formatTaskDuration(now - startedAt)}${commandSummary}`
+    ? `${latestActivityLabel} · 已用时 ${elapsed}`
     : duration !== null
-      ? `用时 ${duration}${commandSummary}`
-      : `执行过程${commandSummary}`
+      ? `已处理 · 用时 ${duration}${failedCount > 0 ? ` · ${failedCount} 项失败` : ''}`
+      : `执行摘要${failedCount > 0 ? ` · ${failedCount} 项失败` : ''}`
 
   return (
     <div className="task-activity">
       <button
         type="button"
         onClick={() => {
-          setUserToggled(true)
           setExpanded((previous) => !previous)
         }}
         aria-expanded={open}
@@ -124,12 +181,55 @@ export function TaskActivity({
         <ChevronRightIcon
           size={12}
           strokeWidth={1.9}
-          className={`shrink-0 transition-transform duration-200 ${open ? 'rotate-90' : ''}`}
+          className={`shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${open ? 'rotate-90' : ''}`}
         />
       </button>
-      <Collapse open={open}>
+      <Collapse open={open} lightweight unmountWhenClosed>
         <div id={contentId} className="ml-1 pt-1.5">
-          <div className="space-y-1.5 border-l border-[var(--border-hairline)] pl-3">
+          <div className="space-y-0.5 border-l border-[var(--border-hairline)] pl-3">
+            {groupedEntries.map(([category, categoryEntries]) => {
+              const categoryOpen = Boolean(expandedCategories[category])
+              const CategoryIcon = getProcessCategoryIcon(category)
+              return (
+                <div key={category}>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedCategories((previous) => ({
+                        ...previous,
+                        [category]: !previous[category]
+                      }))
+                    }
+                    aria-expanded={categoryOpen}
+                    className="flex w-full items-center gap-2 rounded-md py-1 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                  >
+                    <CategoryIcon
+                      size={13}
+                      strokeWidth={1.75}
+                      className="shrink-0 text-[var(--ink-secondary)]"
+                    />
+                    <span className="min-w-0 flex-1 truncate tabular-nums">
+                      {getProcessCategoryLabel(category, categoryEntries.length)}
+                    </span>
+                    <ChevronRightIcon
+                      size={11}
+                      className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        categoryOpen ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                  <Collapse open={categoryOpen} lightweight unmountWhenClosed>
+                    <div className="pb-1 pl-5">
+                      <ProcessTrace
+                        entries={categoryEntries}
+                        category={category}
+                        onOpenAuditDrawer={onOpenAuditDrawer}
+                      />
+                    </div>
+                  </Collapse>
+                </div>
+              )
+            })}
             {children}
           </div>
         </div>

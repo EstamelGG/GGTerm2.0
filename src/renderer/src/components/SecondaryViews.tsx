@@ -659,7 +659,9 @@ export function SecondaryViews({
             <div
               key={folder.id}
               className={
-                isFolderRoot ? 'border-b border-[var(--border-hairline)] last:border-b-0' : ''
+                isFolderRoot
+                  ? 'border-b border-[var(--border-hairline)] last:border-b-0 [contain:layout_style]'
+                  : '[contain:layout_style]'
               }
             >
               <div
@@ -679,7 +681,7 @@ export function SecondaryViews({
                 >
                   <ChevronRightIcon
                     size={12}
-                    className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                       isExpanded ? 'rotate-90' : ''
                     }`}
                   />
@@ -747,7 +749,12 @@ export function SecondaryViews({
                 </div>
               </div>
 
-              <Collapse open={isExpanded} allowOverflowWhenOpen>
+              <Collapse
+                open={isExpanded}
+                allowOverflowWhenOpen
+                unmountWhenClosed
+                lightweight
+              >
                 <div
                   className={`border-l border-[var(--border-hairline)] pb-2 pl-2.5 ${
                     isFolderRoot ? 'ml-[20px]' : 'ml-[14px]'
@@ -918,7 +925,7 @@ export function SecondaryViews({
             </div>
           </div>
 
-          <div className="@container flex-1 overflow-y-auto px-4 py-3">
+          <div className="@container flex-1 overflow-y-auto px-4 py-3 [overflow-anchor:none] [scrollbar-gutter:stable]">
             <div className="mx-auto max-w-[780px] space-y-3">
               {creatingFolderParent !== undefined && (
                 <form
@@ -1106,23 +1113,37 @@ export function SecondaryViews({
                         <span className="truncate">{entry.summary}</span>
                       </div>
                       <span
-                        className="shrink-0 whitespace-nowrap text-[12.5px]"
+                        className="inline-flex shrink-0 items-center gap-1 whitespace-nowrap text-[12.5px]"
                         style={{
                           color:
                             entry.status === 'pending'
                               ? 'var(--status-warn-text)'
-                              : entry.category === 'mutation' && entry.status === 'completed'
-                                ? 'var(--status-ok-ink)'
-                                : 'var(--ink-secondary)'
+                              : entry.status === 'running'
+                                ? 'var(--accent-link)'
+                                : entry.status === 'rejected' || entry.status === 'failed'
+                                  ? 'var(--status-err-ink)'
+                                  : entry.category === 'mutation' &&
+                                      entry.status === 'completed'
+                                    ? 'var(--status-ok-ink)'
+                                    : 'var(--ink-secondary)'
                         }}
                       >
-                        {entry.status === 'pending'
-                          ? '待确认'
-                          : entry.status === 'rejected'
-                            ? '已拒绝'
-                            : entry.category === 'mutation'
-                              ? '已完成'
-                              : '只读'}
+                        {entry.status === 'running' && <ActivityRingIcon size={10} />}
+                        <span>
+                          {entry.status === 'pending'
+                            ? '待确认'
+                            : entry.status === 'running'
+                              ? '执行中'
+                              : entry.status === 'rejected'
+                                ? '已拒绝'
+                                : entry.status === 'failed'
+                                  ? '失败'
+                                  : entry.status === 'completed' && entry.category === 'mutation'
+                                    ? '已完成'
+                                    : entry.status === 'completed'
+                                      ? '只读'
+                                      : '已中断'}
+                        </span>
                       </span>
                     </div>
                     <pre className="mt-1.5 overflow-x-auto rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 font-mono text-[13px] text-[var(--ink-primary)]">

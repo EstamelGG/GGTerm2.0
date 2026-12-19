@@ -7,18 +7,16 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CloseIcon,
-  SubAgentGlyph
+  SubAgentGlyph,
+  TerminalPromptIcon
 } from './Icons'
+import { Collapse } from './Collapse'
 import { MarkdownBlocks } from './MarkdownBlocks'
 
 interface SubAgentChatProps {
   runs: SubAgentRun[]
   focusRunId?: string
   contextMode: 'session' | 'asset'
-  onTogglePause: (runId: string) => void
-  onOpenAudit: () => void
-  onOpenShell: (run: SubAgentRun) => void
-  onOpenMetrics: (run: SubAgentRun) => void
   onSendMessage: (
     runId: string,
     message: string
@@ -60,17 +58,13 @@ export function SubAgentChat({
   runs,
   focusRunId,
   contextMode,
-  onTogglePause,
-  onOpenAudit,
-  onOpenShell,
-  onOpenMetrics,
   onSendMessage,
   onPredictComposer
 }: SubAgentChatProps) {
   const initialRunId =
     focusRunId && runs.some((run) => run.id === focusRunId) ? focusRunId : runs[0]?.id ?? ''
   const [selectedRunId, setSelectedRunId] = useState(initialRunId)
-  const [stepsOpen, setStepsOpen] = useState(true)
+  const [stepsOpen, setStepsOpen] = useState(false)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
   const [sendError, setSendError] = useState<string | null>(null)
@@ -121,7 +115,7 @@ export function SubAgentChat({
       stickBottomRef.current = true
       setDraft('')
       setSendError(null)
-      setStepsOpen(true)
+      setStepsOpen(false)
     }
     const node = scrollRef.current
     if (!node) return
@@ -143,7 +137,7 @@ export function SubAgentChat({
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
-    el.style.height = `${Math.min(120, Math.max(32, el.scrollHeight))}px`
+    el.style.height = `${Math.min(160, Math.max(26, el.scrollHeight))}px`
   }, [draft, selectedRun?.id])
 
   const lastSubMessage = messages[messages.length - 1]
@@ -206,7 +200,6 @@ export function SubAgentChat({
     )
   }
 
-  const canPauseToggle = selectedRun.status === 'running' || selectedRun.status === 'paused'
   const isRunActive =
     selectedRun.status === 'running' || selectedRun.status === 'waiting-approval'
 
@@ -277,15 +270,13 @@ export function SubAgentChat({
   const renderMessage = (message: SubAgentMessage) => {
     if (message.from === 'parent' || message.from === 'user') {
       return (
-        <div key={message.id} className="flex flex-col items-end gap-0.5">
-          {message.from === 'user' && (
-            <span className="pr-1 text-[10.5px] font-medium text-[var(--ink-secondary)]">
-              你 · 人工插话
-            </span>
-          )}
+        <div
+          key={message.id}
+          title={message.from === 'user' ? '你（人工插话）' : '主代理'}
+          className="flex w-full items-end justify-end"
+        >
           <div
-            title={message.from === 'parent' ? '主代理' : undefined}
-            className="max-w-[88%] rounded-2xl rounded-br-md bg-[var(--bg-bubble)] px-3.5 py-2 text-[13.5px] leading-[1.6] text-[var(--ink-primary)]"
+            className="max-w-[82%] select-text break-words rounded-2xl bg-[var(--bg-bubble)] px-4 py-2 text-[14px] leading-[1.6] text-[var(--ink-primary)]"
           >
             <MarkdownBlocks content={message.content} />
           </div>
@@ -293,7 +284,7 @@ export function SubAgentChat({
       )
     }
     return (
-      <div key={message.id} className="min-w-0">
+      <div key={message.id} className="min-w-0 select-text">
         <MarkdownBlocks content={message.content} />
         {message.kind === 'question' && (
           <span className="mt-1 inline-flex w-fit items-center rounded-md bg-[var(--status-warn-bg)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--status-warn-ink)]">
@@ -348,46 +339,6 @@ export function SubAgentChat({
               </span>
             )}
           </div>
-          <div className="mt-1 flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[11.5px] text-[var(--ink-secondary)]">
-            {selectedRun.role && <span>{selectedRun.role}</span>}
-            {contextMode === 'session' && (
-              <span className="font-mono">{selectedRun.hostAlias}</span>
-            )}
-            {canPauseToggle && (
-              <button
-                type="button"
-                onClick={() => onTogglePause(selectedRun.id)}
-                className="transition-colors hover:text-[var(--ink-primary)]"
-              >
-                {selectedRun.status === 'paused' ? '恢复' : '暂停'}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={onOpenAudit}
-              className="transition-colors hover:text-[var(--ink-primary)]"
-            >
-              命令
-            </button>
-            {selectedRun.hostId && (
-              <>
-                <button
-                  type="button"
-                  onClick={() => onOpenShell(selectedRun)}
-                  className="transition-colors hover:text-[var(--ink-primary)]"
-                >
-                  Shell
-                </button>
-                <button
-                  type="button"
-                  onClick={() => onOpenMetrics(selectedRun)}
-                  className="transition-colors hover:text-[var(--ink-primary)]"
-                >
-                  性能
-                </button>
-              </>
-            )}
-          </div>
         </div>
         <span className="inline-flex shrink-0 items-center gap-1.5 pt-0.5 text-[12px] text-[var(--ink-secondary)]">
           {(selectedRun.status === 'running' || selectedRun.status === 'waiting-approval') && (
@@ -412,114 +363,130 @@ export function SubAgentChat({
           const el = event.currentTarget
           stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 28
         }}
-        className="min-h-0 flex-1 overflow-y-auto px-3.5 py-3"
+        className="min-h-0 flex-1 overflow-y-auto px-3.5 py-4 @[480px]:px-6"
       >
-        {selectedRun.steps.length > 0 && (
-          <div className="mb-3">
-            <button
-              type="button"
-              aria-expanded={stepsOpen}
-              onClick={() => setStepsOpen((open) => !open)}
-              className="inline-flex items-center gap-1 rounded-md py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-            >
-              <ChevronRightIcon
-                size={11}
-                className={`transition-transform duration-150 ${stepsOpen ? 'rotate-90' : ''}`}
-              />
-              <span>执行步骤</span>
-              <span className="font-mono tabular-nums opacity-80">{selectedRun.steps.length}</span>
-            </button>
-            {stepsOpen && (
-              <ul className="mt-1.5 space-y-1 pl-0.5">
-                {selectedRun.steps.map((step) => (
-                  <li
-                    key={step.id}
-                    className="flex items-start gap-2 text-[12px] leading-relaxed text-[var(--ink-secondary)]"
-                  >
-                    <span className="mt-0.5 shrink-0">
-                      <SubAgentStepIcon status={step.status} />
-                    </span>
-                    <span className="text-[var(--ink-primary)]">{step.label}</span>
-                  </li>
-                ))}
-              </ul>
+        <div className="mx-auto w-full max-w-[700px]">
+          {selectedRun.steps.length > 0 && (
+            <div className="mb-3">
+              <button
+                type="button"
+                aria-expanded={stepsOpen}
+                onClick={() => setStepsOpen((open) => !open)}
+                className="inline-flex items-center gap-2 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+              >
+                <span className="relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
+                  {selectedRun.status === 'running' ? (
+                    <ActivityRingIcon size={11} />
+                  ) : (
+                    <TerminalPromptIcon size={11} strokeWidth={1.8} />
+                  )}
+                </span>
+                <span>已执行 {selectedRun.steps.length} 步</span>
+                <ChevronRightIcon
+                  size={12}
+                  className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    stepsOpen ? 'rotate-90' : ''
+                  }`}
+                />
+              </button>
+              <Collapse open={stepsOpen}>
+                <div className="ml-7 pt-2">
+                  <ul className="space-y-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
+                    {selectedRun.steps.map((step) => (
+                      <li
+                        key={step.id}
+                        className="flex items-start gap-2 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]"
+                      >
+                        <span className="mt-0.5 shrink-0">
+                          <SubAgentStepIcon status={step.status} />
+                        </span>
+                        <span className="min-w-0 break-words text-[var(--ink-primary)]">
+                          {step.label}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              </Collapse>
+            </div>
+          )}
+
+          <div className="space-y-4">
+            {messages.length === 0 ? (
+              <div className="py-6 text-center text-[13px] text-[var(--ink-secondary)]">
+                子代理还没有消息
+              </div>
+            ) : (
+              messages.map(renderMessage)
             )}
           </div>
-        )}
-
-        <div className="space-y-3.5">
-          {messages.length === 0 ? (
-            <div className="py-6 text-center text-[12.5px] text-[var(--ink-secondary)]">
-              子代理还没有消息
-            </div>
-          ) : (
-            messages.map(renderMessage)
-          )}
         </div>
       </div>
 
       <form
         onSubmit={handleSubmit}
-        className="shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5"
+        className="shrink-0 px-3 pb-3 pt-1.5 @[480px]:px-6 @[480px]:pb-4"
       >
-        {sendError && (
-          <div className="mb-1.5 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--status-err-ink)]">
-            {sendError}
-          </div>
-        )}
-        <div
-          className={`flex items-end gap-1.5 rounded-xl border bg-[var(--bg-elevated)] p-1.5 ${
-            isRunActive
-              ? 'composer-frame-running border-transparent'
-              : 'border-[var(--border-hairline)] focus-within:border-[var(--accent)]'
-          }`}
-        >
-          <div className="relative min-w-0 flex-1">
-            {visiblePrediction ? (
-              <div
-                aria-hidden="true"
-                title={visiblePrediction}
-                className="pointer-events-none absolute inset-0 flex items-center gap-1.5 overflow-hidden whitespace-nowrap px-1.5 py-1 text-[13px] leading-relaxed"
-              >
-                <span className="min-w-0 flex-1 truncate text-[var(--ink-secondary)] opacity-55">
-                  {visiblePrediction}
-                </span>
-                <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[9.5px] leading-none text-[var(--ink-secondary)]">
-                  Tab 填入
-                </span>
-              </div>
-            ) : showPredictionLoading ? (
-              <div
-                role="status"
-                aria-label="正在预测下一句"
-                className="pointer-events-none absolute inset-0 flex items-center gap-1.5 px-1.5 py-1 text-[12px] text-[var(--ink-secondary)]"
-              >
-                <ActivityRingIcon size={11} />
-                <span>正在预测下一句…</span>
-              </div>
-            ) : null}
-            <textarea
-              ref={textareaRef}
-              value={draft}
-              onChange={(event) => setDraft(event.target.value)}
-              onKeyDown={handleKeyDown}
-              rows={1}
-              placeholder={visiblePrediction || showPredictionLoading ? '' : '向子代理补充信息…'}
-              className="relative z-10 block min-h-[32px] w-full min-w-0 resize-none bg-transparent px-1.5 py-1 text-[13px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
-            />
-          </div>
-          <button
-            type="submit"
-            disabled={!draft.trim() || sending}
-            aria-label="发送给子代理"
-            title="发送"
-            className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-40"
+        <div className="relative mx-auto w-full max-w-[700px]">
+          {sendError && (
+            <div className="mb-1.5 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-1.5 text-[11.5px] text-[var(--status-err-ink)]">
+              {sendError}
+            </div>
+          )}
+          <div
+            className={`rounded-2xl border bg-[var(--bg-elevated)] px-3.5 pb-2.5 pt-3 ${
+              isRunActive
+                ? 'composer-frame-running border-transparent'
+                : 'border-[var(--border-hairline)] focus-within:border-[var(--accent)]'
+            }`}
+            style={{ boxShadow: 'var(--shadow-composer)' }}
           >
-            {sending ? <ActivityRingIcon size={13} /> : <ArrowUpIcon size={14} />}
-          </button>
-        </div>
-        <div className="mt-1 px-1 text-[10.5px] leading-snug text-[var(--ink-secondary)]">
-          人工插话会补充给子代理；主代理仍负责统筹并接收后续结果。
+            <div className="relative">
+              {visiblePrediction ? (
+                <div
+                  aria-hidden="true"
+                  title={visiblePrediction}
+                  className="pointer-events-none absolute inset-0 flex items-center gap-2 overflow-hidden whitespace-nowrap text-[14px] leading-relaxed"
+                >
+                  <span className="min-w-0 flex-1 truncate text-[var(--ink-secondary)] opacity-55">
+                    {visiblePrediction}
+                  </span>
+                  <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--ink-secondary)]">
+                    Tab 填入
+                  </span>
+                </div>
+              ) : showPredictionLoading ? (
+                <div
+                  role="status"
+                  aria-label="正在预测下一句"
+                  className="pointer-events-none absolute inset-0 flex items-center gap-1.5 text-[13px] text-[var(--ink-secondary)]"
+                >
+                  <ActivityRingIcon size={11} />
+                  <span>正在预测下一句…</span>
+                </div>
+              ) : null}
+              <textarea
+                ref={textareaRef}
+                value={draft}
+                onChange={(event) => setDraft(event.target.value)}
+                onKeyDown={handleKeyDown}
+                rows={1}
+                placeholder={visiblePrediction || showPredictionLoading ? '' : '向子代理补充信息…'}
+                className="relative z-10 block max-h-40 min-h-[26px] w-full min-w-0 resize-none bg-transparent text-[14px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
+              />
+            </div>
+            <div className="mt-2 flex items-center justify-end">
+              <button
+                type="submit"
+                disabled={!draft.trim() || sending}
+                aria-label="发送给子代理"
+                title="发送"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-40"
+              >
+                {sending ? <ActivityRingIcon size={13} /> : <ArrowUpIcon size={14} />}
+              </button>
+            </div>
+          </div>
         </div>
       </form>
     </div>

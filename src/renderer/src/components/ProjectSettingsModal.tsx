@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import type { DeleteProjectResult } from '@shared/ipc'
 import { getHostAccounts } from '@shared/host-utils'
 import type { HostRecord, ProjectRecord } from '@shared/types'
 import {
@@ -26,7 +27,8 @@ interface ProjectSettingsModalProps {
   onPickLocalDir: () => Promise<string | null>
   onPickLocalFiles: () => Promise<string[]>
   onOpenHostPickerForProject: (currentHostIds: string[]) => void
-  onDelete: (projectId: string) => Promise<void>
+  onDelete: (projectId: string) => Promise<DeleteProjectResult>
+  projectThreadCount?: number
   onCreate: (input: {
     name: string
     localDirs: string[]
@@ -63,6 +65,7 @@ export function ProjectSettingsModal({
   onPickLocalFiles,
   onOpenHostPickerForProject,
   onDelete,
+  projectThreadCount = 0,
   onCreate,
   onSave
 }: ProjectSettingsModalProps) {
@@ -75,6 +78,7 @@ export function ProjectSettingsModal({
   const [nameInvalid, setNameInvalid] = useState(false)
   const [nameShaking, setNameShaking] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [deleteError, setDeleteError] = useState<string | null>(null)
   const nameInputRef = useRef<HTMLInputElement>(null)
   const shakeTimerRef = useRef<number | null>(null)
 
@@ -107,6 +111,7 @@ export function ProjectSettingsModal({
     setActiveTab('folders')
     setNameInvalid(false)
     setNameShaking(false)
+    setDeleteError(null)
     if (project) {
       setName(project.name)
       setLocalDirs(project.localDirs)
@@ -223,9 +228,20 @@ export function ProjectSettingsModal({
   const handleDelete = async () => {
     if (!project) return
     setSaving(true)
+    setDeleteError(null)
     try {
-      await onDelete(project.id)
+      const result = await onDelete(project.id)
+      if (!result.deleted) {
+        setDeleteError(
+          result.reason === 'not-empty'
+            ? '项目中仍有会话，无法删除。请先移动或删除其中的会话。'
+            : '项目不存在或已被删除。'
+        )
+        return
+      }
       onClose()
+    } catch (error) {
+      setDeleteError(error instanceof Error ? error.message : '删除项目失败')
     } finally {
       setSaving(false)
     }
@@ -589,16 +605,33 @@ export function ProjectSettingsModal({
         </div>
 
         <div className="flex shrink-0 items-center justify-between px-5 pb-4 pt-2">
-          <div>
+          <div className="flex min-w-0 items-center gap-2.5">
             {!isCreateMode && (
               <button
                 type="button"
-                disabled={saving}
+                disabled={saving || projectThreadCount > 0}
                 onClick={() => void handleDelete()}
-                className="h-9 rounded-xl bg-[var(--status-err-bg,rgba(220,38,38,0.1))] px-3.5 text-[14px] font-medium text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg-hover,rgba(220,38,38,0.16))] disabled:opacity-50"
+                title={
+                  projectThreadCount > 0
+                    ? '仅空项目可删除，请先移动或删除其中的会话'
+                    : undefined
+                }
+                className="h-9 shrink-0 rounded-xl bg-[var(--status-err-bg,rgba(220,38,38,0.1))] px-3.5 text-[14px] font-medium text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg-hover,rgba(220,38,38,0.16))] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-[var(--status-err-bg,rgba(220,38,38,0.1))]"
               >
-                移除项目
+                删除项目
               </button>
+            )}
+            {deleteError ? (
+              <span role="alert" className="min-w-0 text-[12px] leading-snug text-[var(--status-err-ink)]">
+                {deleteError}
+              </span>
+            ) : (
+              !isCreateMode &&
+              projectThreadCount > 0 && (
+                <span className="min-w-0 text-[12px] leading-snug text-[var(--ink-secondary)]">
+                  仅空项目可删除
+                </span>
+              )
             )}
           </div>
 

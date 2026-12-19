@@ -12,9 +12,17 @@ import type {
   HostRecord,
   ImageAttachmentInput,
   JumpChain,
+  McpGatewayStatus,
+  McpServerConfig,
+  McpServerConnectionTestResult,
   ModelDiscoveryResult,
   ProjectRecord,
   ReasoningEffort,
+  SkillScanResult,
+  SkillCreateInput,
+  SkillEditResult,
+  SkillMutationResult,
+  SkillUpdateInput,
   StreamCoalescedChunk,
   StreamDoneEvent,
   StreamPartUpdate,
@@ -27,6 +35,12 @@ export const IPC_CHANNELS = {
   APP_BOOTSTRAP: 'ggterm:app:bootstrap',
   SETTINGS_UPDATE: 'ggterm:settings:update',
   MODELS_DISCOVER: 'ggterm:models:discover',
+  SKILLS_SCAN: 'ggterm:skills:scan',
+  SKILL_CREATE: 'ggterm:skills:create',
+  SKILL_UPDATE: 'ggterm:skills:update',
+  SKILL_READ: 'ggterm:skills:read',
+  MCP_SERVER_TEST: 'ggterm:mcp:test-server',
+  MCP_GATEWAY_STATUS: 'ggterm:mcp:gateway-status',
   PROJECT_CREATE: 'ggterm:project:create',
   PROJECT_UPDATE: 'ggterm:project:update',
   PROJECT_DELETE: 'ggterm:project:delete',
@@ -48,6 +62,7 @@ export const IPC_CHANNELS = {
   THREAD_FORK: 'ggterm:thread:fork',
   THREAD_DELETE: 'ggterm:thread:delete',
   THREAD_SEND_MESSAGE: 'ggterm:thread:send-message',
+  THREAD_EDIT_AND_RESEND: 'ggterm:thread:edit-and-resend',
   THREAD_RUN_AGENT: 'ggterm:thread:run-agent',
   THREAD_STOP_AGENT: 'ggterm:thread:stop-agent',
   APPROVAL_DECIDE: 'ggterm:approval:decide',
@@ -87,6 +102,7 @@ export const IPC_CHANNELS = {
   EDIT_ACTION: 'ggterm:edit:action',
   FILE_LIST_DIRECTORY: 'ggterm:file:list-directory',
   FILE_READ: 'ggterm:file:read',
+  FILE_READ_REMOTE: 'ggterm:file:read-remote',
   FILE_WRITE: 'ggterm:file:write',
   FILE_OPEN_EXTERNAL: 'ggterm:file:open-external',
   FILE_REVEAL: 'ggterm:file:reveal',
@@ -253,6 +269,18 @@ export interface ReadLocalFileResult {
   error?: string
 }
 
+export interface ReadRemoteFileInput {
+  threadId?: string
+  hostId: string
+  path: string
+  hostAccountScope?: Record<string, string[]>
+}
+
+export interface ReadRemoteFileResult extends ReadLocalFileResult {
+  hostId?: string
+  hostAlias?: string
+}
+
 export interface WriteLocalFileResult {
   ok: boolean
   path?: string
@@ -386,6 +414,18 @@ export interface SendMessageResult {
   resumed?: boolean
 }
 
+export type EditAndResendMessageInput = Omit<SendMessageInput, 'resume'> & {
+  messageId: string
+}
+
+export interface EditAndResendMessageResult {
+  thread: ThreadRecord
+  messages: ChatMessage[]
+  userMessage: ChatMessage
+  assistantMessage: ChatMessage
+  shouldRun: boolean
+}
+
 export interface ApprovalDecisionInput {
   threadId: string
   messageId: string
@@ -405,13 +445,24 @@ export interface AuditLogOutputResult {
   error?: string
 }
 
+export interface DeleteProjectResult {
+  deleted: boolean
+  reason?: 'not-found' | 'not-empty'
+}
+
 export interface GGTermBridgeAPI {
   bootstrap: () => Promise<BootstrapPayload>
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<AppSettings>
   discoverModels: (input: DiscoverModelsInput) => Promise<ModelDiscoveryResult>
+  scanSkills: () => Promise<SkillScanResult>
+  createSkill: (input: SkillCreateInput) => Promise<SkillMutationResult>
+  updateSkill: (input: SkillUpdateInput) => Promise<SkillMutationResult>
+  readSkill: (path: string) => Promise<SkillEditResult>
+  testMcpServer: (config: McpServerConfig) => Promise<McpServerConnectionTestResult>
+  getMcpGatewayStatus: () => Promise<McpGatewayStatus>
   createProject: (input: CreateProjectInput) => Promise<ProjectRecord>
   updateProject: (projectId: string, patch: Partial<CreateProjectInput>) => Promise<ProjectRecord | null>
-  deleteProject: (projectId: string) => Promise<{ deleted: boolean }>
+  deleteProject: (projectId: string) => Promise<DeleteProjectResult>
   toggleProjectPin: (projectId: string) => Promise<ProjectRecord | null>
   setProjectArchived: (
     projectId: string,
@@ -441,6 +492,9 @@ export interface GGTermBridgeAPI {
   forkThread: (threadId: string) => Promise<{ thread: ThreadRecord; messages: ChatMessage[] } | null>
   deleteThread: (threadId: string) => Promise<{ deleted: boolean }>
   sendMessage: (input: SendMessageInput) => Promise<SendMessageResult>
+  editAndResendMessage: (
+    input: EditAndResendMessageInput
+  ) => Promise<EditAndResendMessageResult>
   runAgent: (input: RunAgentInput) => Promise<{ started: boolean; error?: string }>
   stopAgent: (input: AbortAgentInput) => Promise<AgentAbortResult>
   decideApproval: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>
@@ -481,6 +535,7 @@ export interface GGTermBridgeAPI {
   editAction: (action: EditAction) => void
   listLocalDirectory: (path: string, baseDir?: string) => Promise<ListLocalDirectoryResult>
   readLocalFile: (path: string, baseDir?: string) => Promise<ReadLocalFileResult>
+  readRemoteFile: (input: ReadRemoteFileInput) => Promise<ReadRemoteFileResult>
   writeLocalFile: (
     path: string,
     content: string,

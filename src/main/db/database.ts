@@ -268,9 +268,17 @@ export class GGTermDatabase {
     return updated
   }
 
-  deleteProject(projectId: string): boolean {
+  deleteProject(projectId: string): { deleted: boolean; reason?: 'not-found' | 'not-empty' } {
+    if (!this.listProjects().some((project) => project.id === projectId)) {
+      return { deleted: false, reason: 'not-found' }
+    }
+    if (this.listThreads().some((thread) => thread.projectId === projectId)) {
+      return { deleted: false, reason: 'not-empty' }
+    }
     const res = this.db.prepare('DELETE FROM projects WHERE id = ?').run(projectId)
     return Number(res.changes) > 0
+      ? { deleted: true }
+      : { deleted: false, reason: 'not-found' }
   }
 
   toggleProjectPin(projectId: string): ProjectRecord | null {
@@ -726,6 +734,64 @@ export class GGTermDatabase {
 
     const persisted = this.listThreads().find((thread) => thread.id === forkedThread.id) ?? forkedThread
     return { thread: persisted, messages: forkedMessages }
+  }
+
+  replaceLastUserMessageForEdit(
+    threadId: string,
+    targetMessageId: string,
+    replacementMessages: ChatMessage[]
+  ): { thread: ThreadRecord; messages: ChatMessage[] } | null {
+    const source = this.listThreads().find((thread) => thread.id === threadId)
+    if (!source) return null
+
+    const sourceMessages = this.listMessagesByThread(threadId)
+    const targetIndex = sourceMessages.findIndex((message) => message.id === targetMessageId)
+    if (targetIndex === -1 || sourceMessages[targetIndex]?.role !== 'user') return null
+
+    const hasLaterUserMessage = sourceMessages
+      .slice(targetIndex + 1)
+      .some((message) => message.role === 'user')
+    if (hasLaterUserMessage) return null
+
+    const now = Date.now()
+    const retainedMessages = sourceMessages.slice(0, targetIndex)
+    const removedMessages = sourceMessages.slice(targetIndex)
+    const latestRetainedTimestamp = retainedMessages.reduce(
+      (latest, message) => Math.max(latest, message.createdAt),
+      0
+    )
+    const replacementBaseTime = Math.max(now, latestRetainedTimestamp + 1)
+    const nextMessages: ChatMessage[] = replacementMessages.map((message, index) => ({
+      ...message,
+      threadId,
+      createdAt: replacementBaseTime + index,
+      ...(message.completedAt !== undefined
+        ? { completedAt: replacementBaseTime + index }
+        : {})
+    }))
+    const updatedMessages = [...retainedMessages, ...nextMessages]
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const deleteMessage = this.db.prepare('DELETE FROM messages WHERE id = ?')
+      for (const message of removedMessages) {
+        deleteMessage.run(message.id)
+      }
+      this.db.prepare('DELETE FROM context_summaries WHERE thread_id = ?').run(threadId)
+      for (const message of nextMessages) {
+        this.upsertMessage(message)
+      }
+      this.db
+        .prepare('UPDATE threads SET updated_at = ? WHERE id = ?')
+        .run(now, threadId)
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+
+    const persisted = this.listThreads().find((thread) => thread.id === threadId) ?? source
+    return { thread: persisted, messages: updatedMessages }
   }
 
   listMessagesByThread(threadId: string): ChatMessage[] {

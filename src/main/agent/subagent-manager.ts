@@ -14,12 +14,14 @@ import {
   normalizeReasoningEffort,
   resolveReasoningEffortForModel
 } from '@shared/reasoning-effort'
+import { RESOURCE_LINK_PROMPT_GUIDANCE } from '@shared/resource-links'
 import type {
   ApprovalPolicy,
   AuditLogEntry,
   HostRecord,
   MessagePart,
   ReasoningEffort,
+  SkillDescriptor,
   SubAgentMessage,
   SubAgentRun,
   SubAgentStep
@@ -30,6 +32,9 @@ import {
 } from '../browser/browser-controller'
 import type { GGTermDatabase } from '../db/database'
 import type { LocalShellManager } from '../local/local-shell-manager'
+import { createExternalMcpTools } from '../plugins/mcp-agent-tools'
+import type { McpClientManager, McpToolBinding } from '../plugins/mcp-client-manager'
+import { formatEnabledSkillLines, getEnabledSkills } from '../plugins/skills'
 import type { SshManager } from '../ssh/ssh-manager'
 import type { ApprovalGate } from './approval-gate'
 import {
@@ -58,6 +63,8 @@ Communication with the main agent:
 - Call report_to_parent with kind="result" (or finish with a concise structured final response) once your task is complete, including key evidence, command findings, and clear next steps.
 - The human user may interject directly as well; treat user interjections as high-priority guidance, but keep the main agent as your orchestrator and continue reporting progress, questions, and results to the main agent.
 Respect the active approval policy; mutations that require user approval will pause automatically.
+When enabled skills are listed in your runtime context, call skill_read before applying a matching skill, and use its file parameter for relative references inside the skill directory. External MCP tools may be prefixed mcp_; inspect their descriptions and schemas before calling.
+${RESOURCE_LINK_PROMPT_GUIDANCE}
 Reply in the user's language.`
 
 export interface SubAgentModelDefaults {
@@ -192,7 +199,11 @@ function truncate(text: string, maxChars: number): string {
   return truncateText(text.trim(), maxChars)
 }
 
-function buildSubAgentScopeMessage(session: LiveSubAgentSession, initialTask: string): string {
+function buildSubAgentScopeMessage(
+  session: LiveSubAgentSession,
+  initialTask: string,
+  enabledSkills: readonly SkillDescriptor[] = []
+): string {
   const hostLines = formatAuthorizedHostLines(
     session.hosts,
     '无（本子代理没有已授权远程主机，可使用本地工具或内置浏览器）'
@@ -209,6 +220,7 @@ function buildSubAgentScopeMessage(session: LiveSubAgentSession, initialTask: st
     `- 角色：${session.role || '通用执行子代理'}`,
     `- 使用模型：${session.model.label}（${session.model.modelId}）`,
     ...localLines.map((line) => `- ${line}`),
+    ...(enabledSkills.length > 0 ? formatEnabledSkillLines(enabledSkills) : []),
     '- 已授权远程主机（上下文不预置主机名称；需要名称或分组时调用 list_hosts）：',
     ...hostLines,
     '',
@@ -227,7 +239,10 @@ export class SubAgentManager {
   private readonly parentInboxByThread = new Map<string, SubAgentInboxNotification[]>()
   private readonly runIdsByParentMessage = new Map<string, string[]>()
 
-  constructor(private readonly db: GGTermDatabase) {}
+  constructor(
+    private readonly db: GGTermDatabase,
+    private readonly mcpClientManager: McpClientManager | null = null
+  ) {}
 
   subscribe(listener: (run: SubAgentRun) => void): () => void {
     this.listeners.add(listener)
@@ -680,7 +695,16 @@ export class SubAgentManager {
         onOpenLocalPathRequest: session.parentCtx.onOpenLocalPathRequest
       })
 
-      const baseTools = createAgentTools(subExecutor, { allowSubAgents: false })
+      const mcpResult = this.mcpClientManager
+        ? await this.mcpClientManager.getBindings().catch(() => ({
+            tools: [] as McpToolBinding[],
+            errors: []
+          }))
+        : { tools: [] as McpToolBinding[], errors: [] }
+      const baseTools = {
+        ...createAgentTools(subExecutor, { allowSubAgents: false }),
+        ...createExternalMcpTools(subExecutor, mcpResult.tools)
+      }
       const reportToParentTool = tool({
         description:
           'Send a structured message back to the main agent: progress update, blocking question (yields for parent reply), or final result summary.',
@@ -986,10 +1010,11 @@ export class SubAgentManager {
       latestReportedResult: null,
       parentCtx
     }
+    const enabledSkills = await getEnabledSkills(this.db.getSettings())
     session.conversation = [
       {
         role: 'user',
-        content: buildSubAgentScopeMessage(session, input.task)
+        content: buildSubAgentScopeMessage(session, input.task, enabledSkills)
       }
     ]
 

@@ -8,10 +8,22 @@ import {
 } from 'react'
 import { isReducedMotion } from '../utils/motion'
 
+export interface VirtualMessageListOverlayContext {
+  scrollTop: number
+  viewportHeight: number
+  totalHeight: number
+  offsets: number[]
+  heights: number[]
+  isAtBottom: boolean
+  scrollToOffset: (offset: number) => void
+  scrollToBottom: () => void
+}
+
 interface VirtualMessageListProps<T> {
   items: T[]
   itemKey: (item: T, index: number) => string
   renderItem: (item: T, index: number) => ReactNode
+  renderOverlay?: (context: VirtualMessageListOverlayContext) => ReactNode
   resetKey?: string
   estimatedItemHeight?: number
   overscan?: number
@@ -30,6 +42,7 @@ export function VirtualMessageList<T>({
   items,
   itemKey,
   renderItem,
+  renderOverlay,
   resetKey = '',
   estimatedItemHeight = 96,
   overscan = 6,
@@ -50,6 +63,7 @@ export function VirtualMessageList<T>({
   const rafScrollRef = useRef<number | null>(null)
   const bottomAnimationRef = useRef<number | null>(null)
   const lastPinAtRef = useRef(0)
+  const ignoreStickUntilRef = useRef(0)
   const prevPinSignalRef = useRef(pinToBottomSignal)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(640)
@@ -131,6 +145,26 @@ export function VirtualMessageList<T>({
       }
     }
     bottomAnimationRef.current = requestAnimationFrame(step)
+  }, [])
+
+  const scrollToOffset = useCallback((targetTop: number) => {
+    const el = containerRef.current
+    if (!el) return
+    if (bottomAnimationRef.current !== null) {
+      cancelAnimationFrame(bottomAnimationRef.current)
+      bottomAnimationRef.current = null
+    }
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const nextTop = Math.max(0, Math.min(targetTop, maxScroll))
+    stickBottomRef.current = maxScroll - nextTop <= 24
+    if (isReducedMotion()) {
+      el.scrollTop = nextTop
+      lastScrollTopRef.current = nextTop
+      setScrollTop(nextTop)
+      return
+    }
+    ignoreStickUntilRef.current = performance.now() + 600
+    el.scrollTo({ top: nextTop, behavior: 'smooth' })
   }, [])
 
   const prevLengthRef = useRef(items.length)
@@ -265,14 +299,16 @@ export function VirtualMessageList<T>({
     if (!el) return
     const nextTop = el.scrollTop
     const distanceFromBottom = el.scrollHeight - nextTop - el.clientHeight
-    if (bottomAnimationRef.current === null) {
+    if (bottomAnimationRef.current !== null) {
+      if (distanceFromBottom <= 24) {
+        stickBottomRef.current = true
+      }
+    } else if (performance.now() >= ignoreStickUntilRef.current) {
       if (nextTop < lastScrollTopRef.current - 1) {
         stickBottomRef.current = false
       } else if (distanceFromBottom <= 24) {
         stickBottomRef.current = true
       }
-    } else if (distanceFromBottom <= 24) {
-      stickBottomRef.current = true
     }
     lastScrollTopRef.current = nextTop
     if (rafScrollRef.current !== null) return
@@ -284,46 +320,64 @@ export function VirtualMessageList<T>({
   }
 
   return (
-    <div
-      ref={containerRef}
-      onScroll={handleScroll}
-      onWheel={(event) => {
-        if (event.deltaY < 0) stickBottomRef.current = false
-      }}
-      onTouchStart={(event) => {
-        touchStartYRef.current = event.touches[0]?.clientY ?? null
-      }}
-      onTouchMove={(event) => {
-        const startY = touchStartYRef.current
-        const currentY = event.touches[0]?.clientY
-        if (startY !== null && currentY !== undefined && currentY > startY + 2) {
-          stickBottomRef.current = false
-        }
-      }}
-      onTouchEnd={() => {
-        touchStartYRef.current = null
-      }}
-      className={`overflow-y-auto ${className}`}
-    >
+    <div className="relative min-h-0 flex-1">
       <div
-        className={`relative mx-auto ${contentClassName}`}
-        style={{ height: `${totalHeight}px` }}
+        ref={containerRef}
+        style={{ overflowAnchor: 'none' }}
+        onScroll={handleScroll}
+        onWheel={(event) => {
+          if (event.deltaY < 0) stickBottomRef.current = false
+        }}
+        onTouchStart={(event) => {
+          touchStartYRef.current = event.touches[0]?.clientY ?? null
+        }}
+        onTouchMove={(event) => {
+          const startY = touchStartYRef.current
+          const currentY = event.touches[0]?.clientY
+          if (startY !== null && currentY !== undefined && currentY > startY + 2) {
+            stickBottomRef.current = false
+          }
+        }}
+        onTouchEnd={() => {
+          touchStartYRef.current = null
+        }}
+        className={`h-full overflow-y-auto ${className}`}
       >
-        {items.slice(start, end).map((item, relIdx) => {
-          const idx = start + relIdx
-          const key = itemKey(item, idx)
-          return (
-            <div
-              key={key}
-              data-virtual-item="true"
-              ref={(node) => measureRef(key, node)}
-              style={{ position: 'absolute', top: 0, left: 0, right: 0, transform: `translateY(${offsets[idx]}px)` }}
-            >
-              {renderItem(item, idx)}
-            </div>
-          )
-        })}
+        <div
+          className={`relative mx-auto ${contentClassName}`}
+          style={{ height: `${totalHeight}px` }}
+        >
+          {items.slice(start, end).map((item, relIdx) => {
+            const idx = start + relIdx
+            const key = itemKey(item, idx)
+            return (
+              <div
+                key={key}
+                data-virtual-item="true"
+                ref={(node) => measureRef(key, node)}
+                style={{
+                  position: 'absolute',
+                  top: offsets[idx],
+                  left: 0,
+                  right: 0
+                }}
+              >
+                {renderItem(item, idx)}
+              </div>
+            )
+          })}
+        </div>
       </div>
+      {renderOverlay?.({
+        scrollTop,
+        viewportHeight,
+        totalHeight,
+        offsets,
+        heights,
+        isAtBottom: stickBottomRef.current,
+        scrollToOffset,
+        scrollToBottom: () => animateToBottom(320)
+      })}
     </div>
   )
 }

@@ -6,6 +6,12 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CloseIcon,
+  CopyIcon,
+  EditPencilIcon,
+  FileTextIcon,
+  GlobeIcon,
+  MoreHorizontalIcon,
+  SearchIcon,
   TerminalPromptIcon
 } from './Icons'
 
@@ -16,10 +22,109 @@ export type ProcessTraceEntry =
   | { kind: 'execution'; part: ExecutionBadgePart }
   | { kind: 'approval'; part: ApprovalRequestPart }
 
+export type ProcessCategory =
+  | 'read'
+  | 'search'
+  | 'write'
+  | 'command'
+  | 'browser'
+  | 'other'
+
+export const PROCESS_CATEGORY_ORDER: readonly ProcessCategory[] = [
+  'read',
+  'search',
+  'write',
+  'command',
+  'browser',
+  'other'
+]
+
+const PROCESS_CATEGORY_ICONS = {
+  read: FileTextIcon,
+  search: SearchIcon,
+  write: EditPencilIcon,
+  command: TerminalPromptIcon,
+  browser: GlobeIcon,
+  other: MoreHorizontalIcon
+} as const
+
+export function getProcessCategory(entry: ProcessTraceEntry): ProcessCategory {
+  const toolName = entry.part.toolName ?? ''
+  if (
+    toolName === 'local_read_file' ||
+    toolName === 'sftp_read' ||
+    toolName === 'skill_read' ||
+    toolName === 'local_list_directory' ||
+    toolName === 'sftp_list'
+  ) {
+    return 'read'
+  }
+  if (
+    toolName === 'local_write_file' ||
+    toolName === 'sftp_write' ||
+    toolName === 'sftp_upload' ||
+    toolName === 'sftp_download' ||
+    toolName === 'local_mkdir' ||
+    toolName === 'local_remove' ||
+    toolName === 'local_rename' ||
+    toolName === 'sftp_mkdir' ||
+    toolName === 'sftp_remove' ||
+    toolName === 'sftp_rename'
+  ) {
+    return 'write'
+  }
+  if (toolName.startsWith('browser_')) return 'browser'
+  if (toolName === 'exec_command') {
+    const summary = entry.part.summary?.trim() ?? ''
+    if (/(搜索|检索|查找|search)/i.test(summary)) return 'search'
+    if (/(读取|查看.*文件|打开.*文件|read file)/i.test(summary)) return 'read'
+    const command = entry.part.command.trim()
+    if (!command.includes(';')) {
+      if (/(^|[|]\s*)(rg|grep|egrep|fgrep|ag|ack|fd|findstr|Select-String)\b/i.test(command)) {
+        return 'search'
+      }
+      if (/^(cat|head|tail|sed\s+-n|less|more|nl|Get-Content|type)\b/i.test(command)) {
+        return 'read'
+      }
+    }
+    return 'command'
+  }
+  if (
+    toolName === 'write_stdin' ||
+    toolName === 'list_exec_sessions' ||
+    toolName === 'close_exec_session'
+  ) {
+    return 'command'
+  }
+  return 'other'
+}
+
+export function getProcessCategoryLabel(category: ProcessCategory, count: number): string {
+  switch (category) {
+    case 'read':
+      return `已读取 ${count} 个文件`
+    case 'search':
+      return `已搜索 ${count} 次文件`
+    case 'write':
+      return `已修改 ${count} 个文件`
+    case 'command':
+      return `已执行 ${count} 次命令`
+    case 'browser':
+      return `已操作浏览器 ${count} 次`
+    case 'other':
+      return `已执行 ${count} 次其他操作`
+  }
+}
+
+export function getProcessCategoryIcon(category: ProcessCategory) {
+  return PROCESS_CATEGORY_ICONS[category]
+}
+
 const OUTPUT_PREVIEW_LINES_BELOW_COMMAND = 6
 
 interface ProcessTraceProps {
   entries: ProcessTraceEntry[]
+  category?: ProcessCategory
   onOpenAuditDrawer: (hostId?: string) => void
 }
 
@@ -33,6 +138,74 @@ function entryStatus(
   if (entry.part.status === 'approved') return 'running'
   if (entry.part.status === 'rejected') return 'rejected'
   return entry.part.status === 'failed' ? 'failed' : 'completed'
+}
+
+function getStatusVerb(
+  category: ProcessCategory,
+  status: ReturnType<typeof entryStatus>
+): string {
+  if (status === 'running') {
+    switch (category) {
+      case 'read':
+        return '正在读取'
+      case 'search':
+        return '正在搜索'
+      case 'write':
+        return '正在修改'
+      case 'browser':
+        return '正在操作浏览器'
+      case 'other':
+        return '正在执行'
+      default:
+        return '正在执行命令'
+    }
+  }
+  if (status === 'failed') {
+    switch (category) {
+      case 'read':
+        return '读取失败'
+      case 'search':
+        return '搜索失败'
+      case 'write':
+        return '修改失败'
+      case 'browser':
+        return '浏览器操作失败'
+      case 'other':
+        return '执行失败'
+      default:
+        return '命令执行失败'
+    }
+  }
+  if (status === 'rejected') {
+    switch (category) {
+      case 'read':
+        return '已拒绝读取'
+      case 'search':
+        return '已拒绝搜索'
+      case 'write':
+        return '已拒绝修改'
+      case 'browser':
+        return '已拒绝浏览器操作'
+      case 'other':
+        return '已拒绝'
+      default:
+        return '已拒绝命令'
+    }
+  }
+  switch (category) {
+    case 'read':
+      return '已读取'
+    case 'search':
+      return '已搜索'
+    case 'write':
+      return '已修改'
+    case 'browser':
+      return '已操作浏览器'
+    case 'other':
+      return '已执行'
+    default:
+      return '已运行命令'
+  }
 }
 
 function formatElapsedDuration(milliseconds: number): string {
@@ -64,32 +237,39 @@ function getSectionLabel(toolName?: string): string {
   return 'Tool'
 }
 
+function getExitCode(entry: ProcessTraceEntry): number | undefined {
+  if (entry.kind !== 'execution') return undefined
+  if (typeof entry.part.exitCode === 'number') return entry.part.exitCode
+  const match = entry.part.resultSummary?.match(/(?:exit|退出码)\s*(\d+)/i)
+  return match ? Number(match[1]) : undefined
+}
+
 function ProcessEntryRow({
   entry,
+  category,
   onOpenAuditDrawer
 }: {
   entry: ProcessTraceEntry
+  category: ProcessCategory
   onOpenAuditDrawer: (hostId?: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [outputOverflowing, setOutputOverflowing] = useState(false)
+  const [copiedField, setCopiedField] = useState<'command' | 'output' | null>(null)
   const contentId = useId()
   const outputRef = useRef<HTMLPreElement | null>(null)
+  const copyResetTimerRef = useRef<number | null>(null)
   const status = entryStatus(entry)
   const { part } = entry
+  const CategoryIcon = PROCESS_CATEGORY_ICONS[category]
+  const exitCode = getExitCode(entry)
   const output = part.resultSummary?.trim() ?? ''
   const rawLiveOutput = part.liveOutput ?? ''
   const displayOutput =
     status === 'running' ? rawLiveOutput : rawLiveOutput.trim() ? rawLiveOutput : output
-  const statusVerb =
-    status === 'running'
-      ? '正在执行命令'
-      : status === 'failed'
-        ? '命令执行失败'
-        : status === 'rejected'
-          ? '已拒绝命令'
-          : '已运行命令'
+  const statusVerb = getStatusVerb(category, status)
+  const itemLabel = (part.summary?.trim() || part.command).replace(/\s+/g, ' ')
   const statusText =
     status === 'completed'
       ? '成功'
@@ -97,7 +277,9 @@ function ProcessEntryRow({
         ? '已拒绝'
         : status === 'running'
           ? '运行中'
-          : '失败'
+          : typeof exitCode === 'number'
+            ? `失败 · exit ${exitCode}`
+            : '失败'
   const startedAt = part.startedAt
   const elapsedLabel =
     status === 'running' && startedAt
@@ -118,6 +300,27 @@ function ProcessEntryRow({
     const timer = window.setInterval(() => setNow(Date.now()), 1000)
     return () => window.clearInterval(timer)
   }, [status])
+
+  useEffect(() => {
+    return () => {
+      if (copyResetTimerRef.current !== null) {
+        window.clearTimeout(copyResetTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleCopyField = (field: 'command' | 'output', text: string) => {
+    if (!text) return
+    void navigator.clipboard?.writeText(text)
+    setCopiedField(field)
+    if (copyResetTimerRef.current !== null) {
+      window.clearTimeout(copyResetTimerRef.current)
+    }
+    copyResetTimerRef.current = window.setTimeout(() => {
+      copyResetTimerRef.current = null
+      setCopiedField(null)
+    }, 1500)
+  }
 
   useEffect(() => {
     if (!expanded) {
@@ -149,13 +352,13 @@ function ProcessEntryRow({
         className="group flex w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left transition-colors"
       >
         <span
-          className={`relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border bg-[var(--bg-canvas)] ${
+          className={`relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center ${
             status === 'failed'
-              ? 'border-[var(--status-err-dot)] text-[var(--status-err-ink)]'
-              : 'border-[var(--border-hairline)] text-[var(--ink-secondary)]'
+              ? 'text-[var(--status-err-ink)]'
+              : 'text-[var(--ink-secondary)]'
           }`}
         >
-          <TerminalPromptIcon size={11} strokeWidth={1.8} aria-hidden="true" />
+          <CategoryIcon size={11} strokeWidth={1.8} aria-hidden="true" />
         </span>
         <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
           <span
@@ -172,16 +375,22 @@ function ProcessEntryRow({
               <span className="text-[12px] text-[var(--ink-secondary)]">{elapsedLabel}</span>
             )}
           </span>
+          <span
+            title={itemLabel}
+            className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-secondary)]"
+          >
+            {itemLabel}
+          </span>
           <ChevronRightIcon
             size={12}
-            className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ${
+            className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               expanded ? 'rotate-90' : ''
             }`}
           />
         </span>
       </button>
 
-      <Collapse open={expanded}>
+      <Collapse open={expanded} lightweight unmountWhenClosed>
         <div id={contentId} className="ml-7 pt-2">
           <div
             className={`overflow-hidden rounded-xl border bg-[var(--bg-subtle)] ${
@@ -210,19 +419,35 @@ function ProcessEntryRow({
               </div>
             )}
 
-            <div
-              title={part.command}
-              className="no-scrollbar overflow-x-auto whitespace-pre px-3 py-1.5 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-primary)]"
-            >
-              <span className="select-none text-[var(--ink-secondary)]">$ </span>
-              {part.command}
+            <div className="group/cmd relative">
+              <div
+                title={part.command}
+                className="no-scrollbar overflow-x-auto whitespace-pre py-1.5 pl-3 pr-10 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-primary)]"
+              >
+                <span className="select-none text-[var(--ink-secondary)]">$ </span>
+                {part.command}
+              </div>
+              <button
+                type="button"
+                onClick={() => handleCopyField('command', part.command)}
+                aria-label={copiedField === 'command' ? '已复制命令' : '复制命令'}
+                title={copiedField === 'command' ? '已复制' : '复制命令'}
+                className={`absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] transition-opacity hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
+                  copiedField === 'command'
+                    ? 'text-[var(--accent-link)] opacity-100'
+                    : 'text-[var(--ink-secondary)] opacity-0 group-hover/cmd:opacity-100'
+                }`}
+                style={{ boxShadow: 'var(--shadow-popover)' }}
+              >
+                {copiedField === 'command' ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+              </button>
             </div>
 
             {displayOutput ? (
-              <div className="relative">
+              <div className="group/output relative">
                 <pre
                   ref={outputRef}
-                  className="command-output-scroll overflow-auto whitespace-pre px-3 py-2 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]"
+                  className="command-output-scroll overflow-auto whitespace-pre py-2 pl-3 pr-10 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]"
                   style={{
                     maxHeight: `calc(${OUTPUT_PREVIEW_LINES_BELOW_COMMAND} * 1.65em + 16px)`
                   }}
@@ -241,6 +466,20 @@ function ProcessEntryRow({
                     />
                   </>
                 )}
+                <button
+                  type="button"
+                  onClick={() => handleCopyField('output', displayOutput.trimEnd())}
+                  aria-label={copiedField === 'output' ? '已复制输出' : '复制输出'}
+                  title={copiedField === 'output' ? '已复制' : '复制输出'}
+                  className={`absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] transition-opacity hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
+                    copiedField === 'output'
+                      ? 'text-[var(--accent-link)] opacity-100'
+                      : 'text-[var(--ink-secondary)] opacity-0 group-hover/output:opacity-100'
+                  }`}
+                  style={{ boxShadow: 'var(--shadow-popover)' }}
+                >
+                  {copiedField === 'output' ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                </button>
               </div>
             ) : status === 'running' ? (
               <div className="px-3 py-2 text-[12.5px] text-[var(--ink-secondary)]">
@@ -284,13 +523,18 @@ function ProcessEntryRow({
   )
 }
 
-export function ProcessTrace({ entries, onOpenAuditDrawer }: ProcessTraceProps) {
+export function ProcessTrace({
+  entries,
+  category = 'command',
+  onOpenAuditDrawer
+}: ProcessTraceProps) {
   return (
     <div className="process-trace space-y-1">
       {entries.map((entry) => (
         <ProcessEntryRow
           key={entry.part.id}
           entry={entry}
+          category={category}
           onOpenAuditDrawer={onOpenAuditDrawer}
         />
       ))}

@@ -698,7 +698,7 @@ export class AgentToolExecutor {
       this.deps.upsertPart(approvalPart)
       if (shouldAudit) {
         this.deps.onAuditUpdate?.(
-          this.buildAuditEntry(options, auditId, 'pending', { preview: '已批准，正在执行' })
+          this.buildAuditEntry(options, auditId, 'running', { preview: '已批准，正在执行' })
         )
       }
     } else {
@@ -719,7 +719,7 @@ export class AgentToolExecutor {
       this.deps.upsertPart(executionPart)
       if (shouldAudit) {
         this.deps.onAuditUpdate?.(
-          this.buildAuditEntry(options, auditId, 'pending', { preview: '正在执行' })
+          this.buildAuditEntry(options, auditId, 'running', { preview: '正在执行' })
         )
       }
     }
@@ -763,6 +763,13 @@ export class AgentToolExecutor {
     const collectedOutput = fullOutputRef.current ? await fullOutputRef.current.finish() : null
     const durationMs = Date.now() - startedAt
     const success = Boolean(result.ok)
+    const resultExitCode =
+      result &&
+      typeof result === 'object' &&
+      'exitCode' in result &&
+      (typeof result.exitCode === 'number' || result.exitCode === null)
+        ? (result.exitCode as number | null)
+        : undefined
     const summary = options.summarize
       ? success
         ? options.summarize(result as T)
@@ -805,6 +812,7 @@ export class AgentToolExecutor {
         ...executionPart,
         status: success ? 'completed' : 'failed',
         resultSummary: summaryForUi,
+        ...(resultExitCode !== undefined ? { exitCode: resultExitCode } : {}),
         ...(liveOutput ? { liveOutput } : {})
       })
     }

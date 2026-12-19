@@ -1,0 +1,138 @@
+import { jsonSchema, tool, type JSONSchema7, type ToolSet } from 'ai'
+import type { CallToolResult } from '@ai-sdk/mcp'
+import type { AgentToolExecutor } from '../agent/tool-runtime'
+import { truncateText } from '../agent/tool-runtime'
+import type { McpToolBinding } from './mcp-client-manager'
+
+const MAX_MCP_RESULT_CHARS = 24_000
+
+function sanitizeToolSegment(value: string): string {
+  const normalized = value
+    .normalize('NFKD')
+    .replace(/[^A-Za-z0-9_-]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+  return normalized.slice(0, 22) || 'server'
+}
+
+function createToolKey(
+  binding: McpToolBinding,
+  used: Set<string>
+): string {
+  const base = `mcp_${sanitizeToolSegment(binding.serverName)}_${sanitizeToolSegment(binding.name)}`.slice(
+    0,
+    56
+  )
+  let candidate = base || 'mcp_tool'
+  let suffix = 2
+  while (used.has(candidate)) {
+    candidate = `${base.slice(0, 52)}_${suffix}`
+    suffix += 1
+  }
+  used.add(candidate)
+  return candidate
+}
+
+function formatMcpResult(result: CallToolResult): string {
+  const sections: string[] = []
+  const content: unknown[] = Array.isArray(result.content) ? result.content : []
+  for (const rawItem of content) {
+    if (!rawItem || typeof rawItem !== 'object') continue
+    const item = rawItem as Record<string, unknown>
+    if (item.type === 'text') {
+      const text = typeof item.text === 'string' ? item.text : ''
+      if (text.trim()) sections.push(text)
+      continue
+    }
+    if (item.type === 'resource') {
+      const resource =
+        item.resource && typeof item.resource === 'object'
+          ? (item.resource as Record<string, unknown>)
+          : {}
+      const uri = typeof resource.uri === 'string' ? resource.uri : 'unknown'
+      if (typeof resource.text === 'string' && resource.text) {
+        sections.push(`[resource ${uri}]\n${resource.text}`)
+      } else {
+        sections.push(`[resource ${uri}]`)
+      }
+      continue
+    }
+    if (item.type === 'resource_link') {
+      const name = typeof item.name === 'string' ? item.name : 'resource'
+      const uri = typeof item.uri === 'string' ? item.uri : ''
+      sections.push(`[resource ${name}] ${uri}`)
+      continue
+    }
+    if (item.type === 'image') {
+      const mimeType = typeof item.mimeType === 'string' ? item.mimeType : 'unknown mime type'
+      sections.push(`[image content: ${mimeType}]`)
+      continue
+    }
+    sections.push(JSON.stringify(item))
+  }
+  if (sections.length === 0 && result.structuredContent) {
+    sections.push(JSON.stringify(result.structuredContent, null, 2))
+  }
+  if (sections.length === 0) {
+    sections.push(result.isError ? 'MCP 工具返回错误，但没有错误详情' : 'MCP 工具已返回空结果')
+  }
+  return truncateText(sections.join('\n\n'), MAX_MCP_RESULT_CHARS)
+}
+
+export function createExternalMcpTools(
+  executor: AgentToolExecutor,
+  bindings: readonly McpToolBinding[]
+): ToolSet {
+  const tools: ToolSet = {}
+  const usedNames = new Set<string>()
+
+  for (const binding of bindings) {
+    const toolName = createToolKey(binding, usedNames)
+    const schema =
+      binding.inputSchema && typeof binding.inputSchema === 'object'
+        ? (binding.inputSchema as JSONSchema7)
+        : ({ type: 'object', properties: {} } as JSONSchema7)
+    const description = `External MCP server "${binding.serverName}" tool "${binding.name}"${
+      binding.description ? `: ${binding.description}` : ''
+    }`
+
+    tools[toolName] = tool({
+      description,
+      inputSchema: jsonSchema(schema),
+      execute: async (input, options) => {
+        const args =
+          input && typeof input === 'object' && !Array.isArray(input)
+            ? (input as Record<string, unknown>)
+            : {}
+        const argsPreview = truncateText(JSON.stringify(args), 260)
+        return executor.runGated({
+          toolName,
+          toolCallId: options.toolCallId,
+          abortSignal: options.abortSignal,
+          action: `调用外部 MCP ${binding.serverName}/${binding.name} ${argsPreview}`,
+          summary: `调用 MCP 工具 ${binding.name}`,
+          reason: `使用外部 MCP 服务「${binding.serverName}」提供的能力`,
+          category: binding.readOnly ? 'readonly' : 'mutation',
+          hostAlias: `MCP · ${binding.serverName}`,
+          audit: true,
+          execute: async () => {
+            const result = await binding.callTool(args)
+            return {
+              ok: !result.isError,
+              text: formatMcpResult(result),
+              ...(result.structuredContent
+                ? { structuredContent: result.structuredContent }
+                : {}),
+              ...(result.isError ? { isError: true } : {})
+            }
+          },
+          summarize: (value) =>
+            value.ok
+              ? `已调用 MCP 工具 ${binding.name}`
+              : `MCP 工具 ${binding.name} 返回错误`
+        })
+      }
+    })
+  }
+
+  return tools
+}

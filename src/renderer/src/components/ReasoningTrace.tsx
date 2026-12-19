@@ -25,7 +25,7 @@ export function ReasoningTrace({ text, isComplete }: ReasoningTraceProps) {
         aria-controls={contentId}
         className="group inline-flex max-w-full items-center gap-2 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
       >
-        <span className="relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[var(--ink-secondary)]">
+        <span className="relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
           {!isComplete ? (
             <span
               aria-hidden="true"
@@ -42,14 +42,14 @@ export function ReasoningTrace({ text, isComplete }: ReasoningTraceProps) {
             size={12}
             strokeWidth={1.9}
             aria-hidden="true"
-            className={`shrink-0 transition-transform duration-200 ${
+            className={`shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
               expanded ? 'rotate-90' : ''
             }`}
           />
         </span>
       </button>
 
-      <Collapse open={expanded}>
+      <Collapse open={expanded} lightweight unmountWhenClosed>
         <div id={contentId} className="ml-7 pt-1.5">
           <div className="max-h-72 overflow-y-auto whitespace-pre-wrap break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[13px] leading-[1.65] text-[var(--ink-secondary)]">
             {hasText ? visibleText : '正在生成思考内容…'}

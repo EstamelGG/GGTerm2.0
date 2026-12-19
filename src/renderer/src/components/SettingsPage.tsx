@@ -9,8 +9,16 @@ import type {
   FontSizeScale,
   ModelDiscoveryResult,
   ModelPreset,
+  McpGatewayStatus,
+  McpServerConfig,
+  McpServerConnectionTestResult,
   ReasoningEffort,
   SendShortcut,
+  SkillCreateInput,
+  SkillEditResult,
+  SkillMutationResult,
+  SkillScanResult,
+  SkillUpdateInput,
   ThemeMode,
   ThemePreset
 } from '@shared/types'
@@ -45,12 +53,14 @@ import {
   ComposeIcon,
   InfoIcon,
   ModelChipIcon,
+  PluginGridIcon,
   PolicyOctagonIcon,
   SearchIcon,
   SettingsGearIcon,
   SunIcon
 } from './Icons'
 import { Select, type SelectOption } from './Select'
+import { ExtensionsSettings } from './ExtensionsSettings'
 import { normalizeHexColor } from '../utils/color'
 
 interface SettingsPageProps {
@@ -61,9 +71,23 @@ interface SettingsPageProps {
   onClose: () => void
   onSave: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<void>
   onDiscoverModels: (input: DiscoverModelsInput) => Promise<ModelDiscoveryResult>
+  onScanSkills: () => Promise<SkillScanResult>
+  onCreateSkill: (input: SkillCreateInput) => Promise<SkillMutationResult>
+  onUpdateSkill: (input: SkillUpdateInput) => Promise<SkillMutationResult>
+  onReadSkill: (path: string) => Promise<SkillEditResult>
+  onTestMcpServer: (config: McpServerConfig) => Promise<McpServerConnectionTestResult>
+  onGetMcpGatewayStatus: () => Promise<McpGatewayStatus>
+  onPickDirectory: () => Promise<string | null>
 }
 
-export type SettingsSection = 'appearance' | 'editor' | 'approval' | 'models' | 'general' | 'about'
+export type SettingsSection =
+  | 'appearance'
+  | 'editor'
+  | 'approval'
+  | 'models'
+  | 'extensions'
+  | 'general'
+  | 'about'
 
 interface SettingJumpTarget {
   section: SettingsSection
@@ -112,6 +136,14 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
         keywords:
           '模型 接口 token api key 密钥 地址 思维强度 推理 上下文 接口连接 模型配置 deepseek openai model api reasoning',
         settingNames: ['接口地址', 'API Key', '默认模型', '默认思维强度', '上下文窗口']
+      },
+      {
+        id: 'extensions',
+        label: '插件与技能',
+        icon: PluginGridIcon,
+        keywords:
+          '插件 技能 mcp model context protocol skills 目录 外部 工具 扩展 server 引用',
+        settingNames: ['对外 MCP 服务', '外部 MCP 服务', '技能']
       }
     ]
   },
@@ -267,7 +299,7 @@ function normalizeEndpoint(value?: string): string {
   }
 }
 
-function SectionHeader({ title, description }: { title: string; description?: string }) {
+export function SectionHeader({ title, description }: { title: string; description?: string }) {
   return (
     <div className="mb-7">
       <h1 className="text-[18.5px] font-semibold text-[var(--ink-primary)]">{title}</h1>
@@ -280,7 +312,7 @@ function SectionHeader({ title, description }: { title: string; description?: st
   )
 }
 
-function ToggleSwitch({
+export function ToggleSwitch({
   checked,
   onChange,
   label
@@ -363,7 +395,7 @@ function ColorModePreview({ mode }: { mode: ThemeMode }) {
   )
 }
 
-function SettingGroup({
+export function SettingGroup({
   label,
   action,
   className = '',
@@ -385,7 +417,7 @@ function SettingGroup({
   )
 }
 
-function SettingRow({
+export function SettingRow({
   title,
   searchName,
   description,
@@ -476,7 +508,14 @@ export function SettingsPage({
   initialSection = 'appearance',
   onClose,
   onSave,
-  onDiscoverModels
+  onDiscoverModels,
+  onScanSkills,
+  onCreateSkill,
+  onUpdateSkill,
+  onReadSkill,
+  onTestMcpServer,
+  onGetMcpGatewayStatus,
+  onPickDirectory
 }: SettingsPageProps) {
   const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection)
   const [query, setQuery] = useState('')
@@ -1727,6 +1766,19 @@ export function SettingsPage({
           {activeSection === 'editor' && renderEditor()}
           {activeSection === 'approval' && renderApproval()}
           {activeSection === 'models' && renderModels()}
+          {activeSection === 'extensions' && (
+            <ExtensionsSettings
+              settings={settings}
+              onSave={onSave}
+              onScanSkills={onScanSkills}
+              onCreateSkill={onCreateSkill}
+              onUpdateSkill={onUpdateSkill}
+              onReadSkill={onReadSkill}
+              onTestMcpServer={onTestMcpServer}
+              onGetMcpGatewayStatus={onGetMcpGatewayStatus}
+              onPickDirectory={onPickDirectory}
+            />
+          )}
           {activeSection === 'general' && renderGeneral()}
           {activeSection === 'about' && renderAbout()}
         </div>

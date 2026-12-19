@@ -16,8 +16,10 @@
     "typecheck:web": "tsc --noEmit -p tsconfig.web.json"
   },
   "dependencies": {
+    "@ai-sdk/mcp": "2.0.119",
     "@ai-sdk/openai-compatible": "^3.0.107",
     "@hookform/resolvers": "^7.0.21",
+    "@modelcontextprotocol/sdk": "1.32.3",
     "@xterm/addon-fit": "^0.11.0",
     "@xterm/xterm": "^6.0.0",
     "ai": "^7.1.9",

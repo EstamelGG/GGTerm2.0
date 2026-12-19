@@ -9,8 +9,10 @@ import {
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
+  type EditAndResendMessageInput,
   type EditAction,
   type GGTermBridgeAPI,
+  type ReadRemoteFileInput,
   type RunAgentInput,
   type SendMessageInput,
   type ShellLocalStartInput,
@@ -22,7 +24,14 @@ import {
   type TestHostConnectionInput,
   type UpdateThreadPatch
 } from '@shared/ipc'
-import type { AppSettings, DiscoverModelsInput, ThemeMode } from '@shared/types'
+import type {
+  AppSettings,
+  DiscoverModelsInput,
+  McpServerConfig,
+  SkillCreateInput,
+  SkillUpdateInput,
+  ThemeMode
+} from '@shared/types'
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_event: Electron.IpcRendererEvent, payload: T) => {
@@ -38,6 +47,15 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_UPDATE, patch),
   discoverModels: (input: DiscoverModelsInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.MODELS_DISCOVER, input),
+  scanSkills: () => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_SCAN),
+  createSkill: (input: SkillCreateInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SKILL_CREATE, input),
+  updateSkill: (input: SkillUpdateInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SKILL_UPDATE, input),
+  readSkill: (path: string) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_READ, path),
+  testMcpServer: (config: McpServerConfig) =>
+    ipcRenderer.invoke(IPC_CHANNELS.MCP_SERVER_TEST, config),
+  getMcpGatewayStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GATEWAY_STATUS),
   createProject: (input: CreateProjectInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROJECT_CREATE, input),
   updateProject: (projectId: string, patch: Partial<CreateProjectInput>) =>
@@ -66,6 +84,8 @@ const bridge: GGTermBridgeAPI = {
   deleteThread: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_DELETE, threadId),
   sendMessage: (input: SendMessageInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_SEND_MESSAGE, input),
+  editAndResendMessage: (input: EditAndResendMessageInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.THREAD_EDIT_AND_RESEND, input),
   runAgent: (input: RunAgentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_RUN_AGENT, input),
   stopAgent: (input: AbortAgentInput) =>
@@ -127,6 +147,8 @@ const bridge: GGTermBridgeAPI = {
   listLocalDirectory: (path, baseDir) =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_LIST_DIRECTORY, path, baseDir),
   readLocalFile: (path, baseDir) => ipcRenderer.invoke(IPC_CHANNELS.FILE_READ, path, baseDir),
+  readRemoteFile: (input: ReadRemoteFileInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILE_READ_REMOTE, input),
   writeLocalFile: (path, content, baseDir) =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_WRITE, path, content, baseDir),
   openLocalPathExternal: (path, baseDir) =>

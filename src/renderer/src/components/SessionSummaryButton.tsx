@@ -72,6 +72,7 @@ function normalizeSummaryUrl(rawUrl: string): string | null {
 function getAuditStatusColor(status: AuditLogEntry['status']): string {
   if (status === 'failed' || status === 'rejected') return 'var(--status-err-dot)'
   if (status === 'pending') return 'var(--warning)'
+  if (status === 'running') return 'var(--accent)'
   return 'var(--status-ok-dot)'
 }
 

@@ -22,7 +22,16 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   sendShortcut: 'enter',
   spellCheck: true,
   showContextUsage: true,
-  autoArchiveInactiveDays: 0
+  autoArchiveInactiveDays: 0,
+  mcpClients: [],
+  mcpGateway: {
+    enabled: false,
+    host: '127.0.0.1',
+    port: 3927,
+    authToken: ''
+  },
+  skills: [],
+  skillDirectories: []
 }
 
 export function createEmptyBootstrapPayload(settings: AppSettings): BootstrapPayload {

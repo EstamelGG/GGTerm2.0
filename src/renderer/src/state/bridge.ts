@@ -6,9 +6,11 @@ import type {
   CreateHostInput,
   CreateProjectInput,
   DataChangedScope,
+  EditAndResendMessageInput,
   EditAction,
   GGTermBridgeAPI,
   LocalOpenRequestEvent,
+  ReadRemoteFileInput,
   RunAgentInput,
   SendMessageInput,
   ShellLocalStartInput,
@@ -41,6 +43,7 @@ import type {
   DiscoverModelsInput,
   HostFolder,
   HostRecord,
+  McpServerConfig,
   MessagePart,
   ProjectRecord,
   StreamCoalescedChunk,
@@ -72,7 +75,16 @@ const DEFAULT_WEB_SETTINGS: AppSettings = {
   sendShortcut: 'enter',
   spellCheck: true,
   showContextUsage: true,
-  autoArchiveInactiveDays: 0
+  autoArchiveInactiveDays: 0,
+  mcpClients: [],
+  mcpGateway: {
+    enabled: false,
+    host: '127.0.0.1',
+    port: 3927,
+    authToken: ''
+  },
+  skills: [],
+  skillDirectories: []
 }
 
 function createWebFallbackBridge(): GGTermBridgeAPI {
@@ -149,6 +161,32 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         apiBaseURL: input.apiBaseURL,
         apiKey: input.apiKey?.trim() || savedApiKey
       }),
+    scanSkills: async () => ({
+      ok: true,
+      skills: [],
+      roots: []
+    }),
+    createSkill: async () => ({
+      ok: false,
+      error: '浏览器预览模式无法写入本地技能目录，请使用桌面端'
+    }),
+    updateSkill: async () => ({
+      ok: false,
+      error: '浏览器预览模式无法写入本地技能目录，请使用桌面端'
+    }),
+    readSkill: async () => ({
+      ok: false,
+      error: '浏览器预览模式无法读取本地技能文件，请使用桌面端'
+    }),
+    testMcpServer: async (_config: McpServerConfig) => ({
+      ok: false,
+      error: '浏览器预览模式无法连接外部 MCP 服务，请使用桌面端'
+    }),
+    getMcpGatewayStatus: async () => ({
+      running: false,
+      host: '127.0.0.1',
+      port: 3927
+    }),
     createProject: async (input: CreateProjectInput) => {
       const now = Date.now()
       const project: ProjectRecord = {
@@ -180,10 +218,15 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       return target
     },
     deleteProject: async (projectId: string) => {
+      if (!state.projects.some((project) => project.id === projectId)) {
+        return { deleted: false, reason: 'not-found' }
+      }
+      if (state.threads.some((thread) => thread.projectId === projectId)) {
+        return { deleted: false, reason: 'not-empty' }
+      }
       state = {
         ...state,
-        projects: state.projects.filter((p) => p.id !== projectId),
-        threads: state.threads.map((t) => (t.projectId === projectId ? { ...t, projectId: null } : t))
+        projects: state.projects.filter((p) => p.id !== projectId)
       }
       return { deleted: true }
     },
@@ -503,6 +546,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         const assistantMessage: ChatMessage = {
           ...placeholder,
           isStreaming: false,
+          completedAt: now + 1,
           parts: [
             {
               id: partId,
@@ -564,6 +608,139 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       })
 
       return { userMessage, assistantMessage: placeholder, shouldRun: false }
+    },
+    editAndResendMessage: async (input: EditAndResendMessageInput) => {
+      const source = state.threads.find((thread) => thread.id === input.threadId)
+      if (!source) throw new Error('会话不存在')
+
+      const sourceMessages = state.messagesByThread[input.threadId] ?? []
+      const targetIndex = sourceMessages.findIndex((message) => message.id === input.messageId)
+      if (targetIndex === -1 || sourceMessages[targetIndex]?.role !== 'user') {
+        throw new Error('只能编辑用户消息')
+      }
+      const lastUserIndex = sourceMessages.reduce(
+        (latest, message, index) => (message.role === 'user' ? index : latest),
+        -1
+      )
+      if (targetIndex !== lastUserIndex) {
+        throw new Error('仅支持编辑最近一条用户消息')
+      }
+
+      const imageInputs = (input.images ?? []).filter(
+        (image) => image.data.trim().length > 0 && image.mediaType.startsWith('image/')
+      )
+      if (!input.content.trim() && imageInputs.length === 0) {
+        throw new Error('消息内容不能为空')
+      }
+
+      const now = Date.now()
+      const updatedThread: ThreadRecord = {
+        ...source,
+        updatedAt: now
+      }
+      const retainedMessages = sourceMessages.slice(0, targetIndex)
+      const latestRetainedTimestamp = retainedMessages.reduce(
+        (latest, message) => Math.max(latest, message.createdAt),
+        0
+      )
+      const baseTime = Math.max(now, latestRetainedTimestamp + 1)
+      const userMessage: ChatMessage = {
+        id: `msg-${Math.random().toString(36).slice(2, 10)}`,
+        threadId: source.id,
+        role: 'user',
+        createdAt: baseTime,
+        parts: [
+          { id: `p-${now}-edit-u`, type: 'text', text: input.content },
+          ...imageInputs.slice(0, 6).map((image, index) => ({
+            id: `p-${now}-edit-image-${index}`,
+            type: 'image' as const,
+            data: image.data,
+            mediaType: image.mediaType,
+            ...(image.name ? { name: image.name } : {})
+          }))
+        ]
+      }
+      const partId = `p-${now}-edit-a`
+      const hasModelConfig = Boolean(savedApiKey.trim() && state.settings.apiBaseURL.trim())
+      const assistantMessage: ChatMessage = hasModelConfig
+        ? {
+            id: `msg-${Math.random().toString(36).slice(2, 10)}`,
+            threadId: source.id,
+            role: 'assistant',
+            createdAt: baseTime + 1,
+            parts: [],
+            isStreaming: true
+          }
+        : {
+            id: `msg-${Math.random().toString(36).slice(2, 10)}`,
+            threadId: source.id,
+            role: 'assistant',
+            createdAt: baseTime + 1,
+            completedAt: baseTime + 1,
+            parts: [
+              {
+                id: partId,
+                type: 'text',
+                text: '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+              }
+            ],
+            isStreaming: false
+          }
+      const messages = [...retainedMessages, userMessage, assistantMessage]
+      state = {
+        ...state,
+        threads: state.threads.map((thread) =>
+          thread.id === source.id ? updatedThread : thread
+        ),
+        messagesByThread: { ...state.messagesByThread, [source.id]: messages }
+      }
+
+      if (hasModelConfig) {
+        const reply =
+          '当前为浏览器预览模式，未连接 Electron 主进程，无法运行 ToolLoopAgent 或执行 SSH 工具。请使用桌面端启动应用后发送消息。'
+        const chunks = reply.match(/.{1,12}/g) ?? [reply]
+        chunks.forEach((delta, idx) => {
+          setTimeout(() => {
+            for (const listener of streamListeners) {
+              listener({
+                threadId: source.id,
+                messageId: assistantMessage.id,
+                partId,
+                kind: 'text-delta',
+                delta
+              })
+            }
+            if (idx === chunks.length - 1) {
+              const finalMessage: ChatMessage = {
+                ...assistantMessage,
+                isStreaming: false,
+                completedAt: Date.now(),
+                parts: [{ id: partId, type: 'text', text: reply }]
+              }
+              state = {
+                ...state,
+                messagesByThread: {
+                  ...state.messagesByThread,
+                  [source.id]: (
+                    state.messagesByThread[source.id] ?? []
+                  ).map((message) =>
+                    message.id === assistantMessage.id ? finalMessage : message
+                  )
+                }
+              }
+              emitStreamDone({ threadId: source.id, messageId: assistantMessage.id })
+            }
+          }, 18 * (idx + 1))
+        })
+      }
+
+      return {
+        thread: updatedThread,
+        messages,
+        userMessage,
+        assistantMessage,
+        shouldRun: false
+      }
     },
     runAgent: async (_input: RunAgentInput) => {
       return {
@@ -775,6 +952,12 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         path,
         error: '浏览器预览仅支持访问已授权的本地文件，请在桌面端查看真实文件'
       },
+    readRemoteFile: async (input: ReadRemoteFileInput) => ({
+      ok: false,
+      hostId: input.hostId,
+      path: input.path,
+      error: '浏览器预览模式无法通过 SFTP 读取远程文件，请使用桌面端'
+    }),
     writeLocalFile: async (path, content, baseDir) =>
       (await writePickedLocalFile(path, content, baseDir)) ?? {
         ok: false,

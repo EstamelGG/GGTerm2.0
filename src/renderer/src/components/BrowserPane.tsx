@@ -1,7 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { FolderOpen, History, ShieldAlert, Star } from 'lucide-react'
 import type { BrowserDownloadEntry } from '@shared/ipc'
-import type { HostRecord } from '@shared/types'
 import { getBridge } from '../state/bridge'
 import { useDismissable } from '../hooks/useDismissable'
 import {
@@ -30,7 +29,6 @@ interface BrowserPaneProps {
   sessionKey?: string
   url?: string
   isActive?: boolean
-  sessionHosts: HostRecord[]
   recentUrls: BrowserHistoryEntry[]
   browserHistory: BrowserHistoryEntry[]
   browserFavorites: BrowserFavorite[]
@@ -128,7 +126,6 @@ export function BrowserPane({
   sessionKey,
   url,
   isActive = true,
-  sessionHosts,
   recentUrls,
   browserHistory,
   browserFavorites,
@@ -556,17 +553,6 @@ export function BrowserPane({
     setConfirmClearHistory(false)
     setLibraryNotice(null)
   }
-
-  const quickTargets = useMemo(
-    () => [
-      ...sessionHosts.slice(0, 3).map((host) => ({
-        label: host.alias,
-        url: `http://${host.hostname}`
-      })),
-      { label: 'localhost:8080', url: 'http://localhost:8080' }
-    ],
-    [sessionHosts]
-  )
 
   const commitUrl = (raw: string) => {
     if (agentLocked) return
@@ -1188,24 +1174,6 @@ export function BrowserPane({
               </section>
             )}
 
-            <section className="mt-5">
-              <h3 className="mb-1.5 px-1 text-[11.5px] font-medium text-[var(--ink-secondary)]">
-                快捷访问
-              </h3>
-              <div className="flex flex-wrap gap-1.5">
-                {quickTargets.map((item) => (
-                  <button
-                    key={item.url}
-                    type="button"
-                    onClick={() => commitUrl(item.url)}
-                    disabled={agentLocked}
-                    className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 font-mono text-[12.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-                  >
-                    {item.label}
-                  </button>
-                ))}
-              </div>
-            </section>
           </div>
         </div>
       ) : isElectronRuntime ? (

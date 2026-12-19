@@ -117,7 +117,6 @@ interface RightDrawerProps {
   onBindRemoteShellHost: (tabId: string, hostId: string, title: string) => void
   onToggleFullscreen: () => void
   onCollapseDrawer: () => void
-  onToggleSubAgentPause: (runId: string) => void
   onSendSubAgentMessage: (
     runId: string,
     message: string
@@ -226,7 +225,6 @@ export function RightDrawer({
   onBindRemoteShellHost,
   onToggleFullscreen,
   onCollapseDrawer,
-  onToggleSubAgentPause,
   onSendSubAgentMessage,
   onPredictComposer,
   onAddLocalDir,
@@ -475,7 +473,13 @@ export function RightDrawer({
   useEffect(() => {
     if (activeTab?.kind !== 'audit') return
     for (const entry of filteredAudits) {
-      if (!expandedAuditIds[entry.id] || entry.status === 'pending') continue
+      if (
+        !expandedAuditIds[entry.id] ||
+        entry.status === 'pending' ||
+        entry.status === 'running'
+      ) {
+        continue
+      }
       const key = getAuditOutputKey(entry)
       if (auditOutputs[entry.id]?.key === key) continue
       void loadAuditOutput(entry)
@@ -764,7 +768,6 @@ export function RightDrawer({
                     sessionKey={entry.sessionKey}
                     url={entry.tab.url}
                     isActive={isVisibleBrowser}
-                    sessionHosts={scopedHosts}
                     recentUrls={recentBrowserUrls}
                     browserHistory={browserHistory}
                     browserFavorites={browserFavorites}
@@ -1043,22 +1046,6 @@ export function RightDrawer({
             runs={subAgents}
             focusRunId={activeTab.subAgentId}
             contextMode={contextMode}
-            onTogglePause={onToggleSubAgentPause}
-            onOpenAudit={() => {
-              setAuditHostFilter('all')
-              onOpenToolInTab('audit')
-            }}
-            onOpenShell={(run) => {
-              if (!run.hostId) return
-              onOpenToolInTab('remote-shell', {
-                hostId: run.hostId,
-                title: run.hostAlias
-              })
-            }}
-            onOpenMetrics={(run) => {
-              if (!run.hostId) return
-              onOpenToolInTab('metrics', { hostId: run.hostId })
-            }}
             onSendMessage={onSendSubAgentMessage}
             onPredictComposer={onPredictComposer}
           />
@@ -1120,6 +1107,7 @@ export function RightDrawer({
               <div className="divide-y divide-[var(--border-hairline)]">
                 {filteredAudits.map((entry) => {
                   const isPending = entry.status === 'pending'
+                  const isRunning = entry.status === 'running'
                   const isExpanded = isPending || Boolean(expandedAuditIds[entry.id])
                   const outputKey = getAuditOutputKey(entry)
                   const outputState = auditOutputs[entry.id]
@@ -1129,9 +1117,12 @@ export function RightDrawer({
                       ? outputState.content ?? ''
                       : undefined
                   const isLoadingOutput =
-                    !isPending && (!hasCurrentOutput || outputState?.status === 'loading')
+                    !isPending &&
+                    !isRunning &&
+                    (!hasCurrentOutput || outputState?.status === 'loading')
                   const outputError =
                     !isPending &&
+                    !isRunning &&
                     hasCurrentOutput &&
                     outputState?.status === 'error'
                       ? outputState.error ?? '无法读取完整输出'
@@ -1143,9 +1134,13 @@ export function RightDrawer({
                       ? '已完成'
                       : isPending
                         ? '待确认'
+                        : isRunning
+                          ? '执行中'
                         : entry.status === 'rejected'
                           ? '已拒绝'
-                          : '只读'
+                          : entry.status === 'failed'
+                            ? '失败'
+                            : '只读'
 
                   return (
                     <div
@@ -1169,7 +1164,7 @@ export function RightDrawer({
                         <div className="flex min-w-0 flex-1 items-start gap-1.5">
                           <ChevronRightIcon
                             size={12}
-                            className={`mt-1 shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                            className={`mt-1 shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                               isExpanded ? 'rotate-90' : ''
                             }`}
                           />
@@ -1200,9 +1195,14 @@ export function RightDrawer({
                           style={{
                             color: isPending
                               ? 'var(--status-warn-text)'
-                              : entry.category === 'mutation' && entry.status === 'completed'
-                                ? 'var(--status-ok-ink)'
-                                : 'var(--ink-secondary)'
+                              : isRunning
+                                ? 'var(--accent-link)'
+                                : entry.status === 'rejected' || entry.status === 'failed'
+                                  ? 'var(--status-err-ink)'
+                                  : entry.category === 'mutation' &&
+                                      entry.status === 'completed'
+                                    ? 'var(--status-ok-ink)'
+                                    : 'var(--ink-secondary)'
                           }}
                         >
                           {statusText}
@@ -1247,6 +1247,12 @@ export function RightDrawer({
                           {isPending && (
                             <div className="pt-1 text-[12px] text-[var(--status-warn-text)]">
                               请在输入框上方的审批卡中处理
+                            </div>
+                          )}
+                          {isRunning && (
+                            <div className="inline-flex items-center gap-1 pt-1 text-[11.5px] text-[var(--ink-secondary)]">
+                              <ActivityRingIcon size={9} />
+                              <span>命令正在执行中...</span>
                             </div>
                           )}
                         </div>

@@ -1,16 +1,14 @@
-import { Fragment, memo, useMemo, useState, type ReactNode } from 'react'
-import {
-  findLocalPathRanges,
-  formatPathMiddleEllipsis,
-  isInlineCodeLocalPath
-} from '@shared/local-path'
-import { parseCommandLinkUrl, type SlashCommandDef } from '@shared/composer-directives'
+import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { formatPathMiddleEllipsis, getPathDisplayName } from '@shared/local-path'
+import { parseResourceLinkUrl, type ResourceLink } from '@shared/resource-links'
+import type { SlashCommandDef } from '@shared/composer-directives'
 import {
   CheckIcon,
   CopyIcon,
   ExternalLinkIcon,
   FileTextIcon,
-  FolderOpenIcon
+  FolderOpenIcon,
+  HostNodeIcon
 } from './Icons'
 import { useLocalFileActions } from './LocalFileActions'
 import { useSmoothStreamingText } from '../hooks/useSmoothStreamingText'
@@ -27,9 +25,7 @@ type ParsedBlock =
   | { kind: 'hr'; raw: string }
   | { kind: 'paragraph'; text: string; raw: string }
 
-type PlainRange =
-  | { kind: 'path'; start: number; end: number; path: string }
-  | { kind: 'url'; start: number; end: number; url: string }
+type PlainRange = { kind: 'url'; start: number; end: number; url: string }
 
 const HR_RE = /^\s{0,3}([-*_])(?:\s*\1){2,}\s*$/
 const HEADING_RE = /^\s{0,3}(#{1,6})\s+(.+?)\s*$/
@@ -241,92 +237,120 @@ function parseMarkdownBlocks(source: string): ParsedBlock[] {
   return blocks
 }
 
-function LocalPathLink({
-  path,
-  variant
+function formatResourceLinkLabel(label: string, fallbackPath: string): string {
+  const trimmed = label.trim()
+  if (!trimmed) return getPathDisplayName(fallbackPath)
+  if (trimmed.length > 56 && trimmed.includes('/')) {
+    return formatPathMiddleEllipsis(trimmed, 56)
+  }
+  return trimmed
+}
+
+function ResourceLinkChip({
+  link,
+  label
 }: {
-  path: string
-  variant: 'code' | 'plain'
+  link: Exclude<ResourceLink, { kind: 'command' }>
+  label: string
 }) {
-  const { openLocalPath, openExternal, resolveLocalPathTarget } = useLocalFileActions()
-  const resolved = resolveLocalPathTarget(path)
-  if (resolved.unresolvedTruncated) {
-    if (variant === 'code') {
-      return (
-        <code
-          title={path}
-          className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ink-primary)]"
-        >
-          {path}
-        </code>
-      )
-    }
+  const {
+    openLocalPath,
+    openRemotePath,
+    openHostShell,
+    openExternal,
+    isLocalPathAccessible,
+    getKnownHost
+  } = useLocalFileActions()
+
+  if (link.kind === 'host') {
+    const host = getKnownHost(link.hostId)
+    const text = label.trim() || host?.alias || link.hostId
+    const title = host
+      ? `打开远程 Shell：${host.alias} (${host.hostname}:${host.port || 22})`
+      : `打开远程 Shell：${link.hostId}`
     return (
-      <span title={path} className="font-mono text-[13px] text-[var(--ink-primary)]">
-        {path}
+      <span className="group inline-flex max-w-full items-center align-baseline">
+        <button
+          type="button"
+          onClick={() => openHostShell(link.hostId)}
+          title={title}
+          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+        >
+          <HostNodeIcon size={11} className="shrink-0 text-[var(--accent-soft-ink)]" />
+          <span className="max-w-[320px] truncate">{text}</span>
+          <span className="rounded bg-[var(--bg-elevated)] px-1 py-[1px] font-sans text-[9.5px] font-semibold uppercase leading-none tracking-wide text-[var(--ink-secondary)]">
+            SSH
+          </span>
+        </button>
       </span>
     )
   }
-  const targetPath = resolved.path
-  const isDirectory = resolved.isDirectory
-  const Icon = isDirectory ? FolderOpenIcon : FileTextIcon
-  const openTitle = isDirectory
-    ? `打开目录 ${targetPath}`
-    : `在本地文件查看器中打开 ${targetPath}`
-  const displayPath = formatPathMiddleEllipsis(targetPath)
 
-  if (variant === 'code') {
+  if (link.kind === 'remote-file') {
+    const host = getKnownHost(link.hostId)
+    const display = formatResourceLinkLabel(label, link.path)
+    const title = `通过 SFTP 在 ${host?.alias ?? link.hostId} 上打开 ${link.path}`
     return (
-      <span className="group my-0.5 inline-flex max-w-full items-center gap-0.5 rounded-md bg-[var(--accent-soft-bg)] py-0.5 pl-1.5 pr-0.5 align-baseline font-mono text-[12.5px] text-[var(--accent-soft-ink)]">
+      <span className="group my-0.5 inline-flex max-w-full items-center rounded-md border border-[var(--remote-link-border)] bg-[var(--remote-link-bg)] py-0.5 pl-1.5 pr-1.5 align-baseline font-mono text-[12.5px] text-[var(--remote-link-ink)]">
         <button
           type="button"
-          onClick={() => void openLocalPath(targetPath)}
-          title={openTitle}
+          onClick={() => void openRemotePath(link.path, link.hostId)}
+          title={title}
           className="inline-flex min-w-0 items-center gap-1 text-left hover:underline"
         >
-          <Icon size={11} className="shrink-0" />
-          <span className="whitespace-nowrap">{displayPath}</span>
+          <HostNodeIcon size={11} className="shrink-0" />
+          <span className="max-w-[420px] truncate">{display}</span>
+          <span className="rounded bg-[var(--remote-link-badge-bg)] px-1 py-[1px] font-sans text-[9.5px] font-semibold uppercase leading-none tracking-wide text-[var(--remote-link-badge-ink)]">
+            SFTP
+          </span>
         </button>
+      </span>
+    )
+  }
+
+  const isDirectory = link.kind === 'local-directory'
+  const Icon = isDirectory ? FolderOpenIcon : FileTextIcon
+  const display = formatResourceLinkLabel(label, link.path)
+  if (!isLocalPathAccessible(link.path)) {
+    return (
+      <span
+        title={`路径未在当前会话授权：${link.path}`}
+        className="inline-flex max-w-full items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 align-baseline font-mono text-[12.5px] text-[var(--ink-secondary)]"
+      >
+        <Icon size={11} className="shrink-0" />
+        <span className="max-w-[420px] truncate">{display}</span>
+      </span>
+    )
+  }
+
+  const title = isDirectory
+    ? `打开本地目录 ${link.path}`
+    : `在本地文件查看器中打开 ${link.path}`
+  return (
+    <span className="group my-0.5 inline-flex max-w-full items-center gap-0.5 rounded-md bg-[var(--accent-soft-bg)] py-0.5 pl-1.5 pr-0.5 align-baseline font-mono text-[12.5px] text-[var(--accent-soft-ink)]">
+      <button
+        type="button"
+        onClick={() => void openLocalPath(link.path)}
+        title={title}
+        className="inline-flex min-w-0 items-center gap-1 text-left hover:underline"
+      >
+        <Icon size={11} className="shrink-0" />
+        <span className="max-w-[420px] truncate">{display}</span>
+      </button>
+      {!isDirectory && (
         <button
           type="button"
           onClick={(event) => {
             event.stopPropagation()
-            void openExternal(targetPath)
+            void openExternal(link.path)
           }}
-          aria-label={`在外部打开 ${targetPath}`}
+          aria-label={`在外部打开 ${link.path}`}
           title="使用外部方式打开"
           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-current opacity-65 transition-all hover:bg-[var(--bg-hover)] hover:opacity-100"
         >
           <ExternalLinkIcon size={10} />
         </button>
-      </span>
-    )
-  }
-
-  return (
-    <span className="group inline-flex max-w-full items-center gap-0.5 rounded px-0.5 align-baseline font-mono text-[13px] text-[var(--accent-link)]">
-      <button
-        type="button"
-        onClick={() => void openLocalPath(targetPath)}
-        title={openTitle}
-        className="inline-flex min-w-0 items-center gap-1 text-left underline decoration-current/35 underline-offset-2 transition-colors hover:decoration-current"
-      >
-        <Icon size={11} className="shrink-0" />
-        <span className="whitespace-nowrap">{displayPath}</span>
-        <span className="sr-only">{targetPath}</span>
-      </button>
-      <button
-        type="button"
-        onClick={(event) => {
-          event.stopPropagation()
-          void openExternal(targetPath)
-        }}
-        aria-label={`在外部打开 ${targetPath}`}
-        title="使用外部方式打开"
-        className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded opacity-55 transition-all hover:bg-[var(--accent-soft-bg)] hover:opacity-100"
-      >
-        <ExternalLinkIcon size={10} />
-      </button>
+      )}
     </span>
   )
 }
@@ -385,23 +409,53 @@ function findUrlRanges(text: string): Array<{ start: number; end: number; url: s
 }
 
 function getPlainRanges(text: string): PlainRange[] {
-  const urlRanges = findUrlRanges(text)
-  const pathRanges = findLocalPathRanges(text).filter(
-    (pathRange) =>
-      !urlRanges.some(
-        (urlRange) => pathRange.start < urlRange.end && pathRange.end > urlRange.start
-      )
-  )
-  return [
-    ...urlRanges.map((range) => ({ ...range, kind: 'url' as const })),
-    ...pathRanges.map((range) => ({ ...range, kind: 'path' as const }))
-  ].sort((left, right) => left.start - right.start)
+  return findUrlRanges(text).map((range) => ({ ...range, kind: 'url' as const }))
 }
 
-function renderPlainTextWithPaths(
+interface InlineFadeOptions {
+  from: number
+  keyPrefix: string
+}
+
+function renderFadeNodes(
   text: string,
   keyPrefix: string,
-  renderText?: PlainTextRenderer
+  startOffset: number,
+  fade?: InlineFadeOptions
+): ReactNode {
+  if (!fade || startOffset + text.length <= fade.from) return text
+  const nodes: ReactNode[] = []
+  let plain = ''
+  let unitOffset = 0
+  for (const char of text) {
+    const absoluteOffset = startOffset + unitOffset
+    if (absoluteOffset >= fade.from) {
+      if (plain) {
+        nodes.push(plain)
+        plain = ''
+      }
+      nodes.push(
+        <span
+          key={`${fade.keyPrefix}-fade-${keyPrefix}-${absoluteOffset}`}
+          className="stream-char-enter"
+        >
+          {char}
+        </span>
+      )
+    } else {
+      plain += char
+    }
+    unitOffset += char.length
+  }
+  if (plain) nodes.push(plain)
+  return nodes
+}
+
+function renderPlainTextWithUrls(
+  text: string,
+  keyPrefix: string,
+  renderText?: PlainTextRenderer,
+  fade?: InlineFadeOptions
 ): ReactNode[] {
   const ranges = getPlainRanges(text)
   if (ranges.length === 0) {
@@ -412,49 +466,43 @@ function renderPlainTextWithPaths(
         </Fragment>
       ]
     }
-    return [text]
+    return [renderFadeNodes(text, keyPrefix, 0, fade)]
   }
 
   const nodes: ReactNode[] = []
   let cursor = 0
-  const pushPlain = (segment: string, key: string) => {
+  const pushPlain = (segment: string, key: string, segmentStart: number) => {
     if (!segment) return
     if (renderText) {
       nodes.push(<Fragment key={key}>{renderText(segment, key)}</Fragment>)
     } else {
-      nodes.push(segment)
+      nodes.push(renderFadeNodes(segment, key, segmentStart, fade))
     }
   }
 
   ranges.forEach((range, index) => {
     if (range.start > cursor) {
-      pushPlain(text.slice(cursor, range.start), `${keyPrefix}-text-${index}`)
-    }
-    if (range.kind === 'path') {
-      nodes.push(
-        <LocalPathLink
-          key={`${keyPrefix}-path-${index}-${range.start}`}
-          path={range.path}
-          variant="plain"
-        />
-      )
-    } else {
-      nodes.push(
-        <a
-          key={`${keyPrefix}-url-${index}-${range.start}`}
-          href={range.url}
-          target="_blank"
-          rel="noreferrer"
-          className="break-all text-[var(--accent-link)] underline decoration-current/35 underline-offset-2 transition-colors hover:text-[var(--accent-hover)] hover:decoration-current"
-        >
-          {range.url}
-        </a>
+      pushPlain(
+        text.slice(cursor, range.start),
+        `${keyPrefix}-text-${index}`,
+        cursor
       )
     }
+    nodes.push(
+      <a
+        key={`${keyPrefix}-url-${index}-${range.start}`}
+        href={range.url}
+        target="_blank"
+        rel="noreferrer"
+        className="break-all text-[var(--accent-link)] underline decoration-current/35 underline-offset-2 transition-colors hover:text-[var(--accent-hover)] hover:decoration-current"
+      >
+        {range.url}
+      </a>
+    )
     cursor = range.end
   })
   if (cursor < text.length) {
-    pushPlain(text.slice(cursor), `${keyPrefix}-tail`)
+    pushPlain(text.slice(cursor), `${keyPrefix}-tail`, cursor)
   }
   return nodes
 }
@@ -463,31 +511,39 @@ function renderInline(
   text: string,
   keyPrefix = 'inline',
   renderText?: PlainTextRenderer,
-  onSelectCommand?: (command: SlashCommandDef) => void
+  onSelectCommand?: (command: SlashCommandDef) => void,
+  fade?: InlineFadeOptions
 ): ReactNode[] {
   const tokens = text.split(
-    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\((?:https?:\/\/[^\s)]+|ggterm:\/\/command\/[a-z][a-z0-9-]*)\)|\*[^*\n]+\*)/g
+    /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\((?:https?:\/\/|ggterm:\/\/)(?:[^\s()]|\([^\s()]*\))+\)|\*[^*\n]+\*)/g
   )
   const nodes: ReactNode[] = []
+  let offset = 0
   tokens.forEach((token, idx) => {
+    const tokenStart = offset
+    offset += token.length
+    const nestedFade = (innerOffset: number): InlineFadeOptions | undefined =>
+      fade
+        ? {
+            from: fade.from - tokenStart - innerOffset,
+            keyPrefix: fade.keyPrefix
+          }
+        : undefined
+    const tokenFade = fade
+      ? {
+          from: fade.from - tokenStart,
+          keyPrefix: fade.keyPrefix
+        }
+      : undefined
+
     if (token.startsWith('`') && token.endsWith('`') && token.length >= 2) {
       const code = token.slice(1, -1)
-      if (isInlineCodeLocalPath(code)) {
-        nodes.push(
-          <LocalPathLink
-            key={`${keyPrefix}-code-path-${idx}`}
-            path={code.trim()}
-            variant="code"
-          />
-        )
-        return
-      }
       nodes.push(
         <code
           key={`${keyPrefix}-code-${idx}`}
-          className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ink-primary)]"
+          className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ink-primary)] [overflow-wrap:anywhere]"
         >
-          {code}
+          {renderFadeNodes(code, `${keyPrefix}-code-${idx}`, tokenStart + 1, fade)}
         </code>
       )
       return
@@ -495,7 +551,13 @@ function renderInline(
     if (token.startsWith('**') && token.endsWith('**') && token.length >= 4) {
       nodes.push(
         <strong key={`${keyPrefix}-bold-${idx}`} className="font-semibold text-[var(--ink-primary)]">
-          {renderInline(token.slice(2, -2), `${keyPrefix}-bold-${idx}`, renderText, onSelectCommand)}
+          {renderInline(
+            token.slice(2, -2),
+            `${keyPrefix}-bold-${idx}`,
+            renderText,
+            onSelectCommand,
+            nestedFade(2)
+          )}
         </strong>
       )
       return
@@ -503,7 +565,13 @@ function renderInline(
     if (token.startsWith('~~') && token.endsWith('~~') && token.length >= 4) {
       nodes.push(
         <span key={`${keyPrefix}-strike-${idx}`} className="line-through opacity-75">
-          {renderInline(token.slice(2, -2), `${keyPrefix}-strike-${idx}`, renderText, onSelectCommand)}
+          {renderInline(
+            token.slice(2, -2),
+            `${keyPrefix}-strike-${idx}`,
+            renderText,
+            onSelectCommand,
+            nestedFade(2)
+          )}
         </span>
       )
       return
@@ -511,48 +579,71 @@ function renderInline(
     if (token.startsWith('*') && token.endsWith('*') && token.length >= 2) {
       nodes.push(
         <em key={`${keyPrefix}-italic-${idx}`}>
-          {renderInline(token.slice(1, -1), `${keyPrefix}-italic-${idx}`, renderText, onSelectCommand)}
+          {renderInline(
+            token.slice(1, -1),
+            `${keyPrefix}-italic-${idx}`,
+            renderText,
+            onSelectCommand,
+            nestedFade(1)
+          )}
         </em>
       )
       return
     }
-    const commandLinkMatch = token.match(
-      /^\[([^\]\n]+)\]\((ggterm:\/\/command\/[a-z][a-z0-9-]*)\)$/
-    )
-    if (commandLinkMatch) {
-      const label = commandLinkMatch[1] ?? ''
-      const command = parseCommandLinkUrl(commandLinkMatch[2] ?? '')
-      if (command) {
-        nodes.push(
-          <CommandChip
-            key={`${keyPrefix}-command-${idx}`}
-            command={command}
-            onSelectCommand={onSelectCommand}
-          />
-        )
-      } else {
-        nodes.push(<span key={`${keyPrefix}-command-invalid-${idx}`}>{label}</span>)
-      }
-      return
-    }
-    const linkMatch = token.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)$/)
+    const linkMatch = token.match(/^\[([^\]\n]+)\]\((.+)\)$/)
     if (linkMatch) {
       const label = linkMatch[1] ?? ''
       const url = linkMatch[2] ?? ''
-      nodes.push(
-        <a
-          key={`${keyPrefix}-link-${idx}`}
-          href={url}
-          target="_blank"
-          rel="noreferrer"
-          className="break-all text-[var(--accent-link)] underline decoration-current/35 underline-offset-2 transition-colors hover:text-[var(--accent-hover)] hover:decoration-current"
-        >
-          {renderInline(label, `${keyPrefix}-link-label-${idx}`, renderText, onSelectCommand)}
-        </a>
-      )
+      if (/^ggterm:\/\//i.test(url)) {
+        const resourceLink = parseResourceLinkUrl(url)
+        if (!resourceLink) {
+          nodes.push(<span key={`${keyPrefix}-resource-invalid-${idx}`}>{label}</span>)
+        } else if (resourceLink.kind === 'command') {
+          nodes.push(
+            <CommandChip
+              key={`${keyPrefix}-command-${idx}`}
+              command={resourceLink.command}
+              onSelectCommand={onSelectCommand}
+            />
+          )
+        } else {
+          nodes.push(
+            <ResourceLinkChip
+              key={`${keyPrefix}-resource-${idx}`}
+              link={resourceLink}
+              label={label}
+            />
+          )
+        }
+      } else if (/^https?:\/\//i.test(url)) {
+        nodes.push(
+          <a
+            key={`${keyPrefix}-link-${idx}`}
+            href={url}
+            target="_blank"
+            rel="noreferrer"
+            className="break-all text-[var(--accent-link)] underline decoration-current/35 underline-offset-2 transition-colors hover:text-[var(--accent-hover)] hover:decoration-current"
+          >
+            {renderInline(
+              label,
+              `${keyPrefix}-link-label-${idx}`,
+              renderText,
+              onSelectCommand,
+              nestedFade(1)
+            )}
+          </a>
+        )
+      } else {
+        nodes.push(token)
+      }
       return
     }
-    const plainNodes = renderPlainTextWithPaths(token, `${keyPrefix}-plain-${idx}`, renderText)
+    const plainNodes = renderPlainTextWithUrls(
+      token,
+      `${keyPrefix}-plain-${idx}`,
+      renderText,
+      tokenFade
+    )
     for (const node of plainNodes) {
       nodes.push(node)
     }
@@ -563,6 +654,8 @@ function renderInline(
 interface BlockViewProps {
   block: ParsedBlock
   deferCodeDecor: boolean
+  streamFadeFrom?: number
+  streamFadeKey?: string
   renderPlainText?: PlainTextRenderer
   onSelectCommand?: (command: SlashCommandDef) => void
 }
@@ -571,10 +664,19 @@ const MemoMarkdownBlock = memo(
   function MarkdownBlockView({
     block,
     deferCodeDecor,
+    streamFadeFrom,
+    streamFadeKey,
     renderPlainText,
     onSelectCommand
   }: BlockViewProps) {
     const [copied, setCopied] = useState(false)
+    const fadeFor = (suffix: string): InlineFadeOptions | undefined =>
+      streamFadeFrom === undefined
+        ? undefined
+        : {
+            from: streamFadeFrom,
+            keyPrefix: `${streamFadeKey ?? 'stream'}-${suffix}`
+          }
 
     if (block.kind === 'heading') {
       const cls =
@@ -586,8 +688,14 @@ const MemoMarkdownBlock = memo(
               ? 'text-[13px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]'
               : 'text-[14.5px] font-semibold text-[var(--ink-primary)]'
       return (
-        <p className={cls}>
-          {renderInline(block.text, 'heading', renderPlainText, onSelectCommand)}
+        <p className={`${cls} [overflow-wrap:anywhere]`}>
+          {renderInline(
+            block.text,
+            'heading',
+            renderPlainText,
+            onSelectCommand,
+            fadeFor('heading')
+          )}
         </p>
       )
     }
@@ -598,8 +706,14 @@ const MemoMarkdownBlock = memo(
 
     if (block.kind === 'quote') {
       return (
-        <blockquote className="whitespace-pre-wrap border-l-2 border-[var(--border-hairline)] pl-3 text-[14px] leading-[1.65] text-[var(--ink-secondary)]">
-          {renderInline(block.text, 'quote', renderPlainText, onSelectCommand)}
+        <blockquote className="whitespace-pre-wrap border-l-2 border-[var(--border-hairline)] pl-3 text-[14px] leading-[1.65] text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
+          {renderInline(
+            block.text,
+            'quote',
+            renderPlainText,
+            onSelectCommand,
+            fadeFor('quote')
+          )}
         </blockquote>
       )
     }
@@ -613,7 +727,7 @@ const MemoMarkdownBlock = memo(
                 {block.headers.map((header, index) => (
                   <th
                     key={`${index}-${header}`}
-                    className="border-b border-[var(--border-hairline)] px-3 py-2 font-medium text-[var(--ink-primary)]"
+                    className="border-b border-[var(--border-hairline)] px-3 py-2 font-medium text-[var(--ink-primary)] [overflow-wrap:anywhere]"
                     style={{ textAlign: block.alignments[index] ?? 'left' }}
                   >
                     {renderInline(header, `table-head-${index}`, renderPlainText, onSelectCommand)}
@@ -627,14 +741,18 @@ const MemoMarkdownBlock = memo(
                   {block.headers.map((_, cellIndex) => (
                     <td
                       key={cellIndex}
-                      className="px-3 py-2 align-top leading-snug text-[var(--ink-primary)]"
+                      className="px-3 py-2 align-top leading-snug text-[var(--ink-primary)] [overflow-wrap:anywhere]"
                       style={{ textAlign: block.alignments[cellIndex] ?? 'left' }}
                     >
                       {renderInline(
                         row[cellIndex] ?? '',
                         `table-${rowIndex}-${cellIndex}`,
                         renderPlainText,
-                        onSelectCommand
+                        onSelectCommand,
+                        rowIndex === block.rows.length - 1 &&
+                          cellIndex === block.headers.length - 1
+                          ? fadeFor(`cell-${rowIndex}-${cellIndex}`)
+                          : undefined
                       )}
                     </td>
                   ))}
@@ -654,11 +772,25 @@ const MemoMarkdownBlock = memo(
             block.ordered ? 'list-decimal' : 'list-disc'
           }`}
         >
-          {block.items.map((item, idx) => (
-            <li key={idx} className="marker:text-[var(--ink-secondary)]">
-              {renderInline(item, `list-${idx}`, renderPlainText, onSelectCommand)}
-            </li>
-          ))}
+          {block.items.map((item, idx) => {
+            const isLastItem = idx === block.items.length - 1
+            return (
+              <li
+                key={idx}
+                className={`marker:text-[var(--ink-secondary)] [overflow-wrap:anywhere] ${
+                  block.ordered ? 'marker:font-bold' : ''
+                }`}
+              >
+                {renderInline(
+                  item,
+                  `list-${idx}`,
+                  renderPlainText,
+                  onSelectCommand,
+                  isLastItem ? fadeFor(`item-${idx}`) : undefined
+                )}
+              </li>
+            )
+          })}
         </Tag>
       )
     }
@@ -687,21 +819,29 @@ const MemoMarkdownBlock = memo(
             )}
           </div>
           <pre className="overflow-x-auto p-3 font-mono text-[13px] leading-[1.6] text-[var(--ink-primary)]">
-            <code>{block.code}</code>
+            <code>{renderFadeNodes(block.code, 'code', 0, fadeFor('code'))}</code>
           </pre>
         </div>
       )
     }
 
     return (
-      <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-[var(--ink-primary)]">
-        {renderInline(block.text, 'paragraph', renderPlainText, onSelectCommand)}
+      <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-[var(--ink-primary)] [overflow-wrap:anywhere]">
+        {renderInline(
+          block.text,
+          'paragraph',
+          renderPlainText,
+          onSelectCommand,
+          fadeFor('paragraph')
+        )}
       </p>
     )
   },
   (prev, next) =>
     prev.block.raw === next.block.raw &&
     prev.deferCodeDecor === next.deferCodeDecor &&
+    prev.streamFadeFrom === next.streamFadeFrom &&
+    prev.streamFadeKey === next.streamFadeKey &&
     prev.renderPlainText === next.renderPlainText &&
     prev.onSelectCommand === next.onSelectCommand
 )
@@ -713,6 +853,27 @@ export interface MarkdownBlocksProps {
   onSelectCommand?: (command: SlashCommandDef) => void
 }
 
+const STREAM_FADE_CHARS = 40
+
+function getStreamFadeFrom(block: ParsedBlock, tailChars: number): number | undefined {
+  if (block.kind === 'heading' || block.kind === 'quote' || block.kind === 'paragraph') {
+    return Math.max(0, block.text.length - tailChars)
+  }
+  if (block.kind === 'code') {
+    return Math.max(0, block.code.length - tailChars)
+  }
+  if (block.kind === 'list') {
+    const lastItem = block.items[block.items.length - 1] ?? ''
+    return Math.max(0, lastItem.length - tailChars)
+  }
+  if (block.kind === 'table') {
+    const lastRow = block.rows[block.rows.length - 1]
+    const lastCell = lastRow?.[block.headers.length - 1] ?? ''
+    return Math.max(0, lastCell.length - tailChars)
+  }
+  return undefined
+}
+
 export const MarkdownBlocks = memo(function MarkdownBlocks({
   content,
   isStreaming = false,
@@ -720,18 +881,35 @@ export const MarkdownBlocks = memo(function MarkdownBlocks({
   onSelectCommand
 }: MarkdownBlocksProps) {
   const visibleContent = useSmoothStreamingText(content, isStreaming)
+  const [showStreamFade, setShowStreamFade] = useState(isStreaming)
+  useEffect(() => {
+    if (isStreaming) {
+      setShowStreamFade(true)
+      return
+    }
+    const timer = window.setTimeout(() => setShowStreamFade(false), 280)
+    return () => window.clearTimeout(timer)
+  }, [isStreaming])
   const blocks = useMemo(() => parseMarkdownBlocks(visibleContent), [visibleContent])
+  const fadeActive = (isStreaming || showStreamFade) && visibleContent.length > 0
+  const fadeTailChars = fadeActive
+    ? Math.min(STREAM_FADE_CHARS, visibleContent.length)
+    : 0
 
   return (
-    <div className="space-y-3">
+    <div className="min-w-0 max-w-full space-y-3 [overflow-wrap:anywhere]">
       {blocks.map((block, index) => {
         const isLast = index === blocks.length - 1
         const deferCodeDecor = isStreaming && isLast && block.kind === 'code' && !block.isClosed
+        const streamFadeFrom =
+          fadeActive && isLast ? getStreamFadeFrom(block, fadeTailChars) : undefined
         return (
           <MemoMarkdownBlock
             key={`${index}-${block.kind}`}
             block={block}
             deferCodeDecor={deferCodeDecor}
+            streamFadeFrom={streamFadeFrom}
+            streamFadeKey={`stream-${index}`}
             renderPlainText={renderPlainText}
             onSelectCommand={onSelectCommand}
           />

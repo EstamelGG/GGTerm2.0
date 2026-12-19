@@ -10,6 +10,9 @@ import { configureBrowserSession } from './browser/browser-session'
 import { GGTermDatabase } from './db/database'
 import { registerIpcHandlers } from './ipc/handlers'
 import { LocalShellManager } from './local/local-shell-manager'
+import { McpClientManager } from './plugins/mcp-client-manager'
+import { McpGatewayServer } from './plugins/mcp-gateway'
+import { seedBuiltinSkills } from './plugins/skills'
 import { SshManager } from './ssh/ssh-manager'
 
 let mainWindow: BrowserWindow | null = null
@@ -17,6 +20,8 @@ let db: GGTermDatabase | null = null
 let runtime: AgentRuntime | null = null
 let subAgentManager: SubAgentManager | null = null
 let browserController: BrowserController | null = null
+let mcpClientManager: McpClientManager | null = null
+let mcpGateway: McpGatewayServer | null = null
 const sshManager = new SshManager()
 const localShellManager = new LocalShellManager()
 
@@ -94,7 +99,7 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
   return win
 }
 
-app.whenReady().then(() => {
+app.whenReady().then(async () => {
   if (app.isPackaged && process.platform !== 'darwin') {
     Menu.setApplicationMenu(null)
   }
@@ -110,9 +115,19 @@ app.whenReady().then(() => {
 
   const dbPath = join(app.getPath('userData'), 'ggterm2.db')
   db = new GGTermDatabase(dbPath)
+  await seedBuiltinSkills(db)
   browserController = new BrowserController(() => mainWindow)
-  subAgentManager = new SubAgentManager(db)
-  runtime = new AgentRuntime(db, sshManager, localShellManager, browserController, subAgentManager)
+  mcpClientManager = new McpClientManager(() => db!.getSettings().mcpClients)
+  subAgentManager = new SubAgentManager(db, mcpClientManager)
+  runtime = new AgentRuntime(
+    db,
+    sshManager,
+    localShellManager,
+    browserController,
+    subAgentManager,
+    mcpClientManager
+  )
+  mcpGateway = new McpGatewayServer(db, sshManager)
 
   registerIpcHandlers(
     db,
@@ -122,8 +137,11 @@ app.whenReady().then(() => {
     localShellManager,
     browserController,
     browserDownloads,
-    () => mainWindow
+    () => mainWindow,
+    mcpClientManager,
+    mcpGateway
   )
+  void mcpGateway.restart(db.getSettings().mcpGateway)
   app.on('certificate-error', (event, contents, url, _error, _certificate, callback) => {
     if (browserController?.shouldTrustCertificate(contents.id, url)) {
       event.preventDefault()
@@ -148,6 +166,8 @@ app.on('window-all-closed', () => {
 app.on('before-quit', () => {
   subAgentManager?.disposeAll()
   runtime?.dispose()
+  void mcpGateway?.dispose()
+  void mcpClientManager?.disposeAll()
   localShellManager.disposeAll()
   sshManager.disposeAll()
   db?.close()

@@ -1,6 +1,8 @@
 import type { HostAccount, HostAddress, HostFolder, HostRecord, JumpChain } from './types'
 import type { TestConnectionHopInput } from './ipc'
 
+export const LOCAL_EXECUTION_HOST_ID = '-1'
+
 export function normalizeAuthMethod(method: unknown): HostAccount['authMethod'] {
   return method === 'password' ? 'password' : 'key'
 }

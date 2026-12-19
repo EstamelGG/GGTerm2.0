@@ -287,7 +287,7 @@ export function LocalFileTree({
           >
             <ChevronRightIcon
               size={10}
-              className={`shrink-0 transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+              className={`shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 isOpen ? 'rotate-90' : ''
               }`}
             />
@@ -527,7 +527,7 @@ export function LocalFileTree({
                   >
                     <ChevronRightIcon
                       size={11}
-                      className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                      className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                         isOpen ? 'rotate-90' : ''
                       }`}
                     />

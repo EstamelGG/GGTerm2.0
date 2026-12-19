@@ -9,6 +9,7 @@ import {
   getHostIdsWithJumpDependencies,
   getHostJumpChains,
   getDefaultHostAddress,
+  LOCAL_EXECUTION_HOST_ID,
   resolveHostConnectionTarget
 } from '@shared/host-utils'
 import {
@@ -39,6 +40,13 @@ import {
 import type { LocalShellKind } from '../local/local-shell-manager'
 import { removeSessionTempDir } from '../local/default-workspace'
 import { canonicalLocalResourcePath } from '../local/local-access'
+import {
+  createManagedSkill,
+  getEnabledSkills,
+  installSkillFromRepository,
+  readSkillContent,
+  updateManagedSkill
+} from '../plugins/skills'
 import type { UnifiedExecResult, UnifiedExecSessionSummary } from '../shell/types'
 import {
   truncateText,
@@ -590,6 +598,36 @@ function remoteOptions(executor: AgentToolExecutor, input: {
 
 export interface CreateAgentToolsOptions {
   allowSubAgents?: boolean
+}
+
+const conciseSkillLine = (value: string) => value.replace(/\s+/g, ' ').trim()
+
+function buildConciseSkillContent(input: {
+  name: string
+  purpose: string
+  whenToUse: string[]
+  steps: string[]
+  guardrails?: string[]
+}): string {
+  const sections = [
+    `# ${conciseSkillLine(input.name)}`,
+    '',
+    '## 目标',
+    conciseSkillLine(input.purpose),
+    '',
+    '## 适用场景',
+    ...input.whenToUse.map((item) => `- ${conciseSkillLine(item)}`),
+    '',
+    '## 执行步骤',
+    ...input.steps.map((item, index) => `${index + 1}. ${conciseSkillLine(item)}`)
+  ]
+  const guardrails = (input.guardrails ?? [])
+    .map(conciseSkillLine)
+    .filter(Boolean)
+  if (guardrails.length > 0) {
+    sections.push('', '## 注意事项', ...guardrails.map((item) => `- ${item}`))
+  }
+  return sections.join('\n').trim()
 }
 
 export function createAgentTools(
@@ -1512,7 +1550,7 @@ export function createAgentTools(
     }),
     delete_project: tool({
       description:
-        'Delete a workspace project. Threads inside the project are preserved and become unassigned.',
+        'Delete an empty workspace project. Projects that still contain threads cannot be deleted; move or delete those threads first.',
       inputSchema: z.object({
         projectId: z.string().min(1),
         reason: z.string().min(1)
@@ -1524,6 +1562,15 @@ export function createAgentTools(
         if (!existing) {
           return { ok: false, error: `项目不存在：${input.projectId}` } satisfies ToolFailure
         }
+        const threadCount = executor.deps.db
+          .listThreads()
+          .filter((thread) => thread.projectId === existing.id).length
+        if (threadCount > 0) {
+          return {
+            ok: false,
+            error: `项目「${existing.name}」仍有 ${threadCount} 个会话，无法删除；请先移动或删除这些会话`
+          } satisfies ToolFailure
+        }
         return executor.runGated({
           toolName: 'delete_project',
           toolCallId,
@@ -1533,12 +1580,18 @@ export function createAgentTools(
           category: 'mutation',
           hostAlias: '工作区',
           execute: async () => {
-            const deleted = executor.deps.db.deleteProject(existing.id)
-            if (deleted) {
+            const result = executor.deps.db.deleteProject(existing.id)
+            if (result.deleted) {
               executor.notifyDataChanged('all')
               return { ok: true, projectId: existing.id, name: existing.name }
             }
-            return { ok: false, error: `删除项目失败：${existing.id}` }
+            return {
+              ok: false,
+              error:
+                result.reason === 'not-empty'
+                  ? `项目「${existing.name}」仍有会话，无法删除`
+                  : `删除项目失败：${existing.id}`
+            }
           },
           summarize: (value) =>
             value.ok && 'name' in value ? `已删除项目 ${value.name}` : '删除项目失败'
@@ -1932,8 +1985,7 @@ export function createAgentTools(
 
   const execTools: ToolSet = {
     exec_command: tool({
-      description:
-        'Execute a command on an authorized remote SSH host (when hostId is provided) or on the local machine inside an authorized local directory (when hostId is omitted). Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Set tty: true for interactive programs, REPLs, sudo prompts, or commands requiring a PTY. Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.',
+      description: `Execute a command on an authorized remote SSH host or on the local machine inside an authorized local directory. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" for local execution, or an authorized remote host ID for SSH; never omit hostId. Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Set tty: true for interactive programs, REPLs, sudo prompts, or commands requiring a PTY. Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.`,
       inputSchema: z.object({
         command: z.string().min(1),
         summary: z
@@ -1944,9 +1996,9 @@ export function createAgentTools(
           .describe('One-line concise purpose of this command, at most 100 characters.'),
         hostId: z
           .string()
+          .trim()
           .min(1)
-          .optional()
-          .describe('Target authorized remote host ID. Omit to run on the local machine.'),
+          .describe(`Required target host ID. Use "${LOCAL_EXECUTION_HOST_ID}" for the local machine, or an authorized remote host ID. Never omit.`),
         cwd: z
           .string()
           .optional()
@@ -1978,8 +2030,15 @@ export function createAgentTools(
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
         const category = executor.deps.approvalGate.classifyCommand(input.command)
-        if (input.hostId) {
-          const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        const hostId = typeof input.hostId === 'string' ? input.hostId.trim() : ''
+        if (!hostId) {
+          return {
+            ok: false,
+            error: `exec_command 必须传 hostId：本机请传 "${LOCAL_EXECUTION_HOST_ID}"，远端请传真实主机 ID`
+          }
+        }
+        if (hostId !== LOCAL_EXECUTION_HOST_ID) {
+          const host = requireAuthorizedHost(executor, hostId, input.accountId)
           if (isFailure(host)) return host
           return executor.runGated({
             toolName: 'exec_command',
@@ -3444,6 +3503,241 @@ export function createAgentTools(
         }
       : {}
 
+  const skillTools: ToolSet = {
+    skill_list: tool({
+      description:
+        'List skills enabled in the current workspace. Use skill_read to load a matching skill before following its instructions.',
+      inputSchema: z.object({}),
+      execute: async (_input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'skill_list',
+          toolCallId,
+          abortSignal,
+          action: '读取已启用技能列表',
+          reason: '检查当前会话可用的技能',
+          category: 'readonly',
+          hostAlias: '技能',
+          audit: false,
+          execute: async () => {
+            const skills = await getEnabledSkills(executor.deps.db.getSettings())
+            return {
+              ok: true,
+              skills: skills.map((skill) => ({
+                name: skill.name,
+                description: skill.description,
+                path: skill.path,
+                managed: skill.managed,
+                imported: skill.imported
+              }))
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'skills' in value
+              ? `共 ${Array.isArray(value.skills) ? value.skills.length : 0} 个已启用技能`
+              : '读取技能列表失败'
+        })
+      }
+    }),
+    skill_read: tool({
+      description:
+        'Read an enabled skill by name (or absolute skill directory path). Optionally pass a relative file path inside the skill directory to load references, scripts, or assets.',
+      inputSchema: z.object({
+        name: z.string().min(1),
+        file: z.string().optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'skill_read',
+          toolCallId,
+          abortSignal,
+          action: `读取技能 ${input.name}${input.file ? ` / ${input.file}` : ''}`,
+          reason: '按需加载技能说明或技能目录内的参考文件',
+          category: 'readonly',
+          hostAlias: '技能',
+          audit: false,
+          execute: async () =>
+            readSkillContent(executor.deps.db.getSettings(), input.name, input.file),
+          summarize: (value) =>
+            value.ok && 'name' in value
+              ? `已读取技能 ${String(value.name ?? '')}`
+              : '读取技能失败'
+        })
+      }
+    }),
+    skill_write: tool({
+      description:
+        'Create or update a concise local GGTerm skill. Use when the user asks to create, edit, or turn a repeatable workflow into a skill. Keep it short and operational: provide a clear one-line description, brief purpose, concrete trigger conditions, 3-8 short steps, and only essential guardrails. The tool writes a concise SKILL.md in the app-managed skills directory, generates frontmatter automatically, and enables newly created skills. For edits, call skill_list or skill_read first and pass the existing managed skill directory as path.',
+      inputSchema: z.object({
+        name: z.string().trim().min(1).max(80).describe('Concise skill name'),
+        description: z
+          .string()
+          .trim()
+          .min(1)
+          .max(400)
+          .describe('One-sentence description of what the skill does and when to trigger it'),
+        purpose: z
+          .string()
+          .trim()
+          .min(1)
+          .max(400)
+          .describe('Brief goal of the skill in one or two sentences'),
+        whenToUse: z
+          .array(z.string().trim().min(1).max(240))
+          .min(1)
+          .max(6)
+          .describe('Concrete trigger conditions; keep each item short'),
+        steps: z
+          .array(z.string().trim().min(1).max(240))
+          .min(1)
+          .max(8)
+          .describe('Ordered workflow steps, each a short actionable sentence'),
+        guardrails: z
+          .array(z.string().trim().min(1).max(240))
+          .max(5)
+          .optional()
+          .describe('Only essential must/never constraints'),
+        path: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe('Existing managed skill directory to update; omit to create a new skill'),
+        reason: z.string().trim().min(1).max(200)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const content = buildConciseSkillContent(input)
+        if (content.length > 4000) {
+          return {
+            ok: false,
+            error: '技能内容过长，请压缩目标、步骤和注意事项'
+          } satisfies ToolFailure
+        }
+        const updating = Boolean(input.path)
+        return executor.runGated({
+          toolName: 'skill_write',
+          toolCallId,
+          abortSignal,
+          action: `${updating ? '编辑' : '创建'}技能「${input.name}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '技能',
+          audit: false,
+          execute: async () => {
+            const result = updating
+              ? await updateManagedSkill({
+                  path: input.path!,
+                  name: input.name,
+                  description: input.description,
+                  content
+                })
+              : await createManagedSkill({
+                  name: input.name,
+                  description: input.description,
+                  content
+                })
+            if (!result.ok || !result.path) {
+              return {
+                ok: false,
+                error: result.error ?? (updating ? '更新技能失败' : '创建技能失败')
+              }
+            }
+            const settings = executor.deps.db.getSettings()
+            const existingRefs = settings.skills ?? []
+            const existingRef = existingRefs.find((item) => item.path === result.path)
+            if (!existingRef) {
+              executor.deps.db.saveSettings({
+                skills: [...existingRefs, { path: result.path, enabled: true }]
+              })
+            }
+            executor.notifyDataChanged('all')
+            return {
+              ok: true,
+              path: result.path,
+              name: input.name,
+              description: input.description,
+              content,
+              created: !updating,
+              enabled: existingRef ? existingRef.enabled : true
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'name' in value
+              ? `${value.created ? '已创建' : '已更新'}技能 ${String(value.name ?? '')}`
+              : `${updating ? '更新' : '创建'}技能失败`
+        })
+      }
+    }),
+    skill_install: tool({
+      description:
+        'Import and enable a skill from an HTTPS Git repository such as GitHub or GitLab. Use when the user provides a repository URL and asks to install/import a skill. The repository can contain a root SKILL.md, a single nested skill, or multiple skills. If multiple skills are found, omit path first to receive available skill paths, then call again with the chosen relative path. Supports optional branch/tag via ref.',
+      inputSchema: z.object({
+        repoUrl: z
+          .string()
+          .trim()
+          .min(1)
+          .describe('HTTPS Git repository URL, e.g. https://github.com/owner/repo'),
+        path: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe('Relative skill directory inside the repository containing SKILL.md'),
+        ref: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe('Optional branch or tag to clone'),
+        reason: z.string().trim().min(1).max(200)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'skill_install',
+          toolCallId,
+          abortSignal,
+          action: `从仓库导入技能 ${input.repoUrl}${input.path ? ` / ${input.path}` : ''}`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: '技能',
+          audit: false,
+          execute: async () => {
+            const result = await installSkillFromRepository({
+              repoUrl: input.repoUrl,
+              path: input.path,
+              ref: input.ref,
+              abortSignal
+            })
+            if (!result.ok || !result.installed || !result.path) {
+              return result
+            }
+            const settings = executor.deps.db.getSettings()
+            const existingRefs = settings.skills ?? []
+            const existingRef = existingRefs.find((item) => item.path === result.path)
+            if (!existingRef) {
+              executor.deps.db.saveSettings({
+                skills: [...existingRefs, { path: result.path, enabled: true }]
+              })
+            }
+            executor.notifyDataChanged('all')
+            return {
+              ...result,
+              enabled: existingRef ? existingRef.enabled : true
+            }
+          },
+          summarize: (value) => {
+            if (value.ok && value.installed && 'name' in value) {
+              return `已导入技能 ${String(value.name ?? '')}`
+            }
+            if (value.ok && 'available' in value && Array.isArray(value.available)) {
+              return `仓库包含 ${value.available.length} 个技能，请指定 path`
+            }
+            return '导入技能失败'
+          }
+        })
+      }
+    })
+  }
+
   return {
     ...hostTools,
     ...projectTools,
@@ -3452,6 +3746,7 @@ export function createAgentTools(
     ...sftpTools,
     ...localFileTools,
     ...browserTools,
+    ...skillTools,
     ...subAgentTools
   }
 }

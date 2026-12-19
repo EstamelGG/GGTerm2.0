@@ -60,7 +60,6 @@ import {
   type ComposerMode,
   type DraftUrlMention,
   type MentionCandidate,
-  type ParsedComposerInput,
   type ResolvedMention,
   type SlashCommandDef,
   type SlashCommandId
@@ -76,6 +75,7 @@ import {
   CloseIcon,
   CopyIcon,
   DrawerToggleIcon,
+  EditPencilIcon,
   FileTextIcon,
   FolderIcon,
   HostNodeIcon,
@@ -90,11 +90,12 @@ import {
   TerminalPromptIcon
 } from './Icons'
 import { ContextCompactionNotice } from './ContextCompactionNotice'
+import { renderComposerBackdrop } from './ComposerBackdrop'
+import { ConversationScrollbar } from './ConversationScrollbar'
 import { ImageLightbox, type ImageLightboxSource } from './ImageLightbox'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprovalPanel'
-import { ProcessTrace, type ProcessTraceEntry } from './ProcessTrace'
-import { ReasoningTrace } from './ReasoningTrace'
+import type { ProcessTraceEntry } from './ProcessTrace'
 import { ReasoningSlider } from './ReasoningSlider'
 import { SessionSummaryButton } from './SessionSummaryButton'
 import { TaskActivity, getTaskActivityLayout } from './TaskActivity'
@@ -104,11 +105,14 @@ import {
   fileToImageAttachment,
   MAX_IMAGE_ATTACHMENTS
 } from '../utils/image-attachments'
+import { buildConversationTurns } from '../utils/conversation-turns'
+import { continueOrderedList } from '../utils/composer-list-continuation'
 
 interface CenterStageProps {
   activeProject: ProjectRecord | null
   activeThread: ThreadRecord | null
   messages: ChatMessage[]
+  enteringMessageId?: string | null
   hosts: HostRecord[]
   folders: HostFolder[]
   sessionTabs: DrawerTab[]
@@ -150,7 +154,8 @@ interface CenterStageProps {
   onSendMessage: (
     contentOverride?: string,
     activeModes?: ComposerMode[],
-    images?: ImageAttachmentInput[]
+    images?: ImageAttachmentInput[],
+    editMessageId?: string
   ) => void
   onOpenSubAgentsDrawer: (subAgentId?: string) => void
   onOpenAuditDrawer: (hostId?: string) => void
@@ -184,47 +189,6 @@ const COMMAND_ICONS: Record<SlashCommandId, LucideIcon> = {
 const HOME_COMMANDS = HOME_SLASH_COMMAND_IDS.map(
   (id) => SLASH_COMMANDS.find((c) => c.id === id)!
 ).filter(Boolean)
-
-function renderComposerBackdrop(text: string, parsed: ParsedComposerInput): ReactNode {
-  if (!text) return null
-  const spans: Array<{ start: number; end: number }> = []
-  if (parsed.commandSpan && parsed.slashCommand) {
-    spans.push(parsed.commandSpan)
-  }
-  for (const mention of parsed.mentions) {
-    spans.push({ start: mention.start, end: mention.end })
-  }
-  if (spans.length === 0) {
-    return text.endsWith('\n') ? `${text}\u200b` : text
-  }
-  spans.sort((a, b) => a.start - b.start)
-
-  const nodes: ReactNode[] = []
-  let cursor = 0
-  spans.forEach((span, idx) => {
-    if (span.start < cursor) return
-    if (span.start > cursor) {
-      nodes.push(text.slice(cursor, span.start))
-    }
-    nodes.push(
-      <mark
-        key={`hl-${idx}`}
-        className="rounded-[4px] bg-[var(--accent-soft-bg)] text-transparent"
-        style={{ boxShadow: '0 0 0 2px var(--accent-soft-bg)' }}
-      >
-        {text.slice(span.start, span.end)}
-      </mark>
-    )
-    cursor = span.end
-  })
-  if (cursor < text.length) {
-    const tail = text.slice(cursor)
-    nodes.push(tail.endsWith('\n') ? `${tail}\u200b` : tail)
-  } else if (text.endsWith('\n')) {
-    nodes.push('\u200b')
-  }
-  return nodes
-}
 
 function makeUniqueUrlTitle(
   baseTitle: string,
@@ -443,10 +407,43 @@ function formatCompactTokenCount(value: number): string {
   return String(value)
 }
 
+function formatContextShare(tokens: number, totalUsed: number): string {
+  if (tokens <= 0 || totalUsed <= 0) return '0%'
+  const percent = (tokens / totalUsed) * 100
+  return percent < 1 ? '<1%' : `${Math.round(percent)}%`
+}
+
+function formatMessageTimestamp(timestamp: number): string {
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return ''
+  const now = new Date()
+  const sameDay =
+    date.getFullYear() === now.getFullYear() &&
+    date.getMonth() === now.getMonth() &&
+    date.getDate() === now.getDate()
+  const time = date.toLocaleTimeString('zh-CN', {
+    hour: 'numeric',
+    minute: '2-digit',
+    hourCycle: 'h23'
+  })
+  if (sameDay) return time
+  if (date.getFullYear() === now.getFullYear()) {
+    return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`
+  }
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${time}`
+}
+
+function formatMessageFullTimestamp(timestamp: number): string {
+  const date = new Date(timestamp)
+  if (Number.isNaN(date.getTime())) return ''
+  return date.toLocaleString('zh-CN', { hour12: false })
+}
+
 export function CenterStage({
   activeProject,
   activeThread,
   messages,
+  enteringMessageId = null,
   hosts,
   folders,
   sessionTabs,
@@ -502,12 +499,20 @@ export function CenterStage({
   const [planMode, setPlanMode] = useState(false)
   const [goalMode, setGoalMode] = useState(false)
   const [caretPos, setCaretPos] = useState(0)
+  const [isComposing, setIsComposing] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
   const [slashDismissed, setSlashDismissed] = useState(false)
   const [mentionIndex, setMentionIndex] = useState(0)
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [draftUrlMentions, setDraftUrlMentions] = useState<DraftUrlMention[]>([])
   const [copiedId, setCopiedId] = useState<string | null>(null)
+  const [editingMessage, setEditingMessage] = useState<{
+    threadId: string
+    messageId: string
+    previousDraft: string
+    previousImages: ImageAttachmentInput[]
+    previousUrlMentions: DraftUrlMention[]
+  } | null>(null)
   const [imagePreview, setImagePreview] = useState<ImageLightboxSource | null>(null)
   const [decidingToolCalls, setDecidingToolCalls] = useState<Set<string>>(() => new Set())
   const [pendingImages, setPendingImages] = useState<ImageAttachmentInput[]>([])
@@ -533,6 +538,13 @@ export function CenterStage({
   onPredictComposerRef.current = onPredictComposer
 
   const lastChatMessage = messages[messages.length - 1]
+  const latestUserMessage = useMemo(() => {
+    for (let index = messages.length - 1; index >= 0; index -= 1) {
+      const message = messages[index]
+      if (message?.role === 'user') return message
+    }
+    return null
+  }, [messages])
   const lastAssistantMessage =
     lastChatMessage?.role === 'assistant' ? lastChatMessage : null
   const lastAssistantText = lastAssistantMessage
@@ -796,6 +808,14 @@ export function CenterStage({
     messages.some((message) => Boolean(message.isStreaming)) ||
     (isSending && Boolean(activeThread?.id))
   const isSessionActive = isAgentRunning || hasActiveSubAgent
+  const canEditLastUserMessage =
+    Boolean(activeThread && latestUserMessage) &&
+    !isSending &&
+    !isAgentRunning &&
+    !hasPendingApproval &&
+    !hasActiveSubAgent
+  const isEditingHistory =
+    editingMessage !== null && editingMessage.threadId === activeThread?.id
   const canResumeStopped =
     isUserStoppedAssistantMessage(lastAssistantMessage) &&
     !isAgentRunning &&
@@ -803,6 +823,16 @@ export function CenterStage({
     !isSending &&
     composerDraft.trim().length === 0 &&
     pendingImages.length === 0
+
+  useEffect(() => {
+    if (!editingMessage) return
+    if (
+      editingMessage.threadId !== activeThread?.id ||
+      latestUserMessage?.id !== editingMessage.messageId
+    ) {
+      setEditingMessage(null)
+    }
+  }, [activeThread?.id, editingMessage, latestUserMessage?.id])
 
   useEffect(() => {
     if (!isAgentRunning) setStopping(false)
@@ -833,31 +863,92 @@ export function CenterStage({
   const contextUsage = useMemo(() => {
     const windowSize = currentModel?.contextWindow ?? 0
     if (windowSize <= 0) return null
-    let used = estimateTextTokens(composerDraft)
+    const buckets = {
+      conversation: 0,
+      tools: 0,
+      subagents: 0,
+      draft: estimateTextTokens(composerDraft) + pendingImages.length * 1024
+    }
     for (const message of messages) {
       for (const part of message.parts) {
         if (part.type === 'text') {
-          used += estimateTextTokens(part.text)
+          buckets.conversation += estimateTextTokens(part.text)
         } else if (part.type === 'image') {
-          used += 1024
+          buckets.conversation += 1024
+        } else if (part.type === 'execution-badge') {
+          const statusLabel =
+            part.status === 'completed'
+              ? '成功'
+              : part.status === 'running'
+                ? '运行中'
+                : '失败'
+          const toolLabel = part.toolName ? `/${part.toolName}` : ''
+          const section = [
+            `[工具执行${toolLabel}] ${part.hostAlias} · ${part.command} → ${statusLabel}`,
+            part.resultSummary?.trim() ? part.resultSummary.trim().slice(0, 1200) : ''
+          ]
+            .filter(Boolean)
+            .join('\n')
+          buckets.tools += estimateTextTokens(section)
         } else if (part.type === 'approval-request') {
-          used += estimateTextTokens(part.command)
+          if (part.status === 'pending') continue
+          if (part.status === 'approved') {
+            if (part.resultSummary?.trim()) {
+              buckets.tools += estimateTextTokens(
+                `[已批准操作] ${part.hostAlias} · ${part.command} → ${part.resultSummary.trim()}`
+              )
+            }
+            continue
+          }
+          buckets.tools += estimateTextTokens(
+            [
+              `[操作审批：${part.status}] ${part.hostAlias} · ${part.command}`,
+              part.reason?.trim() ? `原因：${part.reason.trim()}` : '',
+              part.resultSummary?.trim() ? `结果：${part.resultSummary.trim()}` : ''
+            ]
+              .filter(Boolean)
+              .join('\n')
+          )
         } else if (part.type === 'subagent-summary') {
-          used += estimateTextTokens(part.label)
-        } else if (part.type === 'reasoning') {
-          used += estimateTextTokens(part.text)
-        } else if (part.type === 'context-compaction') {
-          used += estimateTextTokens(part.summary ?? '')
+          buckets.subagents += estimateTextTokens(`[子任务摘要] ${part.label}`)
         }
       }
     }
+    const categories = [
+      {
+        key: 'conversation',
+        label: '对话内容',
+        tokens: buckets.conversation,
+        color: 'var(--accent-link)'
+      },
+      {
+        key: 'tools',
+        label: '工具调用',
+        tokens: buckets.tools,
+        color: 'var(--status-warn-dot)'
+      },
+      {
+        key: 'subagents',
+        label: '子任务摘要',
+        tokens: buckets.subagents,
+        color: 'var(--status-ok-dot)'
+      },
+      {
+        key: 'draft',
+        label: '输入草稿',
+        tokens: buckets.draft,
+        color: 'var(--ink-secondary)'
+      }
+    ]
+    const used = categories.reduce((sum, item) => sum + item.tokens, 0)
     return {
       used,
       windowSize,
+      categories,
       percent:
         used > 0 ? Math.min(100, Math.max(1, Math.round((used / windowSize) * 100))) : 0
     }
-  }, [composerDraft, currentModel, messages])
+  }, [composerDraft, currentModel, messages, pendingImages.length])
 
   const contextUsageTone =
     contextUsage === null
@@ -1220,17 +1311,70 @@ export function CenterStage({
     })
   }
 
+  const handleStartEditMessage = (message: ChatMessage) => {
+    if (
+      !activeThread ||
+      !canEditLastUserMessage ||
+      message.role !== 'user' ||
+      message.id !== latestUserMessage?.id
+    ) {
+      return
+    }
+    const text = message.parts
+      .filter((part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text')
+      .map((part) => part.text)
+      .join('\n')
+    const images: ImageAttachmentInput[] = message.parts
+      .filter((part): part is Extract<MessagePart, { type: 'image' }> => part.type === 'image')
+      .map((part) => ({
+        data: part.data,
+        mediaType: part.mediaType,
+        ...(part.name ? { name: part.name } : {})
+      }))
+
+    setEditingMessage({
+      threadId: activeThread.id,
+      messageId: message.id,
+      previousDraft: composerDraft,
+      previousImages: pendingImages,
+      previousUrlMentions: draftUrlMentions
+    })
+    setDraftUrlMentions([])
+    setPendingImages(images)
+    setImageError(null)
+    setReplyPrediction(null)
+    setPlusMenuOpen(false)
+    setPolicyPopoverOpen(false)
+    setModelPopoverOpen(false)
+    onComposerDraftChange(text)
+    focusComposerAt(text.length)
+  }
+
+  const handleCancelEditMessage = () => {
+    if (!editingMessage) return
+    const { previousDraft, previousImages, previousUrlMentions } = editingMessage
+    setEditingMessage(null)
+    setPendingImages(previousImages)
+    setDraftUrlMentions(previousUrlMentions)
+    setImageError(null)
+    onComposerDraftChange(previousDraft)
+    focusComposerAt(previousDraft.length)
+  }
+
   const handleSubmitMessage = () => {
     if (!canSend) return
     setSlashDismissed(true)
     setMentionDismissed(true)
     const expanded = expandDraftUrlMentions(composerDraft, draftUrlMentions)
+    const editMessageId = isEditingHistory ? editingMessage?.messageId : undefined
     setDraftUrlMentions([])
     onSendMessage(
       expanded,
       activeModes.length > 0 ? activeModes : undefined,
-      pendingImages.length > 0 ? pendingImages : undefined
+      pendingImages.length > 0 ? pendingImages : undefined,
+      editMessageId
     )
+    setEditingMessage(null)
     setPinToBottomSignal((value) => value + 1)
     setPendingImages([])
     setImageError(null)
@@ -1281,6 +1425,9 @@ export function CenterStage({
     : activeProject
       ? activeProject.name
       : '临时对话'
+  const messageListResetKey =
+    activeThread?.id ?? (activeProject?.id ? `draft:${activeProject.id}` : 'draft:temp')
+  const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages])
 
   const canOfferSaveAsProject = !activeProject
   const batchApprovalDeciding = pendingApprovals.some((item) =>
@@ -1324,6 +1471,22 @@ export function CenterStage({
         </div>
 
         <div className="app-no-drag flex shrink-0 items-center gap-1">
+          <SessionSummaryButton
+            key={activeThread?.id ?? activeProject?.id ?? 'draft'}
+            messages={messages}
+            hosts={hosts}
+            sessionTabs={sessionTabs}
+            selectedHostIds={selectedHostIds}
+            selectedLocalDirs={selectedLocalDirs}
+            selectedLocalFiles={selectedLocalFiles}
+            subAgents={subAgents}
+            auditLogs={auditLogs}
+            onOpenHost={onOpenHostShell}
+            onOpenUrl={onOpenUrl}
+            onOpenAudit={() => onOpenAuditDrawer()}
+            onOpenAuditEntry={onOpenAuditEntry}
+            onOpenSubAgents={(subAgentId) => onOpenSubAgentsDrawer(subAgentId)}
+          />
           {drawerCollapsed && (
             <button
               type="button"
@@ -1341,22 +1504,6 @@ export function CenterStage({
               )}
             </button>
           )}
-          <SessionSummaryButton
-            key={activeThread?.id ?? activeProject?.id ?? 'draft'}
-            messages={messages}
-            hosts={hosts}
-            sessionTabs={sessionTabs}
-            selectedHostIds={selectedHostIds}
-            selectedLocalDirs={selectedLocalDirs}
-            selectedLocalFiles={selectedLocalFiles}
-            subAgents={subAgents}
-            auditLogs={auditLogs}
-            onOpenHost={onOpenHostShell}
-            onOpenUrl={onOpenUrl}
-            onOpenAudit={() => onOpenAuditDrawer()}
-            onOpenAuditEntry={onOpenAuditEntry}
-            onOpenSubAgents={(subAgentId) => onOpenSubAgentsDrawer(subAgentId)}
-          />
         </div>
       </header>
 
@@ -1407,14 +1554,42 @@ export function CenterStage({
         </div>
       ) : (
             <VirtualMessageList
+              key={messageListResetKey}
               items={messages}
               itemKey={(m) => m.id}
-              resetKey={activeThread?.id ?? (activeProject?.id ? `draft:${activeProject.id}` : 'draft:temp')}
-              className="min-h-0 flex-1 px-3.5 @[480px]:px-6"
+              resetKey={messageListResetKey}
+              className="px-3.5 @[480px]:px-6"
               contentClassName="max-w-[700px]"
               paddingTop={18}
               paddingBottom={28}
               pinToBottomSignal={pinToBottomSignal}
+              renderOverlay={(context) => (
+                <>
+                  <ConversationScrollbar
+                    turns={conversationTurns}
+                    offsets={context.offsets}
+                    scrollTop={context.scrollTop}
+                    viewportHeight={context.viewportHeight}
+                    totalHeight={context.totalHeight}
+                    onJump={(offset) => context.scrollToOffset(Math.max(0, offset - 12))}
+                  />
+                  {!context.isAtBottom &&
+                    context.totalHeight > context.viewportHeight + 24 && (
+                      <div className="pointer-events-none absolute inset-x-0 bottom-2 z-20 flex justify-center">
+                        <button
+                          type="button"
+                          onClick={context.scrollToBottom}
+                          aria-label="回到底部"
+                          title="回到底部"
+                          className="scroll-bottom-button-enter pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                          style={{ boxShadow: 'var(--shadow-composer)' }}
+                        >
+                          <ChevronDownIcon size={15} />
+                        </button>
+                      </div>
+                    )}
+                </>
+              )}
               renderItem={(msg) => {
                 if (msg.role === 'user') {
                   const text = msg.parts
@@ -1425,10 +1600,15 @@ export function CenterStage({
                     (p): p is Extract<MessagePart, { type: 'image' }> => p.type === 'image'
                   )
                   const isCopied = copiedId === msg.id
+                  const isLatestUserMessage = latestUserMessage?.id === msg.id
+                  const isEditingThisMessage =
+                    isEditingHistory && editingMessage?.messageId === msg.id
                   return (
                     <div
                       key={msg.id}
-                      className="history-item group flex flex-col items-end gap-1.5 pb-4 @[480px]:pb-5"
+                      className={`history-item group flex flex-col items-end gap-1.5 pb-4 @[480px]:pb-5 ${
+                        enteringMessageId === msg.id ? 'user-message-enter' : ''
+                      }`}
                     >
                       {userImages.length > 0 && (
                         <div className="flex w-full max-w-[82%] flex-nowrap items-center justify-end gap-2 overflow-x-auto pb-0.5">
@@ -1456,20 +1636,7 @@ export function CenterStage({
                         </div>
                       )}
                       {text.length > 0 && (
-                        <div className="flex w-full items-end justify-end gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => handleCopyCommand(msg.id, text)}
-                            aria-label={isCopied ? '已复制消息' : '复制消息'}
-                            title={isCopied ? '已复制' : '复制'}
-                            className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
-                              isCopied
-                                ? 'opacity-100 text-[var(--accent-link)]'
-                                : 'opacity-0 group-hover:opacity-100'
-                            }`}
-                          >
-                            {isCopied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                          </button>
+                        <div className="flex w-full justify-end">
                           <div className="max-w-[82%] select-text break-words rounded-2xl bg-[var(--bg-bubble)] px-4 py-2 text-[14px] leading-[1.6] text-[var(--ink-primary)]">
                             <MarkdownBlocks
                               content={text}
@@ -1488,6 +1655,57 @@ export function CenterStage({
                           </div>
                         </div>
                       )}
+                      {(text.length > 0 || userImages.length > 0) && (
+                        <div className="flex w-full items-center justify-end gap-1.5">
+                          {isLatestUserMessage && (
+                            <button
+                              type="button"
+                              onClick={() => handleStartEditMessage(msg)}
+                              disabled={!canEditLastUserMessage || isEditingThisMessage}
+                              aria-label={
+                                isEditingThisMessage ? '正在编辑上一条消息' : '编辑上一条消息'
+                              }
+                              title={
+                                isEditingThisMessage
+                                  ? '正在编辑'
+                                  : canEditLastUserMessage
+                                    ? '编辑并重新发送'
+                                    : '当前不可编辑'
+                              }
+                              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
+                                isEditingThisMessage
+                                  ? 'text-[var(--accent-link)] opacity-100'
+                                  : canEditLastUserMessage
+                                    ? 'text-[var(--ink-secondary)] opacity-0 group-hover:opacity-100'
+                                    : 'cursor-not-allowed text-[var(--ink-secondary)] opacity-0 group-hover:opacity-35'
+                              }`}
+                            >
+                              <EditPencilIcon size={11} />
+                            </button>
+                          )}
+                          {text.length > 0 && (
+                            <button
+                              type="button"
+                              onClick={() => handleCopyCommand(msg.id, text)}
+                              aria-label={isCopied ? '已复制消息' : '复制消息'}
+                              title={isCopied ? '已复制' : '复制'}
+                              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
+                                isCopied
+                                  ? 'text-[var(--accent-link)] opacity-100'
+                                  : 'opacity-0 group-hover:opacity-100'
+                              }`}
+                            >
+                              {isCopied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                            </button>
+                          )}
+                          <span
+                            title={`发送时间：${formatMessageFullTimestamp(msg.createdAt)}`}
+                            className="text-[11px] leading-none tabular-nums text-[var(--ink-secondary)] opacity-65"
+                          >
+                            {formatMessageTimestamp(msg.createdAt)}
+                          </span>
+                        </div>
+                      )}
                     </div>
                   )
                 }
@@ -1498,20 +1716,27 @@ export function CenterStage({
                   .filter(Boolean)
                   .join('\n\n')
                 const isAssistantCopied = copiedId === msg.id
+                const assistantCompletedAt = !msg.isStreaming
+                  ? msg.completedAt ?? msg.createdAt
+                  : null
+                const hasVisibleAssistantContent = msg.parts.some(
+                  (part) =>
+                    part.type === 'execution-badge' ||
+                    part.type === 'approval-request' ||
+                    part.type === 'subagent-summary' ||
+                    part.type === 'context-compaction' ||
+                    (part.type === 'text' && part.text.trim().length > 0)
+                )
 
                 return (
                   <article
                     key={msg.id}
                     className="history-item group select-text space-y-3 pb-4 @[480px]:pb-5"
                   >
-                  {msg.isStreaming && msg.parts.length === 0 && (
-                    <div className="inline-flex items-center gap-2 text-[14px] text-[var(--ink-secondary)]">
-                      <span
-                        aria-hidden="true"
-                        className="h-2 w-2 animate-pulse rounded-full"
-                        style={{ backgroundColor: 'var(--accent)' }}
-                      />
-                      <span>正在思考…</span>
+                  {msg.isStreaming && !hasVisibleAssistantContent && (
+                    <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-[13px] text-[var(--ink-secondary)]">
+                      <ActivityRingIcon size={12} className="shrink-0" />
+                      <span className="tabular-nums">正在思考问题</span>
                     </div>
                   )}
                   {(() => {
@@ -1519,25 +1744,13 @@ export function CenterStage({
                     const layout = getTaskActivityLayout(msg.parts)
                     const renderedBlocks = blocks.map((block) => {
                     if (block.kind === 'process') {
-                      return (
-                        <ProcessTrace
-                          key={block.key}
-                          entries={block.entries}
-                          onOpenAuditDrawer={onOpenAuditDrawer}
-                        />
-                      )
+                      return null
                     }
 
                     const { part } = block
 
                     if (part.type === 'reasoning') {
-                      return (
-                        <ReasoningTrace
-                          key={part.id}
-                          text={part.text}
-                          isComplete={part.isComplete}
-                        />
-                      )
+                      return null
                     }
 
                     if (part.type === 'context-compaction') {
@@ -1705,21 +1918,21 @@ export function CenterStage({
                     const finalNodes: ReactNode[] = []
                     blocks.forEach((block, index) => {
                       const node = renderedBlocks[index]
+                      if (node === null || node === undefined) return
                       if (block.kind === 'part' && finalPartIds.has(block.part.id)) {
                         finalNodes.push(node)
-                      } else {
+                      } else if (
+                        block.kind === 'part' &&
+                        (block.part.type === 'approval-request' ||
+                          block.part.type === 'subagent-summary' ||
+                          block.part.type === 'context-compaction')
+                      ) {
                         processNodes.push(node)
                       }
                     })
                     const pendingApproval = msg.parts.some(
                       (part) => part.type === 'approval-request' && part.status === 'pending'
                     )
-                    const commandParts = msg.parts.filter(
-                      (part) => part.type === 'execution-badge'
-                    )
-                    const failedCommandCount = commandParts.filter(
-                      (part) => part.status === 'failed'
-                    ).length
                     return (
                       <>
                         <TaskActivity
@@ -1727,31 +1940,41 @@ export function CenterStage({
                           completedAt={msg.completedAt}
                           isStreaming={Boolean(msg.isStreaming)}
                           hasPendingApproval={pendingApproval}
-                          commandCount={commandParts.length}
-                          failedCommandCount={failedCommandCount}
+                          parts={msg.parts}
+                          onOpenAuditDrawer={onOpenAuditDrawer}
                         >
-                          {processNodes}
+                          {processNodes.length > 0 ? processNodes : undefined}
                         </TaskActivity>
                         {finalNodes}
                       </>
                     )
                   })()}
-                  {!msg.isStreaming && assistantText.length > 0 && (
-                    <div className="flex items-center gap-1 pt-0.5">
-                      <button
-                        type="button"
-                        onClick={() => handleCopyCommand(msg.id, assistantText)}
-                        aria-label={isAssistantCopied ? '已复制回复' : '复制回复'}
-                        title={isAssistantCopied ? '已复制' : '复制回复'}
-                        className={`inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[12px] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
-                          isAssistantCopied
-                            ? 'opacity-100 text-[var(--accent-link)]'
-                            : 'text-[var(--ink-secondary)] opacity-60 group-hover:opacity-100'
-                        }`}
-                      >
-                        {isAssistantCopied ? <CheckIcon size={12.5} /> : <CopyIcon size={12.5} />}
-                        <span>{isAssistantCopied ? '已复制' : '复制'}</span>
-                      </button>
+                  {!msg.isStreaming && (assistantText.length > 0 || assistantCompletedAt !== null) && (
+                    <div className="flex items-center gap-1.5 pt-0.5">
+                      {assistantText.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => handleCopyCommand(msg.id, assistantText)}
+                          aria-label={isAssistantCopied ? '已复制回复' : '复制回复'}
+                          title={isAssistantCopied ? '已复制' : '复制回复'}
+                          className={`inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-[11px] leading-none transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
+                            isAssistantCopied
+                              ? 'text-[var(--accent-link)] opacity-100'
+                              : 'text-[var(--ink-secondary)] opacity-60 group-hover:opacity-100'
+                          }`}
+                        >
+                          {isAssistantCopied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
+                          <span>{isAssistantCopied ? '已复制' : '复制'}</span>
+                        </button>
+                      )}
+                      {assistantCompletedAt !== null && (
+                        <span
+                          title={`回复完成时间：${formatMessageFullTimestamp(assistantCompletedAt)}`}
+                          className="text-[11px] leading-none tabular-nums text-[var(--ink-secondary)] opacity-65"
+                        >
+                          {formatMessageTimestamp(assistantCompletedAt)}
+                        </span>
+                      )}
                     </div>
                   )}
                   </article>
@@ -2045,6 +2268,26 @@ export function CenterStage({
               void addImageFiles(files)
             }}
           >
+            {isEditingHistory && editingMessage && (
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-subtle)] px-2 py-1.5 text-[12px] text-[var(--ink-secondary)]">
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <EditPencilIcon size={12} className="shrink-0 text-[var(--accent-link)]" />
+                  <span className="shrink-0 font-medium text-[var(--ink-primary)]">
+                    编辑上一条消息
+                  </span>
+                  <span className="truncate">发送后替换上一轮提问与回复，旧内容不会进入上下文</span>
+                </span>
+                <button
+                  type="button"
+                  onClick={handleCancelEditMessage}
+                  aria-label="取消编辑"
+                  title="取消编辑"
+                  className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <CloseIcon size={9} />
+                </button>
+              </div>
+            )}
             {(planMode || goalMode) && (
               <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                 {planMode && (
@@ -2115,7 +2358,9 @@ export function CenterStage({
               <div
                 ref={backdropRef}
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[15px] leading-relaxed text-transparent select-none"
+                className={`pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[14px] leading-relaxed text-[var(--ink-primary)] select-none ${
+                  isComposing ? 'opacity-0' : 'opacity-100'
+                }`}
               >
                 {renderComposerBackdrop(composerDraft, parsedDraft)}
               </div>
@@ -2123,7 +2368,7 @@ export function CenterStage({
                 <div
                   aria-hidden="true"
                   title={visiblePrediction}
-                  className="pointer-events-none absolute inset-0 z-[9] flex items-center gap-2 overflow-hidden whitespace-nowrap text-[15px] leading-relaxed"
+                  className="pointer-events-none absolute inset-0 z-[9] flex items-center gap-2 overflow-hidden whitespace-nowrap text-[14px] leading-relaxed"
                 >
                   <span className="min-w-0 flex-1 truncate text-[var(--ink-secondary)] opacity-55">
                     {visiblePrediction}
@@ -2144,6 +2389,14 @@ export function CenterStage({
                   setCaretPos(e.target.selectionStart ?? e.target.value.length)
                 }}
                 onPaste={handlePaste}
+                onCompositionStart={() => setIsComposing(true)}
+                onCompositionEnd={(event) => {
+                  setIsComposing(false)
+                  onComposerDraftChange(event.currentTarget.value)
+                  setCaretPos(
+                    event.currentTarget.selectionStart ?? event.currentTarget.value.length
+                  )
+                }}
                 onScroll={(e) => {
                   if (backdropRef.current) {
                     backdropRef.current.scrollTop = e.currentTarget.scrollTop
@@ -2237,16 +2490,33 @@ export function CenterStage({
                   const modifierPressed = e.metaKey || e.ctrlKey
                   const shouldSend =
                     sendShortcut === 'mod-enter' ? modifierPressed : !e.shiftKey
-                  if (!shouldSend) return
+                  if (!shouldSend) {
+                    const el = e.currentTarget
+                    const continuation = continueOrderedList(
+                      el.value,
+                      el.selectionStart,
+                      el.selectionEnd
+                    )
+                    if (!continuation) return
+                    e.preventDefault()
+                    onComposerDraftChange(continuation.value)
+                    focusComposerAt(continuation.caret)
+                    return
+                  }
                   e.preventDefault()
                   handleSubmitMessage()
                 }}
                 placeholder={
                   visiblePrediction
                     ? ''
-                    : '输入任务，/ 选择指令，@ 引用主机、目录或文件'
+                    : isEditingHistory
+                      ? '修改消息后重新发送'
+                      : '输入任务，/ 选择指令，@ 引用主机、目录或文件'
                 }
-                className="relative z-10 block max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[15px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
+                style={{ caretColor: 'var(--ink-primary)' }}
+                className={`relative z-10 block max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[14px] leading-relaxed placeholder:text-[var(--ink-secondary)] focus:outline-none ${
+                  isComposing ? 'text-[var(--ink-primary)]' : 'text-transparent'
+                }`}
               />
             </div>
 
@@ -2357,7 +2627,13 @@ export function CenterStage({
                     <span
                       role="meter"
                       tabIndex={0}
-                      aria-label={`上下文占用 ${contextUsage.percent}%`}
+                      aria-label={`上下文占用 ${contextUsage.percent}%：${contextUsage.categories
+                        .filter((item) => item.tokens > 0)
+                        .map(
+                          (item) =>
+                            `${item.label} ${formatContextShare(item.tokens, contextUsage.used)}`
+                        )
+                        .join('，')}`}
                       aria-valuemin={0}
                       aria-valuemax={100}
                       aria-valuenow={contextUsage.percent}
@@ -2399,11 +2675,17 @@ export function CenterStage({
                       </svg>
                       <span
                         role="tooltip"
-                        className="pointer-events-none absolute bottom-[calc(100%+6px)] left-1/2 z-50 w-max -translate-x-1/2 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-center text-[12px] leading-snug text-[var(--ink-primary)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                        className="pointer-events-none absolute bottom-[calc(100%+8px)] left-1/2 z-50 w-[246px] -translate-x-1/2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5 text-left text-[12px] leading-snug text-[var(--ink-primary)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
                         style={{ boxShadow: 'var(--shadow-popover)' }}
                       >
-                        <span className="block text-[var(--ink-secondary)]">上下文窗口：</span>
-                        <span className="block">
+                        <span className="flex items-center justify-between gap-3">
+                          <span className="text-[var(--ink-secondary)]">上下文窗口</span>
+                          <span className="text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                            约 {formatCompactTokenCount(contextUsage.used)} /{' '}
+                            {formatCompactTokenCount(contextUsage.windowSize)}
+                          </span>
+                        </span>
+                        <span className="mt-0.5 block text-[15px] font-semibold leading-5">
                           已用{' '}
                           <span
                             className={
@@ -2417,7 +2699,49 @@ export function CenterStage({
                           >
                             {contextUsage.percent}%
                           </span>
-                          ，共{formatCompactTokenCount(contextUsage.windowSize)}
+                        </span>
+                        <span className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                          {contextUsage.categories
+                            .filter((item) => item.tokens > 0)
+                            .map((item) => (
+                              <span
+                                key={item.key}
+                                aria-hidden="true"
+                                className="block h-full"
+                                style={{
+                                  width: `${(item.tokens / contextUsage.used) * 100}%`,
+                                  backgroundColor: item.color
+                                }}
+                              />
+                            ))}
+                        </span>
+                        <span className="mt-2 block space-y-1">
+                          {contextUsage.categories
+                            .filter((item) => item.tokens > 0)
+                            .map((item) => (
+                              <span
+                                key={item.key}
+                                className="flex items-center justify-between gap-2 text-[11.5px] leading-[18px]"
+                              >
+                                <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
+                                  <span
+                                    aria-hidden="true"
+                                    className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                    style={{ backgroundColor: item.color }}
+                                  />
+                                  {item.label}
+                                </span>
+                                <span className="shrink-0 tabular-nums text-[var(--ink-primary)]">
+                                  {formatContextShare(item.tokens, contextUsage.used)}
+                                  <span className="ml-1.5 text-[10.5px] text-[var(--ink-secondary)] opacity-75">
+                                    {formatCompactTokenCount(item.tokens)}
+                                  </span>
+                                </span>
+                              </span>
+                            ))}
+                        </span>
+                        <span className="mt-2 block border-t border-[var(--border-hairline)] pt-1.5 text-[10.5px] leading-snug text-[var(--ink-secondary)] opacity-75">
+                          估算：仅统计会话内容、工具调用、子任务与草稿，不含系统提示与历史摘要。
                         </span>
                       </span>
                     </span>
@@ -2669,11 +2993,15 @@ export function CenterStage({
                     type="button"
                     onClick={handleSubmitMessage}
                     disabled={!canSend}
-                    aria-label="发送消息"
+                    aria-label={isEditingHistory ? '编辑并重新发送' : '发送消息'}
                     title={
-                      sendShortcut === 'mod-enter'
-                        ? '发送 (Ctrl/⌘ + Enter)'
-                        : '发送 (Enter)'
+                      isEditingHistory
+                        ? sendShortcut === 'mod-enter'
+                          ? '编辑并重新发送 (Ctrl/⌘ + Enter)'
+                          : '编辑并重新发送 (Enter)'
+                        : sendShortcut === 'mod-enter'
+                          ? '发送 (Ctrl/⌘ + Enter)'
+                          : '发送 (Enter)'
                     }
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-hover)] disabled:text-[var(--ink-secondary)]"
                   >

@@ -194,7 +194,7 @@ export function HostPickerModal({
             >
               <ChevronRightIcon
                 size={11}
-                className={`transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${isExpanded ? 'rotate-90' : ''}`}
+                className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${isExpanded ? 'rotate-90' : ''}`}
               />
             </button>
 
