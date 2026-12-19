@@ -49,39 +49,28 @@ export function getHostIdsWithJumpDependencies(
 ): string[] {
   const byId = new Map(hosts.map((host) => [host.id, host]))
   const result: string[] = []
-  const visited = new Set<string>()
-  const queue: string[] = []
-  for (const id of rootHostIds) {
-    if (!visited.has(id)) {
-      visited.add(id)
-      queue.push(id)
-    }
-  }
-  while (queue.length > 0) {
-    const id = queue.shift()!
+  const pending = new Set(rootHostIds)
+  for (const id of pending) {
     const host = byId.get(id)
     if (!host) continue
     result.push(id)
     for (const chain of getHostJumpChains(host)) {
-      for (const hopId of chain.hopHostIds) {
-        if (!visited.has(hopId)) {
-          visited.add(hopId)
-          queue.push(hopId)
-        }
-      }
+      for (const hopId of chain.hopHostIds) pending.add(hopId)
     }
   }
   return result
 }
 
+function defaultOrFirst<T extends { isDefault: boolean }>(items: T[]): T {
+  return items.find((item) => item.isDefault) ?? items[0]!
+}
+
 export function getDefaultHostAccount(host: HostRecord): HostAccount {
-  const list = getHostAccounts(host)
-  return list.find((a) => a.isDefault) ?? list[0]!
+  return defaultOrFirst(getHostAccounts(host))
 }
 
 export function getDefaultHostAddress(host: HostRecord): HostAddress {
-  const list = getHostAddresses(host)
-  return list.find((a) => a.isDefault) ?? list[0]!
+  return defaultOrFirst(getHostAddresses(host))
 }
 
 export function getAllowedHostAccounts(
@@ -135,8 +124,8 @@ export function describeHostForAgent(
   const aliasById = new Map(allHosts.map((h) => [h.id, h.alias]))
   const addresses = getHostAddresses(host)
   const accounts = getHostAccounts(host)
-  const defaultAddr = getDefaultHostAddress(host)
-  const defaultAcc = getDefaultHostAccount(host)
+  const defaultAddr = defaultOrFirst(addresses)
+  const defaultAcc = defaultOrFirst(accounts)
   const jumpChains = getHostJumpChains(host)
   const defaultJumpChain = getDefaultHostJumpChain(host)
 
@@ -187,11 +176,11 @@ export function resolveHostConnectionTarget(
   const address =
     (options?.addressId ? addresses.find((a) => a.id === options.addressId) : undefined) ??
     (jumpChain ? addresses.find((a) => a.id === jumpChain.addressId) : undefined) ??
-    getDefaultHostAddress(host)
+    defaultOrFirst(addresses)
 
   const account =
     (options?.accountId ? accounts.find((a) => a.id === options.accountId) : undefined) ??
-    getDefaultHostAccount(host)
+    defaultOrFirst(accounts)
 
   return { address, account, jumpChain }
 }
@@ -230,61 +219,46 @@ export function getDescendantFolderIds(
   folders: readonly HostFolder[],
   rootId: string
 ): Set<string> {
-  const result = new Set<string>([rootId])
-  const queue = [rootId]
-  while (queue.length > 0) {
-    const current = queue.shift()!
-    for (const folder of folders) {
-      if (folder.parentId === current && !result.has(folder.id)) {
-        result.add(folder.id)
-        queue.push(folder.id)
-      }
-    }
+  const children = new Map<string, string[]>()
+  for (const { id, parentId } of folders) {
+    if (!parentId) continue
+    const siblings = children.get(parentId)
+    if (siblings) siblings.push(id)
+    else children.set(parentId, [id])
+  }
+  const result = new Set([rootId])
+  for (const id of result) {
+    for (const child of children.get(id) ?? []) result.add(child)
   }
   return result
 }
 
-export function getAncestorFolderIds(
-  folders: readonly HostFolder[],
-  folderId: string | null | undefined
-): string[] {
+type FolderLookup = readonly HostFolder[] | ReadonlyMap<string, HostFolder>
+
+function folderChain(folders: FolderLookup, folderId?: string | null): HostFolder[] {
   if (!folderId) return []
-  const byId = new Map(folders.map((folder) => [folder.id, folder]))
-  const ids: string[] = []
+  const byId: ReadonlyMap<string, HostFolder> =
+    'get' in folders ? folders : new Map(folders.map((folder) => [folder.id, folder]))
+  const chain: HostFolder[] = []
   const seen = new Set<string>()
   let current = byId.get(folderId)
   while (current && !seen.has(current.id)) {
     seen.add(current.id)
-    ids.unshift(current.id)
+    chain.push(current)
     current = current.parentId ? byId.get(current.parentId) : undefined
   }
-  return ids
+  return chain.reverse()
+}
+
+export function getAncestorFolderIds(folders: FolderLookup, folderId?: string | null): string[] {
+  return folderChain(folders, folderId).map((folder) => folder.id)
 }
 
 export function buildFolderPath(
-  folders: readonly HostFolder[] | ReadonlyMap<string, HostFolder>,
+  folders: FolderLookup,
   folderId: string | null | undefined,
   fallback = '未分组'
 ): string {
-  if (!folderId) return fallback
-  const byId: ReadonlyMap<string, HostFolder> =
-    folders instanceof Map
-      ? folders
-      : new Map((folders as readonly HostFolder[]).map((folder) => [folder.id, folder]))
-  const parts: string[] = []
-  const seen = new Set<string>()
-  let current = byId.get(folderId)
-  while (current && !seen.has(current.id)) {
-    seen.add(current.id)
-    parts.unshift(current.name)
-    current = current.parentId ? byId.get(current.parentId) : undefined
-  }
-  return parts.length > 0 ? parts.join(' / ') : fallback
-}
-
-const SYNTHETIC_HOST_ALIASES = new Set(['本机', '内嵌浏览器', '工作区', '主机资产', '远程主机', '命令会话'])
-
-export function isRealHostAlias(alias?: string | null): boolean {
-  const trimmed = alias?.trim()
-  return Boolean(trimmed && !SYNTHETIC_HOST_ALIASES.has(trimmed))
+  const chain = folderChain(folders, folderId)
+  return chain.length ? chain.map((folder) => folder.name).join(' / ') : fallback
 }

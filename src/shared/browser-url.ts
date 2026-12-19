@@ -23,3 +23,7 @@ export function formatBrowserTabTitle(url: string): string {
     return '网页'
   }
 }
+
+export function isCertificateErrorMessage(message: string): boolean {
+  return message.includes('ERR_CERT_') || /\(-2(?:0\d|1[0-7])\)/.test(message)
+}

@@ -83,13 +83,16 @@ export interface HostRecord {
   updatedAt: number
 }
 
-export interface ProjectRecord {
-  id: string
-  name: string
+export interface ResourceScope {
   localDirs: string[]
   localFiles: string[]
   hostIds: string[]
   hostAccountScope?: Record<string, string[]>
+}
+
+export interface ProjectRecord extends ResourceScope {
+  id: string
+  name: string
   isPinned: boolean
   isArchived?: boolean
   isSample: boolean
@@ -98,14 +101,10 @@ export interface ProjectRecord {
   updatedAt: number
 }
 
-export interface ThreadRecord {
+export interface ThreadRecord extends ResourceScope {
   id: string
   title: string
   projectId: string | null
-  localDirs: string[]
-  localFiles: string[]
-  hostIds: string[]
-  hostAccountScope?: Record<string, string[]>
   modelId?: string
   reasoningEffort?: ReasoningEffort
   isPinned: boolean

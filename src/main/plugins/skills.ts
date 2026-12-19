@@ -4,6 +4,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
 import { app } from 'electron'
+import { errorMessage } from '@shared/error-message'
 import type {
   AppSettings,
   SkillCreateInput,
@@ -684,7 +685,7 @@ async function cloneRepository(
   } catch (error) {
     await fs.rm(tempRoot, { recursive: true, force: true })
     if (abortSignal?.aborted) throw new Error('导入已中止')
-    const message = error instanceof Error ? error.message : String(error)
+    const message = errorMessage(error)
     const detail = message
       .split(/\r?\n/)
       .map((line) => line.trim())

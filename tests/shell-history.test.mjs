@@ -1,19 +1,13 @@
 import assert from 'node:assert/strict'
 import { mkdtempSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { join } from 'node:path'
 import test from 'node:test'
-import { createServer } from 'vite'
+import { loadModules } from './load-modules.mjs'
 
 test('Shell history survives reopening, cache pressure, and missing legacy snapshots', async (t) => {
-  const server = await createServer({
-    configFile: false,
-    resolve: { alias: { '@shared': resolve('src/shared') } },
-    server: { middlewareMode: true, hmr: false },
-    optimizeDeps: { noDiscovery: true }
-  })
-  t.after(() => server.close())
-  const { GGTermDatabase } = await server.ssrLoadModule('/src/main/db/database.ts')
+  const load = await loadModules(t)
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
   const directory = mkdtempSync(join(tmpdir(), 'ggterm-history-'))
   const path = join(directory, 'test.db')
   let db = new GGTermDatabase(path)

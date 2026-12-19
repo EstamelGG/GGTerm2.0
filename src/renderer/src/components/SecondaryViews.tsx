@@ -1,7 +1,11 @@
 import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  buildFolderPath,
   buildTestHopFromHost,
+  buildTestHopsFromIds,
+  getAncestorFolderIds,
+  getDescendantFolderIds,
   getDefaultHostAccount,
   getDefaultHostAddress,
   resolveHostConnectionTarget
@@ -83,43 +87,6 @@ interface SecondaryViewsProps {
   onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject') => void
   onToggleSubAgentPause: (runId: string) => void
   onOpenThread: (threadId: string) => void
-}
-
-function getDescendantFolderIds(folders: HostFolder[], rootId: string): Set<string> {
-  const result = new Set<string>([rootId])
-  let added = true
-  while (added) {
-    added = false
-    for (const folder of folders) {
-      if (folder.parentId && result.has(folder.parentId) && !result.has(folder.id)) {
-        result.add(folder.id)
-        added = true
-      }
-    }
-  }
-  return result
-}
-
-function buildFolderPath(folders: HostFolder[], folderId: string): string {
-  const byId = new Map(folders.map((f) => [f.id, f]))
-  const parts: string[] = []
-  let current = byId.get(folderId)
-  while (current) {
-    parts.unshift(current.name)
-    current = current.parentId ? byId.get(current.parentId) : undefined
-  }
-  return parts.join(' / ')
-}
-
-function getAncestorFolderIds(folders: HostFolder[], folderId: string | null): string[] {
-  const byId = new Map(folders.map((f) => [f.id, f]))
-  const chain: string[] = []
-  let current = folderId ? byId.get(folderId) : undefined
-  while (current) {
-    chain.push(current.id)
-    current = current.parentId ? byId.get(current.parentId) : undefined
-  }
-  return chain
 }
 
 function buildDeleteFolderDescription(
@@ -765,9 +732,10 @@ export function SecondaryViews({
     if (!normalizedHostQuery) return null
     const matchedHosts = new Set<string>()
     const matchedFolders = new Set<string>()
+    const byId = new Map(folders.map((folder) => [folder.id, folder]))
 
     for (const host of hosts) {
-      const folderPath = host.folderId ? buildFolderPath(folders, host.folderId) : ''
+      const folderPath = buildFolderPath(byId, host.folderId, '')
       if (
         host.alias.toLowerCase().includes(normalizedHostQuery) ||
         host.hostname.toLowerCase().includes(normalizedHostQuery) ||
@@ -775,7 +743,7 @@ export function SecondaryViews({
         folderPath.toLowerCase().includes(normalizedHostQuery)
       ) {
         matchedHosts.add(host.id)
-        for (const ancId of getAncestorFolderIds(folders, host.folderId)) {
+        for (const ancId of getAncestorFolderIds(byId, host.folderId)) {
           matchedFolders.add(ancId)
         }
       }
@@ -783,7 +751,7 @@ export function SecondaryViews({
 
     for (const folder of folders) {
       if (folder.name.toLowerCase().includes(normalizedHostQuery)) {
-        for (const ancId of getAncestorFolderIds(folders, folder.id)) {
+        for (const ancId of getAncestorFolderIds(byId, folder.id)) {
           matchedFolders.add(ancId)
         }
       }
@@ -801,10 +769,7 @@ export function SecondaryViews({
     }))
     const target = resolveHostConnectionTarget(host)
     const hostById = new Map(hosts.map((item) => [item.id, item]))
-    const hops = (target.jumpChain?.hopHostIds ?? [])
-      .map((hostId) => hostById.get(hostId))
-      .filter((item): item is HostRecord => Boolean(item))
-      .map((item) => buildTestHopFromHost(item))
+    const hops = buildTestHopsFromIds(target.jumpChain?.hopHostIds ?? [], hostById)
     const res = await getBridge().testHostConnection({
       target: buildTestHopFromHost(host, {
         address: target.address,
@@ -1462,7 +1427,7 @@ export function SecondaryViews({
                       }}
                       placeholder={
                         creatingFolderParent
-                          ? `${buildFolderPath(folders, creatingFolderParent)} / 目录名`
+                          ? `${buildFolderPath(folders, creatingFolderParent, '')} / 目录名`
                           : '目录名'
                       }
                       className={`h-8 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-2.5 pr-6 text-[13.5px] text-[var(--ink-primary)] transition-colors ${
@@ -1682,7 +1647,7 @@ export function SecondaryViews({
                       : undefined
                   const groupFolderPath = groupHost
                     ? groupHost.folderId
-                      ? buildFolderPath(folders, groupHost.folderId) ||
+                      ? buildFolderPath(folders, groupHost.folderId, '') ||
                         groupHost.groupName ||
                         '未分组'
                       : groupHost.groupName?.trim() || '未分组'

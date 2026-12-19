@@ -1,13 +1,15 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { FolderOpen, History, ShieldAlert, Star } from 'lucide-react'
+import { errorMessage } from '@shared/error-message'
 import type { BrowserDownloadEntry } from '@shared/ipc'
 import { getBridge } from '../state/bridge'
 import { useDismissable } from '../hooks/useDismissable'
 import {
   BROWSER_SESSION_PARTITION,
   formatBrowserTabTitle,
+  isCertificateErrorMessage,
   normalizeBrowserUrl
-} from '../utils/browser-url'
+} from '@shared/browser-url'
 import {
   normalizeStoredBrowserUrl,
   type BrowserFavorite,
@@ -63,10 +65,6 @@ interface WebviewEvent extends Event {
 function isCertificateError(errorCode?: number, errorDescription?: string): boolean {
   if (errorDescription?.toUpperCase().startsWith('ERR_CERT_')) return true
   return typeof errorCode === 'number' && errorCode <= -200 && errorCode >= -217
-}
-
-function isCertificateErrorMessage(message: string): boolean {
-  return message.includes('ERR_CERT_') || /\(-2(?:0\d|1[0-7])\)/.test(message)
 }
 
 type BrowserLibraryTab = 'history' | 'favorites' | 'downloads'
@@ -445,7 +443,7 @@ export function BrowserPane({
         currentUrlRef.current = desired
         void webview.loadURL(desired).catch((error) => {
           if (!disposed) {
-            const msg = error instanceof Error ? error.message : String(error)
+            const msg = errorMessage(error)
             if (!/ERR_ABORTED|-3/.test(msg) && !isCertificateErrorMessage(msg)) {
               setLoadError(msg || '页面加载失败')
             }

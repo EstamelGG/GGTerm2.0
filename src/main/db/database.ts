@@ -14,20 +14,21 @@ import type {
   JumpChain,
   MessagePart,
   ProjectRecord,
+  ResourceScope,
   SubAgentMessage,
   SubAgentRun,
   SubAgentStep,
   ThreadRecord
 } from '@shared/types'
+import type { CreateHostInput, CreateProjectInput, UpdateThreadPatch } from '@shared/ipc'
 import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
-import { buildFolderPath } from '@shared/host-utils'
+import { buildFolderPath, normalizeAuthMethod } from '@shared/host-utils'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
 import {
+  getProjectScopeChanges,
   mergeResourceScopes,
-  removeExclusiveResources,
-  resourceScopesEqual,
-  type ResourceScope
+  resourceScopesEqual
 } from '@shared/resource-scope'
 import { SCHEMA_SQL } from './schema'
 import { ExecTranscript, isPythonRepl } from '../shell/exec-transcript'
@@ -251,16 +252,7 @@ export class GGTermDatabase {
     return project
   }
 
-  updateProject(
-    projectId: string,
-    patch: {
-      name?: string
-      localDirs?: string[]
-      localFiles?: string[]
-      hostIds?: string[]
-      hostAccountScope?: Record<string, string[]>
-    }
-  ): ProjectRecord | null {
+  updateProject(projectId: string, patch: Partial<CreateProjectInput>): ProjectRecord | null {
     const existing = this.listProjects().find((p) => p.id === projectId)
     if (!existing) return null
     const rawScope =
@@ -291,24 +283,6 @@ export class GGTermDatabase {
     return updated
   }
 
-  private projectScope(project: ProjectRecord): ResourceScope {
-    return {
-      localDirs: project.localDirs,
-      localFiles: project.localFiles,
-      hostIds: project.hostIds,
-      hostAccountScope: project.hostAccountScope
-    }
-  }
-
-  private threadScope(thread: ThreadRecord): ResourceScope {
-    return {
-      localDirs: thread.localDirs,
-      localFiles: thread.localFiles,
-      hostIds: thread.hostIds,
-      hostAccountScope: thread.hostAccountScope
-    }
-  }
-
   private applyProjectScope(projectId: string, scope: ResourceScope): ProjectRecord | null {
     return this.updateProject(projectId, {
       localDirs: scope.localDirs,
@@ -322,62 +296,23 @@ export class GGTermDatabase {
     threadIds: readonly string[],
     targetProjectId: string | null
   ): { threads: ThreadRecord[]; projects: ProjectRecord[] } | null {
-    const ids = Array.from(new Set(threadIds))
+    const ids = new Set(threadIds)
     const projects = this.listProjects()
     if (targetProjectId && !projects.some((project) => project.id === targetProjectId)) {
       return null
     }
     const allThreads = this.listThreads()
-    const selectedThreads = ids
-      .map((id) => allThreads.find((thread) => thread.id === id))
+    const byId = new Map(allThreads.map((thread) => [thread.id, thread]))
+    const selectedThreads = Array.from(ids, (id) => byId.get(id))
       .filter((thread): thread is ThreadRecord => Boolean(thread))
     const moving = selectedThreads.filter((thread) => thread.projectId !== targetProjectId)
     if (moving.length === 0) return { threads: selectedThreads, projects: [] }
 
-    const movingIds = new Set(moving.map((thread) => thread.id))
-    const remainingThreads = allThreads.filter((thread) => !movingIds.has(thread.id))
-    const changedProjectIds = new Set<string>()
-    const sourceProjectIds = new Set(
-      moving
-        .map((thread) => thread.projectId)
-        .filter((projectId): projectId is string => Boolean(projectId))
-    )
     const now = Date.now()
-
+    const changes = getProjectScopeChanges(projects, allThreads, moving, targetProjectId)
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      for (const sourceProjectId of sourceProjectIds) {
-        const sourceProject = this.listProjects().find((project) => project.id === sourceProjectId)
-        if (!sourceProject) continue
-        const leaving = moving.filter((thread) => thread.projectId === sourceProjectId)
-        const remaining = remainingThreads.filter(
-          (thread) => thread.projectId === sourceProjectId
-        )
-        const nextScope = removeExclusiveResources(
-          this.projectScope(sourceProject),
-          leaving.map((thread) => this.threadScope(thread)),
-          remaining.map((thread) => this.threadScope(thread))
-        )
-        if (!resourceScopesEqual(this.projectScope(sourceProject), nextScope)) {
-          this.applyProjectScope(sourceProjectId, nextScope)
-          changedProjectIds.add(sourceProjectId)
-        }
-      }
-
-      if (targetProjectId) {
-        const targetProject = this.listProjects().find(
-          (project) => project.id === targetProjectId
-        )
-        if (!targetProject) throw new Error(`项目不存在：${targetProjectId}`)
-        const nextScope = mergeResourceScopes(
-          this.projectScope(targetProject),
-          moving.map((thread) => this.threadScope(thread))
-        )
-        if (!resourceScopesEqual(this.projectScope(targetProject), nextScope)) {
-          this.applyProjectScope(targetProjectId, nextScope)
-          changedProjectIds.add(targetProjectId)
-        }
-      }
+      for (const [id, scope] of changes) this.applyProjectScope(id, scope)
 
       const updateProjectId = this.db.prepare(
         'UPDATE threads SET project_id = ?, updated_at = ? WHERE id = ?'
@@ -392,8 +327,8 @@ export class GGTermDatabase {
     }
 
     return {
-      threads: this.listThreads().filter((thread) => ids.includes(thread.id)),
-      projects: this.listProjects().filter((project) => changedProjectIds.has(project.id))
+      threads: this.listThreads().filter((thread) => ids.has(thread.id)),
+      projects: this.listProjects().filter((project) => changes.has(project.id))
     }
   }
 
@@ -522,7 +457,7 @@ export class GGTermDatabase {
       const rawAccounts = JSON.parse(String(row.accounts_json || '[]')) as HostAccount[]
       const accounts = rawAccounts.map((acc) => ({
         ...acc,
-        authMethod: (acc.authMethod === 'password' ? 'password' : 'key') as HostAccount['authMethod']
+        authMethod: normalizeAuthMethod(acc.authMethod)
       }))
       const addresses = JSON.parse(String(row.addresses_json || '[]')) as HostAddress[]
       const jumpChains = JSON.parse(String(row.jump_chains_json || '[]')) as JumpChain[]
@@ -534,7 +469,7 @@ export class GGTermDatabase {
         username: String(row.username),
         groupName: String(row.group_name),
         folderId: row.folder_id ? String(row.folder_id) : null,
-        authMethod: row.auth_method === 'password' ? 'password' : 'key',
+        authMethod: normalizeAuthMethod(row.auth_method),
         accounts: accounts.length > 0 ? accounts : undefined,
         addresses: addresses.length > 0 ? addresses : undefined,
         jumpChains: jumpChains.length > 0 ? jumpChains : undefined,
@@ -583,21 +518,7 @@ export class GGTermDatabase {
     return buildFolderPath(this.listFolders(), folderId, '未分组')
   }
 
-  updateHost(
-    hostId: string,
-    patch: Partial<{
-      alias: string
-      hostname: string
-      port: number
-      username: string
-      groupName: string
-      folderId: string | null
-      authMethod: HostRecord['authMethod']
-      accounts: HostAccount[]
-      addresses: HostAddress[]
-      jumpChains: JumpChain[]
-    }>
-  ): HostRecord | null {
+  updateHost(hostId: string, patch: Partial<CreateHostInput>): HostRecord | null {
     const existing = this.listHosts().find((h) => h.id === hostId)
     if (!existing) return null
     const now = Date.now()
@@ -724,10 +645,8 @@ export class GGTermDatabase {
     if (thread.projectId) {
       const project = this.listProjects().find((item) => item.id === thread.projectId)
       if (project) {
-        const nextScope = mergeResourceScopes(this.projectScope(project), [
-          this.threadScope(thread)
-        ])
-        if (!resourceScopesEqual(this.projectScope(project), nextScope)) {
+        const nextScope = mergeResourceScopes(project, [thread])
+        if (!resourceScopesEqual(project, nextScope)) {
           this.applyProjectScope(project.id, nextScope)
         }
       }
@@ -735,31 +654,14 @@ export class GGTermDatabase {
     return thread
   }
 
-  updateThread(
-    threadId: string,
-    patch: Partial<{
-      title: string
-      projectId: string | null
-      localDirs: string[]
-      localFiles: string[]
-      hostIds: string[]
-      hostAccountScope: Record<string, string[]> | null
-      modelId: string
-      reasoningEffort: string
-      isPinned: boolean
-      isUnread: boolean
-      isArchived: boolean
-    }>
-  ): ThreadRecord | null {
-    const existing = this.listThreads().find((t) => t.id === threadId)
+  updateThread(threadId: string, patch: UpdateThreadPatch): ThreadRecord | null {
+    const threads = this.listThreads()
+    const existing = threads.find((t) => t.id === threadId)
     if (!existing) return null
     const isMovingProject =
       patch.projectId !== undefined && patch.projectId !== existing.projectId
-    if (
-      isMovingProject &&
-      patch.projectId &&
-      !this.listProjects().some((project) => project.id === patch.projectId)
-    ) {
+    const projects = isMovingProject ? this.listProjects() : []
+    if (patch.projectId && isMovingProject && !projects.some((p) => p.id === patch.projectId)) {
       return null
     }
     const nextTitle = patch.title !== undefined ? patch.title.trim() || existing.title : existing.title
@@ -820,34 +722,10 @@ export class GGTermDatabase {
     }
     this.db.exec('BEGIN IMMEDIATE')
     try {
-      if (existing.projectId) {
-        const sourceProject = this.listProjects().find(
-          (project) => project.id === existing.projectId
-        )
-        if (sourceProject) {
-          const remaining = this.listThreads().filter(
-            (thread) => thread.projectId === existing.projectId && thread.id !== threadId
-          )
-          const sourceScope = removeExclusiveResources(
-            this.projectScope(sourceProject),
-            [this.threadScope(existing)],
-            remaining.map((thread) => this.threadScope(thread))
-          )
-          if (!resourceScopesEqual(this.projectScope(sourceProject), sourceScope)) {
-            this.applyProjectScope(sourceProject.id, sourceScope)
-          }
-        }
-      }
-      if (nextProjectId) {
-        const targetProject = this.listProjects().find(
-          (project) => project.id === nextProjectId
-        )
-        if (!targetProject) throw new Error(`项目不存在：${nextProjectId}`)
-        const targetScope = mergeResourceScopes(this.projectScope(targetProject), [nextScope])
-        if (!resourceScopesEqual(this.projectScope(targetProject), targetScope)) {
-          this.applyProjectScope(targetProject.id, targetScope)
-        }
-      }
+      const changes = getProjectScopeChanges(
+        projects, threads, [existing], nextProjectId, new Map([[threadId, nextScope]])
+      )
+      for (const [id, scope] of changes) this.applyProjectScope(id, scope)
       persistThread()
       this.db.exec('COMMIT')
     } catch (error) {

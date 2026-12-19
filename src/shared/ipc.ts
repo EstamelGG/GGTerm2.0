@@ -18,6 +18,7 @@ import type {
   ModelDiscoveryResult,
   ProjectRecord,
   ReasoningEffort,
+  ResourceScope,
   SkillScanResult,
   SkillCreateInput,
   SkillEditResult,
@@ -307,12 +308,15 @@ export interface FetchUrlTitleResult {
   title: string
 }
 
-export interface CreateProjectInput {
+export interface CreateProjectInput extends ResourceScope {
   name: string
-  localDirs: string[]
-  localFiles: string[]
-  hostIds: string[]
-  hostAccountScope?: Record<string, string[]>
+}
+
+export interface CreateThreadInput extends ResourceScope {
+  projectId?: string | null
+  title?: string
+  modelId?: string
+  reasoningEffort?: ReasoningEffort
 }
 
 export interface CreateHostInput {
@@ -395,14 +399,10 @@ export interface MoveThreadsToProjectResult {
   projects: ProjectRecord[]
 }
 
-export interface SendMessageInput {
+export interface SendMessageInput extends ResourceScope {
   threadId: string
   content: string
   images?: ImageAttachmentInput[]
-  localDirs: string[]
-  localFiles: string[]
-  hostIds: string[]
-  hostAccountScope?: Record<string, string[]>
   approvalPolicy: ApprovalPolicy
   modelId: string
   reasoningEffort: ReasoningEffort
@@ -556,16 +556,7 @@ export interface GGTermBridgeAPI {
   testHostConnection: (input: TestHostConnectionInput) => Promise<TestHostConnectionResult>
   createFolder: (input: CreateFolderInput) => Promise<HostFolder>
   deleteFolder: (folderId: string) => Promise<{ deleted: boolean }>
-  createThread: (options: {
-    projectId?: string | null
-    localDirs: string[]
-    localFiles: string[]
-    hostIds: string[]
-    hostAccountScope?: Record<string, string[]>
-    title?: string
-    modelId?: string
-    reasoningEffort?: ReasoningEffort
-  }) => Promise<ThreadRecord>
+  createThread: (options: CreateThreadInput) => Promise<ThreadRecord>
   updateThread: (threadId: string, patch: UpdateThreadPatch) => Promise<ThreadRecord | null>
   forkThread: (threadId: string) => Promise<{ thread: ThreadRecord; messages: ChatMessage[] } | null>
   deleteThread: (threadId: string) => Promise<{ deleted: boolean }>

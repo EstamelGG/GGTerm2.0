@@ -288,7 +288,6 @@ export function getSlashCommandById(id: SlashCommandId): SlashCommandDef | undef
   return SLASH_COMMANDS.find((item) => item.id === id)
 }
 
-export const COMMAND_LINK_PREFIX = 'ggterm://command/'
 const COMMAND_LINK_URI_RE = /^ggterm:\/\/command\/([a-z][a-z0-9-]*)\/?$/i
 
 export function findSlashCommandByName(name: string): SlashCommandDef | undefined {

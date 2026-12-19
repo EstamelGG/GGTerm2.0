@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import { isSubAgentActive, SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import type { SubAgentMessage, SubAgentRun } from '@shared/types'
 import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
 import {
@@ -22,21 +23,6 @@ interface SubAgentChatProps {
     message: string
   ) => Promise<{ ok: boolean; error?: string; run?: SubAgentRun }>
   onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
-}
-
-function getSubAgentStatusLabel(status: SubAgentRun['status']): string {
-  switch (status) {
-    case 'running':
-      return '运行中'
-    case 'waiting-approval':
-      return '待确认'
-    case 'completed':
-      return '已完成'
-    case 'paused':
-      return '已暂停'
-    case 'failed':
-      return '异常'
-  }
 }
 
 function SubAgentStepIcon({ status }: { status: SubAgentRun['steps'][number]['status'] }) {
@@ -144,8 +130,7 @@ export function SubAgentChat({
   const predictionKey =
     selectedRun &&
     lastSubMessage?.from === 'subagent' &&
-    selectedRun.status !== 'running' &&
-    selectedRun.status !== 'waiting-approval'
+    !isSubAgentActive(selectedRun)
       ? `${selectedRun.id}:${lastSubMessage.id}:${lastSubMessage.content.length}`
       : null
 
@@ -200,8 +185,7 @@ export function SubAgentChat({
     )
   }
 
-  const isRunActive =
-    selectedRun.status === 'running' || selectedRun.status === 'waiting-approval'
+  const isRunActive = isSubAgentActive(selectedRun)
 
   const submitMessage = async () => {
     const text = draft.trim()
@@ -314,7 +298,7 @@ export function SubAgentChat({
                     : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                 }`}
               >
-                {run.status === 'running' || run.status === 'waiting-approval' ? (
+                {isSubAgentActive(run) ? (
                   <ActivityRingIcon size={10} className="shrink-0" />
                 ) : (
                   <SubAgentGlyph variant={idx} size={12} />
@@ -341,7 +325,7 @@ export function SubAgentChat({
           </div>
         </div>
         <span className="inline-flex shrink-0 items-center gap-1.5 pt-0.5 text-[12px] text-[var(--ink-secondary)]">
-          {(selectedRun.status === 'running' || selectedRun.status === 'waiting-approval') && (
+          {isRunActive && (
             <ActivityRingIcon size={11} />
           )}
           {selectedRun.status === 'completed' && (
@@ -350,7 +334,7 @@ export function SubAgentChat({
           {selectedRun.status === 'failed' && (
             <CloseIcon size={10} className="text-[var(--status-err-dot)]" />
           )}
-          <span>{getSubAgentStatusLabel(selectedRun.status)}</span>
+          <span>{SUB_AGENT_STATUS_LABELS[selectedRun.status]}</span>
         </span>
       </div>
 

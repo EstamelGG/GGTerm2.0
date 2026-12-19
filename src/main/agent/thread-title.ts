@@ -1,5 +1,5 @@
-import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { generateText } from 'ai'
+import { buildReasoningProviderOptions, createOpenAICompatibleModel } from './llm-helpers'
 import type {
   ComposerPredictionConfig,
   ComposerPredictionMessage
@@ -8,6 +8,7 @@ import type {
 const MAX_TITLE_CHARS = 32
 const MAX_TITLE_MESSAGE_CHARS = 700
 const MAX_TITLE_HISTORY_MESSAGES = 24
+const TITLE_HEAD_MESSAGES = 4
 
 function truncateTitleInput(content: string): string {
   const trimmed = content.trim()
@@ -19,15 +20,12 @@ function selectTitleHistory(
   messages: readonly ComposerPredictionMessage[]
 ): ComposerPredictionMessage[] {
   const nonEmpty = messages.filter((message) => message.content.trim().length > 0)
-  if (nonEmpty.length <= MAX_TITLE_HISTORY_MESSAGES) {
-    return nonEmpty.map((message) => ({
-      role: message.role,
-      content: truncateTitleInput(message.content)
-    }))
-  }
-  const head = nonEmpty.slice(0, 4)
-  const tail = nonEmpty.slice(-(MAX_TITLE_HISTORY_MESSAGES - head.length))
-  return [...head, ...tail].map((message) => ({
+  const tailCount = MAX_TITLE_HISTORY_MESSAGES - TITLE_HEAD_MESSAGES
+  const selected =
+    nonEmpty.length <= MAX_TITLE_HISTORY_MESSAGES
+      ? nonEmpty
+      : [...nonEmpty.slice(0, TITLE_HEAD_MESSAGES), ...nonEmpty.slice(-tailCount)]
+  return selected.map((message) => ({
     role: message.role,
     content: truncateTitleInput(message.content)
   }))
@@ -64,17 +62,16 @@ export async function summarizeThreadTitle(params: {
   const history = selectTitleHistory(params.messages)
   if (history.length === 0) return null
 
-  const provider = createOpenAICompatible({
-    name: params.config.providerName ?? 'ggterm-thread-title',
-    baseURL: params.config.baseURL.trim().replace(/\/+$/, ''),
-    apiKey: params.config.apiKey
+  const model = createOpenAICompatibleModel({
+    ...params.config,
+    providerName: params.config.providerName ?? 'ggterm-thread-title'
   })
   const transcript = history
     .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${message.content}`)
     .join('\n\n')
 
   const result = await generateText({
-    model: provider(params.config.modelId),
+    model,
     instructions: [
       'You title infrastructure operations and development conversation threads.',
       'Read the conversation and summarize its overall topic, main systems, and goal into one concise title.',
@@ -88,13 +85,7 @@ export async function summarizeThreadTitle(params: {
     temperature: 0.3,
     maxOutputTokens: 512,
     maxRetries: 0,
-    ...(params.config.reasoningEffort && params.config.reasoningEffort !== 'default'
-      ? {
-          providerOptions: {
-            openaiCompatible: { reasoningEffort: params.config.reasoningEffort }
-          }
-        }
-      : {}),
+    ...buildReasoningProviderOptions(params.config.reasoningEffort),
     ...(params.abortSignal ? { abortSignal: params.abortSignal } : {})
   })
 

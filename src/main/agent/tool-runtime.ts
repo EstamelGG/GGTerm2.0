@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { generateText, type LanguageModel } from 'ai'
+import { errorMessage } from '@shared/error-message'
 import { getApprovalPolicyLabel } from '@shared/approval-policy'
 import { getHostAccounts } from '@shared/host-utils'
 import type {
@@ -515,7 +516,7 @@ export class AgentToolExecutor {
       if (options.abortSignal?.aborted) {
         return { needsApproval: true, reason: '操作已中止' }
       }
-      const message = error instanceof Error ? error.message : String(error)
+      const message = errorMessage(error)
       return {
         needsApproval: true,
         reason: `自动审批不可用（${truncateText(message, 100)}），已转为人工确认`
@@ -782,7 +783,7 @@ export class AgentToolExecutor {
       try {
         result = await options.execute(onOutput)
       } catch (error) {
-        const message = error instanceof Error ? error.message : String(error)
+        const message = errorMessage(error)
         result = { ok: false, error: message }
       }
     }

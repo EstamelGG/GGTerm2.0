@@ -1,3 +1,4 @@
+import type { CommandOutputListener } from '@shared/types'
 import type { ShellSessionBuffer } from './session-buffer'
 import type { ExecTranscript } from './exec-transcript'
 import {
@@ -7,9 +8,9 @@ import {
   type UnifiedExecSessionView
 } from './types'
 
-export const MAX_CAPTURE_CHARS = 240_000
-export const MAX_EXEC_SESSIONS = 32
-export const MAX_ARCHIVED_EXEC_SESSIONS = 32
+const MAX_CAPTURE_CHARS = 240_000
+const MAX_EXEC_SESSIONS = 32
+const MAX_ARCHIVED_EXEC_SESSIONS = 32
 
 export interface BaseExecSession {
   readonly id: string
@@ -29,6 +30,8 @@ export interface BaseExecSession {
   closed: boolean
   exitCode: number | null
   readonly closeWaiters: Set<() => void>
+  liveOutputListener: CommandOutputListener | null
+  writeInput: (chars: string) => boolean
   close: () => void
 }
 
@@ -39,8 +42,8 @@ export function appendCapped(target: string, text: string, maxChars = MAX_CAPTUR
   return target.slice(-(maxChars - text.length)) + text
 }
 
-export function pruneExecSessions<T extends BaseExecSession>(
-  sessions: Map<string, T>,
+export function pruneExecSessions(
+  sessions: Map<string, BaseExecSession>,
   maxSessions = MAX_EXEC_SESSIONS
 ): void {
   for (const [id, session] of sessions) {
@@ -75,7 +78,7 @@ export async function waitForSessionYield(
   })
 }
 
-export function drainExecOutput(
+function drainExecOutput(
   session: BaseExecSession,
   maxChars: number
 ): { output: string; stderr: string } {
@@ -93,7 +96,7 @@ export function buildUnifiedExecResult(
   startedAt: number,
   maxChars: number
 ): UnifiedExecResult {
-  const { output, stderr } = drainExecOutput(session, maxChars)
+  const { output, stderr } = drainExecOutput(session, Math.max(400, Math.min(60_000, maxChars)))
   const base = {
     output,
     ...(stderr ? { stderr } : {}),
@@ -172,8 +175,8 @@ export function readArchivedView(
   return { ...view, transcript: view.transcript.slice(after - start) }
 }
 
-export function listActiveExecSessions<T extends BaseExecSession>(
-  sessions: Map<string, T>,
+export function listActiveExecSessions(
+  sessions: Map<string, BaseExecSession>,
   ownerThreadId?: string
 ): UnifiedExecSessionSummary[] {
   const result: UnifiedExecSessionSummary[] = []
@@ -183,15 +186,4 @@ export function listActiveExecSessions<T extends BaseExecSession>(
     result.push(toExecSummary(session))
   }
   return result
-}
-
-export function closeMatchingExecSessions<T extends BaseExecSession>(
-  sessions: Map<string, T>,
-  predicate: (session: T) => boolean
-): void {
-  for (const [id, session] of sessions) {
-    if (!predicate(session)) continue
-    session.close()
-    sessions.delete(id)
-  }
 }

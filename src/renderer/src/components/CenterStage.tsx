@@ -24,6 +24,7 @@ import {
   Target,
   type LucideIcon
 } from 'lucide-react'
+import { isSubAgentActive, SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import type {
   ApprovalPolicy,
   AuditLogEntry,
@@ -95,8 +96,7 @@ import {
   PolicyOctagonIcon,
   SidebarToggleIcon,
   SubAgentGlyph,
-  TargetGoalIcon,
-  TerminalPromptIcon
+  TargetGoalIcon
 } from './Icons'
 import { ContextCompactionNotice } from './ContextCompactionNotice'
 import { renderComposerBackdrop } from './ComposerBackdrop'
@@ -387,21 +387,6 @@ function groupMessageParts(parts: MessagePart[]): AssistantBlock[] {
   return blocks
 }
 
-function getSubAgentShortStatus(status: SubAgentRun['status']): string {
-  switch (status) {
-    case 'running':
-      return '运行中'
-    case 'waiting-approval':
-      return '待确认'
-    case 'completed':
-      return '已完成'
-    case 'paused':
-      return '已暂停'
-    case 'failed':
-      return '异常'
-  }
-}
-
 const CONTEXT_RING_RADIUS = 5
 const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS
 const AUTO_COMPACTION_WARNING_PERCENT = Math.ceil(AUTO_COMPACTION_WARNING_RATIO * 100)
@@ -571,9 +556,7 @@ export function CenterStage({
         .filter(Boolean)
         .join('\n')
     : ''
-  const hasActiveSubAgent = subAgents.some(
-    (run) => run.status === 'running' || run.status === 'waiting-approval'
-  )
+  const hasActiveSubAgent = subAgents.some(isSubAgentActive)
   const predictionContextKey =
     activeThread?.id &&
     lastAssistantMessage &&
@@ -1031,9 +1014,6 @@ export function CenterStage({
   const visibleContextCategories =
     contextUsage?.categories.filter((item) => item.tokens > 0) ?? []
 
-  const threadAudits = activeThread
-    ? auditLogs.filter((a) => a.threadId === activeThread.id)
-    : []
   const threadSubAgents = activeThread
     ? subAgents.filter((run) => run.threadId === activeThread.id)
     : []
@@ -1130,73 +1110,41 @@ export function CenterStage({
     setMentionDismissed(true)
 
     if (candidate.kind === 'action') {
+      const insertPicked = (items: string[]) => {
+        if (!items.length) return
+        const inserted = items.map((item) => `@${item}`).join(' ')
+        const currentDraft = composerDraftRef.current
+        if (currentDraft === draftSnapshot) {
+          const { nextText, nextCaret } = applyAutocompleteInsertion(
+            currentDraft,
+            triggerSnapshot,
+            inserted
+          )
+          onComposerDraftChange(nextText)
+          focusComposerAt(nextCaret)
+        } else {
+          // The user may have edited the draft while the picker was open.
+          const sep = currentDraft && !/\s$/.test(currentDraft) ? ' ' : ''
+          const nextText = `${currentDraft}${sep}${inserted} `
+          onComposerDraftChange(nextText)
+          focusComposerAt(nextText.length)
+        }
+      }
+
       if (candidate.action === 'add-folder') {
         void onPickLocalDir().then((picked) => {
           if (!picked) return
           onAddLocalDir(picked)
-          const currentDraft = composerDraftRef.current
-          if (currentDraft === draftSnapshot) {
-            const { nextText, nextCaret } = applyAutocompleteInsertion(
-              currentDraft,
-              triggerSnapshot,
-              `@${picked}`
-            )
-            onComposerDraftChange(nextText)
-            focusComposerAt(nextCaret)
-          } else {
-            const sep = currentDraft.length > 0 && !/\s$/.test(currentDraft) ? ' ' : ''
-            const nextText = `${currentDraft}${sep}@${picked} `
-            onComposerDraftChange(nextText)
-            focusComposerAt(nextText.length)
-          }
+          insertPicked([picked])
         })
-        return
-      }
-
-      if (candidate.action === 'add-file') {
+      } else if (candidate.action === 'add-file') {
         void onPickLocalFiles().then((pickedFiles) => {
-          if (pickedFiles.length === 0) return
+          if (!pickedFiles.length) return
           onAddLocalFiles(pickedFiles)
-          const inserted = pickedFiles.map((file) => `@${file}`).join(' ')
-          const currentDraft = composerDraftRef.current
-          if (currentDraft === draftSnapshot) {
-            const { nextText, nextCaret } = applyAutocompleteInsertion(
-              currentDraft,
-              triggerSnapshot,
-              inserted
-            )
-            onComposerDraftChange(nextText)
-            focusComposerAt(nextCaret)
-          } else {
-            const sep = currentDraft.length > 0 && !/\s$/.test(currentDraft) ? ' ' : ''
-            const nextText = `${currentDraft}${sep}${inserted} `
-            onComposerDraftChange(nextText)
-            focusComposerAt(nextText.length)
-          }
+          insertPicked(pickedFiles)
         })
-        return
-      }
-
-      if (candidate.action === 'add-host') {
-        onOpenHostPicker((pickedAliases) => {
-          if (pickedAliases.length === 0) return
-          const inserted = pickedAliases.map((alias) => `@${alias}`).join(' ')
-          const currentDraft = composerDraftRef.current
-          if (currentDraft === draftSnapshot) {
-            const { nextText, nextCaret } = applyAutocompleteInsertion(
-              currentDraft,
-              triggerSnapshot,
-              inserted
-            )
-            onComposerDraftChange(nextText)
-            focusComposerAt(nextCaret)
-          } else {
-            const sep = currentDraft.length > 0 && !/\s$/.test(currentDraft) ? ' ' : ''
-            const nextText = `${currentDraft}${sep}${inserted} `
-            onComposerDraftChange(nextText)
-            focusComposerAt(nextText.length)
-          }
-        })
+      } else if (candidate.action === 'add-host') {
+        onOpenHostPicker(insertPicked)
       }
       return
     }
@@ -1878,7 +1826,7 @@ export function CenterStage({
                                   ) : null}
                                   {' · '}
                                   <span className="font-mono text-[12.5px]">{run.hostAlias}</span>{' '}
-                                  ({getSubAgentShortStatus(run.status)})
+                                  ({SUB_AGENT_STATUS_LABELS[run.status]})
                                 </span>
                               </button>
                             ))

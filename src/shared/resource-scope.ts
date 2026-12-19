@@ -1,11 +1,6 @@
-export interface ResourceScope {
-  localDirs: string[]
-  localFiles: string[]
-  hostIds: string[]
-  hostAccountScope?: Record<string, string[]>
-}
+import type { ProjectRecord, ResourceScope, ThreadRecord } from './types'
 
-function uniqueStrings(values: readonly string[]): string[] {
+export function uniqueStrings(values: readonly string[]): string[] {
   const result: string[] = []
   const seen = new Set<string>()
   for (const value of values) {
@@ -70,7 +65,7 @@ export function mergeResourceScopes(
   })
 }
 
-export function removeExclusiveResources(
+function removeExclusiveResources(
   project: ResourceScope,
   moving: readonly ResourceScope[],
   remaining: readonly ResourceScope[]
@@ -135,4 +130,39 @@ export function removeExclusiveResources(
 
 export function resourceScopesEqual(left: ResourceScope, right: ResourceScope): boolean {
   return JSON.stringify(normalizeResourceScope(left)) === JSON.stringify(normalizeResourceScope(right))
+}
+
+export function getProjectScopeChanges(
+  projects: readonly ProjectRecord[],
+  threads: readonly ThreadRecord[],
+  moving: readonly ThreadRecord[],
+  targetProjectId: string | null,
+  overrides?: ReadonlyMap<string, ResourceScope>
+): Map<string, ResourceScope> {
+  const changes = new Map<string, ResourceScope>()
+  const byId = new Map(projects.map((project) => [project.id, project]))
+  const movingIds = new Set(moving.map((thread) => thread.id))
+  const sourceIds = new Set(moving.map((thread) => thread.projectId))
+
+  for (const id of sourceIds) {
+    if (!id) continue
+    const source = byId.get(id)
+    if (!source) continue
+    const next = removeExclusiveResources(
+      source,
+      moving.filter((thread) => thread.projectId === id),
+      threads.filter((thread) => thread.projectId === id && !movingIds.has(thread.id))
+    )
+    if (!resourceScopesEqual(source, next)) changes.set(id, next)
+  }
+
+  if (targetProjectId) {
+    const target = byId.get(targetProjectId)
+    if (!target) throw new Error(`项目不存在：${targetProjectId}`)
+    // A simultaneous edit affects the destination only. Remove the original grants at the source.
+    const additions = overrides ? moving.map((thread) => overrides.get(thread.id) ?? thread) : moving
+    const next = mergeResourceScopes(target, additions)
+    if (!resourceScopesEqual(target, next)) changes.set(targetProjectId, next)
+  }
+  return changes
 }

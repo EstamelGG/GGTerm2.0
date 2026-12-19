@@ -1,8 +1,7 @@
 import assert from 'node:assert/strict'
-import { resolve } from 'node:path'
 import test from 'node:test'
 import { MockLanguageModelV3 } from 'ai/test'
-import { createServer } from 'vite'
+import { loadModules } from './load-modules.mjs'
 import { prepareShellReview } from '../src/main/agent/shell-review.ts'
 import { ExecTranscript } from '../src/main/shell/exec-transcript.ts'
 
@@ -56,23 +55,10 @@ test('preserve a long input beyond the UI preview and remove repeated credential
 })
 
 test('agent shell policy and review payload', async (t) => {
-  const server = await createServer({
-    configFile: false,
-    ssr: { noExternal: ['electron'] },
-    plugins: [{
-      name: 'mock-electron',
-      enforce: 'pre',
-      resolveId: id => id === 'electron' ? '\0mock-electron' : null,
-      load: id => id === '\0mock-electron' ? 'export const app = {}, shell = {}' : null
-    }],
-    resolve: { alias: { '@shared': resolve('src/shared') } },
-    server: { middlewareMode: true, hmr: false },
-    optimizeDeps: { noDiscovery: true }
-  })
-  t.after(() => server.close())
-  const { AgentToolExecutor } = await server.ssrLoadModule('/src/main/agent/tool-runtime.ts')
-  const { ApprovalGate } = await server.ssrLoadModule('/src/main/agent/approval-gate.ts')
-  const { createAgentTools } = await server.ssrLoadModule('/src/main/agent/tools.ts')
+  const load = await loadModules(t)
+  const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
+  const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
+  const { createAgentTools } = await load('/src/main/agent/tools.ts')
   const model = new MockLanguageModelV3({
     doGenerate: {
       content: [{ type: 'text', text: '{"needsApproval":false,"reason":"test"}' }],

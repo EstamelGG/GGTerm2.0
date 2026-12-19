@@ -14,7 +14,8 @@ import {
 } from '@shared/composer-directives'
 import { applyStreamDelta, applyStreamDone, applyStreamPartUpdate } from '@shared/streaming'
 import { mergeModelPresets } from '@shared/model-discovery'
-import { DEFAULT_CONTEXT_WINDOW, resolveModelContextWindow } from '@shared/context-window'
+import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
+import { resolveModelContextWindow } from '@shared/context-window'
 import { resolveReasoningEffortForModel } from '@shared/reasoning-effort'
 import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
 import type {
@@ -47,7 +48,7 @@ import { TitleBar } from './components/TitleBar'
 import { TooltipLayer } from './components/TooltipLayer'
 import { getReadableInk, normalizeHexColor } from './utils/color'
 import { clampDrawerWidth, getDrawerLayout } from './utils/drawer-layout'
-import { formatBrowserTabTitle } from './utils/browser-url'
+import { formatBrowserTabTitle } from '@shared/browser-url'
 import {
   loadBrowserFavorites,
   loadBrowserHistory,
@@ -76,39 +77,6 @@ import { getShellPaneKey, useDrawerTabs } from './hooks/useDrawerTabs'
 import { useNavigationHistory } from './hooks/useNavigationHistory'
 import { getBridge } from './state/bridge'
 import { closeShellPane } from './state/shell-sessions'
-
-const INITIAL_SETTINGS: AppSettings = {
-  theme: 'light',
-  themePreset: 'default',
-  accentColor: 'blue',
-  customAccentColor: '#2563eb',
-  customBackground: null,
-  customForeground: null,
-  fontFamily: 'system',
-  fontSize: 'standard',
-  reduceMotion: false,
-  defaultApprovalPolicy: 'readonly-auto',
-  selectedModelId: 'deepseek-v4-pro',
-  contextWindow: DEFAULT_CONTEXT_WINDOW,
-  contextWindowSource: 'default',
-  reasoningEffort: 'default',
-  apiBaseURL: 'https://api.deepseek.com/v1',
-  apiKeyConfigured: false,
-  discoveredModels: [],
-  sendShortcut: 'enter',
-  spellCheck: true,
-  showContextUsage: true,
-  autoArchiveInactiveDays: 0,
-  mcpClients: [],
-  mcpGateway: {
-    enabled: false,
-    host: '127.0.0.1',
-    port: 3927,
-    authToken: ''
-  },
-  skills: [],
-  skillDirectories: []
-}
 
 const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 64
 
@@ -160,7 +128,7 @@ export function App() {
   >([])
   const [metricsByHost, setMetricsByHost] = useState<Record<string, HostMetricSnapshot>>({})
   const [baseModels, setBaseModels] = useState<ModelPreset[]>([])
-  const [settings, setSettings] = useState<AppSettings>(INITIAL_SETTINGS)
+  const [settings, setSettings] = useState<AppSettings>(() => structuredClone(DEFAULT_APP_SETTINGS))
   const [systemDark, setSystemDark] = useState(() =>
     window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
   )

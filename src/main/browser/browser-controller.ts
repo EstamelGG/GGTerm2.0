@@ -10,7 +10,8 @@ import {
   type NativeImage,
   type WebContents
 } from 'electron'
-import { normalizeBrowserUrl } from '@shared/browser-url'
+import { errorMessage } from '@shared/error-message'
+import { isCertificateErrorMessage, normalizeBrowserUrl } from '@shared/browser-url'
 import {
   IPC_CHANNELS,
   type BrowserAgentControlState,
@@ -128,12 +129,8 @@ function isBlankUrl(url: string | undefined): boolean {
   return !normalized || normalized === 'about:blank'
 }
 
-function isCertificateErrorMessage(message: string): boolean {
-  return message.includes('ERR_CERT_') || /\(-2(?:0\d|1[0-7])\)/.test(message)
-}
-
 function formatNavigationError(error: unknown): string {
-  const message = error instanceof Error ? error.message : String(error)
+  const message = errorMessage(error)
   if (isCertificateErrorMessage(message)) {
     return `HTTPS 证书不受信任：${message}。网页标签中已显示证书确认提示，请用户在界面点击「继续访问（不安全）」后重试。`
   }
@@ -573,15 +570,6 @@ export class BrowserController {
     }
   }
 
-  releaseAllAgentControl(): void {
-    this.blockedControlThreads.clear()
-    this.pendingAgentControls = []
-    for (const tabId of Array.from(this.agentControlByTab.keys())) {
-      this.agentControlByTab.delete(tabId)
-      this.broadcastAgentControl(tabId, { locked: false })
-    }
-  }
-
   private async updateVirtualCursor(
     contents: WebContents,
     update: Omit<AgentCursorUpdate, 'fromX' | 'fromY'>
@@ -864,7 +852,7 @@ export class BrowserController {
       contents,
       (fail) => {
         void contents.loadURL(url).catch((error) => {
-          const message = error instanceof Error ? error.message : String(error)
+          const message = errorMessage(error)
           if (!/ERR_ABORTED|-3/.test(message)) {
             fail(error instanceof Error ? error : new Error(message))
           }
@@ -898,7 +886,7 @@ export class BrowserController {
       }
       return { ok: true, ...(await this.getPageInfo(contents)) }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 
@@ -975,7 +963,7 @@ export class BrowserController {
         elements: data.elements
       }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 
@@ -1150,7 +1138,7 @@ export class BrowserController {
         summary: `已点击${resolved.label ? `「${resolved.label}」` : '页面元素'}`
       }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 
@@ -1259,7 +1247,7 @@ export class BrowserController {
         summary: `已向${resolved.label ? `「${resolved.label}」` : '页面元素'}输入 ${input.text.length} 个字符`
       }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 
@@ -1300,7 +1288,7 @@ export class BrowserController {
         summary: `已发送按键 ${input.key}${modifiers.length ? `（${modifiers.join('+')}）` : ''}`
       }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 
@@ -1339,7 +1327,7 @@ export class BrowserController {
         summary: `已复制 ${selected.length} 个字符`
       }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 
@@ -1400,7 +1388,7 @@ export class BrowserController {
         summary: '已粘贴剪贴板内容'
       }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 
@@ -1439,7 +1427,7 @@ export class BrowserController {
         summary: `已向${input.direction}滚动 ${amount}px`
       }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 
@@ -1499,7 +1487,7 @@ export class BrowserController {
         error: `等待条件超时（${timeout}ms）`
       }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 
@@ -1531,7 +1519,7 @@ export class BrowserController {
         summary: `截图已保存：${filePath}（${size.width}x${size.height}）`
       }
     } catch (error) {
-      return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      return { ok: false, error: errorMessage(error) }
     }
   }
 

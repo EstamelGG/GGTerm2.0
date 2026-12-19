@@ -102,14 +102,6 @@ export class ApprovalGate {
     return expiresAt
   }
 
-  grantTemporaryHosts(
-    threadId: string,
-    hostIds: readonly string[],
-    ttlMs: number
-  ): number {
-    return this.grantTemporaryResources(threadId, { hostIds }, ttlMs)
-  }
-
   private activeGrants(
     store: Map<string, Map<string, number>>,
     threadId: string

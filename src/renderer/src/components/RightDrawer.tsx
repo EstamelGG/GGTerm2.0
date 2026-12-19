@@ -1,5 +1,6 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Minimize2 } from 'lucide-react'
+import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import { getHostAccounts, getHostAddresses, getHostJumpChains } from '@shared/host-utils'
 import type {
   AuditLogEntry,
@@ -43,7 +44,7 @@ import {
   DrawerTabContextMenu,
   type DrawerTabContextMenuState
 } from './DrawerTabContextMenu'
-import { formatBrowserTabTitle, normalizeBrowserUrl } from '../utils/browser-url'
+import { formatBrowserTabTitle, normalizeBrowserUrl } from '@shared/browser-url'
 import type { BrowserFavorite, BrowserHistoryEntry } from '../utils/browser-library'
 import { Select } from './Select'
 import { getShellPaneKey, type PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
@@ -184,21 +185,6 @@ function buildSparkPath(values: number[], width: number, height: number): string
       return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`
     })
     .join(' ')
-}
-
-function getSubAgentStatusLabel(status: SubAgentRun['status']): string {
-  switch (status) {
-    case 'running':
-      return '运行中'
-    case 'waiting-approval':
-      return '待确认'
-    case 'completed':
-      return '已完成'
-    case 'paused':
-      return '已暂停'
-    case 'failed':
-      return '异常'
-  }
 }
 
 export function RightDrawer({
@@ -938,7 +924,7 @@ export function RightDrawer({
                           <span>{run.title}</span>
                         </span>
                         <span className="text-[var(--ink-secondary)]">
-                          {getSubAgentStatusLabel(run.status)}
+                          {SUB_AGENT_STATUS_LABELS[run.status]}
                         </span>
                       </button>
                     ))}

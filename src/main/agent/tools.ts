@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
+import { errorMessage } from '@shared/error-message'
 import {
   buildTestHopFromHost,
   describeHostForAgent,
@@ -10,23 +11,27 @@ import {
   getHostJumpChains,
   getDefaultHostAddress,
   LOCAL_EXECUTION_HOST_ID,
+  normalizeAuthMethod,
   resolveHostConnectionTarget
 } from '@shared/host-utils'
 import {
-  normalizeReasoningEffort,
-  resolveReasoningEffortForModel
-} from '@shared/reasoning-effort'
+  createFolderRecord,
+  createHostRecord,
+  createProjectRecord,
+  createThreadRecord,
+  resolveThreadModelSelection
+} from '@shared/records'
+import { uniqueStrings } from '@shared/resource-scope'
 import type {
-  AppSettings,
   HostAccount,
   HostAddress,
   HostRecord,
   JumpChain,
   ProjectRecord,
-  ReasoningEffort,
+  ResourceScope,
   ThreadRecord
 } from '@shared/types'
-import type { LocalOpenRequestEvent } from '@shared/ipc'
+import type { CreateHostInput, LocalOpenRequestEvent, ShellLaunchKind } from '@shared/ipc'
 import {
   createLocalDirectory,
   listLocalDirectory,
@@ -37,7 +42,6 @@ import {
   revealLocalPath,
   writeLocalFileContent
 } from '../local/local-files'
-import type { LocalShellKind } from '../local/local-shell-manager'
 import { removeSessionTempDir } from '../local/default-workspace'
 import { canonicalLocalResourcePath } from '../local/local-access'
 import {
@@ -105,18 +109,13 @@ function normalizeAccounts(
   fallbackAuthMethod: HostAccount['authMethod'],
   existing: HostAccount[] = []
 ): HostAccount[] {
-  const source = raw && raw.length > 0
+  const source = raw?.length
     ? raw
-    : [
-        {
-          username: fallbackUsername || 'root',
-          authMethod: fallbackAuthMethod
-        }
-      ]
+    : [{ username: fallbackUsername || 'root', authMethod: fallbackAuthMethod }]
   const existingById = new Map(existing.map((account) => [account.id, account]))
   const used = new Set<string>()
-  const normalized: Array<Omit<HostAccount, 'isDefault'> & { _index: number }> = source.map(
-    (account, index) => {
+  const defaultIndex = Math.max(0, source.findIndex((account) => account.isDefault))
+  return source.map((account, index) => {
     let id = account.id?.trim() || `acc-${randomUUID().slice(0, 8)}`
     while (used.has(id)) id = `acc-${randomUUID().slice(0, 8)}`
     used.add(id)
@@ -135,21 +134,12 @@ function normalizeAccounts(
       id,
       ...(label ? { label } : {}),
       username: account.username.trim() || 'root',
-      authMethod: account.authMethod === 'password' ? 'password' : 'key',
+      authMethod: normalizeAuthMethod(account.authMethod),
       ...(password !== undefined ? { password } : {}),
       ...(privateKeyPath ? { privateKeyPath } : {}),
       ...(privateKey?.trim() ? { privateKey } : {}),
-      _index: index
+      isDefault: index === defaultIndex
     }
-  }
-  )
-  const defaultIndex = Math.max(
-    0,
-    normalized.findIndex((account) => source[account._index]?.isDefault)
-  )
-  return normalized.map((account, index) => {
-    const { _index: _ignored, ...rest } = account
-    return { ...rest, isDefault: index === defaultIndex }
   })
 }
 
@@ -159,17 +149,10 @@ function normalizeAddresses(
   fallbackHostname: string,
   fallbackPort: number
 ): HostAddress[] {
-  const source = raw && raw.length > 0
-    ? raw
-    : [
-        {
-          hostname: fallbackHostname,
-          port: fallbackPort,
-          isDefault: true
-        }
-      ]
+  const source = raw?.length ? raw : [{ hostname: fallbackHostname, port: fallbackPort }]
   const used = new Set<string>()
-  const normalized = source.map((address, index) => {
+  const defaultIndex = Math.max(0, source.findIndex((address) => address.isDefault))
+  return source.map((address, index) => {
     let id = address.id?.trim() || `${hostId}-addr-${randomUUID().slice(0, 6)}`
     while (used.has(id)) id = `${hostId}-addr-${randomUUID().slice(0, 6)}`
     used.add(id)
@@ -178,17 +161,8 @@ function normalizeAddresses(
       ...(address.label ? { label: address.label.trim() } : {}),
       hostname: address.hostname.trim(),
       port: address.port ?? 22,
-      isDefault: false,
-      _index: index
+      isDefault: index === defaultIndex
     }
-  })
-  const defaultIndex = Math.max(
-    0,
-    normalized.findIndex((address) => source[address._index]?.isDefault)
-  )
-  return normalized.map((address, index) => {
-    const { _index: _ignored, ...rest } = address
-    return { ...rest, isDefault: index === defaultIndex }
   })
 }
 
@@ -205,7 +179,7 @@ function normalizeJumpChains(
       id,
       name: chain.name.trim(),
       addressId: chain.addressId.trim(),
-      hopHostIds: Array.from(new Set(chain.hopHostIds.map((item) => item.trim()).filter(Boolean))),
+      hopHostIds: uniqueStrings(chain.hopHostIds),
       isDefault: chain.isDefault === true
     }
   })
@@ -259,19 +233,6 @@ function summarizeThread(thread: ThreadRecord) {
   }
 }
 
-function normalizeStringArray(raw: readonly string[] | undefined): string[] | undefined {
-  if (raw === undefined) return undefined
-  const seen = new Set<string>()
-  const result: string[] = []
-  for (const item of raw) {
-    const normalized = item.trim()
-    if (!normalized || seen.has(normalized)) continue
-    seen.add(normalized)
-    result.push(normalized)
-  }
-  return result
-}
-
 function validateHostIds(
   executor: AgentToolExecutor,
   hostIds: readonly string[]
@@ -311,7 +272,7 @@ function normalizeAccountScope(
     if (!selected.has(hostId)) continue
     const host = hosts.get(hostId)
     if (!host) continue
-    const accountIds = normalizeStringArray(rawAccountIds) ?? []
+    const accountIds = uniqueStrings(rawAccountIds)
     const knownAccounts = new Set(getHostAccounts(host).map((account) => account.id))
     const invalid = accountIds.filter((accountId) => !knownAccounts.has(accountId))
     if (invalid.length > 0) {
@@ -325,27 +286,6 @@ function normalizeAccountScope(
     }
   }
   return result
-}
-
-function resolveThreadModelSelection(
-  settings: AppSettings,
-  requestedModelId: string | undefined,
-  requestedEffort: ReasoningEffort | undefined,
-  fallbackModelId?: string,
-  fallbackEffort?: ReasoningEffort
-): { modelId: string; reasoningEffort: ReasoningEffort } {
-  const candidateId =
-    requestedModelId?.trim() || fallbackModelId?.trim() || settings.selectedModelId
-  const selectedModel = settings.discoveredModels.find(
-    (model) => model.id === candidateId || model.modelId === candidateId
-  )
-  return {
-    modelId: selectedModel?.id ?? candidateId,
-    reasoningEffort: resolveReasoningEffortForModel(
-      selectedModel,
-      normalizeReasoningEffort(requestedEffort ?? fallbackEffort ?? settings.reasoningEffort)
-    )
-  }
 }
 
 function summarizeUnifiedExecResult(result: UnifiedExecResult): string {
@@ -373,7 +313,7 @@ function summarizeUnifiedExecResult(result: UnifiedExecResult): string {
 function toToolError(error: unknown): ToolFailure {
   return {
     ok: false,
-    error: error instanceof Error ? error.message : String(error)
+    error: errorMessage(error)
   }
 }
 
@@ -455,31 +395,19 @@ function resolveValidatedScopeResources(
     hostIds?: readonly string[]
     hostAccountScope?: Record<string, string[]> | null
   },
-  fallback: {
-    localDirs: readonly string[]
-    localFiles: readonly string[]
-    hostIds: readonly string[]
-    hostAccountScope?: Record<string, string[]>
-  }
-):
-  | {
-      localDirs: string[]
-      localFiles: string[]
-      hostIds: string[]
-      hostAccountScope?: Record<string, string[]>
-    }
-  | ToolFailure {
+  fallback: ResourceScope
+): ResourceScope | ToolFailure {
   const localDirs =
     input.localDirs !== undefined
-      ? [...(normalizeStringArray(input.localDirs) ?? [])]
+      ? uniqueStrings(input.localDirs)
       : [...fallback.localDirs]
   const localFiles =
     input.localFiles !== undefined
-      ? [...(normalizeStringArray(input.localFiles) ?? [])]
+      ? uniqueStrings(input.localFiles)
       : [...fallback.localFiles]
   const hostIds =
     input.hostIds !== undefined
-      ? [...(normalizeStringArray(input.hostIds) ?? [])]
+      ? uniqueStrings(input.hostIds)
       : [...fallback.hostIds]
 
   if (input.localDirs !== undefined) {
@@ -899,7 +827,6 @@ export function createAgentTools(
               return { ok: false, error: `目录不存在：${folderId}` }
             }
             const hostId = `host-${randomUUID().slice(0, 8)}`
-            const now = Date.now()
             const accounts = normalizeAccounts(input.accounts, username, authMethod)
             const addresses = normalizeAddresses(
               hostId,
@@ -919,25 +846,18 @@ export function createAgentTools(
             }
             const invalidHops = validateJumpChainHops(executor, jumpChains)
             if (invalidHops) return invalidHops
-            const host: HostRecord = {
-              id: hostId,
-              alias: input.alias.trim(),
-              hostname: input.hostname.trim(),
+            const host = createHostRecord(hostId, {
+              alias: input.alias,
+              hostname: input.hostname,
               port,
               username,
-              groupName: input.groupName?.trim() || '未分组',
+              groupName: input.groupName ?? '',
               folderId,
               authMethod,
               accounts,
               addresses,
-              jumpChains,
-              isPinned: false,
-              isSample: false,
-              activeSubAgentCount: 0,
-              lastUsedAt: now,
-              createdAt: now,
-              updatedAt: now
-            }
+              jumpChains
+            })
             const created = executor.deps.db.insertHost(host)
             executor.notifyDataChanged('hosts')
             const allHosts = executor.listAllHosts()
@@ -992,18 +912,7 @@ export function createAgentTools(
             ) {
               return { ok: false, error: `目录不存在：${input.folderId}` }
             }
-            const patch: Partial<{
-              alias: string
-              hostname: string
-              port: number
-              username: string
-              groupName: string
-              folderId: string | null
-              authMethod: HostRecord['authMethod']
-              accounts: HostAccount[]
-              addresses: HostAddress[]
-              jumpChains: JumpChain[]
-            }> = {}
+            const patch: Partial<CreateHostInput> = {}
             if (input.alias !== undefined) patch.alias = input.alias.trim()
             if (input.hostname !== undefined) patch.hostname = input.hostname.trim()
             if (input.port !== undefined) patch.port = input.port
@@ -1300,14 +1209,9 @@ export function createAgentTools(
             ) {
               return { ok: false, error: `父目录不存在：${parentId}` }
             }
-            const now = Date.now()
-            const folder = executor.deps.db.insertFolder({
-              id: `folder-${randomUUID().slice(0, 8)}`,
-              name: input.name.trim(),
-              parentId,
-              createdAt: now,
-              updatedAt: now
-            })
+            const folder = executor.deps.db.insertFolder(
+              createFolderRecord(`folder-${randomUUID().slice(0, 8)}`, { name: input.name, parentId })
+            )
             executor.notifyDataChanged('folders')
             return { ok: true, folder }
           },
@@ -1449,9 +1353,9 @@ export function createAgentTools(
           category: 'mutation',
           hostAlias: '工作区',
           execute: async () => {
-            const localDirs = normalizeStringArray(input.localDirs) ?? []
-            const localFiles = normalizeStringArray(input.localFiles) ?? []
-            const hostIds = normalizeStringArray(input.hostIds) ?? []
+            const localDirs = uniqueStrings(input.localDirs ?? [])
+            const localFiles = uniqueStrings(input.localFiles ?? [])
+            const hostIds = uniqueStrings(input.hostIds ?? [])
             const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
             if (invalidDirs) return invalidDirs
             const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
@@ -1465,21 +1369,10 @@ export function createAgentTools(
             )
             if (isFailure(normalizedScope)) return normalizedScope
             const scope = Object.keys(normalizedScope).length > 0 ? normalizedScope : undefined
-            const now = Date.now()
-            const project: ProjectRecord = {
-              id: `proj-${randomUUID().slice(0, 8)}`,
-              name,
-              localDirs,
-              localFiles,
-              hostIds,
-              ...(scope ? { hostAccountScope: scope } : {}),
-              isPinned: false,
-              isArchived: false,
-              isSample: false,
-              activeSubAgentCount: 0,
-              createdAt: now,
-              updatedAt: now
-            }
+            const project = createProjectRecord(`proj-${randomUUID().slice(0, 8)}`, {
+              name, localDirs, localFiles, hostIds, hostAccountScope: scope
+            })
+            project.isArchived = false
             const created = executor.deps.db.insertProject(project)
             executor.notifyDataChanged('projects')
             return {
@@ -1754,39 +1647,25 @@ export function createAgentTools(
           category: 'mutation',
           hostAlias: '工作区',
           execute: async () => {
-            const resources = resolveValidatedScopeResources(executor, input, {
-              localDirs: project?.localDirs ?? [],
-              localFiles: project?.localFiles ?? [],
-              hostIds: project?.hostIds ?? [],
-              hostAccountScope: project?.hostAccountScope
-            })
-            if (isFailure(resources)) return resources
-            const selection = resolveThreadModelSelection(
-              executor.deps.db.getSettings(),
-              input.modelId,
-              input.reasoningEffort
+            const resources = resolveValidatedScopeResources(
+              executor,
+              input,
+              project ?? { localDirs: [], localFiles: [], hostIds: [] }
             )
-            const now = Date.now()
-            const thread: ThreadRecord = {
-              id: `thread-${randomUUID().slice(0, 8)}`,
-              title,
-              projectId,
-              localDirs: resources.localDirs,
-              localFiles: resources.localFiles,
-              hostIds: resources.hostIds,
-              ...(resources.hostAccountScope
-                ? { hostAccountScope: resources.hostAccountScope }
-                : {}),
-              modelId: selection.modelId,
-              reasoningEffort: selection.reasoningEffort,
-              isPinned: false,
-              isUnread: false,
-              isArchived: false,
-              isSample: false,
-              activeSubAgentCount: 0,
-              createdAt: now,
-              updatedAt: now
-            }
+            if (isFailure(resources)) return resources
+            const thread = createThreadRecord(
+              `thread-${randomUUID().slice(0, 8)}`,
+              {
+                ...resources,
+                title,
+                projectId,
+                modelId: input.modelId,
+                reasoningEffort: input.reasoningEffort
+              },
+              executor.deps.db.getSettings()
+            )
+            thread.isArchived = false
+            thread.isUnread = false
             const created = executor.deps.db.insertThread(thread)
             executor.notifyDataChanged(created.projectId ? 'all' : 'threads')
             return { ok: true, thread: summarizeThread(created) }
@@ -1853,13 +1732,7 @@ export function createAgentTools(
 
             const selection =
               input.modelId !== undefined || input.reasoningEffort !== undefined
-                ? resolveThreadModelSelection(
-                    executor.deps.db.getSettings(),
-                    input.modelId,
-                    input.reasoningEffort,
-                    existing.modelId,
-                    existing.reasoningEffort
-                  )
+                ? resolveThreadModelSelection(executor.deps.db.getSettings(), input, existing)
                 : null
 
             const updated = executor.deps.db.updateThread(existing.id, {
@@ -1869,12 +1742,7 @@ export function createAgentTools(
               localFiles,
               hostIds,
               hostAccountScope: nextScope ?? {},
-              ...(selection
-                ? {
-                    modelId: selection.modelId,
-                    reasoningEffort: selection.reasoningEffort
-                  }
-                : {}),
+              ...selection,
               ...(input.isPinned !== undefined ? { isPinned: input.isPinned } : {}),
               ...(input.isUnread !== undefined ? { isUnread: input.isUnread } : {}),
               ...(input.isArchived !== undefined ? { isArchived: input.isArchived } : {})
@@ -2096,7 +1964,7 @@ export function createAgentTools(
               tty: input.tty,
               yieldMs: input.yieldMs,
               maxChars: input.maxChars,
-              shell: input.shell as LocalShellKind | undefined,
+              shell: input.shell as ShellLaunchKind | undefined,
               ownerThreadId: executor.deps.threadId,
               onOutput,
               abortSignal
@@ -3523,6 +3391,16 @@ export function createAgentTools(
         }
       : {}
 
+  const registerSkill = (path: string): boolean => {
+    const skills = executor.deps.db.getSettings().skills ?? []
+    const existing = skills.find((item) => item.path === path)
+    if (!existing) {
+      executor.deps.db.saveSettings({ skills: [...skills, { path, enabled: true }] })
+    }
+    executor.notifyDataChanged('all')
+    return existing?.enabled ?? true
+  }
+
   const skillTools: ToolSet = {
     skill_list: tool({
       description:
@@ -3661,15 +3539,7 @@ export function createAgentTools(
                 error: result.error ?? (updating ? '更新技能失败' : '创建技能失败')
               }
             }
-            const settings = executor.deps.db.getSettings()
-            const existingRefs = settings.skills ?? []
-            const existingRef = existingRefs.find((item) => item.path === result.path)
-            if (!existingRef) {
-              executor.deps.db.saveSettings({
-                skills: [...existingRefs, { path: result.path, enabled: true }]
-              })
-            }
-            executor.notifyDataChanged('all')
+            const enabled = registerSkill(result.path)
             return {
               ok: true,
               path: result.path,
@@ -3677,7 +3547,7 @@ export function createAgentTools(
               description: input.description,
               content,
               created: !updating,
-              enabled: existingRef ? existingRef.enabled : true
+              enabled
             }
           },
           summarize: (value) =>
@@ -3730,18 +3600,10 @@ export function createAgentTools(
             if (!result.ok || !result.installed || !result.path) {
               return result
             }
-            const settings = executor.deps.db.getSettings()
-            const existingRefs = settings.skills ?? []
-            const existingRef = existingRefs.find((item) => item.path === result.path)
-            if (!existingRef) {
-              executor.deps.db.saveSettings({
-                skills: [...existingRefs, { path: result.path, enabled: true }]
-              })
-            }
-            executor.notifyDataChanged('all')
+            const enabled = registerSkill(result.path)
             return {
               ...result,
-              enabled: existingRef ? existingRef.enabled : true
+              enabled
             }
           },
           summarize: (value) => {

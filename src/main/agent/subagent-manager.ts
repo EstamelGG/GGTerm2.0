@@ -7,6 +7,7 @@ import {
   type ToolSet
 } from 'ai'
 import { z } from 'zod'
+import { isSubAgentActive } from '@shared/subagent-status'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
 import type { DataChangedScope, LocalOpenRequestEvent } from '@shared/ipc'
@@ -384,9 +385,7 @@ export class SubAgentManager {
 
     const runs = this.listRuns(parentCtx.threadId).filter((r) => existingIds.includes(r.id))
     const totalCount = runs.length
-    const runningCount = runs.filter(
-      (r) => r.status === 'running' || r.status === 'waiting-approval'
-    ).length
+    const runningCount = runs.filter(isSubAgentActive).length
     const completedCount = runs.filter((r) => r.status === 'completed').length
     const label =
       runningCount > 0
@@ -528,10 +527,7 @@ export class SubAgentManager {
   reconcileInterruptedRuns(): SubAgentRun[] {
     return this.db.listSubAgents().map((run) => {
       const isLive = this.sessions.has(run.id) && Boolean(this.sessions.get(run.id)?.activePromise)
-      if (
-        !isLive &&
-        (run.status === 'running' || run.status === 'waiting-approval' || run.status === 'paused')
-      ) {
+      if (!isLive && (isSubAgentActive(run) || run.status === 'paused')) {
         const nextSteps: SubAgentStep[] = run.steps.map((s) =>
           s.status === 'running' || s.status === 'waiting' ? { ...s, status: 'paused' } : s
         )

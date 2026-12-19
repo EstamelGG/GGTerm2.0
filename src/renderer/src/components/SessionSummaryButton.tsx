@@ -13,7 +13,7 @@ import {
   parseComposerInput,
   parseStandaloneUrl
 } from '@shared/composer-directives'
-import { formatBrowserTabTitle } from '../utils/browser-url'
+import { formatBrowserTabTitle } from '@shared/browser-url'
 import { useDismissable } from '../hooks/useDismissable'
 import {
   ChevronRightIcon,

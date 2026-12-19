@@ -25,13 +25,20 @@ import type {
 } from '@shared/ipc'
 import { formatFallbackUrlTitle, parseStandaloneUrl } from '@shared/composer-directives'
 import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
-import { createEmptyBootstrapPayload } from '@shared/bootstrap'
-import { discoverAvailableModels } from '@shared/model-discovery'
-import { DEFAULT_CONTEXT_WINDOW, resolveModelContextWindow } from '@shared/context-window'
-import { normalizeReasoningEffort, resolveReasoningEffortForModel } from '@shared/reasoning-effort'
+import { createEmptyBootstrapPayload, DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import {
+  createFolderRecord,
+  createHostRecord,
+  createProjectRecord,
+  createThreadRecord
+} from '@shared/records'
+import { getDescendantFolderIds } from '@shared/host-utils'
+import { discoverAvailableModels } from '@shared/model-discovery'
+import { resolveModelContextWindow } from '@shared/context-window'
+import { normalizeReasoningEffort } from '@shared/reasoning-effort'
+import {
+  getProjectScopeChanges,
   mergeResourceScopes,
-  removeExclusiveResources,
   resourceScopesEqual
 } from '@shared/resource-scope'
 import {
@@ -47,7 +54,6 @@ import type {
   BootstrapPayload,
   ChatMessage,
   DiscoverModelsInput,
-  HostFolder,
   HostRecord,
   McpServerConfig,
   MessagePart,
@@ -60,41 +66,8 @@ import type {
   ThreadRecord
 } from '@shared/types'
 
-const DEFAULT_WEB_SETTINGS: AppSettings = {
-  theme: 'light',
-  themePreset: 'default',
-  accentColor: 'blue',
-  customAccentColor: '#2563eb',
-  customBackground: null,
-  customForeground: null,
-  fontFamily: 'system',
-  fontSize: 'standard',
-  reduceMotion: false,
-  defaultApprovalPolicy: 'readonly-auto',
-  selectedModelId: 'deepseek-v4-pro',
-  contextWindow: DEFAULT_CONTEXT_WINDOW,
-  contextWindowSource: 'default',
-  reasoningEffort: 'default',
-  apiBaseURL: 'https://api.deepseek.com/v1',
-  apiKeyConfigured: false,
-  discoveredModels: [],
-  sendShortcut: 'enter',
-  spellCheck: true,
-  showContextUsage: true,
-  autoArchiveInactiveDays: 0,
-  mcpClients: [],
-  mcpGateway: {
-    enabled: false,
-    host: '127.0.0.1',
-    port: 3927,
-    authToken: ''
-  },
-  skills: [],
-  skillDirectories: []
-}
-
 function createWebFallbackBridge(): GGTermBridgeAPI {
-  let state: BootstrapPayload = createEmptyBootstrapPayload(DEFAULT_WEB_SETTINGS)
+  let state: BootstrapPayload = createEmptyBootstrapPayload(structuredClone(DEFAULT_APP_SETTINGS))
   let savedApiKey = ''
   const streamListeners = new Set<(chunk: StreamCoalescedChunk) => void>()
   const streamPartListeners = new Set<(event: StreamPartUpdate) => void>()
@@ -128,13 +101,6 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       state = { ...state, threads }
     }
   }
-
-  const scopeOf = (record: ProjectRecord | ThreadRecord) => ({
-    localDirs: record.localDirs,
-    localFiles: record.localFiles,
-    hostIds: record.hostIds,
-    hostAccountScope: record.hostAccountScope
-  })
 
   const applyThreadPatch = (thread: ThreadRecord, patch: UpdateThreadPatch): ThreadRecord => {
     const shouldTouchTime = patch.title !== undefined || patch.projectId !== undefined
@@ -181,57 +147,28 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     if (moving.length === 0) return { threads: selected, projects: [] }
 
     const movingIds = new Set(moving.map((thread) => thread.id))
-    const remainingThreads = state.threads.filter((thread) => !movingIds.has(thread.id))
-    const changedProjects = new Map<string, ProjectRecord>()
+    const changes = getProjectScopeChanges(
+      state.projects,
+      state.threads,
+      moving,
+      targetProjectId,
+      overrides
+    )
     const now = Date.now()
-
-    for (const sourceId of new Set(
-      moving
-        .map((thread) => thread.projectId)
-        .filter((projectId): projectId is string => Boolean(projectId))
-    )) {
-      const source = state.projects.find((project) => project.id === sourceId)
-      if (!source) continue
-      const nextScope = removeExclusiveResources(
-        scopeOf(source),
-        moving
-          .filter((thread) => thread.projectId === sourceId)
-          .map((thread) => scopeOf(thread)),
-        remainingThreads
-          .filter((thread) => thread.projectId === sourceId)
-          .map((thread) => scopeOf(thread))
-      )
-      if (!resourceScopesEqual(scopeOf(source), nextScope)) {
-        changedProjects.set(source.id, {
-          ...source,
-          ...nextScope,
-          hostAccountScope: nextScope.hostAccountScope,
-          updatedAt: now
-        })
-      }
-    }
-    if (targetProjectId) {
-      const target = state.projects.find((project) => project.id === targetProjectId)
-      if (!target) return null
-      const nextScope = mergeResourceScopes(
-        scopeOf(target),
-        moving.map((thread) => scopeOf(overrides?.get(thread.id) ?? thread))
-      )
-      if (!resourceScopesEqual(scopeOf(target), nextScope)) {
-        changedProjects.set(target.id, {
-          ...target,
-          ...nextScope,
-          hostAccountScope: nextScope.hostAccountScope,
-          updatedAt: now
-        })
-      }
+    const changedProjects = new Map<string, ProjectRecord>()
+    for (const [id, scope] of changes) {
+      const project = state.projects.find((item) => item.id === id)!
+      changedProjects.set(id, {
+        ...project,
+        ...scope,
+        hostAccountScope: scope.hostAccountScope,
+        updatedAt: now
+      })
     }
 
     state = {
       ...state,
-      projects: state.projects.map(
-        (project) => changedProjects.get(project.id) ?? project
-      ),
+      projects: state.projects.map((project) => changedProjects.get(project.id) ?? project),
       threads: state.threads.map((thread) => {
         if (!movingIds.has(thread.id)) return thread
         return (
@@ -321,20 +258,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       port: 3927
     }),
     createProject: async (input: CreateProjectInput) => {
-      const now = Date.now()
-      const project: ProjectRecord = {
-        id: `proj-${Math.random().toString(36).slice(2, 10)}`,
-        name: input.name.trim(),
-        localDirs: input.localDirs,
-        localFiles: input.localFiles ?? [],
-        hostIds: input.hostIds,
-        hostAccountScope: input.hostAccountScope,
-        isPinned: false,
-        isSample: false,
-        activeSubAgentCount: 0,
-        createdAt: now,
-        updatedAt: now
-      }
+      const project = createProjectRecord(`proj-${Math.random().toString(36).slice(2, 10)}`, input)
       state = { ...state, projects: [project, ...state.projects] }
       return project
     },
@@ -421,26 +345,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     pickLocalFiles: async () => [],
     createHost: async (input: CreateHostInput) => {
-      const now = Date.now()
-      const host: HostRecord = {
-        id: `host-${Math.random().toString(36).slice(2, 10)}`,
-        alias: input.alias.trim(),
-        hostname: input.hostname.trim(),
-        port: input.port || 22,
-        username: input.username.trim() || 'root',
-        groupName: input.groupName.trim() || '未分组',
-        folderId: input.folderId ?? null,
-        authMethod: input.authMethod,
-        accounts: input.accounts,
-        addresses: input.addresses,
-        jumpChains: input.jumpChains,
-        isPinned: false,
-        isSample: false,
-        activeSubAgentCount: 0,
-        lastUsedAt: now,
-        createdAt: now,
-        updatedAt: now
-      }
+      const host = createHostRecord(`host-${Math.random().toString(36).slice(2, 10)}`, input)
       state = { ...state, hosts: [host, ...state.hosts] }
       return host
     },
@@ -502,29 +407,12 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     testHostConnection: async (input: TestHostConnectionInput): Promise<TestHostConnectionResult> =>
       runSimulatedConnectionTest(input),
     createFolder: async (input: CreateFolderInput) => {
-      const now = Date.now()
-      const folder: HostFolder = {
-        id: `folder-${Math.random().toString(36).slice(2, 10)}`,
-        name: input.name.trim(),
-        parentId: input.parentId,
-        createdAt: now,
-        updatedAt: now
-      }
+      const folder = createFolderRecord(`folder-${Math.random().toString(36).slice(2, 10)}`, input)
       state = { ...state, folders: [...state.folders, folder] }
       return folder
     },
     deleteFolder: async (folderId: string) => {
-      const removed = new Set<string>([folderId])
-      let added = true
-      while (added) {
-        added = false
-        for (const f of state.folders) {
-          if (f.parentId && removed.has(f.parentId) && !removed.has(f.id)) {
-            removed.add(f.id)
-            added = true
-          }
-        }
-      }
+      const removed = getDescendantFolderIds(state.folders, folderId)
       state = {
         ...state,
         folders: state.folders.filter((f) => !removed.has(f.id)),
@@ -533,51 +421,25 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       return { deleted: true }
     },
     createThread: async (options) => {
-      const now = Date.now()
-      const requestedModelId = options.modelId?.trim() || state.settings.selectedModelId
-      const selectedModel = state.settings.discoveredModels.find(
-        (model) => model.id === requestedModelId || model.modelId === requestedModelId
+      const thread = createThreadRecord(
+        `thread-${Math.random().toString(36).slice(2, 10)}`,
+        options,
+        state.settings
       )
-      const storedModelId = selectedModel?.id ?? requestedModelId
-      const reasoningEffort = resolveReasoningEffortForModel(
-        selectedModel,
-        options.reasoningEffort ?? state.settings.reasoningEffort
-      )
-      const thread: ThreadRecord = {
-        id: `thread-${Math.random().toString(36).slice(2, 10)}`,
-        title: options.title?.trim() || '临时对话',
-        projectId: options.projectId ?? null,
-        localDirs: options.localDirs ?? [],
-        localFiles: options.localFiles ?? [],
-        hostIds: options.hostIds ?? [],
-        ...(options.hostAccountScope ? { hostAccountScope: options.hostAccountScope } : {}),
-        modelId: storedModelId,
-        reasoningEffort,
-        isPinned: false,
-        isSample: false,
-        activeSubAgentCount: 0,
-        createdAt: now,
-        updatedAt: now
-      }
       const project = thread.projectId
         ? state.projects.find((item) => item.id === thread.projectId)
         : null
-      const projects = project
-        ? (() => {
-            const nextScope = mergeResourceScopes(scopeOf(project), [scopeOf(thread)])
-            if (resourceScopesEqual(scopeOf(project), nextScope)) return state.projects
-            return state.projects.map((item) =>
-              item.id === project.id
-                ? {
-                    ...item,
-                    ...nextScope,
-                    hostAccountScope: nextScope.hostAccountScope,
-                    updatedAt: now
-                  }
-                : item
-            )
-          })()
-        : state.projects
+      let projects = state.projects
+      if (project) {
+        const scope = mergeResourceScopes(project, [thread])
+        if (!resourceScopesEqual(project, scope)) {
+          projects = projects.map((item) =>
+            item.id === project.id
+              ? { ...item, ...scope, hostAccountScope: scope.hostAccountScope, updatedAt: thread.createdAt }
+              : item
+          )
+        }
+      }
       state = {
         ...state,
         projects,
@@ -590,12 +452,6 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       const existing = state.threads.find((thread) => thread.id === threadId)
       if (!existing) return null
       if (patch.projectId !== undefined && patch.projectId !== existing.projectId) {
-        if (
-          patch.projectId &&
-          !state.projects.some((project) => project.id === patch.projectId)
-        ) {
-          return null
-        }
         const nextThread = applyThreadPatch(existing, patch)
         const result = moveThreadsToProjectInternal(
           [threadId],

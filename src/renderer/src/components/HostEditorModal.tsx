@@ -7,7 +7,8 @@ import {
   type FormEvent
 } from 'react'
 import {
-  buildTestHopFromHost,
+  buildFolderPath,
+  buildTestHopsFromIds,
   getDefaultHostJumpChain,
   getHostAccounts,
   getHostAddresses,
@@ -57,17 +58,6 @@ interface InlineTestState {
   status: 'testing' | 'ok' | 'fail'
   label: string
   result?: TestHostConnectionResult
-}
-
-function buildFolderPath(folders: HostFolder[], folderId: string): string {
-  const byId = new Map(folders.map((f) => [f.id, f]))
-  const parts: string[] = []
-  let cur = byId.get(folderId)
-  while (cur) {
-    parts.unshift(cur.name)
-    cur = cur.parentId ? byId.get(cur.parentId) : undefined
-  }
-  return parts.join(' / ')
 }
 
 function makeId(prefix: string): string {
@@ -512,12 +502,6 @@ export function HostEditorModal({
     }
   }
 
-  const buildHopsFromIds = (hopIds: string[]): TestConnectionHopInput[] =>
-    hopIds
-      .map((id) => hostById.get(id))
-      .filter((h): h is HostRecord => Boolean(h))
-      .map((h) => buildTestHopFromHost(h))
-
   const buildTargetHop = (addr: HostAddress, acc: HostAccount): TestConnectionHopInput => ({
     hostId: host?.id,
     alias: alias.trim() || host?.alias || addr.label || addr.hostname || '目标主机',
@@ -575,7 +559,7 @@ export function HostEditorModal({
       const chain = jumpChains.find((c) => c.id === chainId)
       if (chain) {
         targetAddr = addresses.find((a) => a.id === chain.addressId) ?? targetAddr
-        hops = buildHopsFromIds(chain.hopHostIds)
+        hops = buildTestHopsFromIds(chain.hopHostIds, hostById)
       }
     }
 
@@ -622,7 +606,7 @@ export function HostEditorModal({
     setChainTests((prev) => ({ ...prev, [chain.id]: { status: 'testing', label: '测试中' } }))
     const res = await getBridge().testHostConnection({
       target: buildTargetHop(targetAddr, testAcc),
-      hops: buildHopsFromIds(chain.hopHostIds)
+      hops: buildTestHopsFromIds(chain.hopHostIds, hostById)
     })
     const failedStep = res.steps.find((s) => !s.ok)
     setChainTests((prev) => ({
@@ -811,7 +795,7 @@ export function HostEditorModal({
     }))
 
     const targetFolderId = folderId || null
-    const groupName = targetFolderId ? buildFolderPath(folders, targetFolderId) : '未分组'
+    const groupName = targetFolderId ? buildFolderPath(folders, targetFolderId, '') : '未分组'
 
     setInvalidKeys(new Set())
     setSaving(true)

@@ -149,17 +149,6 @@ export function SubAgentTreeIcon(props: IconProps) {
   )
 }
 
-export function AuditDocIcon(props: IconProps) {
-  return (
-    <BaseIcon {...props}>
-      <rect x="3.5" y="2.5" width="11" height="13" rx="1.75" />
-      <line x1="6.25" y1="6.25" x2="11.75" y2="6.25" />
-      <line x1="6.25" y1="9.25" x2="11.75" y2="9.25" />
-      <line x1="6.25" y1="12.25" x2="9.5" y2="12.25" />
-    </BaseIcon>
-  )
-}
-
 export function MetricsPulseIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
@@ -198,14 +187,6 @@ export function ExpandIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
       <path d="M11 3.25h3.75V7M7 14.75H3.25V11M14.5 3.5L10.5 7.5M3.5 14.5L7.5 10.5" />
-    </BaseIcon>
-  )
-}
-
-export function CollapseExpandIcon(props: IconProps) {
-  return (
-    <BaseIcon {...props}>
-      <path d="M10.5 7.5h3.5V4M7.5 10.5H4V14M14 4L10.5 7.5M4 14L7.5 10.5" />
     </BaseIcon>
   )
 }
@@ -357,22 +338,6 @@ export function BrandMarkIcon({ size = 44 }: { size?: number }) {
         strokeLinejoin="round"
       />
       <rect x="25.13" y="27" width="8.25" height="2.72" rx="1.36" fill="#2563EB" />
-    </svg>
-  )
-}
-
-export function AssistantMarkIcon({ size = 20 }: { size?: number }) {
-  const renderedSize = scaledIconSize(size)
-  return (
-    <svg width={renderedSize} height={renderedSize} viewBox="0 0 22 22" fill="none" aria-hidden="true">
-      <circle cx="11" cy="11" r="8.25" stroke="currentColor" strokeWidth="1.4" />
-      <path
-        d="M8.25 8.75L10.75 11L8.25 13.25M12 13.25H14.25"
-        stroke="currentColor"
-        strokeWidth="1.4"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
     </svg>
   )
 }

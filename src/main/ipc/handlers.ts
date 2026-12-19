@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { TextDecoder } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage } from 'electron'
+import { errorMessage } from '@shared/error-message'
 import {
   IPC_CHANNELS,
   type AbortAgentInput,
@@ -14,6 +15,7 @@ import {
   type CreateFolderInput,
   type CreateHostInput,
   type CreateProjectInput,
+  type CreateThreadInput,
   type ComposerPredictInput,
   type ComposerPredictResult,
   type ContextUsageQuery,
@@ -49,6 +51,12 @@ import {
   parseStandaloneUrl,
   sanitizeUrlMentionTitle
 } from '@shared/composer-directives'
+import {
+  createFolderRecord,
+  createHostRecord,
+  createProjectRecord,
+  createThreadRecord
+} from '@shared/records'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { getAllowedHostAccounts, getHostIdsWithJumpDependencies } from '@shared/host-utils'
 import { getLocalFileMediaFormat } from '@shared/local-file-format'
@@ -93,12 +101,14 @@ import {
 import type { BrowserDownloadTracker } from '../browser/browser-session'
 import type { GGTermDatabase } from '../db/database'
 import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
+import type { ManagedShellSession, ShellSessionOutput } from '../shell/types'
 import { sanitizeTerminalOutput } from '../shell/session-buffer'
 import {
   listLocalDirectory,
   openLocalPathExternal,
   readLocalFile,
   revealLocalPath,
+  toArrayBuffer,
   writeLocalFile
 } from '../local/local-files'
 import type { LocalShellManager } from '../local/local-shell-manager'
@@ -158,13 +168,6 @@ function getMessageTextContent(message: ChatMessage): string {
     .map((part) => part.text)
     .join('\n')
     .trim()
-}
-
-function toArrayBuffer(buffer: Buffer): ArrayBuffer {
-  return buffer.buffer.slice(
-    buffer.byteOffset,
-    buffer.byteOffset + buffer.byteLength
-  ) as ArrayBuffer
 }
 
 function decodeHtmlEntities(input: string): string {
@@ -577,12 +580,7 @@ export function registerIpcHandlers(
     }
   }
 
-  subAgentManager.subscribe((run) => {
-    const win = getWindow()
-    if (win && !win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.SUBAGENT_UPDATE, run)
-    }
-  })
+  subAgentManager.subscribe((run) => sendToWindow(IPC_CHANNELS.SUBAGENT_UPDATE, run))
 
   ipcMain.handle(IPC_CHANNELS.APP_BOOTSTRAP, (): BootstrapPayload => {
     const settings: AppSettings = {
@@ -882,20 +880,7 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.MCP_GATEWAY_STATUS, () => mcpGateway.getStatus())
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_CREATE, (_event, input: CreateProjectInput): ProjectRecord => {
-    const now = Date.now()
-    const record: ProjectRecord = {
-      id: `proj-${randomUUID().slice(0, 8)}`,
-      name: input.name.trim(),
-      localDirs: input.localDirs,
-      localFiles: input.localFiles ?? [],
-      hostIds: input.hostIds,
-      hostAccountScope: input.hostAccountScope,
-      isPinned: false,
-      isSample: false,
-      activeSubAgentCount: 0,
-      createdAt: now,
-      updatedAt: now
-    }
+    const record = createProjectRecord(`proj-${randomUUID().slice(0, 8)}`, input)
     const created = db.insertProject(record)
     sendDataChanged('projects')
     return created
@@ -1150,17 +1135,13 @@ export function registerIpcHandlers(
 
   ipcMain.handle(IPC_CHANNELS.BROWSER_DOWNLOADS_LIST, () => browserDownloads.list())
 
-  browserDownloads.onUpdate((entry) => {
-    const win = getWindow()
-    if (win && !win.isDestroyed()) {
-      win.webContents.send(IPC_CHANNELS.BROWSER_DOWNLOAD_UPDATE, entry)
-    }
-  })
+  browserDownloads.onUpdate((entry) => sendToWindow(IPC_CHANNELS.BROWSER_DOWNLOAD_UPDATE, entry))
 
   ipcMain.handle(
     IPC_CHANNELS.SHELL_REMOTE_START,
     async (_event, input: ShellRemoteStartInput): Promise<ShellStartResult> => {
-      const host = db.listHosts().find((item) => item.id === input.hostId)
+      const allHosts = db.listHosts()
+      const host = allHosts.find((item) => item.id === input.hostId)
       if (!host) {
         return { ok: false, error: `主机不存在：${input.hostId}` }
       }
@@ -1187,7 +1168,7 @@ export function registerIpcHandlers(
           accountId: input.accountId,
           jumpChainId: input.jumpChainId,
           direct: input.direct,
-          allHosts: db.listHosts(),
+          allHosts,
           cols: input.cols,
           rows: input.rows,
           term: input.term
@@ -1196,7 +1177,7 @@ export function registerIpcHandlers(
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : String(error)
+          error: errorMessage(error)
         }
       }
     }
@@ -1216,71 +1197,37 @@ export function registerIpcHandlers(
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : String(error)
+          error: errorMessage(error)
         }
       }
     }
   )
 
-  ipcMain.handle(
-    IPC_CHANNELS.SHELL_WRITE,
-    async (_event, input: ShellWriteInput): Promise<ShellSessionResult> => {
-      const session = getManagedShellSession(input.sessionId)
-      if (!session) {
-        return {
-          ok: false,
-          sessionId: input.sessionId,
-          error: 'Shell 会话不存在或已关闭'
-        }
-      }
-      try {
-        session.writeInput(input.data)
-        return {
-          ok: true,
-          sessionId: session.id,
-          output: '',
-          closed: session.isClosed()
-        }
-      } catch (error) {
-        return {
-          ok: false,
-          sessionId: session.id,
-          error: error instanceof Error ? error.message : String(error)
-        }
-      }
+  const withShellSession = async (
+    sessionId: string,
+    action: (session: ManagedShellSession) => ShellSessionOutput | Promise<ShellSessionOutput>
+  ): Promise<ShellSessionResult> => {
+    const session = getManagedShellSession(sessionId)
+    if (!session) return { ok: false, sessionId, error: 'Shell 会话不存在或已关闭' }
+    try {
+      const result = await action(session)
+      return { ok: true, sessionId: session.id, ...result }
+    } catch (error) {
+      return { ok: false, sessionId: session.id, error: errorMessage(error) }
     }
+  }
+
+  ipcMain.handle(IPC_CHANNELS.SHELL_WRITE, (_event, input: ShellWriteInput) =>
+    withShellSession(input.sessionId, (session) => {
+      session.writeInput(input.data)
+      return { output: '', closed: session.isClosed() }
+    })
   )
 
-  ipcMain.handle(
-    IPC_CHANNELS.SHELL_READ,
-    async (_event, input: ShellSessionInput): Promise<ShellSessionResult> => {
-      const session = getManagedShellSession(input.sessionId)
-      if (!session) {
-        return {
-          ok: false,
-          sessionId: input.sessionId,
-          error: 'Shell 会话不存在或已关闭'
-        }
-      }
-      try {
-        const result = await session.readRaw(
-          clampShellWait(input.waitMs, 0),
-          clampShellMaxChars(input.maxChars)
-        )
-        return {
-          ok: true,
-          sessionId: session.id,
-          output: result.output,
-          closed: result.closed
-        }
-      } catch (error) {
-        return {
-          ok: false,
-          sessionId: session.id,
-          error: error instanceof Error ? error.message : String(error)
-        }
-      }
-    }
+  ipcMain.handle(IPC_CHANNELS.SHELL_READ, (_event, input: ShellSessionInput) =>
+    withShellSession(input.sessionId, (session) =>
+      session.readRaw(clampShellWait(input.waitMs, 0), clampShellMaxChars(input.maxChars))
+    )
   )
 
   ipcMain.handle(
@@ -1345,26 +1292,7 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(IPC_CHANNELS.HOST_CREATE, (_event, input: CreateHostInput): HostRecord => {
-    const now = Date.now()
-    const record: HostRecord = {
-      id: `host-${randomUUID().slice(0, 8)}`,
-      alias: input.alias.trim(),
-      hostname: input.hostname.trim(),
-      port: input.port || 22,
-      username: input.username.trim() || 'root',
-      groupName: input.groupName.trim() || '未分组',
-      folderId: input.folderId ?? null,
-      authMethod: input.authMethod,
-      accounts: input.accounts,
-      addresses: input.addresses,
-      jumpChains: input.jumpChains,
-      isPinned: false,
-      isSample: false,
-      activeSubAgentCount: 0,
-      lastUsedAt: now,
-      createdAt: now,
-      updatedAt: now
-    }
+    const record = createHostRecord(`host-${randomUUID().slice(0, 8)}`, input)
     const created = db.insertHost(record)
     sendDataChanged('hosts')
     return created
@@ -1408,14 +1336,7 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(IPC_CHANNELS.FOLDER_CREATE, (_event, input: CreateFolderInput): HostFolder => {
-    const now = Date.now()
-    const folder: HostFolder = {
-      id: `folder-${randomUUID().slice(0, 8)}`,
-      name: input.name.trim(),
-      parentId: input.parentId,
-      createdAt: now,
-      updatedAt: now
-    }
+    const folder = createFolderRecord(`folder-${randomUUID().slice(0, 8)}`, input)
     const created = db.insertFolder(folder)
     sendDataChanged('folders')
     return created
@@ -1429,46 +1350,12 @@ export function registerIpcHandlers(
 
   ipcMain.handle(
     IPC_CHANNELS.THREAD_CREATE,
-    (
-      _event,
-      options: {
-        projectId?: string | null
-        localDirs: string[]
-        localFiles: string[]
-        hostIds: string[]
-        hostAccountScope?: Record<string, string[]>
-        title?: string
-        modelId?: string
-        reasoningEffort?: ReasoningEffort
-      }
-    ): ThreadRecord => {
-      const now = Date.now()
-      const settings = db.getSettings()
-      const requestedModelId = options.modelId?.trim() || settings.selectedModelId
-      const selectedModel = settings.discoveredModels.find(
-        (model) => model.id === requestedModelId || model.modelId === requestedModelId
+    (_event, options: CreateThreadInput): ThreadRecord => {
+      const thread = createThreadRecord(
+        `thread-${randomUUID().slice(0, 8)}`,
+        options,
+        db.getSettings()
       )
-      const storedModelId = selectedModel?.id ?? requestedModelId
-      const reasoningEffort = resolveReasoningEffortForModel(
-        selectedModel,
-        options.reasoningEffort ?? settings.reasoningEffort
-      )
-      const thread: ThreadRecord = {
-        id: `thread-${randomUUID().slice(0, 8)}`,
-        title: options.title?.trim() || '临时对话',
-        projectId: options.projectId ?? null,
-        localDirs: options.localDirs ?? [],
-        localFiles: options.localFiles ?? [],
-        hostIds: options.hostIds ?? [],
-        ...(options.hostAccountScope ? { hostAccountScope: options.hostAccountScope } : {}),
-        modelId: storedModelId,
-        reasoningEffort,
-        isPinned: false,
-        isSample: false,
-        activeSubAgentCount: 0,
-        createdAt: now,
-        updatedAt: now
-      }
       const created = db.insertThread(thread)
       sendDataChanged(created.projectId ? 'all' : 'threads')
       return created
@@ -2148,7 +2035,7 @@ export function registerIpcHandlers(
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : String(error)
+          error: errorMessage(error)
         }
       }
     }
@@ -2269,7 +2156,7 @@ export function registerIpcHandlers(
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : String(error)
+          error: errorMessage(error)
         }
       }
     }

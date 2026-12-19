@@ -17,7 +17,6 @@
 
   --ink-primary: #1a1a1a;
   --ink-secondary: #666666;
-  --ink-strong-muted: #595959;
 
   --accent: #2563eb;
   --accent-hover: #1d4ed8;
@@ -70,7 +69,6 @@
   --term-ink: #1a1a1a;
   --term-muted: #666666;
   --term-prompt: #1d4ed8;
-  --term-cmd: #0f172a;
   --term-border: #e5e7eb;
   --shadow-composer: 0 2px 10px rgba(0, 0, 0, 0.05), 0 1px 2px rgba(0, 0, 0, 0.04);
   --shadow-popover: 0 8px 24px rgba(0, 0, 0, 0.08), 0 1px 3px rgba(0, 0, 0, 0.05);
@@ -92,7 +90,6 @@
 
   --ink-primary: #f4f4f5;
   --ink-secondary: #a1a1aa;
-  --ink-strong-muted: #b4b4bc;
 
   --accent: #2563eb;
   --accent-hover: #3b82f6;
@@ -145,7 +142,6 @@
   --term-ink: #e5e7eb;
   --term-muted: #9ca3af;
   --term-prompt: #60a5fa;
-  --term-cmd: #93c5fd;
   --term-border: #2a2a30;
   --shadow-composer: 0 4px 16px rgba(0, 0, 0, 0.35), 0 1px 2px rgba(0, 0, 0, 0.25);
   --shadow-popover: 0 12px 32px rgba(0, 0, 0, 0.45), 0 1px 3px rgba(0, 0, 0, 0.3);
@@ -163,7 +159,6 @@
   --border-control: #8b8b95;
   --ink-primary: #18181b;
   --ink-secondary: #61616b;
-  --ink-strong-muted: #52525b;
   --term-bg: #f3f3f5;
   --term-header-bg: #ececef;
   --term-input-bg: #fafafa;
@@ -182,7 +177,6 @@
   --border-control: #74747f;
   --ink-primary: #f4f4f5;
   --ink-secondary: #a1a1aa;
-  --ink-strong-muted: #b4b4bc;
   --term-bg: #111114;
   --term-header-bg: #18181c;
   --term-input-bg: #0d0d10;
@@ -201,7 +195,6 @@
   --border-control: #8f8679;
   --ink-primary: #27221a;
   --ink-secondary: #6e665b;
-  --ink-strong-muted: #5f574d;
   --term-bg: #f8f4ec;
   --term-header-bg: #f1ebe0;
   --term-input-bg: #fffdf9;
@@ -220,7 +213,6 @@
   --border-control: #8a8072;
   --ink-primary: #f5efe4;
   --ink-secondary: #b9b0a1;
-  --ink-strong-muted: #c9c0b2;
   --term-bg: #171411;
   --term-header-bg: #201c18;
   --term-input-bg: #13110f;
@@ -239,7 +231,6 @@
   --border-control: #83939f;
   --ink-primary: #14212b;
   --ink-secondary: #586b78;
-  --ink-strong-muted: #4b5f6d;
   --term-bg: #f3f8fb;
   --term-header-bg: #eaf1f5;
   --term-input-bg: #fbfdfe;
@@ -258,7 +249,6 @@
   --border-control: #748b9c;
   --ink-primary: #eef6fb;
   --ink-secondary: #9cb2c1;
-  --ink-strong-muted: #b1c4d1;
   --term-bg: #0f151a;
   --term-header-bg: #151f26;
   --term-input-bg: #0b1014;
@@ -384,20 +374,17 @@
   --term-input-bg: color-mix(in srgb, var(--custom-bg) 99%, var(--ink-primary) 1%);
   --term-ink: var(--ink-primary);
   --term-muted: color-mix(in srgb, var(--ink-primary) 62%, var(--custom-bg) 38%);
-  --term-cmd: color-mix(in srgb, var(--ink-primary) 82%, var(--accent) 18%);
   --term-border: color-mix(in srgb, var(--custom-bg) 84%, var(--ink-primary) 16%);
 }
 
 :root[data-theme][data-theme-preset][data-custom-ink='true'] {
   --ink-primary: var(--custom-ink);
   --ink-secondary: color-mix(in srgb, var(--custom-ink) 68%, var(--bg-canvas) 32%);
-  --ink-strong-muted: color-mix(in srgb, var(--custom-ink) 80%, var(--bg-canvas) 20%);
   --btn-solid-bg: var(--custom-ink);
   --btn-solid-hover: color-mix(in srgb, var(--custom-ink) 86%, var(--bg-canvas) 14%);
   --btn-solid-ink: var(--bg-canvas);
   --term-ink: var(--custom-ink);
   --term-muted: color-mix(in srgb, var(--custom-ink) 64%, var(--bg-canvas) 36%);
-  --term-cmd: color-mix(in srgb, var(--custom-ink) 82%, var(--accent) 18%);
 }
 
 @layer base {
@@ -503,24 +490,6 @@
 
 .field-shake {
   animation: ggterm-shake 320ms cubic-bezier(0.36, 0.07, 0.19, 0.97) both;
-}
-
-@keyframes ggterm-item-enter {
-  0% {
-    opacity: 0;
-    max-height: 0;
-    transform: translateY(-4px);
-  }
-  100% {
-    opacity: 1;
-    max-height: 56px;
-    transform: translateY(0);
-  }
-}
-
-.item-enter {
-  overflow: hidden;
-  animation: ggterm-item-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes ggterm-card-enter {
@@ -641,7 +610,6 @@
 @media (prefers-reduced-motion: reduce) {
   .activity-ring,
   .field-shake,
-  .item-enter,
   .conversation-card-enter,
   .user-message-enter,
   .scroll-bottom-button-enter,
@@ -659,7 +627,6 @@
 
 :root[data-reduce-motion='true'] .activity-ring,
 :root[data-reduce-motion='true'] .field-shake,
-:root[data-reduce-motion='true'] .item-enter,
 :root[data-reduce-motion='true'] .conversation-card-enter,
 :root[data-reduce-motion='true'] .user-message-enter,
 :root[data-reduce-motion='true'] .scroll-bottom-button-enter,

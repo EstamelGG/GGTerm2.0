@@ -1,5 +1,6 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { APICallError, type LanguageModel, type ModelMessage } from 'ai'
+import { errorMessage } from '@shared/error-message'
 import { getDefaultHostAccount, getDefaultHostAddress } from '@shared/host-utils'
 import { extractApiErrorMessage } from '@shared/model-discovery'
 import type { HostRecord, ReasoningEffort } from '@shared/types'
@@ -70,7 +71,7 @@ export function describeAgentError(
     return `模型接口请求失败${status ? `（HTTP ${status}）` : ''}：${truncateText(detail, 220)}`
   }
 
-  const raw = error instanceof Error ? error.message : String(error)
+  const raw = errorMessage(error)
   const scrubbed = sanitizeErrorMessage(raw, apiKey)
   if (/failed to fetch|fetch failed|econnrefused|enotfound/i.test(scrubbed)) {
     return `无法连接模型接口：${truncateText(scrubbed, 220)}`

@@ -79,7 +79,7 @@ export function resolveLocalPath(rawPath: string, baseDir?: string): string {
   return path.normalize(target)
 }
 
-function toArrayBuffer(buffer: Buffer): ArrayBuffer {
+export function toArrayBuffer(buffer: Buffer): ArrayBuffer {
   return buffer.buffer.slice(
     buffer.byteOffset,
     buffer.byteOffset + buffer.byteLength
@@ -213,6 +213,15 @@ export async function readLocalFile(
   }
 }
 
+async function writeResolvedFile(
+  resolved: string,
+  content: string | Buffer
+): Promise<WriteLocalFileResult> {
+  await fs.writeFile(resolved, content)
+  const stats = await fs.stat(resolved)
+  return { ok: true, path: resolved, size: stats.size, modifiedAt: stats.mtimeMs }
+}
+
 export async function writeLocalFile(
   rawPath: string,
   content: string,
@@ -228,14 +237,7 @@ export async function writeLocalFile(
     if (stats.isDirectory()) {
       return { ok: false, path: resolved, error: '目标是目录，无法写入' }
     }
-    await fs.writeFile(resolved, content, 'utf8')
-    const nextStats = await fs.stat(resolved)
-    return {
-      ok: true,
-      path: resolved,
-      size: nextStats.size,
-      modifiedAt: nextStats.mtimeMs
-    }
+    return await writeResolvedFile(resolved, content)
   } catch (error) {
     return { ok: false, path: resolved || undefined, error: formatFileError(error) }
   }
@@ -403,14 +405,7 @@ export async function writeLocalFileContent(
     if (existing?.isDirectory()) {
       return { ok: false, path: resolved, error: '目标是目录，无法写入' }
     }
-    await fs.writeFile(resolved, data)
-    const nextStats = await fs.stat(resolved)
-    return {
-      ok: true,
-      path: resolved,
-      size: nextStats.size,
-      modifiedAt: nextStats.mtimeMs
-    }
+    return await writeResolvedFile(resolved, data)
   } catch (error) {
     return { ok: false, path: resolved || undefined, error: formatFileError(error) }
   }

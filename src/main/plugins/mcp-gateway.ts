@@ -4,6 +4,7 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
 import { describeHostForAgent } from '@shared/host-utils'
+import { nonEmptyErrorMessage } from '@shared/error-message'
 import type {
   HostRecord,
   McpGatewayConfig,
@@ -19,10 +20,6 @@ const MAX_GATEWAY_OUTPUT_CHARS = 24_000
 interface GatewaySession {
   transport: StreamableHTTPServerTransport
   server: McpServer
-}
-
-function formatError(error: unknown): string {
-  return error instanceof Error && error.message ? error.message : String(error)
 }
 
 function jsonResult(value: unknown) {
@@ -42,7 +39,7 @@ function errorResult(error: unknown) {
     content: [
       {
         type: 'text' as const,
-        text: formatError(error)
+        text: nonEmptyErrorMessage(error)
       }
     ]
   }
@@ -124,7 +121,7 @@ export class McpGatewayServer {
           running: false,
           host: normalized.host,
           port: normalized.port,
-          error: `MCP 服务启动失败：${formatError(error)}`
+          error: `MCP 服务启动失败：${nonEmptyErrorMessage(error)}`
         }
       })
     return this.operation.then(() => this.getStatus())
@@ -186,7 +183,7 @@ export class McpGatewayServer {
           running: false,
           host: config.host,
           port: config.port,
-          error: `MCP 服务启动失败：${formatError(error)}`
+          error: `MCP 服务启动失败：${nonEmptyErrorMessage(error)}`
         }
         finish()
       })
@@ -331,7 +328,7 @@ export class McpGatewayServer {
       }
       res.end(
         JSON.stringify({
-          error: `MCP 请求处理失败：${formatError(error)}`
+          error: `MCP 请求处理失败：${nonEmptyErrorMessage(error)}`
         })
       )
     }

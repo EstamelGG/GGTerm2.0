@@ -1,5 +1,6 @@
 import { createMCPClient, type CallToolResult, type MCPClient } from '@ai-sdk/mcp'
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio'
+import { nonEmptyErrorMessage } from '@shared/error-message'
 import type {
   McpServerConfig,
   McpServerConnectionTestResult
@@ -44,11 +45,6 @@ function configSignature(config: McpServerConfig): string {
     args: config.args ?? [],
     env: config.env ?? {}
   })
-}
-
-function formatError(error: unknown): string {
-  if (error instanceof Error && error.message) return error.message
-  return String(error)
 }
 
 function validateConfig(config: McpServerConfig): string | null {
@@ -122,7 +118,7 @@ export async function testMcpServerConnection(
       }
     }
   } catch (error) {
-    return { ok: false, error: formatError(error) }
+    return { ok: false, error: nonEmptyErrorMessage(error) }
   } finally {
     if (client) {
       await client.close().catch(() => {})
@@ -240,7 +236,7 @@ export class McpClientManager {
         errors.push({
           serverId: config.id,
           serverName: config.name,
-          error: formatError(error)
+          error: nonEmptyErrorMessage(error)
         })
       }
     }

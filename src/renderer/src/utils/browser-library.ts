@@ -1,4 +1,4 @@
-import { formatBrowserTabTitle, normalizeBrowserUrl } from './browser-url'
+import { formatBrowserTabTitle, normalizeBrowserUrl } from '@shared/browser-url'
 
 export interface BrowserHistoryEntry {
   id: string
