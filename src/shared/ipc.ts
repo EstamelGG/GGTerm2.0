@@ -33,6 +33,7 @@ import type {
 
 export const IPC_CHANNELS = {
   APP_BOOTSTRAP: 'ggterm:app:bootstrap',
+  CONTEXT_USAGE_GET: 'ggterm:context:usage-get',
   SETTINGS_UPDATE: 'ggterm:settings:update',
   MODELS_DISCOVER: 'ggterm:models:discover',
   SKILLS_SCAN: 'ggterm:skills:scan',
@@ -443,6 +444,7 @@ export interface AuditLogOutputResult {
   ok: boolean
   output?: string
   error?: string
+  truncated?: boolean
 }
 
 export interface DeleteProjectResult {
@@ -450,8 +452,24 @@ export interface DeleteProjectResult {
   reason?: 'not-found' | 'not-empty'
 }
 
+export interface ContextUsageQuery {
+  threadId?: string | null
+  approvalPolicy?: ApprovalPolicy
+  localDirs?: string[]
+  localFiles?: string[]
+  hostIds?: string[]
+}
+
+export interface ContextUsageProfile {
+  systemPromptTokens: number
+  toolDefinitionTokens: number
+  historySummaryTokens: number
+  compactedMessageIds: string[]
+}
+
 export interface GGTermBridgeAPI {
   bootstrap: () => Promise<BootstrapPayload>
+  getContextUsageProfile: (query: ContextUsageQuery) => Promise<ContextUsageProfile>
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<AppSettings>
   discoverModels: (input: DiscoverModelsInput) => Promise<ModelDiscoveryResult>
   scanSkills: () => Promise<SkillScanResult>
@@ -505,7 +523,7 @@ export interface GGTermBridgeAPI {
   onStreamPartUpdate: (listener: (event: StreamPartUpdate) => void) => () => void
   onStreamDone: (listener: (event: StreamDoneEvent) => void) => () => void
   onAuditLogUpdate: (listener: (entry: AuditLogEntry) => void) => () => void
-  getAuditLogOutput: (entryId: string) => Promise<AuditLogOutputResult>
+  getAuditLogOutput: (entryId: string, maxChars?: number) => Promise<AuditLogOutputResult>
   onSubAgentUpdate: (listener: (run: SubAgentRun) => void) => () => void
   registerBrowserView: (input: BrowserRegisterViewInput) => Promise<BrowserRegisterViewResult>
   unregisterBrowserView: (tabId: string) => void

@@ -2,6 +2,7 @@ import type {
   ApprovalDecisionInput,
   BrowserOpenRequestEvent,
   BrowserRegisterViewInput,
+  ContextUsageProfile,
   CreateFolderInput,
   CreateHostInput,
   CreateProjectInput,
@@ -128,6 +129,12 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       applyAutoArchive()
       return structuredClone(state)
     },
+    getContextUsageProfile: async (): Promise<ContextUsageProfile> => ({
+      systemPromptTokens: 0,
+      toolDefinitionTokens: 0,
+      historySummaryTokens: 0,
+      compactedMessageIds: []
+    }),
     updateSettings: async (patch) => {
       const { apiKey, ...rest } = patch
       if (apiKey !== undefined) {
@@ -879,10 +886,14 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       auditLogListeners.add(listener)
       return () => auditLogListeners.delete(listener)
     },
-    getAuditLogOutput: async (entryId: string) => {
+    getAuditLogOutput: async (entryId: string, maxChars?: number) => {
       const entry = state.auditLogs.find((item) => item.id === entryId)
       if (!entry) return { ok: false, error: 'Agent 命令记录不存在' }
-      return { ok: true, output: entry.output ?? entry.outputPreview ?? '' }
+      const output = entry.output ?? entry.outputPreview ?? ''
+      if (maxChars !== undefined && output.length > maxChars) {
+        return { ok: true, output: output.slice(0, maxChars), truncated: true }
+      }
+      return { ok: true, output, truncated: false }
     },
     onSubAgentUpdate: (listener) => {
       subAgentListeners.add(listener)

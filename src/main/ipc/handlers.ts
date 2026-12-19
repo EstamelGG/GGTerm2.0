@@ -14,6 +14,7 @@ import {
   type CreateProjectInput,
   type ComposerPredictInput,
   type ComposerPredictResult,
+  type ContextUsageQuery,
   type DataChangedScope,
   type EditAndResendMessageInput,
   type EditAndResendMessageResult,
@@ -761,8 +762,13 @@ export function registerIpcHandlers(
   })
 
   ipcMain.handle(
+    IPC_CHANNELS.CONTEXT_USAGE_GET,
+    (_event, query: ContextUsageQuery = {}) => runtime.getContextUsageProfile(query)
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET,
-    (_event, entryId: string): AuditLogOutputResult => {
+    (_event, entryId: string, maxChars?: number): AuditLogOutputResult => {
       if (typeof entryId !== 'string' || !entryId) {
         return { ok: false, error: '无效的 Agent 命令记录 ID' }
       }
@@ -770,7 +776,14 @@ export function registerIpcHandlers(
       if (output === null) {
         return { ok: false, error: '该 Agent 命令记录没有可读取的输出' }
       }
-      return { ok: true, output: sanitizeTerminalOutput(output) }
+      const sanitized = sanitizeTerminalOutput(output)
+      if (typeof maxChars === 'number' && Number.isFinite(maxChars)) {
+        const limit = Math.max(1, Math.floor(maxChars))
+        if (sanitized.length > limit) {
+          return { ok: true, output: sanitized.slice(0, limit), truncated: true }
+        }
+      }
+      return { ok: true, output: sanitized, truncated: false }
     }
   )
 

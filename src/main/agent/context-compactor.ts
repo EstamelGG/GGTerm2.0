@@ -10,6 +10,7 @@ export interface CompactableMessage {
   role: 'user' | 'assistant'
   content: string
   images?: ImageAttachmentInput[]
+  sourceIds?: string[]
 }
 
 /**

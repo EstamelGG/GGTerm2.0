@@ -40,8 +40,15 @@ import type {
 } from '@shared/types'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
 import { AUTO_COMPACTION_WARNING_RATIO } from '@shared/context-window'
-import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
-import { getReasoningEffortLabel } from '@shared/reasoning-effort'
+import type {
+  ComposerPredictInput,
+  ComposerPredictResult,
+  ContextUsageProfile
+} from '@shared/ipc'
+import {
+  getReasoningEffortColor,
+  getReasoningEffortLabel
+} from '@shared/reasoning-effort'
 import { isUserStoppedAssistantMessage } from '@shared/streaming'
 import { estimateTextTokens } from '@shared/token-budget'
 import {
@@ -112,6 +119,7 @@ interface CenterStageProps {
   activeProject: ProjectRecord | null
   activeThread: ThreadRecord | null
   messages: ChatMessage[]
+  contextUsageProfile: ContextUsageProfile | null
   enteringMessageId?: string | null
   hosts: HostRecord[]
   folders: HostFolder[]
@@ -443,6 +451,7 @@ export function CenterStage({
   activeProject,
   activeThread,
   messages,
+  contextUsageProfile,
   enteringMessageId = null,
   hosts,
   folders,
@@ -530,6 +539,7 @@ export function CenterStage({
   const imageInputRef = useRef<HTMLInputElement>(null)
   const backdropRef = useRef<HTMLDivElement>(null)
   const composerAreaRef = useRef<HTMLDivElement>(null)
+  const modelPopoverRef = useRef<HTMLDivElement>(null)
   const composerDraftRef = useRef(composerDraft)
   composerDraftRef.current = composerDraft
   const draftUrlMentionsRef = useRef(draftUrlMentions)
@@ -800,6 +810,9 @@ export function CenterStage({
   const popoverEffortLabel = previewEffort
     ? getReasoningEffortLabel(previewEffort)
     : selectedEffortLabel
+  const selectedEffortColor = hasExplicitEffort
+    ? getReasoningEffortColor(reasoningEfforts, reasoningEffort)
+    : undefined
   const popoverEffortKey = previewEffort ?? reasoningEffort
   const popoverHasExplicitEffort = previewEffort !== undefined || hasExplicitEffort
   const showEffortInTrigger = reasoningEfforts.length > 0 || reasoningEffort !== 'default'
@@ -863,13 +876,18 @@ export function CenterStage({
   const contextUsage = useMemo(() => {
     const windowSize = currentModel?.contextWindow ?? 0
     if (windowSize <= 0) return null
+    const compactedMessageIds = new Set(contextUsageProfile?.compactedMessageIds ?? [])
     const buckets = {
+      system: contextUsageProfile?.systemPromptTokens ?? 0,
+      toolDefinitions: contextUsageProfile?.toolDefinitionTokens ?? 0,
+      historySummary: contextUsageProfile?.historySummaryTokens ?? 0,
       conversation: 0,
       tools: 0,
       subagents: 0,
       draft: estimateTextTokens(composerDraft) + pendingImages.length * 1024
     }
     for (const message of messages) {
+      if (compactedMessageIds.has(message.id)) continue
       for (const part of message.parts) {
         if (part.type === 'text') {
           buckets.conversation += estimateTextTokens(part.text)
@@ -916,28 +934,46 @@ export function CenterStage({
     }
     const categories = [
       {
+        key: 'system',
+        label: '系统提示',
+        tokens: buckets.system,
+        color: 'var(--context-system)'
+      },
+      {
+        key: 'toolDefinitions',
+        label: '工具定义',
+        tokens: buckets.toolDefinitions,
+        color: 'var(--context-tool-definition)'
+      },
+      {
+        key: 'historySummary',
+        label: '历史摘要',
+        tokens: buckets.historySummary,
+        color: 'var(--context-summary)'
+      },
+      {
         key: 'conversation',
         label: '对话内容',
         tokens: buckets.conversation,
-        color: 'var(--accent-link)'
+        color: 'var(--context-conversation)'
       },
       {
         key: 'tools',
         label: '工具调用',
         tokens: buckets.tools,
-        color: 'var(--status-warn-dot)'
+        color: 'var(--context-tool-call)'
       },
       {
         key: 'subagents',
         label: '子任务摘要',
         tokens: buckets.subagents,
-        color: 'var(--status-ok-dot)'
+        color: 'var(--context-subagent)'
       },
       {
         key: 'draft',
         label: '输入草稿',
         tokens: buckets.draft,
-        color: 'var(--ink-secondary)'
+        color: 'var(--context-draft)'
       }
     ]
     const used = categories.reduce((sum, item) => sum + item.tokens, 0)
@@ -948,7 +984,13 @@ export function CenterStage({
       percent:
         used > 0 ? Math.min(100, Math.max(1, Math.round((used / windowSize) * 100))) : 0
     }
-  }, [composerDraft, currentModel, messages, pendingImages.length])
+  }, [
+    composerDraft,
+    contextUsageProfile,
+    currentModel,
+    messages,
+    pendingImages.length
+  ])
 
   const contextUsageTone =
     contextUsage === null
@@ -964,6 +1006,15 @@ export function CenterStage({
       : contextUsageTone === 'warning'
         ? 'var(--warning)'
         : 'var(--ink-secondary)'
+  const contextMeterVisible = Boolean(
+    showContextUsage &&
+      contextUsage &&
+      (messages.length > 0 ||
+        composerDraft.trim().length > 0 ||
+        pendingImages.length > 0)
+  )
+  const visibleContextCategories =
+    contextUsage?.categories.filter((item) => item.tokens > 0) ?? []
 
   const threadAudits = activeThread
     ? auditLogs.filter((a) => a.threadId === activeThread.id)
@@ -2619,133 +2670,119 @@ export function CenterStage({
               </div>
 
               <div className="flex shrink-0 items-center gap-1">
-                {showContextUsage &&
-                  contextUsage &&
-                  (messages.length > 0 ||
-                    composerDraft.trim().length > 0 ||
-                    pendingImages.length > 0) && (
-                    <span
-                      role="meter"
-                      tabIndex={0}
-                      aria-label={`上下文占用 ${contextUsage.percent}%：${contextUsage.categories
-                        .filter((item) => item.tokens > 0)
-                        .map(
-                          (item) =>
-                            `${item.label} ${formatContextShare(item.tokens, contextUsage.used)}`
-                        )
-                        .join('，')}`}
-                      aria-valuemin={0}
-                      aria-valuemax={100}
-                      aria-valuenow={contextUsage.percent}
-                      className="group relative hidden h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12px] tabular-nums @[540px]:inline-flex"
-                      style={{ color: contextUsageColor }}
+                {contextMeterVisible && contextUsage && (
+                  <span
+                    role="meter"
+                    tabIndex={0}
+                    aria-label={`上下文占用 ${contextUsage.percent}%：${visibleContextCategories
+                      .map(
+                        (item) =>
+                          `${item.label} ${formatContextShare(item.tokens, contextUsage.used)}`
+                      )
+                      .join('，')}`}
+                    aria-valuemin={0}
+                    aria-valuemax={100}
+                    aria-valuenow={contextUsage.percent}
+                    className="group relative hidden h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12px] tabular-nums @[540px]:inline-flex"
+                    style={{ color: contextUsageColor }}
+                  >
+                    <svg
+                      width="12"
+                      height="12"
+                      viewBox="0 0 12 12"
+                      className="shrink-0 -rotate-90"
+                      aria-hidden="true"
                     >
-                      <svg
-                        width="12"
-                        height="12"
-                        viewBox="0 0 12 12"
-                        className="shrink-0 -rotate-90"
-                        aria-hidden="true"
-                      >
+                      <circle
+                        cx="6"
+                        cy="6"
+                        r={CONTEXT_RING_RADIUS}
+                        fill="none"
+                        stroke="currentColor"
+                        strokeOpacity="0.14"
+                        strokeWidth="2"
+                      />
+                      {contextUsage.percent > 0 && (
                         <circle
                           cx="6"
                           cy="6"
                           r={CONTEXT_RING_RADIUS}
                           fill="none"
                           stroke="currentColor"
-                          strokeOpacity="0.14"
                           strokeWidth="2"
+                          strokeLinecap="round"
+                          strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
+                          strokeDashoffset={
+                            CONTEXT_RING_CIRCUMFERENCE *
+                            (1 - contextUsage.percent / 100)
+                          }
                         />
-                        {contextUsage.percent > 0 && (
-                          <circle
-                            cx="6"
-                            cy="6"
-                            r={CONTEXT_RING_RADIUS}
-                            fill="none"
-                            stroke="currentColor"
-                            strokeWidth="2"
-                            strokeLinecap="round"
-                            strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
-                            strokeDashoffset={
-                              CONTEXT_RING_CIRCUMFERENCE *
-                              (1 - contextUsage.percent / 100)
-                            }
-                          />
-                        )}
-                      </svg>
-                      <span
-                        role="tooltip"
-                        className="pointer-events-none absolute bottom-[calc(100%+8px)] left-1/2 z-50 w-[246px] -translate-x-1/2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5 text-left text-[12px] leading-snug text-[var(--ink-primary)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
-                        style={{ boxShadow: 'var(--shadow-popover)' }}
-                      >
-                        <span className="flex items-center justify-between gap-3">
-                          <span className="text-[var(--ink-secondary)]">上下文窗口</span>
-                          <span className="text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-                            约 {formatCompactTokenCount(contextUsage.used)} /{' '}
-                            {formatCompactTokenCount(contextUsage.windowSize)}
-                          </span>
-                        </span>
-                        <span className="mt-0.5 block text-[15px] font-semibold leading-5">
-                          已用{' '}
-                          <span
-                            className={
-                              contextUsageTone === 'normal' ? undefined : 'font-medium'
-                            }
-                            style={
-                              contextUsageTone === 'normal'
-                                ? undefined
-                                : { color: contextUsageColor }
-                            }
-                          >
-                            {contextUsage.percent}%
-                          </span>
-                        </span>
-                        <span className="mt-2 flex h-1.5 w-full overflow-hidden rounded-full bg-[var(--bg-subtle)]">
-                          {contextUsage.categories
-                            .filter((item) => item.tokens > 0)
-                            .map((item) => (
-                              <span
-                                key={item.key}
-                                aria-hidden="true"
-                                className="block h-full"
-                                style={{
-                                  width: `${(item.tokens / contextUsage.used) * 100}%`,
-                                  backgroundColor: item.color
-                                }}
-                              />
-                            ))}
-                        </span>
-                        <span className="mt-2 block space-y-1">
-                          {contextUsage.categories
-                            .filter((item) => item.tokens > 0)
-                            .map((item) => (
-                              <span
-                                key={item.key}
-                                className="flex items-center justify-between gap-2 text-[11.5px] leading-[18px]"
-                              >
-                                <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                                  <span
-                                    aria-hidden="true"
-                                    className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                    style={{ backgroundColor: item.color }}
-                                  />
-                                  {item.label}
-                                </span>
-                                <span className="shrink-0 tabular-nums text-[var(--ink-primary)]">
-                                  {formatContextShare(item.tokens, contextUsage.used)}
-                                  <span className="ml-1.5 text-[10.5px] text-[var(--ink-secondary)] opacity-75">
-                                    {formatCompactTokenCount(item.tokens)}
-                                  </span>
-                                </span>
-                              </span>
-                            ))}
-                        </span>
-                        <span className="mt-2 block border-t border-[var(--border-hairline)] pt-1.5 text-[10.5px] leading-snug text-[var(--ink-secondary)] opacity-75">
-                          估算：仅统计会话内容、工具调用、子任务与草稿，不含系统提示与历史摘要。
+                      )}
+                    </svg>
+                    <span
+                      role="tooltip"
+                      className="pointer-events-none absolute bottom-[calc(100%+8px)] left-1/2 z-50 w-[246px] -translate-x-1/2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5 text-left text-[12px] leading-snug text-[var(--ink-primary)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
+                      style={{ boxShadow: 'var(--shadow-popover)' }}
+                    >
+                      <span className="flex items-center justify-between gap-3">
+                        <span className="text-[var(--ink-secondary)]">上下文窗口</span>
+                        <span className="text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                          约 {formatCompactTokenCount(contextUsage.used)} /{' '}
+                          {formatCompactTokenCount(contextUsage.windowSize)}
                         </span>
                       </span>
+                      <span className="mt-0.5 block text-[15px] font-semibold leading-5">
+                        已用{' '}
+                        <span
+                          className={
+                            contextUsageTone === 'normal' ? undefined : 'font-medium'
+                          }
+                          style={
+                            contextUsageTone === 'normal'
+                              ? undefined
+                              : { color: contextUsageColor }
+                          }
+                        >
+                          {contextUsage.percent}%
+                        </span>
+                      </span>
+                      <span className="mt-2 flex h-1.5 w-full items-center gap-[3px]">
+                        {visibleContextCategories.map((item) => (
+                          <span
+                            key={item.key}
+                            aria-hidden="true"
+                            className="block h-full min-w-[3px] rounded-full transition-[flex-grow] duration-300 ease-out"
+                            style={{
+                              flexGrow: item.tokens,
+                              flexBasis: 0,
+                              backgroundColor: item.color
+                            }}
+                          />
+                        ))}
+                      </span>
+                      <span className="mt-2 block space-y-1">
+                        {visibleContextCategories.map((item) => (
+                          <span
+                            key={item.key}
+                            className="flex items-center justify-between gap-2 text-[11.5px] leading-[18px]"
+                          >
+                            <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
+                              <span
+                                aria-hidden="true"
+                                className="h-1.5 w-1.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: item.color }}
+                              />
+                              {item.label}
+                            </span>
+                            <span className="shrink-0 tabular-nums text-[var(--ink-primary)]">
+                              {formatContextShare(item.tokens, contextUsage.used)}
+                            </span>
+                          </span>
+                        ))}
+                      </span>
                     </span>
-                  )}
+                  </span>
+                )}
                 {showPredictionLoading && (
                   <span
                     role="status"
@@ -2780,7 +2817,14 @@ export function CenterStage({
                       </span>
                     )}
                     {showEffortInTrigger && (
-                      <span className="shrink-0 text-[var(--ink-secondary)]">
+                      <span
+                        className={`shrink-0 transition-colors duration-200 ${
+                          selectedEffortColor ? '' : 'text-[var(--ink-secondary)]'
+                        }`}
+                        style={
+                          selectedEffortColor ? { color: selectedEffortColor } : undefined
+                        }
+                      >
                         {selectedEffortLabel}
                       </span>
                     )}
@@ -2788,6 +2832,7 @@ export function CenterStage({
 
                   {modelPopoverOpen && (
                     <div
+                      ref={modelPopoverRef}
                       role="dialog"
                       aria-label="模型与思维强度"
                       className="absolute bottom-9 right-0 z-30 w-64 max-w-[calc(100vw-32px)] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5"
@@ -2897,7 +2942,7 @@ export function CenterStage({
                                 className="reasoning-effort-label text-[16px] font-semibold leading-[22px] tracking-[-0.02em]"
                                 style={{
                                   color: popoverHasExplicitEffort
-                                    ? 'var(--accent-link)'
+                                    ? 'var(--reasoning-live-color, var(--accent-link))'
                                     : 'var(--ink-primary)'
                                 }}
                               >
@@ -2934,6 +2979,7 @@ export function CenterStage({
                                 selectedLabel={selectedEffortLabel}
                                 onSelect={onChangeReasoningEffort}
                                 onPreviewChange={setModelPreviewIndex}
+                                colorTargetRef={modelPopoverRef}
                               />
                               <button
                                 type="button"

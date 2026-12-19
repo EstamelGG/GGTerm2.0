@@ -43,6 +43,8 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 
 const bridge: GGTermBridgeAPI = {
   bootstrap: () => ipcRenderer.invoke(IPC_CHANNELS.APP_BOOTSTRAP),
+  getContextUsageProfile: (query) =>
+    ipcRenderer.invoke(IPC_CHANNELS.CONTEXT_USAGE_GET, query),
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) =>
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_UPDATE, patch),
   discoverModels: (input: DiscoverModelsInput) =>
@@ -102,8 +104,8 @@ const bridge: GGTermBridgeAPI = {
   onStreamPartUpdate: (listener) => subscribe(IPC_CHANNELS.STREAM_PART_UPDATE, listener),
   onStreamDone: (listener) => subscribe(IPC_CHANNELS.STREAM_DONE, listener),
   onAuditLogUpdate: (listener) => subscribe(IPC_CHANNELS.AUDIT_LOG_UPDATE, listener),
-  getAuditLogOutput: (entryId: string): Promise<AuditLogOutputResult> =>
-    ipcRenderer.invoke(IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET, entryId),
+  getAuditLogOutput: (entryId: string, maxChars?: number): Promise<AuditLogOutputResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET, entryId, maxChars),
   onSubAgentUpdate: (listener) => subscribe(IPC_CHANNELS.SUBAGENT_UPDATE, listener),
   registerBrowserView: (input: BrowserRegisterViewInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_REGISTER_VIEW, input),

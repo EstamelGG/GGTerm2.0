@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import os from 'node:os'
 import {
   ToolLoopAgent,
+  asSchema,
   generateText,
   stepCountIs,
   type LanguageModel,
@@ -18,11 +19,19 @@ import {
   AUTO_COMPACTION_TRIGGER_RATIO,
   DEFAULT_CONTEXT_WINDOW
 } from '@shared/context-window'
-import { LOCAL_EXECUTION_HOST_ID } from '@shared/host-utils'
+import {
+  getHostIdsWithJumpDependencies,
+  LOCAL_EXECUTION_HOST_ID
+} from '@shared/host-utils'
 import { RESOURCE_LINK_PROMPT_GUIDANCE } from '@shared/resource-links'
-import { computeCanonicalPrefixHash } from '@shared/token-budget'
+import { computeCanonicalPrefixHash, estimateTextTokens } from '@shared/token-budget'
 import { USER_STOPPED_TEXT } from '@shared/streaming'
-import type { DataChangedScope, LocalOpenRequestEvent } from '@shared/ipc'
+import type {
+  ContextUsageProfile,
+  ContextUsageQuery,
+  DataChangedScope,
+  LocalOpenRequestEvent
+} from '@shared/ipc'
 import type {
   ApprovalPolicy,
   AuditLogEntry,
@@ -307,6 +316,7 @@ function buildCompactableMessages(history: readonly ChatMessage[]): CompactableM
     const previous = compact[compact.length - 1]
     if (previous && previous.role === message.role) {
       previous.content = `${previous.content}\n\n${content}`
+      previous.sourceIds = [...(previous.sourceIds ?? [previous.id]), message.id]
       if (images.length > 0) {
         previous.images = [...(previous.images ?? []), ...images]
       }
@@ -315,6 +325,7 @@ function buildCompactableMessages(history: readonly ChatMessage[]): CompactableM
         id: message.id,
         role: message.role,
         content,
+        sourceIds: [message.id],
         ...(images.length > 0 ? { images } : {})
       })
     }
@@ -330,6 +341,27 @@ function computeCompactablePrefixHash(
   return computeCanonicalPrefixHash(
     messages.slice(0, count).map((message) => `${message.role}:${message.content}`)
   )
+}
+
+function resolveStoredContextSummary(
+  compactable: readonly CompactableMessage[],
+  storedSummary: ContextSummarySnapshot | null | undefined
+): ContextSummaryRecord | null {
+  if (
+    !storedSummary ||
+    storedSummary.compactedMessageCount < 2 ||
+    storedSummary.compactedMessageCount > compactable.length ||
+    computeCompactablePrefixHash(compactable, storedSummary.compactedMessageCount) !==
+      storedSummary.prefixHash
+  ) {
+    return null
+  }
+  return {
+    prefixHash: storedSummary.prefixHash,
+    summaryText: storedSummary.summaryText,
+    compactedMessageCount: storedSummary.compactedMessageCount,
+    estimatedTokens: storedSummary.estimatedTokens
+  }
 }
 
 function buildModelMessages(
@@ -420,6 +452,7 @@ function buildCompactionPrompt(
 export class AgentRuntime {
   readonly approvalGate = new ApprovalGate()
   readonly compactor = new ContextCompactor()
+  private coreToolDefinitionTokens: Promise<number> | null = null
 
   constructor(
     private readonly db: GGTermDatabase,
@@ -429,6 +462,153 @@ export class AgentRuntime {
     private readonly subAgentManager: SubAgentManager | null = null,
     private readonly mcpClientManager: McpClientManager | null = null
   ) {}
+
+  private createToolDefinitionExecutor(): AgentToolExecutor {
+    return new AgentToolExecutor({
+      db: this.db,
+      sshManager: this.sshManager,
+      localShellManager: this.localShellManager,
+      browserController: this.browserController,
+      browserOwnerKey: 'context-usage-preview',
+      approvalGate: this.approvalGate,
+      model: {} as LanguageModel,
+      approvalPolicy: 'readonly-auto',
+      threadId: 'context-usage-preview',
+      messageId: 'context-usage-preview',
+      localDirs: [],
+      localFiles: [],
+      initialHosts: [],
+      userGoal: '',
+      upsertPart: () => {},
+      subAgentManager: this.subAgentManager
+    })
+  }
+
+  private async estimateToolDefinitionTokens(tools: ToolSet): Promise<number> {
+    let total = 0
+    for (const [name, toolDefinition] of Object.entries(tools)) {
+      const record = toolDefinition as unknown as {
+        description?: string
+        inputSchema?: Parameters<typeof asSchema>[0]
+      }
+      let parameters: unknown = { type: 'object', properties: {} }
+      if (record.inputSchema) {
+        try {
+          const schema = await asSchema(record.inputSchema)
+          parameters = schema.jsonSchema ?? parameters
+        } catch {
+          // Fall back to an empty object schema when a third-party schema cannot be serialized.
+        }
+      }
+      total += estimateTextTokens(
+        JSON.stringify({
+          name,
+          description: record.description ?? '',
+          parameters
+        })
+      )
+    }
+    return total
+  }
+
+  private getCoreToolDefinitionTokens(): Promise<number> {
+    if (!this.coreToolDefinitionTokens) {
+      this.coreToolDefinitionTokens = this.estimateToolDefinitionTokens(
+        createAgentTools(this.createToolDefinitionExecutor())
+      )
+    }
+    return this.coreToolDefinitionTokens
+  }
+
+  async getContextUsageProfile(query: ContextUsageQuery = {}): Promise<ContextUsageProfile> {
+    const settings = this.db.getSettings()
+    const thread = query.threadId
+      ? this.db.listThreads().find((item) => item.id === query.threadId) ?? null
+      : null
+    const allHosts = this.db.listHosts()
+    const effectiveHostIds = getHostIdsWithJumpDependencies(
+      allHosts,
+      new Set(query.hostIds ?? thread?.hostIds ?? [])
+    )
+    const hostsById = new Map(allHosts.map((host) => [host.id, host]))
+    const hosts = effectiveHostIds
+      .map((hostId) => hostsById.get(hostId))
+      .filter((host): host is HostRecord => Boolean(host))
+    const localDirs = query.localDirs ?? thread?.localDirs ?? []
+    const localFiles = query.localFiles ?? thread?.localFiles ?? []
+    const approvalPolicy = query.approvalPolicy ?? settings.defaultApprovalPolicy
+    const enabledSkills = await getEnabledSkills(settings)
+
+    let mcpTools: McpToolBinding[] = []
+    let mcpErrors: Array<{ serverName: string; error: string }> = []
+    if (this.mcpClientManager) {
+      try {
+        const bindings = await this.mcpClientManager.getBindings()
+        mcpTools = bindings.tools
+        mcpErrors = bindings.errors.map((item) => ({
+          serverName: item.serverName,
+          error: item.error
+        }))
+      } catch (error) {
+        mcpErrors = [
+          {
+            serverName: 'MCP',
+            error: error instanceof Error ? error.message : '连接失败'
+          }
+        ]
+      }
+    }
+
+    const browserPages =
+      thread && this.browserController
+        ? this.browserController.listOpenPages(browserOwnerKeyForThread(thread.id))
+        : []
+    const scopePreamble = buildScopePreamble(
+      withDefaultLocalDir(thread?.id ?? 'context-usage-preview', localDirs),
+      localFiles,
+      hosts,
+      approvalPolicy,
+      undefined,
+      browserPages,
+      enabledSkills,
+      mcpErrors
+    )
+
+    const mcpToolDefinitionTokens =
+      mcpTools.length > 0
+        ? await this.estimateToolDefinitionTokens(
+            createExternalMcpTools(this.createToolDefinitionExecutor(), mcpTools)
+          )
+        : 0
+    const coreToolDefinitionTokens = await this.getCoreToolDefinitionTokens()
+
+    const history = thread ? this.db.listMessagesByThread(thread.id) : []
+    const compactable = buildCompactableMessages(history)
+    const activeSummary = resolveStoredContextSummary(
+      compactable,
+      thread ? this.db.getContextSummary(thread.id) : null
+    )
+    let historySummaryTokens = 0
+    let compactedMessageIds: string[] = []
+    if (activeSummary) {
+      const summaryMessage = this.compactor.buildUserSummaryMessage(
+        activeSummary.summaryText,
+        activeSummary.prefixHash
+      )
+      historySummaryTokens = estimateTextTokens(summaryMessage.content)
+      compactedMessageIds = compactable
+        .slice(0, activeSummary.compactedMessageCount)
+        .flatMap((message) => message.sourceIds ?? [message.id])
+    }
+
+    return {
+      systemPromptTokens:
+        estimateTextTokens(STATIC_SYSTEM_PROMPT) + estimateTextTokens(scopePreamble),
+      toolDefinitionTokens: coreToolDefinitionTokens + mcpToolDefinitionTokens,
+      historySummaryTokens,
+      compactedMessageIds
+    }
+  }
 
   decideApproval(
     toolCallId: string,
@@ -560,22 +740,7 @@ export class AgentRuntime {
       Math.max(2048, Math.floor(contextWindow * 0.12))
     )
 
-    let activeSummary: ContextSummaryRecord | null = null
-    const storedSummary = params.contextSummary
-    if (
-      storedSummary &&
-      storedSummary.compactedMessageCount >= 2 &&
-      storedSummary.compactedMessageCount <= compactable.length &&
-      computeCompactablePrefixHash(compactable, storedSummary.compactedMessageCount) ===
-        storedSummary.prefixHash
-    ) {
-      activeSummary = {
-        prefixHash: storedSummary.prefixHash,
-        summaryText: storedSummary.summaryText,
-        compactedMessageCount: storedSummary.compactedMessageCount,
-        estimatedTokens: storedSummary.estimatedTokens
-      }
-    }
+    let activeSummary = resolveStoredContextSummary(compactable, params.contextSummary)
 
     const buildPrepared = (
       cutIndex: number,

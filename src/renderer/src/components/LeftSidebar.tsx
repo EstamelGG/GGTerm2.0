@@ -1415,7 +1415,6 @@ export function LeftSidebar({
           type="button"
           onClick={onOpenSettings}
           aria-label="设置"
-          title="设置"
           className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
         >
           <SettingsGearIcon size={15} className="shrink-0" />

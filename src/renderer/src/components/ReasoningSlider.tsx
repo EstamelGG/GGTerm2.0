@@ -1,6 +1,18 @@
-import { useRef, useState, type KeyboardEvent, type PointerEvent } from 'react'
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type CSSProperties,
+  type KeyboardEvent,
+  type PointerEvent,
+  type RefObject
+} from 'react'
 import type { ReasoningEffort } from '@shared/types'
-import { getReasoningEffortLabel } from '@shared/reasoning-effort'
+import {
+  getReasoningEffortColor,
+  getReasoningEffortColorAtRatio,
+  getReasoningEffortLabel
+} from '@shared/reasoning-effort'
 
 interface ReasoningSliderProps {
   efforts: ReasoningEffort[]
@@ -8,6 +20,7 @@ interface ReasoningSliderProps {
   selectedLabel: string
   onSelect: (effort: ReasoningEffort) => void
   onPreviewChange?: (index: number | null) => void
+  colorTargetRef?: RefObject<HTMLElement | null>
 }
 
 interface DragState {
@@ -41,7 +54,8 @@ export function ReasoningSlider({
   selectedIndex,
   selectedLabel,
   onSelect,
-  onPreviewChange
+  onPreviewChange,
+  colorTargetRef
 }: ReasoningSliderProps) {
   const rootRef = useRef<HTMLDivElement>(null)
   const railRef = useRef<HTMLDivElement>(null)
@@ -59,6 +73,26 @@ export function ReasoningSlider({
   const ratio = count > 1 ? (dragRatio ?? snappedRatio) : snappedRatio
   const activeEffort = activeIndex >= 0 ? efforts[activeIndex] : undefined
   const activeLabel = activeEffort ? getReasoningEffortLabel(activeEffort) : selectedLabel
+  const activeColor =
+    activeIndex >= 0
+      ? getReasoningEffortColorAtRatio(ratio)
+      : getReasoningEffortColor(efforts, activeEffort)
+  const sliderStyle = activeColor
+    ? ({ '--reasoning-color': activeColor } as CSSProperties)
+    : undefined
+
+  useLayoutEffect(() => {
+    const target = colorTargetRef?.current
+    if (!target) return
+    if (activeColor) {
+      target.style.setProperty('--reasoning-live-color', activeColor)
+    } else {
+      target.style.removeProperty('--reasoning-live-color')
+    }
+    return () => {
+      target.style.removeProperty('--reasoning-live-color')
+    }
+  }, [activeColor, colorTargetRef])
 
   const updatePreview = (index: number | null) => {
     previewIndexRef.current = index
@@ -219,6 +253,7 @@ export function ReasoningSlider({
       data-default={activeIndex < 0 ? 'true' : 'false'}
       data-pointer-down={pointerDown ? 'true' : 'false'}
       data-dragging={dragging ? 'true' : 'false'}
+      style={sliderStyle}
       className="reasoning-slider"
       onPointerDown={handlePointerDown}
       onPointerMove={handlePointerMove}
@@ -229,15 +264,12 @@ export function ReasoningSlider({
     >
       <div className="reasoning-slider-track">
         {activeIndex >= 0 && (
-          <>
-            <span className="reasoning-slider-fill-cap" />
-            <span className="reasoning-slider-fill-rail">
-              <span
-                className="reasoning-slider-fill-progress"
-                style={{ width: `${ratio * 100}%` }}
-              />
-            </span>
-          </>
+          <span
+            className="reasoning-slider-fill"
+            style={{
+              width: `calc(${(13 - 26 * ratio).toFixed(3)}px + ${(ratio * 100).toFixed(3)}%)`
+            }}
+          />
         )}
         <span className="reasoning-slider-ticks">
           {efforts.map((effort, index) => (

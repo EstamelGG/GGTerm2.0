@@ -118,6 +118,180 @@ function buildDeleteFolderDescription(
   return `${scope}将被永久删除，无法恢复。`
 }
 
+const AUDIT_OUTPUT_PREVIEW_CHARS = 1_600
+
+interface AuditOutputLoadState {
+  key: string
+  status: 'ready' | 'error'
+  content?: string
+  error?: string
+  truncated?: boolean
+}
+
+function AuditLogOutputView({ entry }: { entry: AuditLogEntry }) {
+  const containerRef = useRef<HTMLDivElement>(null)
+  const [visible, setVisible] = useState(false)
+  const [expanded, setExpanded] = useState(false)
+  const [loadingFull, setLoadingFull] = useState(false)
+  const [previewState, setPreviewState] = useState<AuditOutputLoadState | null>(null)
+  const [fullState, setFullState] = useState<AuditOutputLoadState | null>(null)
+  const outputKey = `${entry.id}:${entry.status}:${entry.outputSize ?? ''}:${entry.outputPreview ?? ''}`
+  const preview = previewState?.key === outputKey ? previewState : null
+  const full = fullState?.key === outputKey ? fullState : null
+
+  useEffect(() => {
+    const node = containerRef.current
+    if (!node || visible) return
+    if (typeof IntersectionObserver === 'undefined') {
+      setVisible(true)
+      return
+    }
+    const observer = new IntersectionObserver(
+      (records) => {
+        if (!records.some((record) => record.isIntersecting)) return
+        setVisible(true)
+        observer.disconnect()
+      },
+      { rootMargin: '160px 0px' }
+    )
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [visible])
+
+  useEffect(() => {
+    setExpanded(false)
+    setFullState(null)
+    setLoadingFull(false)
+  }, [outputKey])
+
+  useEffect(() => {
+    if (!visible || preview) return
+    let cancelled = false
+    void getBridge()
+      .getAuditLogOutput(entry.id, AUDIT_OUTPUT_PREVIEW_CHARS)
+      .then((result) => {
+        if (cancelled) return
+        if (!result.ok) throw new Error(result.error ?? '无法读取命令输出')
+        setPreviewState({
+          key: outputKey,
+          status: 'ready',
+          content: result.output ?? '',
+          truncated: Boolean(result.truncated)
+        })
+      })
+      .catch((error) => {
+        if (cancelled) return
+        setPreviewState({
+          key: outputKey,
+          status: 'error',
+          error: error instanceof Error ? error.message : '无法读取命令输出'
+        })
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [entry.id, outputKey, preview, visible])
+
+  const toggleFullOutput = () => {
+    if (expanded) {
+      setExpanded(false)
+      return
+    }
+    if (full?.status === 'ready') {
+      setExpanded(true)
+      return
+    }
+    setExpanded(true)
+    setLoadingFull(true)
+    void getBridge()
+      .getAuditLogOutput(entry.id)
+      .then((result) => {
+        if (!result.ok) throw new Error(result.error ?? '无法读取完整输出')
+        setFullState({
+          key: outputKey,
+          status: 'ready',
+          content: result.output ?? ''
+        })
+      })
+      .catch((error) => {
+        setFullState({
+          key: outputKey,
+          status: 'error',
+          error: error instanceof Error ? error.message : '无法读取完整输出'
+        })
+      })
+      .finally(() => setLoadingFull(false))
+  }
+
+  const hasMore =
+    preview?.status === 'ready' &&
+    (preview.truncated || (entry.outputSize ?? 0) > AUDIT_OUTPUT_PREVIEW_CHARS)
+  const activeState = expanded && full?.status === 'ready' ? full : preview
+  const displayedOutput = activeState?.status === 'ready' ? activeState.content ?? '' : ''
+
+  return (
+    <div
+      ref={containerRef}
+      className="mt-1.5 overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+    >
+      <div className="flex items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5 py-1 text-[11.5px] text-[var(--ink-secondary)]">
+        <span className="inline-flex min-w-0 items-center gap-1.5">
+          <TerminalPromptIcon size={10} className="shrink-0" />
+          <span className="font-medium text-[var(--ink-primary)]">命令输出</span>
+          {entry.outputSize !== undefined && entry.outputSize > 0 && (
+            <span className="truncate tabular-nums opacity-75">
+              · {entry.outputSize.toLocaleString('zh-CN')} 字符
+            </span>
+          )}
+        </span>
+        {(hasMore || expanded) && (
+          <button
+            type="button"
+            onClick={toggleFullOutput}
+            disabled={loadingFull}
+            className="inline-flex shrink-0 items-center gap-1 rounded px-1 py-0.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-60"
+          >
+            {loadingFull && <ActivityRingIcon size={9} />}
+            <span>{loadingFull ? '加载中…' : expanded ? '收起' : '展开全部'}</span>
+            {!loadingFull && (
+              <ChevronRightIcon
+                size={10}
+                className={`transition-transform duration-200 ${expanded ? 'rotate-90' : ''}`}
+              />
+            )}
+          </button>
+        )}
+      </div>
+      {!preview && !visible ? (
+        <div className="px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">滚动到此处加载输出</div>
+      ) : preview?.status === 'error' ? (
+        <div className="px-2.5 py-2 text-[12px] text-[var(--status-err-ink)]">
+          读取输出失败：{preview.error}
+        </div>
+      ) : expanded && full?.status === 'error' ? (
+        <div className="px-2.5 py-2 text-[12px] text-[var(--status-err-ink)]">
+          读取完整输出失败：{full.error}
+        </div>
+      ) : !activeState ? (
+        <div className="inline-flex items-center gap-1.5 px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
+          <ActivityRingIcon size={9} />
+          <span>正在加载命令输出…</span>
+        </div>
+      ) : displayedOutput.trim().length > 0 ? (
+        <pre
+          className={`overflow-auto whitespace-pre-wrap break-words px-2.5 py-2 font-mono text-[12.5px] leading-relaxed text-[var(--ink-primary)] ${
+            expanded ? 'max-h-[360px]' : 'max-h-[220px]'
+          }`}
+        >
+          {displayedOutput}
+        </pre>
+      ) : (
+        <div className="px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">无输出</div>
+      )}
+    </div>
+  )
+}
+
 export function SecondaryViews({
   activeNav,
   hosts,
@@ -1149,6 +1323,9 @@ export function SecondaryViews({
                     <pre className="mt-1.5 overflow-x-auto rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 font-mono text-[13px] text-[var(--ink-primary)]">
                       <code>$ {entry.command}</code>
                     </pre>
+                    {entry.status !== 'pending' && entry.status !== 'running' && (
+                      <AuditLogOutputView entry={entry} />
+                    )}
                     {entry.status === 'pending' && (
                       <div className="mt-2 flex items-center gap-1.5">
                         <button

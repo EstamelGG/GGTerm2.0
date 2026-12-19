@@ -140,6 +140,60 @@ export function getReasoningEffortLabel(effort: ReasoningEffort): string {
   )
 }
 
+const REASONING_COLOR_START = { hue: 204, saturation: 90, lightness: 65 }
+const REASONING_COLOR_END = { hue: 272, saturation: 82, lightness: 54 }
+
+function interpolateColorChannel(start: number, end: number, ratio: number): number {
+  return Math.round(start + (end - start) * ratio)
+}
+
+export function getReasoningEffortColorAtRatio(ratio: number): string {
+  const clampedRatio = Math.max(0, Math.min(1, Number.isFinite(ratio) ? ratio : 0))
+  const hue = interpolateColorChannel(
+    REASONING_COLOR_START.hue,
+    REASONING_COLOR_END.hue,
+    clampedRatio
+  )
+  const saturation = interpolateColorChannel(
+    REASONING_COLOR_START.saturation,
+    REASONING_COLOR_END.saturation,
+    clampedRatio
+  )
+  const lightness = interpolateColorChannel(
+    REASONING_COLOR_START.lightness,
+    REASONING_COLOR_END.lightness,
+    clampedRatio
+  )
+  return `color-mix(in srgb, hsl(${hue} ${saturation}% ${lightness}%) 84%, var(--ink-primary))`
+}
+
+export function getReasoningEffortColor(
+  efforts: readonly ReasoningEffort[],
+  effort: ReasoningEffort | undefined
+): string | undefined {
+  if (!effort) return undefined
+  const normalized = normalizeReasoningEffort(effort)
+  if (normalized === 'default') return undefined
+  const index = efforts.findIndex((item) => item.toLowerCase() === normalized.toLowerCase())
+  if (index < 0) return undefined
+
+  let ratio = efforts.length > 1 ? index / (efforts.length - 1) : 0.5
+  if (efforts.length === 1) {
+    const knownPositions: Record<string, number> = {
+      none: 0,
+      minimal: 0.1,
+      low: 0.25,
+      medium: 0.5,
+      high: 0.75,
+      xhigh: 0.9,
+      max: 1
+    }
+    ratio = knownPositions[normalized.toLowerCase()] ?? ratio
+  }
+
+  return getReasoningEffortColorAtRatio(ratio)
+}
+
 export function resolveReasoningEffortForModel(
   model: Pick<ModelPreset, 'reasoningEfforts'> | null | undefined,
   value: unknown

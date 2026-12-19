@@ -1,6 +1,7 @@
 import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type {
   BrowserDownloadEntry,
+  ContextUsageProfile,
   CreateFolderInput,
   CreateHostInput,
   CreateProjectInput
@@ -24,6 +25,7 @@ import type {
   HostMetricSnapshot,
   HostRecord,
   ImageAttachmentInput,
+  MessagePart,
   ModelPreset,
   ProjectRecord,
   ReasoningEffort,
@@ -240,6 +242,10 @@ export function App() {
   const [composerDraft, setComposerDraft] = useState('')
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [isSending, setIsSending] = useState(false)
+  const [contextUsageProfileState, setContextUsageProfileState] = useState<{
+    key: string
+    profile: ContextUsageProfile
+  } | null>(null)
   const modelPresets = useMemo(
     () => mergeModelPresets(baseModels, settings.discoveredModels),
     [baseModels, settings.discoveredModels]
@@ -261,6 +267,69 @@ export function App() {
     [activeThreadId, threads]
   )
   const activeProject = projects.find((project) => project.id === activeProjectId) ?? null
+  const contextCompactionSignature = useMemo(() => {
+    const threadMessages = activeThreadId ? messagesByThread[activeThreadId] ?? [] : []
+    return threadMessages
+      .flatMap((message) =>
+        message.parts
+          .filter(
+            (part): part is Extract<MessagePart, { type: 'context-compaction' }> =>
+              part.type === 'context-compaction'
+          )
+          .map(
+            (part) =>
+              `${message.id}:${part.id}:${part.status}:${part.summary?.length ?? 0}:${
+                part.compactedMessageCount ?? 0
+              }`
+          )
+      )
+      .join('|')
+  }, [activeThreadId, messagesByThread])
+  const contextUsageKey = useMemo(
+    () =>
+      JSON.stringify({
+        threadId: activeThreadId,
+        approvalPolicy,
+        localDirs: selectedLocalDirs,
+        localFiles: selectedLocalFiles,
+        hostIds: selectedHostIds,
+        skills: (settings.skills ?? []).filter((item) => item.enabled).map((item) => item.path),
+        mcpClients: settings.mcpClients,
+        hosts: hosts.map((host) => `${host.id}:${host.alias}:${host.updatedAt}`),
+        compaction: contextCompactionSignature
+      }),
+    [
+      activeThreadId,
+      approvalPolicy,
+      selectedLocalDirs,
+      selectedLocalFiles,
+      selectedHostIds,
+      settings.skills,
+      settings.mcpClients,
+      hosts,
+      contextCompactionSignature
+    ]
+  )
+  useEffect(() => {
+    let cancelled = false
+    void bridge
+      .getContextUsageProfile({
+        threadId: activeThreadId,
+        approvalPolicy,
+        localDirs: selectedLocalDirs,
+        localFiles: selectedLocalFiles,
+        hostIds: selectedHostIds
+      })
+      .then((profile) => {
+        if (!cancelled) setContextUsageProfileState({ key: contextUsageKey, profile })
+      })
+      .catch(() => {
+        if (!cancelled) setContextUsageProfileState(null)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [bridge, contextUsageKey])
   const recentBrowserUrls = useMemo<BrowserHistoryEntry[]>(() => {
     const projectId = activeThread?.projectId ?? activeProjectId ?? null
     const projectThreadIds = projectId
@@ -2426,6 +2495,11 @@ export function App() {
           <CenterStage
             activeProject={activeProject}
             activeThread={activeThread}
+            contextUsageProfile={
+              contextUsageProfileState?.key === contextUsageKey
+                ? contextUsageProfileState.profile
+                : null
+            }
             messages={activeMessages}
             enteringMessageId={enteringMessageId}
             hosts={hosts}
