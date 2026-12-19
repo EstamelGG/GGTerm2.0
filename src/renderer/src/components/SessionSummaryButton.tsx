@@ -15,7 +15,6 @@ import {
 } from '@shared/composer-directives'
 import { formatBrowserTabTitle } from '@shared/browser-url'
 import { useDismissable } from '../hooks/useDismissable'
-import { Collapse } from './Collapse'
 import {
   ChevronRightIcon,
   CommandTraceIcon,
@@ -299,213 +298,208 @@ export function SessionSummaryButton({
         <ListStatusIcon size={15} />
       </button>
 
-      <Collapse
-        open={open}
-        unmountWhenClosed
-        durationMs={220}
-        className="absolute right-0 top-[calc(100%+8px)] z-50 w-[min(344px,calc(100vw-24px))]! overflow-hidden rounded-2xl shadow-[var(--shadow-popover)]"
+      <div
+        id={panelId}
+        role="dialog"
+        aria-label="会话摘要"
+        aria-hidden={!open}
+        inert={!open}
+        className="session-summary-panel absolute right-0 top-[calc(100%+8px)] z-50 w-[min(344px,calc(100vw-24px))] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 shadow-[var(--shadow-popover)]"
       >
-        <div
-          id={panelId}
-          role="dialog"
-          aria-label="会话摘要"
-          className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5"
-        >
-          <div className="flex items-center justify-between px-1.5 pb-1.5">
-            <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
-              会话摘要
-            </span>
-            <span className="font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
-              {itemCount} 项
-            </span>
-          </div>
-
-          {itemCount === 0 ? (
-            <div className="flex flex-col items-center gap-1.5 px-4 py-7 text-center">
-              <ListStatusIcon size={18} className="text-[var(--ink-secondary)]" />
-              <div className="text-[12px] text-[var(--ink-secondary)]">
-                会话中暂无需要关注的信息
-              </div>
-            </div>
-          ) : (
-            <div className="max-h-[min(420px,calc(100dvh-120px))] space-y-3 overflow-y-auto pr-0.5">
-              {summary.hosts.length > 0 && (
-                <SummarySection title="主机" count={summary.hosts.length}>
-                  {summary.hosts.map((host) => (
-                    <button
-                      key={host.id}
-                      type="button"
-                      onClick={() => {
-                        setOpen(false)
-                        onOpenHost(host.id)
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      <HostNodeIcon
-                        size={14}
-                        className="shrink-0 text-[var(--ink-secondary)]"
-                      />
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-primary)]">
-                        {host.alias}
-                        <span className="ml-1.5 font-mono text-[11.5px] font-normal text-[var(--ink-secondary)]">
-                          {host.address}
-                        </span>
-                      </span>
-                      {host.commandCount > 0 ? (
-                        <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-                          {host.commandCount} 次
-                        </span>
-                      ) : (
-                        <ChevronRightIcon
-                          size={12}
-                          className="shrink-0 text-[var(--ink-secondary)]"
-                        />
-                      )}
-                    </button>
-                  ))}
-                </SummarySection>
-              )}
-
-              {summary.pages.length > 0 && (
-                <SummarySection title="网页" count={summary.pages.length}>
-                  {summary.pages.map((page) => (
-                    <button
-                      key={page.url}
-                      type="button"
-                      title={page.url}
-                      onClick={() => {
-                        setOpen(false)
-                        onOpenUrl(page.url)
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      <GlobeIcon
-                        size={14}
-                        className="shrink-0 text-[var(--ink-secondary)]"
-                      />
-                      <span
-                        className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]"
-                      >
-                        {page.title}
-                      </span>
-                      <span
-                        className="max-w-[118px] shrink-0 truncate font-mono text-[11px] text-[var(--ink-secondary)]"
-                      >
-                        {page.host}
-                      </span>
-                    </button>
-                  ))}
-                </SummarySection>
-              )}
-
-              {summary.localDirs.length > 0 && (
-                <SummarySection title="本地目录" count={summary.localDirs.length}>
-                  {summary.localDirs.map((dir) => (
-                    <div
-                      key={dir}
-                      title={dir}
-                      className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5"
-                    >
-                      <FolderIcon
-                        size={14}
-                        className="shrink-0 text-[var(--ink-secondary)]"
-                      />
-                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
-                        {dir}
-                      </span>
-                    </div>
-                  ))}
-                </SummarySection>
-              )}
-
-              {summary.localFiles.length > 0 && (
-                <SummarySection title="本地文件" count={summary.localFiles.length}>
-                  {summary.localFiles.map((file) => (
-                    <div
-                      key={file}
-                      title={file}
-                      className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5"
-                    >
-                      <FileTextIcon
-                        size={14}
-                        className="shrink-0 text-[var(--ink-secondary)]"
-                      />
-                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
-                        {file}
-                      </span>
-                    </div>
-                  ))}
-                </SummarySection>
-              )}
-
-              {hasActivity && (
-                <SummarySection title="动态" count={dynamicRowCount}>
-                  {summary.recentCommands.map((entry) => (
-                    <button
-                      key={entry.id}
-                      type="button"
-                      title={entry.summary || entry.command}
-                      onClick={() => {
-                        setOpen(false)
-                        onOpenAuditEntry(entry.id)
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      <CommandTraceIcon
-                        size={13}
-                        className="shrink-0 text-[var(--ink-secondary)]"
-                        style={{ color: getAuditStatusColor(entry.status) }}
-                      />
-                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-primary)]">
-                        {entry.summary || entry.command}
-                      </span>
-                      <span className="max-w-[72px] shrink-0 truncate text-[11px] text-[var(--ink-secondary)]">
-                        {entry.hostAlias}
-                      </span>
-                    </button>
-                  ))}
-
-                  {summary.commandCount > MAX_SUMMARY_COMMANDS && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpen(false)
-                        onOpenAudit()
-                      }}
-                      className="ml-5 flex w-[calc(100%-1.25rem)] items-center justify-between rounded-lg py-1.5 pl-2 pr-2 text-left text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      <span>显示更多</span>
-                      <ChevronRightIcon size={11} className="shrink-0" />
-                    </button>
-                  )}
-
-                  {summary.subAgents.length > 0 && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setOpen(false)
-                        onOpenSubAgents()
-                      }}
-                      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      <SubAgentTreeIcon
-                        size={14}
-                        className="shrink-0 text-[var(--ink-secondary)]"
-                      />
-                      <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]">
-                        子 Agent
-                      </span>
-                      <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
-                        {summary.subAgents.length}
-                      </span>
-                    </button>
-                  )}
-                </SummarySection>
-              )}
-            </div>
-          )}
+        <div className="flex items-center justify-between px-1.5 pb-1.5">
+          <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+            会话摘要
+          </span>
+          <span className="font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
+            {itemCount} 项
+          </span>
         </div>
-      </Collapse>
+
+        {itemCount === 0 ? (
+          <div className="flex flex-col items-center gap-1.5 px-4 py-7 text-center">
+            <ListStatusIcon size={18} className="text-[var(--ink-secondary)]" />
+            <div className="text-[12px] text-[var(--ink-secondary)]">
+              会话中暂无需要关注的信息
+            </div>
+          </div>
+        ) : (
+          <div className="max-h-[min(420px,calc(100dvh-120px))] space-y-3 overflow-y-auto pr-0.5">
+            {summary.hosts.length > 0 && (
+              <SummarySection title="主机" count={summary.hosts.length}>
+                {summary.hosts.map((host) => (
+                  <button
+                    key={host.id}
+                    type="button"
+                    onClick={() => {
+                      setOpen(false)
+                      onOpenHost(host.id)
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    <HostNodeIcon
+                      size={14}
+                      className="shrink-0 text-[var(--ink-secondary)]"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-primary)]">
+                      {host.alias}
+                      <span className="ml-1.5 font-mono text-[11.5px] font-normal text-[var(--ink-secondary)]">
+                        {host.address}
+                      </span>
+                    </span>
+                    {host.commandCount > 0 ? (
+                      <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                        {host.commandCount} 次
+                      </span>
+                    ) : (
+                      <ChevronRightIcon
+                        size={12}
+                        className="shrink-0 text-[var(--ink-secondary)]"
+                      />
+                    )}
+                  </button>
+                ))}
+              </SummarySection>
+            )}
+
+            {summary.pages.length > 0 && (
+              <SummarySection title="网页" count={summary.pages.length}>
+                {summary.pages.map((page) => (
+                  <button
+                    key={page.url}
+                    type="button"
+                    title={page.url}
+                    onClick={() => {
+                      setOpen(false)
+                      onOpenUrl(page.url)
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    <GlobeIcon
+                      size={14}
+                      className="shrink-0 text-[var(--ink-secondary)]"
+                    />
+                    <span
+                      className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]"
+                    >
+                      {page.title}
+                    </span>
+                    <span
+                      className="max-w-[118px] shrink-0 truncate font-mono text-[11px] text-[var(--ink-secondary)]"
+                    >
+                      {page.host}
+                    </span>
+                  </button>
+                ))}
+              </SummarySection>
+            )}
+
+            {summary.localDirs.length > 0 && (
+              <SummarySection title="本地目录" count={summary.localDirs.length}>
+                {summary.localDirs.map((dir) => (
+                  <div
+                    key={dir}
+                    title={dir}
+                    className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5"
+                  >
+                    <FolderIcon
+                      size={14}
+                      className="shrink-0 text-[var(--ink-secondary)]"
+                    />
+                    <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
+                      {dir}
+                    </span>
+                  </div>
+                ))}
+              </SummarySection>
+            )}
+
+            {summary.localFiles.length > 0 && (
+              <SummarySection title="本地文件" count={summary.localFiles.length}>
+                {summary.localFiles.map((file) => (
+                  <div
+                    key={file}
+                    title={file}
+                    className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5"
+                  >
+                    <FileTextIcon
+                      size={14}
+                      className="shrink-0 text-[var(--ink-secondary)]"
+                    />
+                    <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
+                      {file}
+                    </span>
+                  </div>
+                ))}
+              </SummarySection>
+            )}
+
+            {hasActivity && (
+              <SummarySection title="动态" count={dynamicRowCount}>
+                {summary.recentCommands.map((entry) => (
+                  <button
+                    key={entry.id}
+                    type="button"
+                    title={entry.summary || entry.command}
+                    onClick={() => {
+                      setOpen(false)
+                      onOpenAuditEntry(entry.id)
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    <CommandTraceIcon
+                      size={13}
+                      className="shrink-0 text-[var(--ink-secondary)]"
+                      style={{ color: getAuditStatusColor(entry.status) }}
+                    />
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-primary)]">
+                      {entry.summary || entry.command}
+                    </span>
+                    <span className="max-w-[72px] shrink-0 truncate text-[11px] text-[var(--ink-secondary)]">
+                      {entry.hostAlias}
+                    </span>
+                  </button>
+                ))}
+
+                {summary.commandCount > MAX_SUMMARY_COMMANDS && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false)
+                      onOpenAudit()
+                    }}
+                    className="ml-5 flex w-[calc(100%-1.25rem)] items-center justify-between rounded-lg py-1.5 pl-2 pr-2 text-left text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <span>显示更多</span>
+                    <ChevronRightIcon size={11} className="shrink-0" />
+                  </button>
+                )}
+
+                {summary.subAgents.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setOpen(false)
+                      onOpenSubAgents()
+                    }}
+                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    <SubAgentTreeIcon
+                      size={14}
+                      className="shrink-0 text-[var(--ink-secondary)]"
+                    />
+                    <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]">
+                      子 Agent
+                    </span>
+                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
+                      {summary.subAgents.length}
+                    </span>
+                  </button>
+                )}
+              </SummarySection>
+            )}
+          </div>
+        )}
+      </div>
     </div>
   )
 }

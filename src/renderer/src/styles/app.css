@@ -483,6 +483,22 @@
   -webkit-app-region: no-drag;
 }
 
+/* Lay out the summary once at full size. The reveal leaves room for its shadow. */
+.session-summary-panel {
+  clip-path: inset(-40px -40px -56px);
+  transition:
+    clip-path 220ms cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 150ms ease-out,
+    visibility 220ms;
+}
+
+.session-summary-panel[aria-hidden='true'] {
+  visibility: hidden;
+  opacity: 0;
+  clip-path: inset(-40px -40px 100%);
+  pointer-events: none;
+}
+
 .tabular-nums {
   font-variant-numeric: tabular-nums;
 }

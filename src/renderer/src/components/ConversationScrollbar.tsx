@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react'
+import { useMemo, useState } from 'react'
 import {
   buildTurnPreview,
   type ConversationTurn
@@ -34,7 +34,6 @@ export function ConversationScrollbar({
   onJump
 }: ConversationScrollbarProps) {
   const [hoveredId, setHoveredId] = useState<string | null>(null)
-  const suppressHoverUntilRef = useRef(0)
   const maxScroll = Math.max(0, totalHeight - viewportHeight)
   const scrollable = maxScroll > 24 && turns.length > 0
 
@@ -111,17 +110,10 @@ export function ConversationScrollbar({
             <button
               key={turn.id}
               type="button"
-              onMouseEnter={() => {
-                if (performance.now() < suppressHoverUntilRef.current) return
-                setHoveredId(turn.id)
-              }}
+              onMouseEnter={() => setHoveredId(turn.id)}
               onFocus={() => setHoveredId(turn.id)}
               onBlur={() => setHoveredId((current) => (current === turn.id ? null : current))}
-              onClick={() => {
-                suppressHoverUntilRef.current = performance.now() + 600
-                setHoveredId(null)
-                onJump(offset)
-              }}
+              onClick={() => onJump(offset)}
               aria-label={`跳转到第 ${index + 1} 轮对话`}
               className="group absolute left-1/2 flex w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded focus-visible:outline-none"
               style={{
