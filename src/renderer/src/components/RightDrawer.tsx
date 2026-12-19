@@ -1,4 +1,5 @@
 import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import { Minimize2 } from 'lucide-react'
 import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import { getHostAccounts, getHostAddresses, getHostJumpChains } from '@shared/host-utils'
@@ -90,6 +91,7 @@ function formatExecSessionTime(timestamp?: number): string {
 }
 
 interface RightDrawerProps {
+  titleBarSlot: HTMLElement | null
   contextMode: 'session' | 'asset'
   sessionKey: string
   tabs: DrawerTab[]
@@ -188,6 +190,7 @@ function buildSparkPath(values: number[], width: number, height: number): string
 }
 
 export function RightDrawer({
+  titleBarSlot,
   contextMode,
   sessionKey,
   tabs,
@@ -238,6 +241,7 @@ export function RightDrawer({
   const [searchQuery, setSearchQuery] = useState('')
   const [auditHostFilter, setAuditHostFilter] = useState<string>('all')
   const tabsScrollRef = useRef<HTMLDivElement>(null)
+  const activeTabRef = useRef<HTMLButtonElement>(null)
   const [auditCategoryFilter, setAuditCategoryFilter] = useState<'all' | 'readonly' | 'mutation'>(
     'all'
   )
@@ -255,7 +259,6 @@ export function RightDrawer({
   const [closingTabIds, setClosingTabIds] = useState<Set<string>>(() => new Set())
   const closeTimersRef = useRef<number[]>([])
   const previousTabsRef = useRef(tabs)
-  const previousActiveTabIdRef = useRef(activeTabId)
   const previousContextKeyRef = useRef(`${contextMode}:${sessionKey}`)
   const loadingAuditOutputIdsRef = useRef<Set<string>>(new Set())
 
@@ -291,7 +294,7 @@ export function RightDrawer({
     const observer = new ResizeObserver(updateWidth)
     observer.observe(scrollEl)
     return () => observer.disconnect()
-  }, [])
+  }, [titleBarSlot])
 
   useEffect(() => {
     if (tabContextMenu && !tabs.some((tab) => tab.id === tabContextMenu.tab.id)) {
@@ -306,32 +309,24 @@ export function RightDrawer({
 
     const previousTabs = previousTabsRef.current
     previousTabsRef.current = tabs
-    const activeTabChanged = previousActiveTabIdRef.current !== activeTabId
-    previousActiveTabIdRef.current = activeTabId
-
-    const activeButton = tabsScrollRef.current?.querySelector<HTMLElement>(
-      `[data-drawer-tab-id="${activeTabId}"]`
-    )
-    if (!activeButton) return
-
-    const activeTab = tabs.find((tab) => tab.id === activeTabId)
+    if (contextChanged) return
     const previousActiveTab = previousTabs.find((tab) => tab.id === activeTabId)
-    const openedByAddTab =
-      !previousTabs.some((tab) => tab.id === activeTabId) && tabs.length > previousTabs.length
+    const openedByAddTab = !previousActiveTab && tabs.length > previousTabs.length
     const openedByReplacingBlankTab =
-      previousActiveTab?.kind === 'new-tab' && activeTab?.kind !== undefined && activeTab.kind !== 'new-tab'
-    const shouldFocusNewTab =
-      !contextChanged &&
-      activeTab !== undefined &&
-      (openedByAddTab || openedByReplacingBlankTab)
-    const shouldRevealActiveTab =
-      contextChanged || activeTabChanged || openedByAddTab || openedByReplacingBlankTab
+      previousActiveTab?.kind === 'new-tab' && activeTab?.kind !== 'new-tab'
+    if (openedByAddTab || openedByReplacingBlankTab) {
+      activeTabRef.current?.focus({ preventScroll: true })
+    }
+  }, [tabs, activeTab, activeTabId, contextMode, sessionKey])
 
-    if (!shouldRevealActiveTab) return
+  useEffect(() => {
+    if (!tabsViewportWidth) return
+    const item = activeTabRef.current?.closest('[data-drawer-tab-item]')
+    if (!item) return
 
     const revealActiveTab = () => {
-      activeButton.scrollIntoView({
-        behavior: 'smooth',
+      item.scrollIntoView({
+        behavior: isReducedMotion() ? 'instant' : 'smooth',
         inline: 'nearest',
         block: 'nearest'
       })
@@ -340,15 +335,11 @@ export function RightDrawer({
     const frame = requestAnimationFrame(revealActiveTab)
     const settleTimer = window.setTimeout(revealActiveTab, 240)
 
-    if (shouldFocusNewTab) {
-      activeButton.focus({ preventScroll: true })
-    }
-
     return () => {
       cancelAnimationFrame(frame)
       window.clearTimeout(settleTimer)
     }
-  }, [tabs, activeTabId, contextMode, sessionKey])
+  }, [tabsViewportWidth, activeTab?.id, activeTab?.kind, tabs.length, contextMode, sessionKey])
 
   useEffect(() => {
     if (auditHostFilter !== 'all' && !scopedHosts.some((h) => h.id === auditHostFilter)) {
@@ -655,13 +646,13 @@ export function RightDrawer({
     closeTimersRef.current.push(timer)
   }
 
-  return (
-    <aside
-      aria-label={contextMode === 'asset' ? '右侧主机观察台' : '右侧会话观察台'}
-      className="flex h-full w-full flex-col border-l border-[var(--border-panel)] bg-[var(--bg-canvas)]"
-    >
-      <div className="app-drag-region flex h-11 shrink-0 items-center justify-between gap-1 border-b border-[var(--border-panel)] px-2">
-        <div className="app-no-drag flex min-w-0 flex-1 items-center gap-0.5">
+  const tabBar = (
+      <div className={`app-drag-region flex shrink-0 items-center justify-between gap-1 border-[var(--border-panel)] px-2 ${
+        titleBarSlot ? 'h-full' : 'h-11 border-b'
+      } ${
+        titleBarSlot && !isFullscreen ? 'border-l' : ''
+      }`}>
+        <div className="flex min-w-0 flex-1 items-center gap-0.5">
           <HoverAutoScroll
             scrollRef={tabsScrollRef}
             role="tablist"
@@ -691,13 +682,14 @@ export function RightDrawer({
                     transition:
                       'width 180ms cubic-bezier(0.22, 1, 0.36, 1), margin-right 180ms cubic-bezier(0.22, 1, 0.36, 1), padding 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease, background-color 150ms ease, color 150ms ease'
                   }}
-                  className={`group flex items-center gap-1 overflow-hidden rounded-lg px-2 py-1 text-[13px] transition-colors ${
+                  className={`app-no-drag group flex items-center gap-1 overflow-hidden rounded-lg px-2 py-1 text-[13px] transition-colors ${
                     isSelected
                       ? 'bg-[var(--bg-subtle)] font-medium text-[var(--ink-primary)]'
                       : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
                   <button
+                    ref={isSelected ? activeTabRef : null}
                     data-drawer-tab-id={tab.id}
                     type="button"
                     role="tab"
@@ -735,7 +727,7 @@ export function RightDrawer({
             onClick={onAddNewTab}
             aria-label="新标签页"
             title="新标签页"
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            className="app-no-drag inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           >
             <PlusIcon size={13} />
           </button>
@@ -777,7 +769,14 @@ export function RightDrawer({
           )}
         </div>
       </div>
+  )
 
+  return (
+    <aside
+      aria-label={contextMode === 'asset' ? '右侧主机观察台' : '右侧会话观察台'}
+      className="flex h-full w-full flex-col border-l border-[var(--border-panel)] bg-[var(--bg-canvas)]"
+    >
+      {titleBarSlot ? createPortal(tabBar, titleBarSlot) : tabBar}
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {allBrowserTabs.length > 0 && (
           <Suspense fallback={<div className="h-full bg-[var(--bg-canvas)]" />}>

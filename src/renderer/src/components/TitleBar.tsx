@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink } from 'lucide-react'
 import { getBridge } from '../state/bridge'
@@ -19,6 +19,7 @@ interface MenuItemDef {
 }
 
 interface TitleBarProps {
+  children: ReactNode
   isElectronDarwin: boolean
   settingsMode?: boolean
   titleBarContentLeft?: number
@@ -71,6 +72,7 @@ function CloseGlyph() {
 }
 
 export function TitleBar({
+  children,
   isElectronDarwin,
   settingsMode = false,
   titleBarContentLeft = 184,
@@ -208,7 +210,7 @@ export function TitleBar({
             aria-hidden="true"
             className={`pointer-events-none absolute inset-y-0 right-0 z-0 rounded-tl-[12px] bg-[var(--bg-canvas)] ${
               sidebarVisible ? 'border-l border-[var(--border-panel)]' : ''
-            }`}
+            } ${drawerOpen && !settingsMode ? 'border-b border-[var(--border-panel)]' : ''}`}
             style={{ left: `${sidebarVisible ? titleBarContentLeft : 0}px` }}
           />
         )}
@@ -309,12 +311,13 @@ export function TitleBar({
 
         {isElectronDarwin && (
           <div
-            id="titlebar-content-slot"
             className={`absolute inset-y-0 right-0 z-10 min-w-0 ${
-              settingsMode ? 'hidden' : 'block'
+              settingsMode ? 'hidden' : 'flex'
             }`}
             style={{ left: `${titleBarContentLeft}px` }}
-          />
+          >
+            {children}
+          </div>
         )}
 
         {!isElectronDarwin && (

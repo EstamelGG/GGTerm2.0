@@ -397,6 +397,8 @@ export function App() {
   const [isResizingSidebar, setIsResizingSidebar] = useState(false)
   const [preferredDrawerWidth, setPreferredDrawerWidth] = useState<number | null>(null)
   const [isResizingDrawer, setIsResizingDrawer] = useState(false)
+  const [chatTitleSlot, setChatTitleSlot] = useState<HTMLDivElement | null>(null)
+  const [drawerTitleSlot, setDrawerTitleSlot] = useState<HTMLDivElement | null>(null)
   const [selectedAssetHostId, setSelectedAssetHostId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
@@ -464,6 +466,30 @@ export function App() {
   )
   const { leftVisible, sidebarWidthPx, drawerWidth: effectiveDrawerWidth } = layout
   const isDrawerFullscreen = showRightDrawer && (drawerFullscreen || layout.compact)
+  const drawerFrameProps = {
+    'aria-hidden': !showRightDrawer,
+    inert: !showRightDrawer,
+    className: `h-full overflow-hidden ${
+      isDrawerFullscreen ? 'min-w-0 flex-1' : 'shrink-0 will-change-[width]'
+    }`,
+    style: isDrawerFullscreen ? undefined : {
+      width: showRightDrawer ? effectiveDrawerWidth : 0,
+      transition: isResizingDrawer || isResizingSidebar
+        ? 'none'
+        : 'width 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+    }
+  }
+  const drawerContentProps = {
+    className: isDrawerFullscreen ? 'h-full w-full' : 'h-full',
+    style: isDrawerFullscreen ? undefined : {
+      width: effectiveDrawerWidth,
+      opacity: showRightDrawer ? 1 : 0,
+      transform: showRightDrawer ? 'translateX(0)' : 'translateX(12px)',
+      transition: isResizingDrawer
+        ? 'none'
+        : 'opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
+    }
+  }
   const layoutRef = useRef(layout)
   layoutRef.current = layout
   const handleOpenAuditEntry = useCallback(
@@ -2377,7 +2403,12 @@ export function App() {
           if (drawerOpen) setDrawerOpen(false)
           else openRightDocked()
         }}
-      />
+      >
+        <div ref={setChatTitleSlot} className={isDrawerFullscreen ? 'hidden' : 'min-w-0 flex-1'} />
+        <div {...drawerFrameProps}>
+          <div ref={setDrawerTitleSlot} {...drawerContentProps} />
+        </div>
+      </TitleBar>
 
       <div className="relative flex min-h-0 flex-1 overflow-hidden">
       {settingsOpen && (
@@ -2503,7 +2534,7 @@ export function App() {
           <CenterStage
             activeProject={activeProject}
             activeThread={activeThread}
-            integratedTitleBar={isElectronDarwin}
+            titleBarSlot={chatTitleSlot}
             contextUsageProfile={
               contextUsageProfileState?.key === contextUsageKey
                 ? contextUsageProfileState.profile
@@ -2622,39 +2653,10 @@ export function App() {
         </div>
       )}
 
-      <div
-        aria-hidden={!showRightDrawer}
-        inert={!showRightDrawer}
-        style={
-          isDrawerFullscreen
-            ? undefined
-            : {
-                width: showRightDrawer ? `${effectiveDrawerWidth}px` : '0px',
-                transition: isResizingDrawer || isResizingSidebar
-                  ? 'none'
-                  : 'width 220ms cubic-bezier(0.22, 1, 0.36, 1)'
-              }
-        }
-        className={`h-full overflow-hidden ${
-          isDrawerFullscreen ? 'min-w-0 flex-1' : 'shrink-0 will-change-[width]'
-        }`}
-      >
-        <div
-          style={
-            isDrawerFullscreen
-              ? undefined
-              : {
-                  width: `${effectiveDrawerWidth}px`,
-                  opacity: showRightDrawer ? 1 : 0,
-                  transform: showRightDrawer ? 'translateX(0)' : 'translateX(12px)',
-                  transition: isResizingDrawer
-                    ? 'none'
-                    : 'opacity 180ms ease, transform 220ms cubic-bezier(0.22, 1, 0.36, 1)'
-                }
-          }
-          className={isDrawerFullscreen ? 'h-full w-full' : 'h-full'}
-        >
+      <div {...drawerFrameProps}>
+        <div {...drawerContentProps}>
           <RightDrawer
+            titleBarSlot={drawerTitleSlot}
             contextMode={isHostsView ? 'asset' : 'session'}
             sessionKey={isHostsView ? `asset:${selectedAssetHost?.id ?? 'none'}` : sessionKey}
             tabs={activeDrawerTabs}

@@ -1,6 +1,5 @@
 import {
   useEffect,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -123,7 +122,7 @@ interface CenterStageProps {
   activeThread: ThreadRecord | null
   messages: ChatMessage[]
   contextUsageProfile: ContextUsageProfile | null
-  integratedTitleBar?: boolean
+  titleBarSlot: HTMLElement | null
   enteringMessageId?: string | null
   hosts: HostRecord[]
   folders: HostFolder[]
@@ -441,7 +440,7 @@ export function CenterStage({
   activeThread,
   messages,
   contextUsageProfile,
-  integratedTitleBar = false,
+  titleBarSlot,
   enteringMessageId = null,
   hosts,
   folders,
@@ -525,7 +524,6 @@ export function CenterStage({
   const [predictionLoading, setPredictionLoading] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [pinToBottomSignal, setPinToBottomSignal] = useState(0)
-  const [titleBarSlot, setTitleBarSlot] = useState<HTMLElement | null>(null)
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
@@ -737,14 +735,6 @@ export function CenterStage({
 
   const activeProjectId = activeProject?.id ?? null
   const activeThreadId = activeThread?.id ?? null
-
-  useLayoutEffect(() => {
-    if (!integratedTitleBar) {
-      setTitleBarSlot(null)
-      return
-    }
-    setTitleBarSlot(document.getElementById('titlebar-content-slot'))
-  }, [integratedTitleBar])
 
   useEffect(() => {
     setPendingImages([])
@@ -1451,7 +1441,7 @@ export function CenterStage({
   const renderHeaderContents = () => (
     <>
       <div className="app-no-drag flex min-w-0 items-center gap-1.5">
-          {sidebarCollapsed && (
+          {sidebarCollapsed && !titleBarSlot && (
             <button
               type="button"
               onClick={onExpandSidebar}
@@ -1465,7 +1455,7 @@ export function CenterStage({
 
           <div className="flex min-w-0 items-center gap-1 px-1 text-[14.5px] font-semibold text-[var(--ink-primary)]">
             {activeProject && activeThread && (
-              <span className="hidden shrink-0 font-normal text-[var(--ink-secondary)] @[500px]:inline">
+              <span className="hidden max-w-[45%] shrink-0 truncate font-normal text-[var(--ink-secondary)] @[500px]:inline">
                 {activeProject.name} /
               </span>
             )}
@@ -1524,20 +1514,20 @@ export function CenterStage({
   return (
     <main
       className={`@container flex min-w-0 flex-1 flex-col bg-[var(--bg-canvas)] ${
-        integratedTitleBar && !sidebarCollapsed ? 'border-l border-[var(--border-panel)]' : ''
+        titleBarSlot && !sidebarCollapsed ? 'border-l border-[var(--border-panel)]' : ''
       }`}
     >
-      {integratedTitleBar ? (
-        titleBarSlot
-          ? createPortal(
-              <div className="@container flex h-full min-w-0 items-center justify-between gap-2 px-2.5 @[440px]:px-3.5">
-                {renderHeaderContents()}
-              </div>,
-              titleBarSlot
-            )
-          : null
+      {titleBarSlot ? (
+        createPortal(
+          <div className="@container flex h-full min-w-0 items-center justify-between gap-2 px-2.5 @[440px]:px-3.5">
+            {renderHeaderContents()}
+          </div>,
+          titleBarSlot
+        )
       ) : (
-        <header className="app-drag-region relative flex h-11 shrink-0 items-center justify-between border-b border-[var(--border-panel)] px-2.5 @[440px]:px-3.5">
+        <header className={`app-drag-region relative flex h-11 shrink-0 items-center justify-between px-2.5 @[440px]:px-3.5 ${
+          drawerCollapsed ? '' : 'border-b border-[var(--border-panel)]'
+        }`}>
           {renderHeaderContents()}
         </header>
       )}
@@ -1593,7 +1583,9 @@ export function CenterStage({
               items={messages}
               itemKey={(m) => m.id}
               resetKey={messageListResetKey}
-              className="px-3.5 @[480px]:px-6"
+              className={`px-3.5 @[480px]:px-6 ${
+                drawerCollapsed ? '[mask-image:linear-gradient(to_bottom,transparent,#000_18px)]' : ''
+              }`}
               contentClassName="max-w-[700px]"
               paddingTop={18}
               paddingBottom={28}
