@@ -1,0 +1,82 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import test from 'node:test'
+import { loadModules } from './load-modules.mjs'
+
+const text = id => ({ type: 'text', id, text: id })
+const command = (id, status) => ({
+  type: 'execution-badge', id, toolName: 'exec_command', command: 'uptime', status
+})
+const reasoning = { type: 'reasoning', id: 'r', text: 'not public', isComplete: false }
+
+test('updates stay in chronological order, only the final reply stays outside the summary', async t => {
+  const load = await loadModules(t)
+  const { getTaskActivityLayout: layout, formatTaskDuration } = await load('/src/renderer/src/components/TaskActivity.tsx')
+  const parts = [text('first'), reasoning]
+  assert.equal(layout(parts).status, '正在思考问题')
+  assert.deepEqual(layout(parts).answer, [text('first')])
+  assert.deepEqual(layout([...parts, text('answer')]).steps, [text('first')])
+  parts.push(command('a', 'running'), command('b', 'running'), command('c', 'running'))
+  const live = layout(parts)
+  assert.equal(live.status, null)
+  assert.equal(live.steps[1].running, 3)
+  assert.deepEqual(live.steps.map(step => step.id), ['first', 'a'])
+  for (const part of parts.slice(2)) part.status = 'completed'
+  parts.push(text('second'), command('d', 'failed'), text('answer'), text('continued'))
+  const done = layout(parts)
+  assert.deepEqual(done.steps.map(step => step.id), ['first', 'a', 'second', 'd'])
+  assert.equal(done.steps[1].entries.length, 3)
+  assert.equal(done.failedCount, 1)
+  assert.equal(done.status, '正在生成回复')
+  assert.deepEqual(done.answer, [text('answer'), text('continued')])
+  assert.equal(formatTaskDuration(36000), '36秒')
+})
+
+test('plain replies have no summary, approvals and compaction keep their own status', async t => {
+  const load = await loadModules(t)
+  const { getTaskActivityLayout: layout } = await load('/src/renderer/src/components/TaskActivity.tsx')
+  assert.deepEqual(layout([reasoning, text('reply')]).steps, [])
+  const update = text('first')
+  const approval = { type: 'approval-request', id: 'p', status: 'pending', command: 'uptime' }
+  assert.equal(layout([update, approval]).status, '等待确认')
+  const compact = { type: 'context-compaction', id: 'c', status: 'running' }
+  assert.equal(layout([update, compact]).status, null)
+  const approved = layout([update, { ...approval, status: 'approved' }])
+  assert.equal(approved.steps[1].running, 1)
+  assert.equal(approved.status, null)
+})
+
+test('provider reuse of text and reasoning IDs across steps cannot merge the answer into an update', async t => {
+  const load = await loadModules(t)
+  const { app } = await load('electron')
+  const dir = mkdtempSync(join(tmpdir(), 'ggterm-activity-'))
+  t.after(() => rmSync(dir, { force: true, recursive: true }))
+  app.getPath = () => dir
+  const { AgentRuntime } = await load('/src/main/agent/runtime.ts')
+  const runtime = new AgentRuntime({ getSettings: () => ({}) })
+  runtime.prepareModelMessages = async () => ({ messages: [] })
+  runtime.createAgent = ({ upsertPart }) => ({
+    stream: async () => ({
+      fullStream: (async function* () {
+        yield { type: 'reasoning-delta', id: 'r', text: 'one' }
+        yield { type: 'reasoning-end', id: 'r' }
+        yield { type: 'text-delta', id: 'txt-0', text: 'before' }
+        yield { type: 'text-end', id: 'txt-0' }
+        upsertPart(command('a', 'completed'))
+        yield { type: 'finish-step', usage: {} }
+        yield { type: 'reasoning-delta', id: 'r', text: 'two' }
+        yield { type: 'reasoning-end', id: 'r' }
+        yield { type: 'text-delta', id: 'txt-0', text: 'after' }
+        yield { type: 'text-delta', id: 'txt-0', text: '!' }
+      })()
+    })
+  })
+  const parts = await runtime.run({
+    config: { baseURL: 'http://localhost', modelId: 'test', apiKey: 'test' },
+    localDirs: [dir], history: [], onPartUpdate() {}, onDelta() {}
+  })
+  assert.deepEqual(parts.map(part => part.text ?? part.command), ['one', 'before', 'uptime', 'two', 'after!'])
+  assert.equal(new Set(parts.map(part => part.id)).size, parts.length)
+})

@@ -795,13 +795,14 @@ export class AgentRuntime {
       if (newChunk.length > 0) {
         const prefixHash = computeCompactablePrefixHash(compactable, cutIndex)
         const beforeTokens = estimatedTokens
-        upsertPart({
+        const compaction = {
           id: partId,
-          type: 'context-compaction',
-          status: 'running',
+          type: 'context-compaction' as const,
+          manual: forceCompaction,
           beforeTokens,
           compactedMessageCount: cutIndex
-        })
+        }
+        upsertPart({ ...compaction, status: 'running' })
 
         try {
           const generated = await generateText({
@@ -827,29 +828,24 @@ export class AgentRuntime {
           const nextEstimatedTokens = this.compactor.estimate(nextPrepared)
           nextSummary.estimatedTokens = nextEstimatedTokens
 
+          params.abortSignal?.throwIfAborted()
+          params.onContextSummary?.(nextSummary)
           prepared = nextPrepared
           estimatedTokens = nextEstimatedTokens
-
           upsertPart({
-            id: partId,
-            type: 'context-compaction',
+            ...compaction,
             status: 'completed',
             summary: truncateText(summaryText, MAX_COMPACTION_SUMMARY_CHARS),
-            beforeTokens,
-            afterTokens: nextEstimatedTokens,
-            compactedMessageCount: cutIndex
+            afterTokens: nextEstimatedTokens
           })
-          params.onContextSummary?.(nextSummary)
         } catch (error) {
           if (params.abortSignal?.aborted) {
+            upsertPart({ ...compaction, status: 'stopped' })
             throw error
           }
           upsertPart({
-            id: partId,
-            type: 'context-compaction',
+            ...compaction,
             status: 'failed',
-            beforeTokens,
-            compactedMessageCount: cutIndex,
             error: describeAgentError(error, params.config.apiKey)
           })
         }
@@ -993,11 +989,17 @@ export class AgentRuntime {
           case 'text-delta':
             appendDelta('text-delta', chunk.id, chunk.text)
             break
+          case 'text-end':
+            // Providers can reuse the same block ID after a tool call or reasoning.
+            streamPartIds.delete(`text:${chunk.id}`)
+            break
           case 'reasoning-delta':
             appendDelta('reasoning-delta', chunk.id, chunk.text)
             break
           case 'reasoning-end': {
-            const partId = streamPartIds.get(`reasoning:${chunk.id}`)
+            const key = `reasoning:${chunk.id}`
+            const partId = streamPartIds.get(key)
+            streamPartIds.delete(key)
             if (partId) {
               const part = findPart(partId)
               if (part?.type === 'reasoning') {
@@ -1007,6 +1009,7 @@ export class AgentRuntime {
             break
           }
           case 'finish-step': {
+            streamPartIds.clear()
             if (
               !calibrationRecorded &&
               typeof chunk.usage.inputTokens === 'number' &&

@@ -29,6 +29,7 @@ import type {
   StreamPartUpdate,
   SubAgentRun,
   ThemeMode,
+  ModelSelectionChange,
   ThreadRecord
 } from './types'
 
@@ -313,6 +314,7 @@ export interface CreateProjectInput extends ResourceScope {
 }
 
 export interface CreateThreadInput extends ResourceScope {
+  initialModelChange?: ModelSelectionChange
   projectId?: string | null
   title?: string
   modelId?: string

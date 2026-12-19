@@ -1,53 +1,90 @@
-import { useEffect, useId, useMemo, useState, type ReactNode } from 'react'
-import type { MessagePart } from '@shared/types'
+import { useId, useMemo, useState, type ReactNode } from 'react'
+import type { SlashCommandDef } from '@shared/composer-directives'
+import type { ChatMessage, MessagePart } from '@shared/types'
+import { collectExecShellSessions } from '../utils/exec-sessions'
 import { Collapse } from './Collapse'
+import { ContextCompactionNotice } from './ContextCompactionNotice'
 import { ActivityRingIcon, ChevronRightIcon, TerminalPromptIcon } from './Icons'
+import { MarkdownBlocks } from './MarkdownBlocks'
 import {
   getProcessCategory,
   getProcessCategoryIcon,
   getProcessCategoryLabel,
-  PROCESS_CATEGORY_ORDER,
   ProcessTrace,
   type ProcessCategory,
   type ProcessTraceEntry
 } from './ProcessTrace'
 
-function isTaskWorkPart(part: MessagePart): boolean {
-  return (
-    part.type === 'execution-badge' ||
-    part.type === 'approval-request' ||
-    part.type === 'subagent-summary' ||
-    part.type === 'context-compaction'
-  )
+type TextPart = Extract<MessagePart, { type: 'text' }>
+type SubAgentPart = Extract<MessagePart, { type: 'subagent-summary' }>
+interface ProcessGroup {
+  type: 'process'
+  id: string
+  category: ProcessCategory
+  entries: ProcessTraceEntry[]
+  running: number
 }
+type Step = TextPart | SubAgentPart | Extract<MessagePart, { type: 'context-compaction' }> | ProcessGroup
 
-export interface TaskActivityLayout {
-  hasWork: boolean
-  finalTextPartIds: string[]
-}
+/** Group only adjacent operations. A public update always starts a new section. */
+export function getTaskActivityLayout(parts: readonly MessagePart[]) {
+  const steps: Step[] = []
+  let answer: TextPart[] = []
+  let failedCount = 0
+  let pending = false
+  let busy = false
+  let thinking = true
+  for (const part of parts) {
+    if (part.type === 'image') continue
+    if (part.type === 'reasoning') {
+      thinking = true
+      continue
+    }
+    if (part.type === 'text') {
+      if (!part.text.trim()) continue
+      // A reasoning break can separate two public messages without a tool call.
+      if (thinking && answer.length) {
+        steps.push(...answer)
+        answer = []
+      }
+      answer.push(part)
+      thinking = false
+      continue
+    }
 
-/**
- * Splits one assistant turn into collapsible working activity and the final
- * visible answer. Text emitted after the last tool/process step is the answer;
- * everything before and between steps belongs to the collapsed task trace.
- */
-export function getTaskActivityLayout(parts: readonly MessagePart[]): TaskActivityLayout {
-  let lastWorkIndex = -1
-  for (let index = 0; index < parts.length; index += 1) {
-    if (isTaskWorkPart(parts[index]!)) lastWorkIndex = index
-  }
-  if (lastWorkIndex === -1) {
-    return { hasWork: false, finalTextPartIds: [] }
-  }
-
-  const finalTextPartIds: string[] = []
-  for (let index = lastWorkIndex + 1; index < parts.length; index += 1) {
-    const part = parts[index]!
-    if (part.type === 'text' && part.text.trim().length > 0) {
-      finalTextPartIds.push(part.id)
+    steps.push(...answer)
+    answer = []
+    thinking = true
+    if (part.type === 'subagent-summary' || part.type === 'context-compaction') {
+      steps.push(part)
+      if (part.type === 'context-compaction' && part.status === 'failed') failedCount++
+      busy ||= part.type === 'subagent-summary' ? part.runningCount > 0 : part.status === 'running'
+      continue
+    }
+    if (part.status === 'pending') {
+      pending = true
+      continue
+    }
+    const entry: ProcessTraceEntry = part.type === 'execution-badge'
+      ? { kind: 'execution', part }
+      : { kind: 'approval', part }
+    const category = getProcessCategory(entry)
+    const running = part.status === 'running' || part.status === 'approved'
+    busy ||= running
+    if (part.status === 'failed' || part.status === 'rejected') failedCount++
+    const previous = steps.at(-1)
+    if (previous?.type === 'process' && previous.category === category) {
+      previous.entries.push(entry)
+      if (running) previous.running++
+    } else {
+      steps.push({ type: 'process', id: part.id, category, entries: [entry], running: Number(running) })
     }
   }
-  return { hasWork: true, finalTextPartIds }
+  let status: string | null = null
+  if (pending) status = '等待确认'
+  else if (!busy && thinking) status = '正在思考问题'
+  else if (!busy && steps.length) status = '正在生成回复'
+  return { steps, answer, status, failedCount }
 }
 
 export function formatTaskDuration(milliseconds: number): string {
@@ -65,259 +102,171 @@ export function formatTaskDuration(milliseconds: number): string {
   return `${seconds}秒`
 }
 
-const CATEGORY_RUNNING_LABELS: Record<ProcessCategory, string> = {
-  read: '正在读取文件',
-  search: '正在搜索文件',
-  write: '正在修改文件',
-  command: '正在执行命令',
-  browser: '正在操作浏览器',
-  other: '正在处理任务'
-}
-
 interface TaskActivityProps {
-  startedAt: number
-  completedAt?: number
-  isStreaming: boolean
-  hasPendingApproval: boolean
-  parts: MessagePart[]
-  children?: ReactNode
+  message: ChatMessage
+  onSelectCommand: (command: SlashCommandDef) => void
+  renderSubAgents: (part: SubAgentPart) => ReactNode
   onOpenAuditDrawer: (hostId?: string) => void
   onOpenExecSessionView: (sessionId: string) => void
 }
 
-export function TaskActivity({
-  startedAt,
-  completedAt,
-  isStreaming,
-  hasPendingApproval,
-  parts,
-  children,
-  onOpenAuditDrawer,
-  onOpenExecSessionView
-}: TaskActivityProps) {
-  const [expanded, setExpanded] = useState(false)
-  const [expandedCategories, setExpandedCategories] = useState<
-    Partial<Record<ProcessCategory, boolean>>
-  >({})
-  const [shellSessionsOpen, setShellSessionsOpen] = useState(false)
-  const [now, setNow] = useState(() => Date.now())
-  const contentId = useId()
-
-  useEffect(() => {
-    if (!isStreaming) return
-    setNow(Date.now())
-    const timer = window.setInterval(() => setNow(Date.now()), 1000)
-    return () => window.clearInterval(timer)
-  }, [isStreaming])
-
-  const open = hasPendingApproval || expanded
-  const endTime = isStreaming ? now : completedAt
-  const duration = endTime !== undefined ? formatTaskDuration(endTime - startedAt) : null
-  const entries = useMemo<ProcessTraceEntry[]>(() => {
-    const result: ProcessTraceEntry[] = []
-    for (const part of parts) {
-      if (part.type === 'execution-badge') {
-        result.push({ kind: 'execution', part })
-      } else if (part.type === 'approval-request' && part.status !== 'pending') {
-        result.push({ kind: 'approval', part })
-      }
-    }
-    return result
-  }, [parts])
-  const groupedEntries = useMemo(() => {
-    const grouped = new Map<ProcessCategory, ProcessTraceEntry[]>()
-    for (const entry of entries) {
-      const category = getProcessCategory(entry)
-      const list = grouped.get(category)
-      if (list) list.push(entry)
-      else grouped.set(category, [entry])
-    }
-    return PROCESS_CATEGORY_ORDER.flatMap((category) => {
-      const list = grouped.get(category)
-      return list && list.length > 0 ? [[category, list] as const] : []
-    })
-  }, [entries])
-  const interactiveShellSessions = useMemo(() => {
-    const sessions = new Map<
-      string,
-      { sessionId: string; label: string; hostAlias?: string; primary: boolean }
-    >()
-    for (const entry of entries) {
-      const sessionId = entry.part.execSessionId
-      if (!sessionId) continue
-      const toolName = entry.part.toolName ?? ''
-      const isPrimary =
-        toolName !== 'write_stdin' &&
-        toolName !== 'close_exec_session' &&
-        toolName !== 'list_exec_sessions'
-      const label = (entry.part.summary?.trim() || entry.part.command).replace(/\s+/g, ' ')
-      const existing = sessions.get(sessionId)
-      if (!existing || (isPrimary && !existing.primary)) {
-        sessions.set(sessionId, {
-          sessionId,
-          label,
-          hostAlias: entry.part.hostAlias,
-          primary: isPrimary
-        })
-      }
-    }
-    return Array.from(sessions.values())
-  }, [entries])
-  const failedCount = entries.filter((entry) =>
-    entry.kind === 'execution'
-      ? entry.part.status === 'failed'
-      : entry.part.status === 'failed' || entry.part.status === 'rejected'
-  ).length
-  const activeEntry = [...entries]
-    .reverse()
-    .find((entry) =>
-      entry.kind === 'execution'
-        ? entry.part.status === 'running'
-        : entry.part.status === 'approved'
-    )
-  const lastPart = parts[parts.length - 1]
-  const latestActivityLabel = hasPendingApproval
-    ? '等待确认'
-    : activeEntry
-      ? CATEGORY_RUNNING_LABELS[getProcessCategory(activeEntry)]
-      : lastPart?.type === 'reasoning' && !lastPart.isComplete
-        ? '正在思考问题'
-        : lastPart?.type === 'context-compaction' && lastPart.status === 'running'
-          ? '正在整理上下文'
-          : lastPart?.type === 'text' && lastPart.text.trim().length > 0
-            ? '正在生成回复'
-            : '正在思考问题'
-  const elapsed = duration ?? formatTaskDuration(now - startedAt)
-  const label = isStreaming
-    ? `${latestActivityLabel} · 已用时 ${elapsed}`
-    : duration !== null
-      ? `已处理 · 用时 ${duration}${failedCount > 0 ? ` · ${failedCount} 项失败` : ''}`
-      : `执行摘要${failedCount > 0 ? ` · ${failedCount} 项失败` : ''}`
-
+function ProcessGroupRow({
+  group,
+  onOpenAuditDrawer
+}: { group: ProcessGroup } & Pick<TaskActivityProps, 'onOpenAuditDrawer'>) {
+  const [open, setOpen] = useState(false)
+  const Icon = getProcessCategoryIcon(group.category)
   return (
-    <div className="task-activity">
+    <div>
       <button
         type="button"
-        onClick={() => {
-          setExpanded((previous) => !previous)
-        }}
+        onClick={() => setOpen(!open)}
         aria-expanded={open}
-        aria-controls={contentId}
-        className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+        className="group/step inline-flex max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
       >
-        {isStreaming && <ActivityRingIcon size={12} className="shrink-0" />}
-        <span className="tabular-nums">{label}</span>
+        <Icon size={14} strokeWidth={1.75} className="shrink-0" />
+        <span className="tabular-nums">
+          {getProcessCategoryLabel(group.category, group.running || group.entries.length, group.running > 0)}
+        </span>
         <ChevronRightIcon
           size={12}
-          strokeWidth={1.9}
-          className={`shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${open ? 'rotate-90' : ''}`}
+          className={`transition-transform ${open ? 'rotate-90' : 'opacity-0 group-hover/step:opacity-100 group-focus-visible/step:opacity-100'}`}
         />
       </button>
       <Collapse open={open} lightweight unmountWhenClosed>
-        <div id={contentId} className="ml-1 pt-1.5">
-          <div className="space-y-0.5 border-l border-[var(--border-hairline)] pl-3">
-            {groupedEntries.map(([category, categoryEntries]) => {
-              const categoryOpen = Boolean(expandedCategories[category])
-              const CategoryIcon = getProcessCategoryIcon(category)
-              return (
-                <div key={category}>
+        <div className="pt-1 pl-5">
+          <ProcessTrace entries={group.entries} category={group.category} onOpenAuditDrawer={onOpenAuditDrawer} />
+        </div>
+      </Collapse>
+    </div>
+  )
+}
+
+export function TaskActivity({
+  message,
+  onSelectCommand,
+  renderSubAgents,
+  onOpenAuditDrawer,
+  onOpenExecSessionView
+}: TaskActivityProps) {
+  const { parts, isStreaming, createdAt, completedAt } = message
+  const [expanded, setExpanded] = useState(false)
+  const [shellSessionsOpen, setShellSessionsOpen] = useState(false)
+  const contentId = useId()
+  const { steps, answer, status, failedCount } = useMemo(() => getTaskActivityLayout(parts), [parts])
+  const interactiveShellSessions = useMemo(() => collectExecShellSessions([parts]), [parts])
+  const duration = completedAt === undefined ? '执行摘要' : `用时 ${formatTaskDuration(completedAt - createdAt)}`
+  const renderText = (part: TextPart) => (
+    <MarkdownBlocks
+      key={part.id}
+      content={part.text}
+      isStreaming={isStreaming && part === parts.at(-1)}
+      onSelectCommand={onSelectCommand}
+    />
+  )
+
+  return (
+    <>
+      {steps.length > 0 && (
+        <div className="task-activity min-w-0">
+          {!isStreaming && (
+            <button
+              type="button"
+              onClick={() => setExpanded(!expanded)}
+              aria-expanded={expanded}
+              aria-controls={contentId}
+              className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+            >
+              <span className="tabular-nums">
+                {duration}{failedCount > 0 ? ` · ${failedCount} 项失败` : ''}
+              </span>
+              <ChevronRightIcon
+                size={12}
+                strokeWidth={1.9}
+                className={`shrink-0 transition-transform duration-300 ${expanded ? 'rotate-90' : ''}`}
+              />
+            </button>
+          )}
+          <Collapse open={Boolean(isStreaming) || expanded} lightweight unmountWhenClosed>
+            <div id={contentId} className={`space-y-3 ${isStreaming ? '' : 'pt-3'}`}>
+              {steps.map((step) => {
+                switch (step.type) {
+                  case 'text':
+                    return renderText(step)
+                  case 'subagent-summary':
+                    return renderSubAgents(step)
+                  case 'context-compaction':
+                    return <ContextCompactionNotice key={step.id} part={step} />
+                  case 'process':
+                    return <ProcessGroupRow key={step.id} group={step} onOpenAuditDrawer={onOpenAuditDrawer} />
+                }
+              })}
+              {interactiveShellSessions.length > 0 && (
+                <div>
                   <button
                     type="button"
-                    onClick={() =>
-                      setExpandedCategories((previous) => ({
-                        ...previous,
-                        [category]: !previous[category]
-                      }))
-                    }
-                    aria-expanded={categoryOpen}
+                    onClick={() => setShellSessionsOpen((previous) => !previous)}
+                    aria-expanded={shellSessionsOpen}
                     className="flex w-full items-center gap-2 rounded-md py-1 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                   >
-                    <CategoryIcon
+                    <TerminalPromptIcon
                       size={13}
                       strokeWidth={1.75}
                       className="shrink-0 text-[var(--ink-secondary)]"
                     />
                     <span className="min-w-0 flex-1 truncate tabular-nums">
-                      {getProcessCategoryLabel(category, categoryEntries.length)}
+                      交互式 Shell · {interactiveShellSessions.length} 个会话
                     </span>
                     <ChevronRightIcon
                       size={11}
                       className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                        categoryOpen ? 'rotate-90' : ''
+                        shellSessionsOpen ? 'rotate-90' : ''
                       }`}
                     />
                   </button>
-                  <Collapse open={categoryOpen} lightweight unmountWhenClosed>
-                    <div className="pb-1 pl-5">
-                      <ProcessTrace
-                        entries={categoryEntries}
-                        category={category}
-                        onOpenAuditDrawer={onOpenAuditDrawer}
-                      />
+                  <Collapse open={shellSessionsOpen} lightweight unmountWhenClosed>
+                    <div className="space-y-0.5 pb-1 pl-5">
+                      {interactiveShellSessions.map((session) => (
+                        <button
+                          key={session.sessionId}
+                          type="button"
+                          onClick={() => onOpenExecSessionView(session.sessionId)}
+                          title={`只读查看终端：${session.label}`}
+                          className="group flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          <TerminalPromptIcon size={11} className="shrink-0" />
+                          <span className="min-w-0 flex-1 truncate">{session.label}</span>
+                          {session.hostAlias &&
+                            session.hostAlias !== '本机' &&
+                            session.hostAlias !== '工作区' && (
+                              <span className="shrink-0 font-mono text-[11px] opacity-70">
+                                {session.hostAlias}
+                              </span>
+                            )}
+                          <span className="shrink-0 font-mono text-[10.5px] tabular-nums opacity-55">
+                            {session.sessionId.slice(-8)}
+                          </span>
+                          <ChevronRightIcon
+                            size={10}
+                            className="shrink-0 opacity-60 transition-transform group-hover:translate-x-0.5"
+                          />
+                        </button>
+                      ))}
                     </div>
                   </Collapse>
                 </div>
-              )
-            })}
-            {interactiveShellSessions.length > 0 && (
-              <div>
-                <button
-                  type="button"
-                  onClick={() => setShellSessionsOpen((previous) => !previous)}
-                  aria-expanded={shellSessionsOpen}
-                  className="flex w-full items-center gap-2 rounded-md py-1 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                >
-                  <TerminalPromptIcon
-                    size={13}
-                    strokeWidth={1.75}
-                    className="shrink-0 text-[var(--ink-secondary)]"
-                  />
-                  <span className="min-w-0 flex-1 truncate tabular-nums">
-                    交互式 Shell · {interactiveShellSessions.length} 个会话
-                  </span>
-                  <ChevronRightIcon
-                    size={11}
-                    className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                      shellSessionsOpen ? 'rotate-90' : ''
-                    }`}
-                  />
-                </button>
-                <Collapse open={shellSessionsOpen} lightweight unmountWhenClosed>
-                  <div className="space-y-0.5 pb-1 pl-5">
-                    {interactiveShellSessions.map((session) => (
-                      <button
-                        key={session.sessionId}
-                        type="button"
-                        onClick={() => onOpenExecSessionView(session.sessionId)}
-                        title={`只读查看终端：${session.label}`}
-                        className="group flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                      >
-                        <TerminalPromptIcon size={11} className="shrink-0" />
-                        <span className="min-w-0 flex-1 truncate">{session.label}</span>
-                        {session.hostAlias &&
-                          session.hostAlias !== '本机' &&
-                          session.hostAlias !== '工作区' && (
-                            <span className="shrink-0 font-mono text-[11px] opacity-70">
-                              {session.hostAlias}
-                            </span>
-                          )}
-                        <span className="shrink-0 font-mono text-[10.5px] tabular-nums opacity-55">
-                          {session.sessionId.slice(-8)}
-                        </span>
-                        <ChevronRightIcon
-                          size={10}
-                          className="shrink-0 opacity-60 transition-transform group-hover:translate-x-0.5"
-                        />
-                      </button>
-                    ))}
-                  </div>
-                </Collapse>
-              </div>
-            )}
-            {children}
-          </div>
+              )}
+            </div>
+          </Collapse>
         </div>
-      </Collapse>
-    </div>
+      )}
+      {answer.map(renderText)}
+      {isStreaming && status && (
+        <div role="status" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-[13px] text-[var(--ink-secondary)]">
+          <ActivityRingIcon size={12} className="shrink-0" />
+          <span>{status}</span>
+        </div>
+      )}
+    </>
   )
 }

@@ -57,6 +57,7 @@ CREATE TABLE IF NOT EXISTS threads (
   host_account_scope_json TEXT NOT NULL DEFAULT '{}',
   model_id TEXT,
   reasoning_effort TEXT,
+  model_changes_json TEXT NOT NULL DEFAULT '[]',
   is_pinned INTEGER NOT NULL DEFAULT 0,
   is_unread INTEGER NOT NULL DEFAULT 0,
   is_archived INTEGER NOT NULL DEFAULT 0,

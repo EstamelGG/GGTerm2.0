@@ -2,8 +2,9 @@ import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
+import { macDevExecutable } from './scripts/mac-dev-executable'
 
-export default defineConfig({
+const config = defineConfig({
   main: {
     resolve: {
       alias: {
@@ -40,4 +41,11 @@ export default defineConfig({
     },
     plugins: [react(), tailwindcss()]
   }
+})
+
+export default defineConfig(({ command }) => {
+  if (command === 'serve' && process.platform === 'darwin' && !process.env.ELECTRON_EXEC_PATH) {
+    process.env.ELECTRON_EXEC_PATH = macDevExecutable()
+  }
+  return config
 })

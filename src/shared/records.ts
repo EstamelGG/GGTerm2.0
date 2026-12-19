@@ -64,6 +64,7 @@ export function createThreadRecord(
     hostIds: options.hostIds ?? [],
     ...(options.hostAccountScope ? { hostAccountScope: options.hostAccountScope } : {}),
     ...resolveThreadModelSelection(settings, options),
+    ...(options.initialModelChange ? { modelChanges: [options.initialModelChange] } : {}),
     isPinned: false,
     isSample: false,
     activeSubAgentCount: 0

@@ -1,5 +1,5 @@
 import { useId, useState } from 'react'
-import { ChevronRight, FileStack } from 'lucide-react'
+import { ChevronRight } from 'lucide-react'
 import type { MessagePart } from '@shared/types'
 import { Collapse } from './Collapse'
 
@@ -19,90 +19,72 @@ export function ContextCompactionNotice({ part }: ContextCompactionNoticeProps) 
   const [expanded, setExpanded] = useState(false)
   const contentId = useId()
 
-  const hasTokenDelta =
+  const completed = part.status === 'completed'
+  const hasTokenDelta = completed &&
     typeof part.beforeTokens === 'number' && typeof part.afterTokens === 'number'
-  const hasDetails = Boolean(
-    part.summary?.trim() ||
-      hasTokenDelta ||
-      part.compactedMessageCount ||
-      part.error?.trim()
-  )
+  const count = completed ? part.compactedMessageCount : undefined
+  const hasDetails = Boolean(part.summary?.trim() || hasTokenDelta || count || part.error?.trim())
+  const label = {
+    running: '正在压缩上下文 · 可能需要几分钟',
+    completed: part.manual ? '上下文已压缩' : '上下文已自动压缩',
+    failed: '上下文压缩失败',
+    stopped: '上下文压缩已停止'
+  }[part.status]
 
-  const label =
-    part.status === 'running'
-      ? '正在压缩上下文…'
-      : part.status === 'failed'
-        ? '上下文压缩失败'
-        : '上下文已自动压缩'
-
-  const labelColor =
-    part.status === 'failed' ? 'var(--status-err-ink)' : 'var(--ink-secondary)'
-
-  const headerContent = (
+  const header = (
     <>
-      <span
-        className={`relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md border bg-[var(--bg-canvas)] ${
-          part.status === 'failed'
-            ? 'border-[var(--status-err-dot)] text-[var(--status-err-ink)]'
-            : 'border-[var(--border-hairline)] text-[var(--ink-secondary)]'
-        }`}
+      <svg
+        viewBox="0 0 16 16"
+        width="15"
+        height="15"
+        fill="none"
+        stroke="currentColor"
+        strokeWidth="1.2"
+        strokeLinecap="round"
+        aria-hidden="true"
+        className={`shrink-0 ${part.status === 'running' ? 'motion-safe:animate-pulse' : ''}`}
       >
-        {part.status === 'running' ? (
-          <span
-            aria-hidden="true"
-            className="h-1.5 w-1.5 animate-pulse rounded-full"
-            style={{ backgroundColor: 'var(--accent)' }}
-          />
-        ) : (
-          <FileStack size={12} strokeWidth={1.8} aria-hidden="true" />
-        )}
-      </span>
-      <span className="inline-flex min-w-0 items-center gap-1.5">
-        <span>{label}</span>
-        {hasDetails && (
-          <ChevronRight
-            size={12}
-            strokeWidth={1.9}
-            aria-hidden="true"
-            className={`shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              expanded ? 'rotate-90' : ''
-            }`}
-          />
-        )}
-      </span>
+        <path d="M2 3v8a3 3 0 0 0 3 3h1M14 13V5a3 3 0 0 0-3-3h-1M5.5 6.5h5M5.5 9.5h3" />
+        <circle cx="2" cy="2.5" r=".8" fill="currentColor" />
+        <circle cx="14" cy="13.5" r=".8" fill="currentColor" />
+      </svg>
+      <span>{label}</span>
     </>
   )
-
+  const row = 'inline-flex max-w-full items-center gap-2 py-0.5 text-left text-[13px]'
   return (
-    <div className="context-compaction-notice">
-      {hasDetails ? (
-        <button
-          type="button"
-          onClick={() => setExpanded((open) => !open)}
-          aria-expanded={expanded}
-          aria-controls={contentId}
-          className="group inline-flex max-w-full items-center gap-2 rounded-lg py-0.5 text-left text-[13px] transition-colors hover:text-[var(--ink-primary)]"
-          style={{ color: labelColor }}
-        >
-          {headerContent}
-        </button>
-      ) : (
-        <div
-          className="inline-flex max-w-full items-center gap-2 py-0.5 text-[13px]"
-          style={{ color: labelColor }}
-        >
-          {headerContent}
-        </div>
-      )}
+    <div
+      className={`context-compaction-notice ${part.status === 'failed' ? 'text-[var(--status-err-ink)]' : 'text-[var(--ink-secondary)]'}`}
+    >
+      <div role="status" aria-atomic="true">
+        {hasDetails ? (
+          <button
+            type="button"
+            onClick={() => setExpanded((open) => !open)}
+            aria-expanded={expanded}
+            aria-controls={contentId}
+            className={`${row} group/compact rounded-md transition-colors hover:text-[var(--ink-primary)]`}
+          >
+            {header}
+            <ChevronRight
+              size={12}
+              aria-hidden="true"
+              className={`shrink-0 transition-transform ${expanded ? 'rotate-90' : 'opacity-0 group-hover/compact:opacity-100 group-focus-visible/compact:opacity-100'}`}
+            />
+          </button>
+        ) : (
+          <div className={row}>{header}</div>
+        )}
+      </div>
 
       {hasDetails && (
         <Collapse open={expanded} lightweight unmountWhenClosed>
-          <div id={contentId} className="ml-7 pt-1.5">
+          <div id={contentId} className="ml-5 pt-1.5">
             <div className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-              {(hasTokenDelta || part.compactedMessageCount) && (
+              {(hasTokenDelta || count) && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
-                  {part.compactedMessageCount ? (
-                    <span>已合并 {part.compactedMessageCount} 条较早消息</span>
+                  {count ? (
+                    <span>已合并 {count} 条较早消息</span>
                   ) : null}
                   {hasTokenDelta ? (
                     <span className="tabular-nums">

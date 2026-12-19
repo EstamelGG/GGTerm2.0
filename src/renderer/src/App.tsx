@@ -13,6 +13,7 @@ import {
   type ComposerMode
 } from '@shared/composer-directives'
 import { applyStreamDelta, applyStreamDone, applyStreamPartUpdate } from '@shared/streaming'
+import { recordModelChange, resolveModelPreset } from '@shared/model-selection'
 import { mergeModelPresets } from '@shared/model-discovery'
 import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
@@ -205,7 +206,7 @@ export function App() {
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
   const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('readonly-auto')
   const [draftModelSelections, setDraftModelSelections] = useState<
-    Record<string, { modelId?: string; reasoningEffort?: ReasoningEffort }>
+    Record<string, Pick<ThreadRecord, 'modelId' | 'reasoningEffort' | 'modelChanges'>>
   >({})
   const [composerDraft, setComposerDraft] = useState('')
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
@@ -374,11 +375,7 @@ export function App() {
   const draftModelSelection = activeThreadId ? undefined : draftModelSelections[sessionKey]
   const preferredModelId =
     activeThread?.modelId ?? draftModelSelection?.modelId ?? settings.selectedModelId
-  const selectedModel =
-    models.find((model) => model.id === preferredModelId) ??
-    models.find((model) => model.id === settings.selectedModelId) ??
-    models[0] ??
-    null
+  const selectedModel = resolveModelPreset(models, preferredModelId, settings.selectedModelId)
   const selectedModelId = selectedModel?.id ?? preferredModelId
   const selectedReasoningEffort = resolveReasoningEffortForModel(
     selectedModel,
@@ -524,10 +521,13 @@ export function App() {
   selectedLocalFilesRef.current = selectedLocalFiles
   const selectedHostIdsRef = useRef(selectedHostIds)
   selectedHostIdsRef.current = selectedHostIds
-  const selectedModelIdRef = useRef(selectedModelId)
-  selectedModelIdRef.current = selectedModelId
-  const selectedReasoningEffortRef = useRef(selectedReasoningEffort)
-  selectedReasoningEffortRef.current = selectedReasoningEffort
+  const draftSelection = {
+    modelId: selectedModelId,
+    reasoningEffort: selectedReasoningEffort,
+    initialModelChange: draftModelSelection?.modelChanges?.[0]
+  }
+  const draftSelectionRef = useRef(draftSelection)
+  draftSelectionRef.current = draftSelection
   const effectiveHostAccountScopeRef = useRef(effectiveHostAccountScope)
   effectiveHostAccountScopeRef.current = effectiveHostAccountScope
   const activeDrawerTabsRef = useRef(activeDrawerTabs)
@@ -591,8 +591,7 @@ export function App() {
         hostIds: [...selectedHostIdsRef.current],
         hostAccountScope: effectiveHostAccountScopeRef.current,
         title: options?.title?.trim() || buildDraftActivityTitle(),
-        modelId: selectedModelIdRef.current,
-        reasoningEffort: selectedReasoningEffortRef.current
+        ...draftSelectionRef.current
       })
       setThreads((prev) => [created, ...prev])
       setMessagesByThread((prev) => ({ ...prev, [created.id]: [] }))
@@ -1763,7 +1762,13 @@ export function App() {
       const updated = await bridge.updateThread(activeThreadId, selection)
       if (updated) {
         setThreads((prev) =>
-          prev.map((thread) => (thread.id === activeThreadId ? { ...thread, ...updated } : thread))
+          prev.map((thread) =>
+            thread.id === activeThreadId &&
+            thread.modelId === selection.modelId &&
+            thread.reasoningEffort === selection.reasoningEffort
+              ? { ...thread, modelChanges: updated.modelChanges }
+              : thread
+          )
         )
       }
       return
@@ -1772,15 +1777,15 @@ export function App() {
     setDraftModelSelections((prev) => ({
       ...prev,
       [sessionKey]: {
-        ...prev[sessionKey],
-        ...selection
+        ...selection,
+        modelChanges: recordModelChange(prev[sessionKey] ?? {}, selection, settings, 0)
       }
     }))
   }
 
   const handleChangeModel = (nextModelId: string) => {
     const nextModel = models.find((model) => model.id === nextModelId)
-    if (!nextModel) return
+    if (!nextModel || nextModelId === selectedModelId) return
     const nextEffort = resolveReasoningEffortForModel(nextModel, selectedReasoningEffort)
     void persistSessionModelSelection({
       modelId: nextModelId,
@@ -1949,8 +1954,7 @@ export function App() {
           hostIds: effectiveHostIds,
           hostAccountScope: effectiveHostAccountScope,
           title,
-          modelId: selectedModelId,
-          reasoningEffort: selectedReasoningEffort
+          ...draftSelection
         })
         setThreads((prev) => [created, ...prev])
         setMessagesByThread((prev) => ({ ...prev, [created.id]: [] }))
@@ -2555,6 +2559,7 @@ export function App() {
             selectedHostIds={selectedHostIds}
             approvalPolicy={approvalPolicy}
             models={models}
+            selectionChanges={activeThread?.modelChanges ?? draftModelSelection?.modelChanges}
             selectedModelId={selectedModelId}
             reasoningEffort={selectedReasoningEffort}
             composerDraft={composerDraft}

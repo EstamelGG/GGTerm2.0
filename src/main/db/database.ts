@@ -24,6 +24,7 @@ import type { CreateHostInput, CreateProjectInput, UpdateThreadPatch } from '@sh
 import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { buildFolderPath, normalizeAuthMethod } from '@shared/host-utils'
+import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
 import {
   getProjectScopeChanges,
@@ -118,6 +119,7 @@ export class GGTermDatabase {
       ['is_archived', 'INTEGER NOT NULL DEFAULT 0'],
       ['model_id', 'TEXT'],
       ['reasoning_effort', 'TEXT'],
+      ['model_changes_json', "TEXT NOT NULL DEFAULT '[]'"],
       ['title_auto_round', 'INTEGER NOT NULL DEFAULT 0']
     ])
     this.ensureColumns('audit_logs', [
@@ -585,7 +587,7 @@ export class GGTermDatabase {
   listThreads(): ThreadRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at
+        `SELECT id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, model_changes_json, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at
          FROM threads
          ORDER BY is_pinned DESC, updated_at DESC`
       )
@@ -605,6 +607,7 @@ export class GGTermDatabase {
         hostIds: JSON.parse(String(row.host_ids_json)) as string[],
         hostAccountScope: Object.keys(scope).length > 0 ? scope : undefined,
         ...(row.model_id ? { modelId: String(row.model_id) } : {}),
+        modelChanges: JSON.parse(String(row.model_changes_json)),
         ...(row.reasoning_effort
           ? { reasoningEffort: normalizeReasoningEffort(String(row.reasoning_effort)) }
           : {}),
@@ -622,8 +625,8 @@ export class GGTermDatabase {
   insertThread(thread: ThreadRecord): ThreadRecord {
     this.db
       .prepare(
-        `INSERT INTO threads (id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO threads (id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, model_changes_json, is_pinned, is_unread, is_archived, is_sample, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         thread.id,
@@ -635,6 +638,7 @@ export class GGTermDatabase {
         JSON.stringify(thread.hostAccountScope ?? {}),
         thread.modelId ?? null,
         thread.reasoningEffort ? normalizeReasoningEffort(thread.reasoningEffort) : null,
+        JSON.stringify(thread.modelChanges ?? []),
         thread.isPinned ? 1 : 0,
         thread.isUnread ? 1 : 0,
         thread.isArchived ? 1 : 0,
@@ -679,6 +683,18 @@ export class GGTermDatabase {
       patch.reasoningEffort !== undefined
         ? normalizeReasoningEffort(patch.reasoningEffort)
         : existing.reasoningEffort
+    let modelChanges = existing.modelChanges ?? []
+    if (nextModelId !== existing.modelId || nextReasoningEffort !== existing.reasoningEffort) {
+      const { count } = this.db
+        .prepare('SELECT COUNT(*) AS count FROM messages WHERE thread_id = ?')
+        .get(threadId) as { count: number }
+      modelChanges = recordModelChange(
+        existing,
+        { modelId: nextModelId, reasoningEffort: nextReasoningEffort },
+        this.getSettings(),
+        count
+      )
+    }
     const nextPinned = patch.isPinned !== undefined ? patch.isPinned : existing.isPinned
     const nextUnread = patch.isUnread !== undefined ? patch.isUnread : Boolean(existing.isUnread)
     const nextArchived = patch.isArchived !== undefined ? patch.isArchived : Boolean(existing.isArchived)
@@ -689,7 +705,7 @@ export class GGTermDatabase {
       this.db
         .prepare(
           `UPDATE threads
-           SET title = ?, project_id = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, model_id = ?, reasoning_effort = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
+           SET title = ?, project_id = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, model_id = ?, reasoning_effort = ?, model_changes_json = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
            WHERE id = ?`
         )
         .run(
@@ -701,6 +717,7 @@ export class GGTermDatabase {
           JSON.stringify(nextHostAccountScope ?? {}),
           nextModelId ?? null,
           nextReasoningEffort ?? null,
+          JSON.stringify(modelChanges),
           nextPinned ? 1 : 0,
           nextUnread ? 1 : 0,
           nextArchived ? 1 : 0,
@@ -1025,8 +1042,8 @@ export class GGTermDatabase {
         this.upsertMessage(message)
       }
       this.db
-        .prepare('UPDATE threads SET updated_at = ? WHERE id = ?')
-        .run(now, threadId)
+        .prepare('UPDATE threads SET updated_at = ?, model_changes_json = ? WHERE id = ?')
+        .run(now, JSON.stringify(modelChangesForEdit(source, targetIndex)), threadId)
       this.db.exec('COMMIT')
     } catch (error) {
       this.db.exec('ROLLBACK')

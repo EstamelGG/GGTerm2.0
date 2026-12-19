@@ -35,6 +35,7 @@ import {
 import { getDescendantFolderIds } from '@shared/host-utils'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import { resolveModelContextWindow } from '@shared/context-window'
+import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
 import {
   getProjectScopeChanges,
@@ -103,9 +104,19 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
   }
 
   const applyThreadPatch = (thread: ThreadRecord, patch: UpdateThreadPatch): ThreadRecord => {
+    const modelChanges =
+      patch.modelId !== undefined || patch.reasoningEffort !== undefined
+        ? recordModelChange(
+            thread,
+            { ...thread, ...patch },
+            state.settings,
+            state.messagesByThread[thread.id]?.length ?? 0
+          )
+        : thread.modelChanges
     const shouldTouchTime = patch.title !== undefined || patch.projectId !== undefined
     return {
       ...thread,
+      modelChanges,
       ...(patch.title !== undefined ? { title: patch.title.trim() || thread.title } : {}),
       ...(patch.projectId !== undefined ? { projectId: patch.projectId } : {}),
       ...(patch.localDirs !== undefined ? { localDirs: patch.localDirs } : {}),
@@ -641,6 +652,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       const now = Date.now()
       const updatedThread: ThreadRecord = {
         ...source,
+        modelChanges: modelChangesForEdit(source, targetIndex),
         updatedAt: now
       }
       const retainedMessages = sourceMessages.slice(0, targetIndex)

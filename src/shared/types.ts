@@ -101,7 +101,21 @@ export interface ProjectRecord extends ResourceScope {
   updatedAt: number
 }
 
+interface ModelSelectionSnapshot {
+  id: string
+  label: string
+  effort: ReasoningEffort
+}
+
+export interface ModelSelectionChange {
+  after: number
+  createdAt: number
+  from: ModelSelectionSnapshot
+  to: ModelSelectionSnapshot
+}
+
 export interface ThreadRecord extends ResourceScope {
+  modelChanges?: ModelSelectionChange[]
   id: string
   title: string
   projectId: string | null
@@ -206,7 +220,8 @@ export type MessagePart =
   | {
       id: string
       type: 'context-compaction'
-      status: 'running' | 'completed' | 'failed'
+      status: 'running' | 'completed' | 'failed' | 'stopped'
+      manual?: boolean
       summary?: string
       beforeTokens?: number
       afterTokens?: number

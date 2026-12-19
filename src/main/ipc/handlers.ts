@@ -57,6 +57,7 @@ import {
   createProjectRecord,
   createThreadRecord
 } from '@shared/records'
+import { resolveModelPreset } from '@shared/model-selection'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { getAllowedHostAccounts, getHostIdsWithJumpDependencies } from '@shared/host-utils'
 import { getLocalFileMediaFormat } from '@shared/local-file-format'
@@ -367,14 +368,7 @@ export function registerIpcHandlers(
     contextWindow: number
     reasoningEfforts?: ReasoningEffort[]
   } => {
-    const discovered = settings.discoveredModels ?? []
-    const findModel = (id: string) =>
-      discovered.find((model) => model.id === id) ??
-      discovered.find((model) => model.modelId === id)
-    const target =
-      findModel(requestedModelId) ??
-      findModel(settings.selectedModelId) ??
-      discovered[0]
+    const target = resolveModelPreset(settings.discoveredModels, requestedModelId, settings.selectedModelId)
 
     if (target) {
       const context = resolveModelContextWindow(target)
@@ -605,6 +599,10 @@ export function registerIpcHandlers(
       const reconciled = rawMessages.map((msg) => {
         let changed = false
         const nextParts = msg.parts.map((part) => {
+          if (part.type === 'context-compaction' && part.status === 'running') {
+            changed = true
+            return { ...part, status: 'stopped' as const }
+          }
           if (
             part.type === 'approval-request' &&
             (part.status === 'pending' || part.status === 'approved') &&

@@ -30,15 +30,6 @@ export type ProcessCategory =
   | 'browser'
   | 'other'
 
-export const PROCESS_CATEGORY_ORDER: readonly ProcessCategory[] = [
-  'read',
-  'search',
-  'write',
-  'command',
-  'browser',
-  'other'
-]
-
 const PROCESS_CATEGORY_ICONS = {
   read: FileTextIcon,
   search: SearchIcon,
@@ -99,20 +90,24 @@ export function getProcessCategory(entry: ProcessTraceEntry): ProcessCategory {
   return 'other'
 }
 
-export function getProcessCategoryLabel(category: ProcessCategory, count: number): string {
+export function getProcessCategoryLabel(
+  category: ProcessCategory,
+  count: number,
+  running: boolean
+): string {
   switch (category) {
     case 'read':
-      return `已读取 ${count} 个文件`
+      return running ? '正在读取文件' : `已读取 ${count} 个文件`
     case 'search':
-      return `已搜索 ${count} 次文件`
+      return running ? '正在搜索文件' : `已搜索 ${count} 次文件`
     case 'write':
-      return `已修改 ${count} 个文件`
+      return running ? '正在修改文件' : `已修改 ${count} 个文件`
     case 'command':
-      return `已执行 ${count} 次命令`
+      return `${running ? '正在执行' : '执行了'} ${count} 条命令`
     case 'browser':
-      return `已操作浏览器 ${count} 次`
+      return running ? '正在操作浏览器' : `已操作浏览器 ${count} 次`
     case 'other':
-      return `已执行 ${count} 次其他操作`
+      return running ? '正在处理任务' : `已执行 ${count} 次其他操作`
   }
 }
 

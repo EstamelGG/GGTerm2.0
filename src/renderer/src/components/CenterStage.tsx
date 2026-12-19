@@ -97,17 +97,16 @@ import {
   SubAgentGlyph,
   TargetGoalIcon
 } from './Icons'
-import { ContextCompactionNotice } from './ContextCompactionNotice'
 import { renderComposerBackdrop } from './ComposerBackdrop'
 import { ConversationScrollbar } from './ConversationScrollbar'
 import { ExecSessionViewerModal } from './ExecSessionViewerModal'
 import { ImageLightbox, type ImageLightboxSource } from './ImageLightbox'
 import { MarkdownBlocks } from './MarkdownBlocks'
+import { ModelChangeNotice } from './ModelChangeNotice'
 import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprovalPanel'
-import type { ProcessTraceEntry } from './ProcessTrace'
 import { ReasoningSlider } from './ReasoningSlider'
 import { SessionSummaryButton } from './SessionSummaryButton'
-import { TaskActivity, getTaskActivityLayout } from './TaskActivity'
+import { TaskActivity } from './TaskActivity'
 import { VirtualMessageList } from './VirtualMessageList'
 import { useDismissable } from '../hooks/useDismissable'
 import {
@@ -135,6 +134,7 @@ interface CenterStageProps {
   selectedHostIds: string[]
   approvalPolicy: ApprovalPolicy
   models: ModelPreset[]
+  selectionChanges?: ThreadRecord['modelChanges']
   selectedModelId: string
   reasoningEffort: ReasoningEffort
   composerDraft: string
@@ -340,52 +340,6 @@ function renderHighlightedUserMessage(
   return nodes
 }
 
-type GroupableProcessPart =
-  | Extract<MessagePart, { type: 'execution-badge' }>
-  | Extract<MessagePart, { type: 'approval-request' }>
-
-type AssistantBlock =
-  | { kind: 'process'; key: string; entries: ProcessTraceEntry[] }
-  | { kind: 'part'; key: string; part: MessagePart }
-
-function isGroupableProcessPart(part: MessagePart): part is GroupableProcessPart {
-  if (part.type === 'execution-badge') return true
-  return (
-    part.type === 'approval-request' &&
-    (part.status === 'approved' ||
-      part.status === 'executed' ||
-      part.status === 'failed' ||
-      part.status === 'rejected')
-  )
-}
-
-function toProcessEntry(part: GroupableProcessPart): ProcessTraceEntry {
-  return part.type === 'execution-badge'
-    ? { kind: 'execution', part }
-    : { kind: 'approval', part }
-}
-
-function groupMessageParts(parts: MessagePart[]): AssistantBlock[] {
-  const blocks: AssistantBlock[] = []
-  for (const part of parts) {
-    if (isGroupableProcessPart(part)) {
-      const previous = blocks[blocks.length - 1]
-      if (previous?.kind === 'process') {
-        previous.entries.push(toProcessEntry(part))
-      } else {
-        blocks.push({
-          kind: 'process',
-          key: `process-${part.id}`,
-          entries: [toProcessEntry(part)]
-        })
-      }
-      continue
-    }
-    blocks.push({ kind: 'part', key: part.id, part })
-  }
-  return blocks
-}
-
 const CONTEXT_RING_RADIUS = 5
 const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS
 const AUTO_COMPACTION_WARNING_PERCENT = Math.ceil(AUTO_COMPACTION_WARNING_RATIO * 100)
@@ -453,6 +407,7 @@ export function CenterStage({
   selectedHostIds,
   approvalPolicy,
   models,
+  selectionChanges,
   selectedModelId,
   reasoningEffort,
   composerDraft,
@@ -1431,6 +1386,14 @@ export function CenterStage({
       : '临时对话'
   const messageListResetKey =
     activeThread?.id ?? (activeProject?.id ? `draft:${activeProject.id}` : 'draft:temp')
+  const modelChanges = useMemo(
+    () => new Map(selectionChanges?.map((change) => [change.after, change])),
+    [selectionChanges]
+  )
+  const initialChange = modelChanges.get(0)
+  const initialNotice = initialChange && (
+    <div className="w-full py-4"><ModelChangeNotice change={initialChange} /></div>
+  )
   const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages])
 
   const canOfferSaveAsProject = !activeProject
@@ -1575,6 +1538,7 @@ export function CenterStage({
                 })}
               </div>
             </div>
+            {initialNotice}
           </div>
         </div>
       ) : (
@@ -1617,7 +1581,7 @@ export function CenterStage({
                     )}
                 </>
               )}
-              renderItem={(msg) => {
+              renderItem={(msg, index) => {
                 if (msg.role === 'user') {
                   const text = msg.parts
                     .filter((p) => p.type === 'text')
@@ -1637,6 +1601,7 @@ export function CenterStage({
                         enteringMessageId === msg.id ? 'user-message-enter' : ''
                       }`}
                     >
+                      {index === 0 && initialNotice}
                       {userImages.length > 0 && (
                         <div className="flex w-full max-w-[82%] flex-nowrap items-center justify-end gap-2 overflow-x-auto pb-0.5">
                           {userImages.map((image) => {
@@ -1742,49 +1707,22 @@ export function CenterStage({
                   .map((p) => p.text.trim())
                   .filter(Boolean)
                   .join('\n\n')
+                const modelChange = modelChanges.get(index + 1)
                 const isAssistantCopied = copiedId === msg.id
                 const assistantCompletedAt = !msg.isStreaming
                   ? msg.completedAt ?? msg.createdAt
                   : null
-                const hasVisibleAssistantContent = msg.parts.some(
-                  (part) =>
-                    part.type === 'execution-badge' ||
-                    part.type === 'approval-request' ||
-                    part.type === 'subagent-summary' ||
-                    part.type === 'context-compaction' ||
-                    (part.type === 'text' && part.text.trim().length > 0)
-                )
-
                 return (
                   <article
                     key={msg.id}
                     className="history-item group select-text space-y-3 pb-4 @[480px]:pb-5"
                   >
-                  {msg.isStreaming && !hasVisibleAssistantContent && (
-                    <div className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-[13px] text-[var(--ink-secondary)]">
-                      <ActivityRingIcon size={12} className="shrink-0" />
-                      <span className="tabular-nums">正在思考问题</span>
-                    </div>
-                  )}
-                  {(() => {
-                    const blocks = groupMessageParts(msg.parts)
-                    const layout = getTaskActivityLayout(msg.parts)
-                    const renderedBlocks = blocks.map((block) => {
-                    if (block.kind === 'process') {
-                      return null
-                    }
-
-                    const { part } = block
-
-                    if (part.type === 'reasoning') {
-                      return null
-                    }
-
-                    if (part.type === 'context-compaction') {
-                      return <ContextCompactionNotice key={part.id} part={part} />
-                    }
-
-                    if (part.type === 'subagent-summary') {
+                  <TaskActivity
+                    message={msg}
+                    onSelectCommand={insertSlashCommand}
+                    onOpenAuditDrawer={onOpenAuditDrawer}
+                    onOpenExecSessionView={setExecSessionViewerId}
+                    renderSubAgents={(part) => {
                       const partRuns =
                         part.runIds.length > 0
                           ? threadSubAgents.filter((run) => part.runIds.includes(run.id))
@@ -1825,158 +1763,8 @@ export function CenterStage({
                           )}
                         </div>
                       )
-                    }
-
-                    if (part.type === 'text') {
-                      return (
-                        <MarkdownBlocks
-                          key={part.id}
-                          content={part.text}
-                          isStreaming={msg.isStreaming}
-                          onSelectCommand={insertSlashCommand}
-                        />
-                      )
-                    }
-
-                    if (part.type === 'approval-request') {
-                      if (part.status === 'pending') return null
-                      const isDeciding = decidingToolCalls.has(part.toolCallId)
-                      if (part.status === 'approved') {
-                        return (
-                          <div
-                            key={part.id}
-                            className="inline-flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)] px-3 py-1.5 text-[13.5px] text-[var(--ink-secondary)]"
-                          >
-                            <span
-                              aria-hidden="true"
-                              className="h-2 w-2 animate-pulse rounded-full"
-                              style={{ backgroundColor: 'var(--accent)' }}
-                            />
-                            <span>
-                              已批准，正在执行{' '}
-                              <code className="font-mono text-[var(--ink-primary)]">
-                                {part.command}
-                              </code>
-                            </span>
-                          </div>
-                        )
-                      }
-
-                      return (
-                        <div
-                          key={part.id}
-                          className="conversation-card-enter rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3.5"
-                        >
-                          <div className="flex items-center justify-between gap-2 text-[13.5px]">
-                            <span className="inline-flex items-center gap-1.5 font-medium text-[var(--ink-primary)]">
-                              <span
-                                aria-hidden="true"
-                                className="h-2 w-2 rounded-full"
-                                style={{ backgroundColor: 'var(--accent)' }}
-                              />
-                              <span>等待确认</span>
-                            </span>
-                            {part.hostId ? (
-                              <button
-                                type="button"
-                                onClick={() => onOpenHostShell(part.hostId)}
-                                className="font-mono text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                              >
-                                {part.hostAlias}
-                              </button>
-                            ) : (
-                              <span className="font-mono text-[13px] text-[var(--ink-secondary)]">
-                                {part.hostAlias}
-                              </span>
-                            )}
-                          </div>
-
-                          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-subtle)] px-3 py-2">
-                            <code className="overflow-x-auto font-mono text-[14px] text-[var(--ink-primary)]">
-                              {part.command}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyCommand(part.id, part.command)}
-                              aria-label="复制待确认命令"
-                              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                            >
-                              {copiedId === part.id ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                            </button>
-                          </div>
-
-                          {part.reason && (
-                            <p className="mt-2 text-[12.5px] leading-snug text-[var(--ink-secondary)]">
-                              {part.reason}
-                            </p>
-                          )}
-
-                          <div className="mt-3 flex items-center gap-2">
-                            <button
-                              type="button"
-                              disabled={isDeciding}
-                              onClick={() =>
-                                void handleSingleApproval(msg.id, part.toolCallId, 'approve')
-                              }
-                              className="rounded-lg bg-[var(--btn-solid-bg)] px-3 py-1.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
-                            >
-                              批准
-                            </button>
-                            <button
-                              type="button"
-                              disabled={isDeciding}
-                              onClick={() =>
-                                void handleSingleApproval(msg.id, part.toolCallId, 'reject')
-                              }
-                              className="rounded-lg bg-[var(--bg-subtle)] px-3 py-1.5 text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                            >
-                              拒绝
-                            </button>
-                          </div>
-                        </div>
-                      )
-                    }
-
-                      return null
-                    })
-                    if (!layout.hasWork) return renderedBlocks
-                    const finalPartIds = new Set(layout.finalTextPartIds)
-                    const processNodes: ReactNode[] = []
-                    const finalNodes: ReactNode[] = []
-                    blocks.forEach((block, index) => {
-                      const node = renderedBlocks[index]
-                      if (node === null || node === undefined) return
-                      if (block.kind === 'part' && finalPartIds.has(block.part.id)) {
-                        finalNodes.push(node)
-                      } else if (
-                        block.kind === 'part' &&
-                        (block.part.type === 'approval-request' ||
-                          block.part.type === 'subagent-summary' ||
-                          block.part.type === 'context-compaction')
-                      ) {
-                        processNodes.push(node)
-                      }
-                    })
-                    const pendingApproval = msg.parts.some(
-                      (part) => part.type === 'approval-request' && part.status === 'pending'
-                    )
-                    return (
-                      <>
-                        <TaskActivity
-                          startedAt={msg.createdAt}
-                          completedAt={msg.completedAt}
-                          isStreaming={Boolean(msg.isStreaming)}
-                          hasPendingApproval={pendingApproval}
-                          parts={msg.parts}
-                          onOpenAuditDrawer={onOpenAuditDrawer}
-                          onOpenExecSessionView={setExecSessionViewerId}
-                        >
-                          {processNodes.length > 0 ? processNodes : undefined}
-                        </TaskActivity>
-                        {finalNodes}
-                      </>
-                    )
-                  })()}
+                    }}
+                  />
                   {!msg.isStreaming && (assistantText.length > 0 || assistantCompletedAt !== null) && (
                     <div className="flex items-center gap-1.5 pt-0.5">
                       {assistantText.length > 0 && (
@@ -2005,6 +1793,7 @@ export function CenterStage({
                       )}
                     </div>
                   )}
+                  {modelChange && <ModelChangeNotice change={modelChange} />}
                   </article>
                 )
               }}
