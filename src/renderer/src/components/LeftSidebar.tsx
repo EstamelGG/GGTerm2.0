@@ -3,6 +3,7 @@ import {
   lazy,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type MouseEvent as ReactMouseEvent
@@ -10,7 +11,7 @@ import {
 import { createPortal } from 'react-dom'
 import { MessageSquareDashed } from 'lucide-react'
 import type { DeleteProjectResult } from '@shared/ipc'
-import type { PrimaryNavKey, ProjectRecord, ThemeMode, ThreadRecord } from '@shared/types'
+import type { ChatMessage, PrimaryNavKey, ProjectRecord, ThemeMode, ThreadRecord } from '@shared/types'
 import {
   ActivityRingIcon,
   ArchiveIcon,
@@ -43,7 +44,8 @@ import { HoverScrollText } from './HoverScroll'
 import type { ThreadContextMenuState } from './ThreadContextMenu'
 import {
   formatActivityDateLabel,
-  groupThreadsByActivityDate
+  groupThreadsByActivityDate,
+  orderByConversation
 } from '../utils/activity-groups'
 import { isReducedMotion } from '../utils/motion'
 
@@ -58,6 +60,7 @@ interface LeftSidebarProps {
   activeThreadId: string | null
   projects: ProjectRecord[]
   threads: ThreadRecord[]
+  messagesByThread: Record<string, ChatMessage[]>
   pendingApprovalProjectIds: Set<string>
   pendingApprovalThreadIds: Set<string>
   runningThreadIds: Set<string>
@@ -109,7 +112,8 @@ const PRIMARY_NAV: Array<{
   { key: 'audit', label: '操作审计', Icon: AuditShieldIcon }
 ]
 
-function formatThreadRelativeTime(timestamp: number, now = Date.now()): string {
+function formatThreadRelativeTime(timestamp: number | undefined, now = Date.now()): string {
+  if (timestamp === undefined) return '暂无消息'
   const elapsed = Math.max(0, now - timestamp)
   if (elapsed < 60_000) return '刚刚'
   if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)}分钟前`
@@ -125,6 +129,7 @@ export function LeftSidebar({
   activeThreadId,
   projects,
   threads,
+  messagesByThread,
   pendingApprovalProjectIds,
   pendingApprovalThreadIds,
   runningThreadIds,
@@ -505,85 +510,47 @@ export function LeftSidebar({
 
   const normalizedQuery = query.trim().toLowerCase()
 
-  const activeProjects = projects.filter((p) => !p.isArchived)
-  const archivedProjects = projects.filter((p) => Boolean(p.isArchived))
-  const activeThreads = threads.filter((t) => !t.isArchived)
-  const archivedThreads = threads.filter((t) => Boolean(t.isArchived))
-
-  const matchesThreadFilter = (t: ThreadRecord) => {
-    if (!normalizedQuery) return true
-    return t.title.toLowerCase().includes(normalizedQuery)
-  }
-
-  // Exclude pinned and archived threads from project children so a thread never appears twice in the sidebar.
-  const getProjectThreads = (projectId: string, includeArchived = false) =>
-    (includeArchived ? archivedThreads : activeThreads)
-      .filter((t) => t.projectId === projectId && !t.isPinned && matchesThreadFilter(t))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-
-  const matchesProjectFilter = (project: ProjectRecord) => {
-    const matchingThreads = getProjectThreads(project.id)
-    if (!normalizedQuery) return true
-    const projectMatch =
-      project.name.toLowerCase().includes(normalizedQuery) ||
-      project.localDirs.some((d) => d.toLowerCase().includes(normalizedQuery)) ||
-      project.localFiles.some((file) => file.toLowerCase().includes(normalizedQuery))
-    return projectMatch || matchingThreads.length > 0
-  }
-
-  // Strictly mutually exclusive: a project lives EITHER in "置顶" OR in "项目", never both.
-  const pinnedProjects = activeProjects
-    .filter((p) => p.isPinned && matchesProjectFilter(p))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-
-  const unpinnedProjects = activeProjects
-    .filter((p) => !p.isPinned && matchesProjectFilter(p))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-
-  const filteredArchivedProjects = archivedProjects
-    .filter((p) =>
-      !normalizedQuery ? true : p.name.toLowerCase().includes(normalizedQuery)
-    )
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-
-  const pinnedThreads = activeThreads
-    .filter((t) => t.isPinned && matchesThreadFilter(t))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-
-  // "最近" always shows the most recently active non-archived sessions regardless of pin state.
-  const recentActiveThreads = activeThreads
-    .filter((t) => matchesThreadFilter(t))
-    .sort((a, b) => {
-      const aHot =
-        pendingApprovalThreadIds.has(a.id) ||
-        runningThreadIds.has(a.id) ||
-        a.activeSubAgentCount > 0
-          ? 1
-          : 0
-      const bHot =
-        pendingApprovalThreadIds.has(b.id) ||
-        runningThreadIds.has(b.id) ||
-        b.activeSubAgentCount > 0
-          ? 1
-          : 0
-      if (aHot !== bHot) return bHot - aHot
-      return b.updatedAt - a.updatedAt
-    })
-
-  const activityThreads = activeThreads
-    .filter((t) => matchesThreadFilter(t))
-    .sort((a, b) => b.updatedAt - a.updatedAt)
-
-  const activityPriorityThreads = activityThreads.filter((t) => t.isPinned)
-
-  const activityDateGroups = groupThreadsByActivityDate(
-    activityThreads.filter((t) => !t.isPinned)
+  const { orderedProjects, orderedThreads, threadTimes } = useMemo(
+    () => orderByConversation(projects, threads, messagesByThread),
+    [projects, threads, messagesByThread]
   )
+  const activeProjects = orderedProjects.filter((p) => !p.isArchived)
+  const archivedProjects = orderedProjects.filter((p) => p.isArchived)
+  const activeThreads = orderedThreads.filter((t) => !t.isArchived)
+  const archivedThreads = orderedThreads.filter((t) => t.isArchived)
+
+  const matchesThreadFilter = (t: ThreadRecord) =>
+    !normalizedQuery || t.title.toLowerCase().includes(normalizedQuery)
+
+  // Pinned threads have their own section, but still contribute to project activity.
+  const getProjectThreads = (projectId: string, includeArchived = false) =>
+    (includeArchived ? archivedThreads : activeThreads).filter(
+      (t) => t.projectId === projectId && !t.isPinned && matchesThreadFilter(t)
+    )
+
+  const matchingProjects = activeProjects.filter((project) =>
+    !normalizedQuery ||
+    project.name.toLowerCase().includes(normalizedQuery) ||
+    project.localDirs.some((d) => d.toLowerCase().includes(normalizedQuery)) ||
+    project.localFiles.some((file) => file.toLowerCase().includes(normalizedQuery)) ||
+    getProjectThreads(project.id).length > 0
+  )
+  const pinnedProjects = matchingProjects.filter((p) => p.isPinned)
+  const unpinnedProjects = matchingProjects.filter((p) => !p.isPinned)
+  const filteredArchivedProjects = archivedProjects.filter(
+    (p) => !normalizedQuery || p.name.toLowerCase().includes(normalizedQuery)
+  )
+
+  const recentActiveThreads = activeThreads.filter(matchesThreadFilter)
+  const pinnedThreads = recentActiveThreads.filter((t) => t.isPinned)
+  const activityDateGroups = activityView
+    ? groupThreadsByActivityDate(recentActiveThreads.filter((t) => !t.isPinned), threadTimes)
+    : []
 
   const archivedProjectIdSet = new Set(archivedProjects.map((p) => p.id))
   const filteredArchivedThreads = archivedThreads.filter((t) => {
     if (t.projectId && archivedProjectIdSet.has(t.projectId)) return false
-    return !normalizedQuery ? true : t.title.toLowerCase().includes(normalizedQuery)
+    return matchesThreadFilter(t)
   })
 
   const hasPinnedItems = pinnedProjects.length > 0 || pinnedThreads.length > 0
@@ -1236,13 +1203,13 @@ export function LeftSidebar({
       >
         {activityView ? (
           <section data-flip-id="sec:activity" aria-label="活动视图" className="space-y-3">
-            {activityPriorityThreads.length > 0 && (
+            {pinnedThreads.length > 0 && (
               <div data-flip-id="sec:activity-priority">
                 <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">
                   优先事项
                 </div>
                 <div className="space-y-0.5 pt-0.5">
-                  {activityPriorityThreads.map((thread) =>
+                  {pinnedThreads.map((thread) =>
                     renderThreadRow(thread, 'activity-priority')
                   )}
                 </div>
@@ -1262,7 +1229,7 @@ export function LeftSidebar({
               </div>
             ))}
 
-            {activityPriorityThreads.length === 0 && activityDateGroups.length === 0 && (
+            {pinnedThreads.length === 0 && activityDateGroups.length === 0 && (
               <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
                 {normalizedQuery ? '未找到匹配的会话' : '暂无活跃会话'}
               </p>
@@ -1787,7 +1754,7 @@ export function LeftSidebar({
               </span>
               <span className="inline-flex shrink-0 items-center gap-1 text-[12px] leading-[21px] text-[var(--ink-secondary)]">
                 <MonitorIcon size={12} className="shrink-0" />
-                <span>{formatThreadRelativeTime(hoveredCardThread.updatedAt)}</span>
+                <span>{formatThreadRelativeTime(threadTimes.get(hoveredCardThread.id))}</span>
               </span>
             </div>
             <div className="my-2 border-t border-[var(--border-hairline)]" />

@@ -1,4 +1,39 @@
-import type { ThreadRecord } from '@shared/types'
+import type { ChatMessage, ProjectRecord, ThreadRecord } from '@shared/types'
+
+function byLastMessage(times: ReadonlyMap<string, number>) {
+  type Item = Pick<ThreadRecord, 'id' | 'createdAt'>
+  return (a: Item, b: Item) =>
+    (times.get(b.id) ?? 0) - (times.get(a.id) ?? 0) ||
+    b.createdAt - a.createdAt ||
+    a.id.localeCompare(b.id)
+}
+
+export function orderByConversation(
+  projects: ProjectRecord[],
+  threads: ThreadRecord[],
+  messagesByThread: Record<string, ChatMessage[]>
+) {
+  const threadTimes = new Map<string, number>()
+  const projectTimes = new Map<string, number>()
+
+  // Histories are chronological. Ignore empty streaming placeholders and metadata edits.
+  for (const thread of threads) {
+    const last = messagesByThread[thread.id]?.findLast((message) => message.parts.length > 0)
+    if (!last) continue
+    threadTimes.set(thread.id, last.createdAt)
+    // Include every child, even when pinning or filtering hides it from its project.
+    if (thread.projectId) {
+      const previous = projectTimes.get(thread.projectId) ?? 0
+      projectTimes.set(thread.projectId, Math.max(previous, last.createdAt))
+    }
+  }
+
+  return {
+    orderedProjects: projects.toSorted(byLastMessage(projectTimes)),
+    orderedThreads: threads.toSorted(byLastMessage(threadTimes)),
+    threadTimes
+  }
+}
 
 export interface ActivityThreadGroup {
   key: string
@@ -43,20 +78,20 @@ export function formatActivityDateLabel(timestamp: number, now = Date.now()): st
 }
 
 export function groupThreadsByActivityDate(
-  threads: ThreadRecord[],
+  orderedThreads: ThreadRecord[],
+  threadTimes: ReadonlyMap<string, number>,
   now = Date.now()
 ): ActivityThreadGroup[] {
-  const sorted = [...threads].sort((a, b) => b.updatedAt - a.updatedAt)
   const groups = new Map<string, ActivityThreadGroup>()
 
-  for (const thread of sorted) {
-    const date = new Date(thread.updatedAt)
-    const key = toDayKey(date)
+  for (const thread of orderedThreads) {
+    const time = threadTimes.get(thread.id)
+    const key = time === undefined ? 'empty' : toDayKey(new Date(time))
     let group = groups.get(key)
     if (!group) {
       group = {
         key,
-        label: formatActivityDateLabel(thread.updatedAt, now),
+        label: time === undefined ? '暂无消息' : formatActivityDateLabel(time, now),
         threads: []
       }
       groups.set(key, group)

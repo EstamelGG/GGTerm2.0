@@ -2367,6 +2367,7 @@ export function App() {
               activeThreadId={activeThreadId}
               projects={projects}
               threads={threads}
+              messagesByThread={messagesByThread}
               pendingApprovalProjectIds={pendingApprovalProjectIds}
               pendingApprovalThreadIds={pendingApprovalThreadIds}
               runningThreadIds={runningThreadIds}
