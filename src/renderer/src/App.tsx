@@ -52,7 +52,7 @@ import { WorkspaceLayout } from './components/WorkspaceLayout'
 import { TooltipLayer } from './components/TooltipLayer'
 import { getReadableInk, normalizeHexColor } from './utils/color'
 import { clampDrawerWidth, getDrawerLayout } from './utils/drawer-layout'
-import { startWindowDrag, windowDragRegion } from './utils/window-drag'
+import { windowDragRegion } from './utils/window-drag'
 import { formatBrowserTabTitle } from '@shared/browser-url'
 import {
   loadBrowserFavorites,
@@ -2308,7 +2308,13 @@ export function App() {
       onBeforeSideEffect={ensureDraftThreadForActivity}
     >
       <div
-        onPointerDown={isElectronDarwin ? startWindowDrag : undefined}
+        onPointerDown={isElectronDarwin ? (event) => {
+          if (event.button !== 0 || event.ctrlKey || !event.isPrimary) return
+          const region = windowDragRegion(event.target)
+          if (!region) return
+          region.setPointerCapture(event.pointerId)
+          bridge.windowStartDrag()
+        } : undefined}
         onDoubleClick={(event) => {
           if (windowDragRegion(event.target)) bridge.windowToggleMaximize()
         }}

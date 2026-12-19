@@ -966,6 +966,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       error: '浏览器预览模式无法调整 Shell 会话尺寸'
     }),
+    windowStartDrag: () => {},
     windowMinimize: () => {},
     windowToggleMaximize: () => {},
     windowClose: () => {},

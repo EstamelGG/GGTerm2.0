@@ -102,6 +102,7 @@ export const IPC_CHANNELS = {
   SHELL_CLOSE: 'ggterm:shell:close',
   SHELL_RESIZE: 'ggterm:shell:resize',
   EXEC_SESSION_VIEW_GET: 'ggterm:exec-session:view-get',
+  WINDOW_START_DRAG: 'ggterm:window:start-drag',
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'ggterm:window:toggle-maximize',
   WINDOW_CLOSE: 'ggterm:window:close',
@@ -611,6 +612,7 @@ export interface GGTermBridgeAPI {
   closeShellSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
   getExecSessionView: (sessionId: string, after?: number) => Promise<ExecSessionViewResult>
   resizeShellSession: (input: ShellResizeInput) => Promise<{ ok: boolean; error?: string }>
+  windowStartDrag: () => void
   windowMinimize: () => void
   windowToggleMaximize: () => void
   windowClose: () => void
