@@ -12,6 +12,7 @@ import {
   waitForSessionYield,
   type BaseExecSession
 } from './exec-session-helpers'
+import type { ShellInput, ShellInputMode } from './shell-input'
 import { ExecTranscript } from './exec-transcript'
 import { ShellSessionBuffer } from './session-buffer'
 import type {
@@ -21,25 +22,29 @@ import type {
   UnifiedExecSessionView
 } from './types'
 
-interface WriteStdinOptions {
+interface OutputOptions {
   yieldMs?: number
   maxChars?: number
   onOutput?: CommandOutputListener
+  abortSignal?: AbortSignal
 }
 
-export interface ExecOptions extends WriteStdinOptions {
+interface WriteStdinOptions extends OutputOptions {
+  mode?: ShellInputMode
+  reviewedCode?: string
+}
+
+export interface ExecOptions extends OutputOptions {
   cwd?: string
   tty?: boolean
   cols?: number
   rows?: number
   ownerThreadId?: string
-  abortSignal?: AbortSignal
 }
 
 interface ExecProcess
   extends Pick<BaseExecSession, 'id' | 'hostId' | 'hostAlias' | 'command' | 'cwd' | 'tty' | 'createdAt'> {
-  // Return false for signals and skipped writes so the transcript never echoes them.
-  writeInput(chars: string): boolean
+  input: ShellInput
   terminate(): void
   release?(): void
 }
@@ -106,7 +111,7 @@ export abstract class ShellSessionManager {
       exitCode: null,
       liveOutputListener: options.onOutput ?? null,
       closeWaiters: new Set(),
-      writeInput: process.writeInput,
+      input: process.input,
       close: () => {
         if (session.closed) return
         process.terminate()
@@ -122,6 +127,7 @@ export abstract class ShellSessionManager {
         session.stderrChunk = appendCapped(session.stderrChunk, error)
       }
       session.closed = true
+      session.input.close()
       session.exitCode = typeof code === 'number' ? code : null
       session.lastActivityAt = Date.now()
       session.liveOutputListener = null
@@ -141,6 +147,7 @@ export abstract class ShellSessionManager {
 
     const append = (stream: 'stdout' | 'stderr', text: string) => {
       session.lastActivityAt = Date.now()
+      session.input.observe(stream, text)
       session.transcript.append(text, stream)
       if (session.ptyBuffer) session.ptyBuffer.append(text)
       else if (stream === 'stdout') session.stdoutChunk = appendCapped(session.stdoutChunk, text)
@@ -192,8 +199,18 @@ export abstract class ShellSessionManager {
     const before = session.transcript.offset
 
     if (!session.closed && chars.length > 0) {
+      const cancelWrite = () => session.close()
       try {
-        if (session.writeInput(chars)) session.transcript.noteInput(chars)
+        options.abortSignal?.throwIfAborted()
+        // A cancelled partial frame cannot safely be followed by another command.
+        options.abortSignal?.addEventListener('abort', cancelWrite, { once: true })
+        await session.input.write(chars, options.mode, () => {
+          if (options.mode === 'code') {
+            if (options.reviewedCode) session.transcript.noteCode(options.reviewedCode)
+          } else if (options.mode !== 'paste') {
+            session.transcript.noteInput(chars)
+          }
+        })
       } catch (error) {
         session.liveOutputListener = null
         return {
@@ -208,6 +225,8 @@ export abstract class ShellSessionManager {
           hostAlias: session.hostAlias,
           error: errorMessage(error)
         }
+      } finally {
+        options.abortSignal?.removeEventListener('abort', cancelWrite)
       }
     }
 

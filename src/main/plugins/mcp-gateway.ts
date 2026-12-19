@@ -11,6 +11,7 @@ import type {
   McpGatewayStatus
 } from '@shared/types'
 import type { GGTermDatabase } from '../db/database'
+import { SHELL_INPUT_MODES } from '../shell/shell-input'
 import type { SshManager } from '../ssh/ssh-manager'
 import { getEnabledSkills, readSkillContent } from './skills'
 
@@ -478,6 +479,7 @@ export class McpGatewayServer {
         inputSchema: {
           hostId: z.string().min(1),
           command: z.string().min(1),
+          tty: z.boolean().optional().describe('Default false. Keep false for python3 -i code submissions.'),
           cwd: z.string().optional(),
           yieldMs: z.number().int().min(200).max(60_000).optional()
         },
@@ -489,6 +491,7 @@ export class McpGatewayServer {
           const host = findHost(allHosts, input.hostId)
           if (!host) return errorResult(`主机不存在：${input.hostId}`)
           const result = await sshManager.execUnified(host, input.command, {
+            tty: input.tty,
             cwd: input.cwd,
             yieldMs: input.yieldMs ?? 15_000,
             maxChars: MAX_GATEWAY_OUTPUT_CHARS,
@@ -510,6 +513,9 @@ export class McpGatewayServer {
         inputSchema: {
           sessionId: z.string().min(1),
           chars: z.string().optional(),
+          mode: z.enum(SHELL_INPUT_MODES).optional().describe(
+            'raw for keystrokes (default), paste for bracketed PTY paste, code for complete Python source on non-PTY python3 -i.'
+          ),
           yieldMs: z.number().int().min(100).max(60_000).optional()
         },
         annotations: { readOnlyHint: false }
@@ -520,6 +526,7 @@ export class McpGatewayServer {
             input.sessionId,
             input.chars ?? '',
             {
+              mode: input.mode,
               yieldMs: input.yieldMs ?? 5_000,
               maxChars: MAX_GATEWAY_OUTPUT_CHARS
             }

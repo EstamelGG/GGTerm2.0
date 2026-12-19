@@ -11,7 +11,7 @@ export interface ManagedShellSession {
   readonly label: string
   readonly cwd?: string
   readonly createdAt: number
-  writeInput(data: string): void
+  writeInput(data: string): Promise<void>
   readRaw(waitMs?: number, maxChars?: number): Promise<ShellSessionOutput>
   resize(cols: number, rows: number): void
   close(): void

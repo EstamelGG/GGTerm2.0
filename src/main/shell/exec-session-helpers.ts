@@ -1,5 +1,6 @@
 import type { CommandOutputListener } from '@shared/types'
 import type { ShellSessionBuffer } from './session-buffer'
+import type { ShellInput } from './shell-input'
 import type { ExecTranscript } from './exec-transcript'
 import {
   truncateHeadTail,
@@ -31,7 +32,7 @@ export interface BaseExecSession {
   exitCode: number | null
   readonly closeWaiters: Set<() => void>
   liveOutputListener: CommandOutputListener | null
-  writeInput: (chars: string) => boolean
+  readonly input: ShellInput
   close: () => void
 }
 

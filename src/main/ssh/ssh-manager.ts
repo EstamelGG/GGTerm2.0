@@ -23,7 +23,8 @@ import type {
 import type { HostRecord } from '@shared/types'
 import { expandHomePath } from '../local/local-files'
 import { execStartFailure, ShellSessionManager, type ExecOptions } from '../shell/shell-session-manager'
-import { isPythonRepl, resolveExecTty } from '../shell/exec-transcript'
+import { ShellInput } from '../shell/shell-input'
+import { isPythonRepl } from '../shell/exec-transcript'
 import { ShellSessionBuffer } from '../shell/session-buffer'
 import type { ManagedShellSession, UnifiedExecResult } from '../shell/types'
 
@@ -332,7 +333,7 @@ export class SshManager extends ShellSessionManager {
     options: SshUnifiedExecOptions = {}
   ): Promise<UnifiedExecResult> {
     const started = Date.now()
-    const tty = resolveExecTty(command, options.tty)
+    const tty = options.tty ?? false
     const connectTimeout = Math.max(3_000, Math.min(20_000, options.timeoutMs ?? 12_000))
     const finalCommand = options.cwd?.trim()
       ? `cd ${quoteRemoteShellPath(options.cwd)} && ${command}`
@@ -387,18 +388,11 @@ export class SshManager extends ShellSessionManager {
       cwd: options.cwd,
       tty,
       createdAt: now,
-      writeInput(chars) {
-        if (!tty && chars === '\x03') {
-          stream.signal('INT')
-          return false
-        }
-        if (!tty && chars === '\x04' && isPythonRepl(command)) {
-          stream.end()
-          return false
-        }
-        stream.write(chars)
-        return true
-      },
+      input: new ShellInput(stream, {
+        tty,
+        python: isPythonRepl(command),
+        interrupt: () => stream.signal('INT')
+      }),
       terminate() {
         try {
           if (tty) stream.write('\x03')
@@ -1055,6 +1049,7 @@ export class SshManager extends ShellSessionManager {
     const buffer = new ShellSessionBuffer(1_000_000, 0)
     const id = `ssh-shell-${randomUUID().slice(0, 8)}`
     const createdAt = Date.now()
+    const input = new ShellInput(stream, { tty: true })
     let cleaned = false
     const cleanup = (invalidate = false) => {
       if (cleaned) return
@@ -1065,15 +1060,18 @@ export class SshManager extends ShellSessionManager {
 
     const onClientError = (error: Error) => {
       buffer.append(`\n[SSH 会话错误] ${error.message}\n`)
+      input.close()
       buffer.markClosed()
       cleanup(true)
     }
     targetClient.on('error', onClientError)
 
-    stream.on('data', (chunk: Buffer) => buffer.append(chunk))
-    stream.stderr?.on('data', (chunk: Buffer) => buffer.append(chunk))
+    stream.on('error', onClientError)
+    stream.setEncoding('utf8').on('data', (chunk: string) => buffer.append(chunk))
+    stream.stderr?.setEncoding('utf8').on('data', (chunk: string) => buffer.append(chunk))
     stream.on('close', () => {
       buffer.append('\n[远程 Shell 会话已关闭]\n')
+      input.close()
       buffer.markClosed()
       targetClient.removeListener('error', onClientError)
       cleanup()
@@ -1086,14 +1084,7 @@ export class SshManager extends ShellSessionManager {
       hostAlias: host.alias,
       label: `${host.alias} · 交互 Shell`,
       createdAt,
-      writeInput(data) {
-        if (buffer.isClosed()) return
-        try {
-          stream.write(data)
-        } catch {
-          // Ignore input after the channel has closed.
-        }
-      },
+      writeInput: (data) => input.write(data),
       readRaw: (waitMs, maxChars) => buffer.readRaw(waitMs, maxChars),
       resize(nextCols, nextRows) {
         try {
@@ -1115,6 +1106,7 @@ export class SshManager extends ShellSessionManager {
           } catch {
             // Ignore close errors.
           }
+          input.close()
           buffer.markClosed()
         }
         targetClient.removeListener('error', onClientError)

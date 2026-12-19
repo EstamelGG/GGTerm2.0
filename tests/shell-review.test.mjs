@@ -66,6 +66,7 @@ test('agent shell policy and review payload', async (t) => {
     }
   })
   const calls = []
+  const writes = []
   const audits = []
   const parts = []
   const approvals = []
@@ -80,7 +81,11 @@ test('agent shell policy and review payload', async (t) => {
       sessionId: id, kind, hostAlias: kind, ownerThreadId: 'thread', command: 'setup --token privateValue'
     } : null,
     getExecSessionTail: () => kind === 'local' ? 'Update now? [Y/n]' : '请输入密码：',
-    writeExecStdin: async (id, input) => { calls.push(input); return result },
+    writeExecStdin: async (id, input, options) => {
+      calls.push(input)
+      writes.push(options)
+      return result
+    },
     execUnified: async command => { calls.push(command); return result }
   })
   const executor = new AgentToolExecutor({
@@ -91,8 +96,8 @@ test('agent shell policy and review payload', async (t) => {
   })
   const tools = createAgentTools(executor)
   let id = 0
-  const send = (sessionId, chars) => tools.write_stdin.execute(
-    { sessionId, chars }, { toolCallId: String(++id) }
+  const send = (sessionId, chars, mode) => tools.write_stdin.execute(
+    { sessionId, chars, mode }, { toolCallId: String(++id) }
   )
   const exec = (command, hostId = '-1') => tools.exec_command.execute(
     { command, hostId, cwd: process.cwd(), summary: 'test', reason: 'test' }, { toolCallId: String(++id) }
@@ -128,6 +133,19 @@ test('agent shell policy and review payload', async (t) => {
   assert.equal(approvals.length, 2)
   assert.equal(model.doGenerateCalls.length, 3)
   assert.deepEqual(calls.slice(-2), ['setup', 'y\n'])
+  const source = "token = 'privateValue'\n" + '# 保留缩进\n'.repeat(30) + 'print(42)'
+  executor.deps.approvalPolicy = 'confirm-all'
+  await send('local', source, 'code')
+  assert.ok(approvals.at(-1).command.endsWith('print(42)'))
+  assert.doesNotMatch(approvals.at(-1).command, /privateValue|fromhex/)
+  assert.equal(calls.at(-1), 'y\n')
+  executor.deps.approvalPolicy = 'full-auto'
+  await send('local', source, 'code')
+  assert.equal(calls.at(-1), source)
+  assert.equal(writes.at(-1).mode, 'code')
+  assert.doesNotMatch(writes.at(-1).reviewedCode, /privateValue/)
+  await send('remote', 'example', 'paste')
+  assert.equal(writes.at(-1).mode, 'paste')
   assert.equal((await exec('ls', '')).ok, false)
   assert.equal((await send('unknown', 'y')).ok, false)
 })

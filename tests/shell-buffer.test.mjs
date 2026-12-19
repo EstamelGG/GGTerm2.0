@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
-import { ExecTranscript, resolveExecTty } from '../src/main/shell/exec-transcript.ts'
+import { ExecTranscript, isPythonRepl } from '../src/main/shell/exec-transcript.ts'
 import { ShellSessionBuffer } from '../src/main/shell/session-buffer.ts'
 
 test('incremental reads cross the history limit without replaying the entire window', () => {
@@ -43,11 +43,11 @@ test('never fabricate hidden inputs, credentials, or cursor movement', () => {
   }
 })
 
-test('Python REPL uses native echo unless a pipe is explicitly requested', () => {
-  assert.equal(resolveExecTty('/usr/bin/python3.11 -i'), true)
-  assert.equal(resolveExecTty('python3 -i', false), false)
-  assert.equal(resolveExecTty('python3 -i script.py'), false)
-  assert.equal(resolveExecTty('python3 -i | cat'), false)
+test('only standalone Python REPLs qualify for code input, explicit PTYs keep native echo', () => {
+  assert.equal(isPythonRepl('/usr/bin/python3.11 -i'), true)
+  assert.equal(isPythonRepl('python3 -i'), true)
+  assert.equal(isPythonRepl('python3 -i script.py'), false)
+  assert.equal(isPythonRepl('python3 -i | cat'), false)
   const log = new ExecTranscript('python3 -i', true)
   log.append('>>> ')
   log.noteInput('1+1\n')

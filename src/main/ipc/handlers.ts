@@ -1218,8 +1218,8 @@ export function registerIpcHandlers(
   }
 
   ipcMain.handle(IPC_CHANNELS.SHELL_WRITE, (_event, input: ShellWriteInput) =>
-    withShellSession(input.sessionId, (session) => {
-      session.writeInput(input.data)
+    withShellSession(input.sessionId, async (session) => {
+      await session.writeInput(input.data)
       return { output: '', closed: session.isClosed() }
     })
   )

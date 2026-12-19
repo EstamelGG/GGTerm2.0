@@ -1,13 +1,9 @@
 const BLOCK_SIZE = 16_384
 const MAX_CHARS = 1_000_000
 
-/** Only infer a PTY for a standalone interactive interpreter, never a script or pipeline. */
+/** Recognize only standalone interactive Python commands, never a script or pipeline. */
 export function isPythonRepl(command: string): boolean {
-  return /^(?:[\w./-]+\/)?python(?:\d+(?:\.\d+)*)?\s+-i$/.test(command.trim())
-}
-
-export function resolveExecTty(command: string, requested?: boolean): boolean {
-  return requested ?? isPythonRepl(command)
+  return /^(?:[\w.@+/-]+\/)?python(?:\d+(?:\.\d+)*)?[ \t]+-i$/.test(command.trim())
 }
 
 /** Absolute UTF-16 offsets survive eviction of the oldest blocks. */
@@ -79,6 +75,11 @@ export class ExecTranscript {
         this.start += drop
       }
     }
+  }
+
+  noteCode(source: string): void {
+    this.pendingLines = []
+    this.store(source.endsWith('\n') ? source : source + '\n')
   }
 
   /** Never mirror arbitrary stdin. A real PTY controls its own echo, including secret prompts. */

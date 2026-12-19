@@ -52,6 +52,7 @@ import {
   updateManagedSkill
 } from '../plugins/skills'
 import type { UnifiedExecResult, UnifiedExecSessionSummary } from '../shell/types'
+import { SHELL_INPUT_MODES } from '../shell/shell-input'
 import { prepareShellReview } from './shell-review'
 import {
   truncateText,
@@ -290,6 +291,7 @@ function normalizeAccountScope(
 
 function summarizeUnifiedExecResult(result: UnifiedExecResult): string {
   const combined = result.output.trim() || result.stderr?.trim() || ''
+  if (result.error) return truncateText(result.error, 800)
   if (result.running) {
     const prefix = result.sessionId
       ? `仍在运行（sessionId: ${result.sessionId}，${result.durationMs}ms）`
@@ -302,10 +304,9 @@ function summarizeUnifiedExecResult(result: UnifiedExecResult): string {
       : `执行完成（exit ${result.exitCode ?? 0}，${result.durationMs}ms）`
   }
   return truncateText(
-    result.error ||
-      result.stderr?.trim() ||
-      result.output.trim() ||
-      `命令执行失败（exit ${result.exitCode ?? 'unknown'}）`,
+    result.stderr?.trim() ||
+    result.output.trim() ||
+    `命令执行失败（exit ${result.exitCode ?? 'unknown'}）`,
     800
   )
 }
@@ -1856,7 +1857,7 @@ export function createAgentTools(
 
   const execTools: ToolSet = {
     exec_command: tool({
-      description: `Execute a command on an authorized remote SSH host or on the local machine inside an authorized local directory. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" for local execution, or an authorized remote host ID for SSH; never omit hostId. Do not default to local execution when no target host was specified: ask the user to confirm the target host or local execution first. Local and remote execution follow the same active approval policy. Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Set tty: true for interactive programs, REPLs, sudo prompts, or commands requiring a PTY. Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.`,
+      description: `Execute a command on an authorized remote SSH host or on the local machine inside an authorized local directory. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" for local execution, or an authorized remote host ID for SSH; never omit hostId. Do not default to local execution when no target host was specified: ask the user to confirm the target host or local execution first. Local and remote execution follow the same active approval policy. Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Use tty: true for terminal UIs and sudo. For persistent Python use python3 -i with tty: false and write_stdin mode="code". Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.`,
       inputSchema: z.object({
         command: z.string().min(1),
         summary: z
@@ -1877,7 +1878,7 @@ export function createAgentTools(
         tty: z
           .boolean()
           .optional()
-          .describe('Allocate a PTY for interactive prompts, REPLs, or sudo. Defaults to true for standalone python -i, false otherwise.'),
+          .describe('Allocate a PTY only for programs that require one. Defaults to false, including python3 -i.'),
         yieldMs: z
           .number()
           .int()
@@ -1978,6 +1979,9 @@ export function createAgentTools(
         'Write characters to a running exec_command session (local or remote), or poll for newly produced output when chars is empty. Include "\\n" to submit a line or pass "\\x03" to send Ctrl+C. Local and remote input follow the same approval policy.',
       inputSchema: z.object({
         sessionId: z.string().min(1),
+        mode: z.enum(SHELL_INPUT_MODES).optional().describe(
+          'raw (default) for keystrokes, input() replies and signals. paste inserts text in a bracketed-paste PTY without Enter. code executes complete original Python source in a non-PTY python3 -i session, preserving variables. Use print for results.'
+        ),
         chars: z
           .string()
           .default('')
@@ -2002,14 +2006,13 @@ export function createAgentTools(
         const session = requireOwnedExecSession(executor, input.sessionId)
         if (isFailure(session)) return session
         const chars = input.chars ?? ''
+        const mode = input.mode ?? 'raw'
         const isPollOnly = chars.length === 0
-        const reason =
-          input.reason?.trim() ||
-          (isPollOnly
-            ? '轮询运行中的命令输出'
-            : chars === '\x03'
-              ? '向运行中的命令发送 Ctrl+C'
-              : '向运行中的命令发送交互输入')
+        const target = '（' + session.hostAlias + ' · ' + session.sessionId + '）'
+        const interrupt = mode === 'raw' && chars === '\x03'
+        const operation = { code: '执行 Python 源码', paste: '粘贴文本', raw: '发送交互输入' }[mode]
+        const reason = input.reason?.trim() ||
+          (isPollOnly ? '轮询运行中的命令输出' : interrupt ? '向运行中的命令发送 Ctrl+C' : operation)
         const manager = session.kind === 'remote' ? sshManager : localShellManager
         const shellReview = isPollOnly ? undefined : prepareShellReview({
           command: session.command,
@@ -2019,11 +2022,13 @@ export function createAgentTools(
           goal: executor.deps.userGoal,
           reason
         })
-        const action = isPollOnly
-          ? `读取命令会话输出（${session.hostAlias} · ${session.sessionId}）`
-          : chars === '\x03'
-            ? `中断命令会话（${session.hostAlias} · ${session.sessionId}）`
-            : `向 ${session.hostAlias} 会话 ${session.sessionId} 输入：${previewInput(shellReview?.input ?? '')}`
+        const reviewed = shellReview?.input ?? ''
+        let action = operation + target + '\n' + reviewed
+        if (isPollOnly) action = '读取命令会话输出' + target
+        else if (interrupt) action = '中断命令会话' + target
+        else if (mode === 'raw') {
+          action = '向 ' + session.hostAlias + ' 会话 ' + session.sessionId + ' 输入：' + previewInput(reviewed)
+        }
 
         return executor.runGated({
           toolName: 'write_stdin',
@@ -2039,6 +2044,9 @@ export function createAgentTools(
           audit: !isPollOnly,
           execute: async (onOutput) =>
             manager.writeExecStdin(session.sessionId, chars, {
+              mode,
+              abortSignal,
+              reviewedCode: mode === 'code' ? shellReview?.input : undefined,
               yieldMs: input.yieldMs,
               maxChars: input.maxChars,
               onOutput

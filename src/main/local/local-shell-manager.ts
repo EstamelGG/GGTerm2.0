@@ -9,7 +9,8 @@ import { expandHomePath } from './local-files'
 import { errorMessage } from '@shared/error-message'
 import type { ShellLaunchKind } from '@shared/ipc'
 import { execStartFailure, ShellSessionManager, type ExecOptions } from '../shell/shell-session-manager'
-import { isPythonRepl, resolveExecTty } from '../shell/exec-transcript'
+import { ShellInput } from '../shell/shell-input'
+import { isPythonRepl } from '../shell/exec-transcript'
 import { ShellSessionBuffer } from '../shell/session-buffer'
 import type { ManagedShellSession, UnifiedExecResult } from '../shell/types'
 
@@ -167,7 +168,7 @@ export class LocalShellManager extends ShellSessionManager {
     options: LocalUnifiedExecOptions = {}
   ): Promise<UnifiedExecResult> {
     const started = Date.now()
-    const tty = resolveExecTty(command, options.tty)
+    const tty = options.tty ?? false
 
     let cwd: string
     try {
@@ -206,25 +207,11 @@ export class LocalShellManager extends ShellSessionManager {
       cwd,
       tty,
       createdAt: now,
-      writeInput(chars) {
-        if (ptyProcess) {
-          ptyProcess.write(chars)
-          return true
-        }
-        if (!childProcess) return false
-        if (chars === '\x03') {
-          childProcess.kill('SIGINT')
-          return false
-        }
-        const stdin = childProcess.stdin
-        if (!stdin || stdin.destroyed) return false
-        if (chars === '\x04' && isPythonRepl(command)) {
-          stdin.end()
-          return false
-        }
-        stdin.write(chars)
-        return true
-      },
+      input: new ShellInput(ptyProcess ? (text) => ptyProcess.write(text) : childProcess!.stdin!, {
+        tty,
+        python: isPythonRepl(command),
+        interrupt: () => childProcess?.kill('SIGINT')
+      }),
       terminate() {
         try {
           ptyProcess?.kill()
@@ -240,6 +227,7 @@ export class LocalShellManager extends ShellSessionManager {
       ptyProcess.onData(session.stdout)
       ptyProcess.onExit(({ exitCode }) => session.finish(exitCode))
     } else if (childProcess) {
+      childProcess.stdin?.on('error', (error) => session.finish(null, error.message))
       childProcess.stdout?.setEncoding('utf8').on('data', session.stdout)
       childProcess.stderr?.setEncoding('utf8').on('data', session.stderr)
       childProcess.on('error', (error) => session.finish(null, error.message))
@@ -257,9 +245,11 @@ export class LocalShellManager extends ShellSessionManager {
     const id = `local-shell-${randomUUID().slice(0, 8)}`
     const createdAt = Date.now()
 
+    const input = new ShellInput((text) => ptyProcess.write(text), { tty: true })
     ptyProcess.onData((data) => buffer.append(data))
     ptyProcess.onExit(({ exitCode }) => {
       buffer.append(`\r\n[本地 Shell 已退出，退出码 ${exitCode}]\r\n`)
+      input.close()
       buffer.markClosed()
     })
 
@@ -271,14 +261,7 @@ export class LocalShellManager extends ShellSessionManager {
       label: `本地 · ${cwd}`,
       cwd,
       createdAt,
-      writeInput(data) {
-        if (buffer.isClosed()) return
-        try {
-          ptyProcess.write(data)
-        } catch {
-          // Ignore input after the PTY has exited.
-        }
-      },
+      writeInput: (data) => input.write(data),
       readRaw: (waitMs, maxChars) => buffer.readRaw(waitMs, maxChars),
       resize(nextCols, nextRows) {
         try {
@@ -297,6 +280,7 @@ export class LocalShellManager extends ShellSessionManager {
         } catch {
           // Ignore kill errors after the PTY has exited.
         }
+        input.close()
         buffer.markClosed()
       },
       isClosed() {
