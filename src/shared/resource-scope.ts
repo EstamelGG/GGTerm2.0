@@ -16,7 +16,7 @@ function emptyResourceScope(): ResourceScope {
   return { localDirs: [], localFiles: [], hostIds: [] }
 }
 
-export function normalizeResourceScope(scope: ResourceScope): ResourceScope {
+function normalizeResourceScope(scope: ResourceScope): ResourceScope {
   const hostIds = uniqueStrings(scope.hostIds)
   const hostAccountScope: Record<string, string[]> = {}
   for (const hostId of hostIds) {

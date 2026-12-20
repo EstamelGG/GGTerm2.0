@@ -31,7 +31,6 @@ import {
   CloseIcon,
   ComposeIcon,
   CopyIcon,
-  DrawerToggleIcon,
   EditPencilIcon,
   EyeIcon,
   FolderIcon,
@@ -43,12 +42,12 @@ import {
   PinOffIcon,
   PlusIcon,
   SearchIcon,
-  SidebarToggleIcon,
   SubAgentTreeIcon,
   TerminalPromptIcon,
   ThreadChatIcon,
   TrashIcon
 } from './Icons'
+import { DrawerExpandButton, SidebarExpandButton } from './PaneToggleButtons'
 import { RejectionForm } from './RejectionForm'
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -81,6 +80,7 @@ interface SecondaryViewsProps {
   loadError: string | null
   sidebarCollapsed: boolean
   drawerCollapsed: boolean
+  hasUnseenDrawerTab?: boolean
   autoOpenAddHost?: boolean
   onExpandSidebar: () => void
   onExpandDrawer: () => void
@@ -533,6 +533,7 @@ export function SecondaryViews({
   loadError,
   sidebarCollapsed,
   drawerCollapsed,
+  hasUnseenDrawerTab = false,
   autoOpenAddHost = false,
   onExpandSidebar,
   onExpandDrawer,
@@ -1325,14 +1326,7 @@ export function SecondaryViews({
       }`}>
         <div className="flex min-w-0 items-center gap-2 overflow-hidden">
           {sidebarCollapsed && !integratedTitleBar && (
-            <button
-              type="button"
-              onClick={onExpandSidebar}
-              aria-label="展开左侧边栏"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <SidebarToggleIcon size={15} />
-            </button>
+            <SidebarExpandButton onClick={onExpandSidebar} />
           )}
           <h1 className="truncate whitespace-nowrap text-[15px] font-semibold text-[var(--ink-primary)]">
             {pageTitles[activeNav]}
@@ -1369,15 +1363,10 @@ export function SecondaryViews({
                 <span>新主机</span>
               </button>
               {drawerCollapsed && (
-                <button
-                  type="button"
+                <DrawerExpandButton
                   onClick={onExpandDrawer}
-                  aria-label="展开右侧面板"
-                  title="展开右侧面板"
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <DrawerToggleIcon size={15} />
-                </button>
+                  hasUnseenDrawerTab={hasUnseenDrawerTab}
+                />
               )}
             </>
           )}
@@ -1640,10 +1629,8 @@ export function SecondaryViews({
                       : undefined
                   const groupFolderPath = groupHost
                     ? groupHost.folderId
-                      ? buildFolderPath(folders, groupHost.folderId, '') ||
-                        groupHost.groupName ||
-                        '未分组'
-                      : groupHost.groupName?.trim() || '未分组'
+                      ? buildFolderPath(folders, groupHost.folderId, '') || '未分组'
+                      : '未分组'
                     : null
                   const groupAddress = groupHost ? getDefaultHostAddress(groupHost) : null
                   const groupEndpoint = groupAddress

@@ -62,6 +62,7 @@ import {
 import { Select, type SelectOption } from './Select'
 import { ExtensionsSettings } from './ExtensionsSettings'
 import { normalizeHexColor } from '../utils/color'
+import { appVersion, buildTime } from '../utils/app-metadata'
 
 interface SettingsPageProps {
   integratedTitleBar: boolean
@@ -418,7 +419,7 @@ export function SettingGroup({
   )
 }
 
-export function SettingRow({
+function SettingRow({
   title,
   searchName,
   description,
@@ -1653,7 +1654,12 @@ export function SettingsPage({
       <SettingGroup label="应用信息">
         <SettingRow title="版本">
           <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-secondary)]">
-            2.0.0
+            {appVersion}
+          </span>
+        </SettingRow>
+        <SettingRow title="构建时间">
+          <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-secondary)]">
+            {buildTime}
           </span>
         </SettingRow>
         <SettingRow title="更新地址">

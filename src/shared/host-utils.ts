@@ -200,8 +200,7 @@ export function buildTestHopFromHost(
     authMethod: acc.authMethod,
     password: acc.password,
     privateKeyPath: acc.privateKeyPath,
-    privateKey: acc.privateKey,
-    isSample: host.isSample
+    privateKey: acc.privateKey
   }
 }
 

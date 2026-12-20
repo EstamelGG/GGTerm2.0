@@ -30,6 +30,7 @@ export function RemoteShellQuickConnect({
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
+    if (!document.hasFocus()) return
     inputRef.current?.focus()
   }, [])
 

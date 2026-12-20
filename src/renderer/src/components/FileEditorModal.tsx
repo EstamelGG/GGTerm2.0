@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ReadLocalFileResult, WriteLocalFileResult } from '@shared/ipc'
+import { formatByteSize } from '@shared/local-file-format'
 import { getPathDisplayName } from '@shared/local-path'
 import { useDismissable } from '../hooks/useDismissable'
 import { ConfirmDialog } from './ConfirmDialog'
@@ -47,13 +48,6 @@ function normalizeLineEndings(value: string): string {
   return value.replace(/\r\n?/g, '\n')
 }
 
-function formatFileSize(bytes?: number): string {
-  if (bytes === undefined || !Number.isFinite(bytes)) return ''
-  if (bytes < 1024) return `${bytes} B`
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(bytes >= 10 * 1024 ? 0 : 1)} KB`
-  return `${(bytes / (1024 * 1024)).toFixed(1).replace(/\.0$/, '')} MB`
-}
-
 export function FileEditorModal({
   target,
   onClose,
@@ -90,7 +84,7 @@ export function FileEditorModal({
   const editable = isText && !isRemote
   const dirty = editable && content !== savedContent
   const usingMediaPreview = isMedia && !mediaError && mediaUrl !== null
-  const fileSizeLabel = formatFileSize(target.initial.size)
+  const fileSizeLabel = formatByteSize(target.initial.size, '')
   const lineCount = useMemo(() => content.split('\n').length, [content])
   const lineNumbers = useMemo(() => {
     const lines: string[] = []
@@ -152,7 +146,10 @@ export function FileEditorModal({
 
   useEffect(() => {
     if (!editable) return
-    const frame = requestAnimationFrame(() => textareaRef.current?.focus())
+    const frame = requestAnimationFrame(() => {
+      if (!document.hasFocus()) return
+      textareaRef.current?.focus()
+    })
     return () => cancelAnimationFrame(frame)
   }, [editable])
 

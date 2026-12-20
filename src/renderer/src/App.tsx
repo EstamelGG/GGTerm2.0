@@ -133,6 +133,7 @@ export function App() {
   )
   const [browserDownloads, setBrowserDownloads] = useState<BrowserDownloadEntry[]>([])
   const [agentBrowserTabIds, setAgentBrowserTabIds] = useState<Set<string>>(() => new Set())
+  const [drawerRevealFlashNonce, setDrawerRevealFlashNonce] = useState(0)
   const [resourceAuthorizations, setResourceAuthorizations] = useState<
     SessionResourceAuthorization[]
   >([])
@@ -443,10 +444,12 @@ export function App() {
     setDrawerFullscreen,
     tabs: activeDrawerTabs,
     activeTabId: activeDrawerTabId,
+    hasUnseenTab: hasUnseenDrawerTab,
     allBrowserTabs,
     openTabInStack,
     openDrawerTab,
     openAgentBrowserTab,
+    revealSessionTab,
     selectTab: handleSelectDrawerTab,
     addNewTab: handleAddNewTab,
     closeTab: handleCloseTab,
@@ -906,12 +909,34 @@ export function App() {
     const offBrowser = bridge.onBrowserOpenRequest((request) => {
       const targetSessionKey = request.sessionKey ?? sessionKeyRef.current
       const reveal =
-        targetSessionKey === sessionKeyRef.current && activeNavRef.current === 'chat'
-      openAgentBrowserTab(
+        Boolean(request.reveal) &&
+        targetSessionKey === sessionKeyRef.current &&
+        activeNavRef.current === 'chat'
+      const tabId = openAgentBrowserTab(
         targetSessionKey,
         { url: request.url, title: formatBrowserTabTitle(request.url) },
         { reveal }
       )
+      if (reveal) {
+        setDrawerRevealFlashNonce((value) => value + 1)
+      }
+      setAgentBrowserTabIds((previous) => {
+        if (previous.has(tabId)) return previous
+        const next = new Set(previous)
+        next.add(tabId)
+        return next
+      })
+    })
+    const offBrowserReveal = bridge.onBrowserRevealRequest((request) => {
+      const targetSessionKey = request.sessionKey ?? sessionKeyRef.current
+      revealSessionTab(request.tabId, targetSessionKey)
+      if (
+        request.highlight !== false &&
+        targetSessionKey === sessionKeyRef.current &&
+        activeNavRef.current === 'chat'
+      ) {
+        setDrawerRevealFlashNonce((value) => value + 1)
+      }
     })
     const offBrowserControl = bridge.onBrowserAgentControl((event) => {
       setAgentBrowserTabIds((previous) => {
@@ -927,9 +952,10 @@ export function App() {
       offData()
       offThreadTitle()
       offBrowser()
+      offBrowserReveal()
       offBrowserControl()
     }
-  }, [bridge, openAgentBrowserTab, refreshWorkspaceData])
+  }, [bridge, openAgentBrowserTab, refreshWorkspaceData, revealSessionTab])
 
   useEffect(() => {
     const onResize = () => {
@@ -1254,6 +1280,7 @@ export function App() {
     projectId: string,
     patch: {
       name: string
+      prompt?: string
       localDirs: string[]
       localFiles: string[]
       hostIds: string[]
@@ -2448,13 +2475,25 @@ export function App() {
               activeTabId={activeDrawerTabId}
               allBrowserTabs={allBrowserTabs}
               agentBrowserTabIds={agentBrowserTabIds}
+              onSyncAgentBrowserControl={(tabId, locked) => {
+                setAgentBrowserTabIds((previous) => {
+                  const has = previous.has(tabId)
+                  if (locked === has) return previous
+                  const next = new Set(previous)
+                  if (locked) next.add(tabId)
+                  else next.delete(tabId)
+                  return next
+                })
+              }}
               recentBrowserUrls={recentBrowserUrls}
               browserHistory={browserHistory}
               browserFavorites={browserFavorites}
               browserDownloads={browserDownloads}
               onToggleBrowserFavorite={handleToggleBrowserFavorite}
               onClearBrowserHistory={handleClearBrowserHistory}
+              isOpen={showRightDrawer}
               isFullscreen={isDrawerFullscreen}
+              revealFlashNonce={drawerRevealFlashNonce}
               sessionLocalDirs={selectedLocalDirs}
               sessionLocalFiles={selectedLocalFiles}
               scopedHosts={isHostsView ? hosts : scopedSessionHosts}
@@ -2539,6 +2578,7 @@ export function App() {
               showContextUsage={settings.showContextUsage}
               sidebarCollapsed={!leftVisible}
               drawerCollapsed={!drawerOpen}
+              hasUnseenDrawerTab={hasUnseenDrawerTab}
               isSending={isSending}
               onStopExecution={handleStopExecution}
               onResumeExecution={handleResumeExecution}
@@ -2590,6 +2630,7 @@ export function App() {
               loadError={loadError}
               sidebarCollapsed={!leftVisible}
               drawerCollapsed={!drawerOpen}
+              hasUnseenDrawerTab={hasUnseenDrawerTab}
               autoOpenAddHost={autoOpenAddHost}
               onExpandSidebar={openLeftDocked}
               onExpandDrawer={openRightDocked}

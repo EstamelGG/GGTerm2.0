@@ -132,6 +132,7 @@ const bridge: GGTermBridgeAPI = {
   activateBrowserView: (tabId: string) =>
     ipcRenderer.send(IPC_CHANNELS.BROWSER_ACTIVATE_VIEW, tabId),
   onBrowserOpenRequest: (listener) => subscribe(IPC_CHANNELS.BROWSER_OPEN_REQUEST, listener),
+  onBrowserRevealRequest: (listener) => subscribe(IPC_CHANNELS.BROWSER_REVEAL_REQUEST, listener),
   onBrowserAgentControl: (listener) => subscribe(IPC_CHANNELS.BROWSER_AGENT_CONTROL, listener),
   releaseBrowserAgentControl: (tabId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_RELEASE_AGENT_CONTROL, tabId),

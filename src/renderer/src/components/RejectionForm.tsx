@@ -14,7 +14,10 @@ export function RejectionForm({ open, disabled, count = 1, onCancel, onConfirm }
   const field = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
     if (!open) return
-    const frame = requestAnimationFrame(() => field.current?.focus())
+    const frame = requestAnimationFrame(() => {
+      if (!document.hasFocus()) return
+      field.current?.focus()
+    })
     return () => cancelAnimationFrame(frame)
   }, [open])
 

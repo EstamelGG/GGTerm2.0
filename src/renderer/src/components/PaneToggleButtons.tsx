@@ -1,0 +1,64 @@
+import { DrawerToggleIcon, SidebarToggleIcon } from './Icons'
+
+interface SidebarExpandButtonProps {
+  onClick: () => void
+  title?: string
+}
+
+export function SidebarExpandButton({
+  onClick,
+  title = '展开侧边栏 (⌘B)'
+}: SidebarExpandButtonProps) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label="展开左侧边栏"
+      title={title}
+      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+    >
+      <SidebarToggleIcon size={15} />
+    </button>
+  )
+}
+
+interface DrawerExpandButtonProps {
+  onClick: () => void
+  hasPendingApproval?: boolean
+  hasUnseenDrawerTab?: boolean
+}
+
+export function DrawerExpandButton({
+  onClick,
+  hasPendingApproval = false,
+  hasUnseenDrawerTab = false
+}: DrawerExpandButtonProps) {
+  const label = hasUnseenDrawerTab ? '展开右侧面板（有新的标签页）' : '展开右侧面板'
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      title={label}
+      className="relative inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+    >
+      <DrawerToggleIcon size={15} />
+      {hasPendingApproval && (
+        <span
+          aria-label="有待确认步骤"
+          className="absolute right-1 top-1 h-[6px] w-[6px] rounded-full bg-[var(--accent)]"
+        />
+      )}
+      {hasUnseenDrawerTab && (
+        <span
+          aria-hidden="true"
+          className="drawer-new-tab-dot pointer-events-none absolute bottom-1 right-1"
+        >
+          <span className="drawer-new-tab-ripple" />
+          <span className="drawer-new-tab-ripple drawer-new-tab-ripple-delayed" />
+          <span className="drawer-new-tab-core" />
+        </span>
+      )}
+    </button>
+  )
+}

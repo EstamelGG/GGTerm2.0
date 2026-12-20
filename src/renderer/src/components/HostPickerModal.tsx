@@ -79,7 +79,10 @@ export function HostPickerModal({
     setDraftIds(initialSelectedHostIds)
     setScope('all')
     setQuery('')
-    setTimeout(() => searchRef.current?.focus(), 0)
+    setTimeout(() => {
+      if (!document.hasFocus()) return
+      searchRef.current?.focus()
+    }, 0)
   }, [open, initialSelectedHostIds])
 
   useEffect(() => {

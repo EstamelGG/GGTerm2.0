@@ -40,9 +40,9 @@ const CURSOR_BOOTSTRAP_SCRIPT = String.raw`
     '.layer { position: fixed; inset: 0; pointer-events: none; }',
     '.ring {',
     '  position: fixed; left: 0; top: 0; width: 0; height: 0; opacity: 0;',
-    '  border: 2px solid #2563eb; border-radius: 6px;',
+    '  border: 1.5px solid #2563eb; border-left-width: 1px; border-radius: 6px;',
     '  background: rgba(37, 99, 235, 0.10);',
-    '  box-shadow: 0 0 0 3px rgba(37, 99, 235, 0.14);',
+    '  box-shadow: 4px 0 0 rgba(37, 99, 235, 0.14);',
     '  transition: transform 220ms cubic-bezier(0.22, 1, 0.36, 1), width 220ms cubic-bezier(0.22, 1, 0.36, 1), height 220ms cubic-bezier(0.22, 1, 0.36, 1), opacity 180ms ease;',
     '}',
     '.ripple {',
@@ -164,11 +164,13 @@ const CURSOR_BOOTSTRAP_SCRIPT = String.raw`
 
       if (ringTimer) clearTimeout(ringTimer);
       if (opts.rect && opts.rect.width > 0 && opts.rect.height > 0) {
-        const pad = 2;
-        const rx = Math.max(0, Math.round(opts.rect.x - pad));
-        const ry = Math.max(0, Math.round(opts.rect.y - pad));
-        const rw = Math.max(4, Math.round(opts.rect.width + pad * 2));
-        const rh = Math.max(4, Math.round(opts.rect.height + pad * 2));
+        const leftPad = 0;
+        const rightPad = 5;
+        const verticalPad = 2;
+        const rx = Math.max(0, Math.round(opts.rect.x - leftPad));
+        const ry = Math.max(0, Math.round(opts.rect.y - verticalPad));
+        const rw = Math.max(4, Math.round(opts.rect.width + leftPad + rightPad));
+        const rh = Math.max(4, Math.round(opts.rect.height + verticalPad * 2));
         ring.style.transform = 'translate3d(' + rx + 'px,' + ry + 'px,0)';
         ring.style.width = rw + 'px';
         ring.style.height = rh + 'px';
@@ -218,7 +220,7 @@ export async function showAgentCursor(
     const payload = JSON.stringify(update)
     const result = (await contents.executeJavaScript(
       `(${CURSOR_BOOTSTRAP_SCRIPT}).update(${payload})`,
-      true
+      false
     )) as { x?: number; y?: number } | null
     if (result && typeof result.x === 'number' && typeof result.y === 'number') {
       return { x: result.x, y: result.y }

@@ -92,6 +92,7 @@ export const IPC_CHANNELS = {
   BROWSER_UNREGISTER_VIEW: 'ggterm:browser:unregister-view',
   BROWSER_ACTIVATE_VIEW: 'ggterm:browser:activate-view',
   BROWSER_OPEN_REQUEST: 'ggterm:browser:open-request',
+  BROWSER_REVEAL_REQUEST: 'ggterm:browser:reveal-request',
   BROWSER_AGENT_CONTROL: 'ggterm:browser:agent-control',
   BROWSER_RELEASE_AGENT_CONTROL: 'ggterm:browser:release-agent-control',
   BROWSER_DOWNLOADS_LIST: 'ggterm:browser:downloads-list',
@@ -170,6 +171,13 @@ export interface BrowserOpenRequestEvent {
   requestId: string
   url: string
   sessionKey?: string
+  reveal?: boolean
+}
+
+export interface BrowserRevealRequestEvent {
+  tabId: string
+  sessionKey?: string
+  highlight?: boolean
 }
 
 export interface LocalOpenRequestEvent {
@@ -317,6 +325,7 @@ export interface FetchUrlTitleResult {
 
 export interface CreateProjectInput extends ResourceScope {
   name: string
+  prompt?: string
 }
 
 export interface CreateThreadInput extends ResourceScope {
@@ -332,7 +341,6 @@ export interface CreateHostInput {
   hostname: string
   port: number
   username: string
-  groupName: string
   folderId?: string | null
   authMethod: 'key' | 'password'
   accounts?: HostAccount[]
@@ -355,7 +363,6 @@ export interface TestConnectionHopInput {
   password?: string
   privateKeyPath?: string
   privateKey?: string
-  isSample?: boolean
 }
 
 export interface TestHostConnectionInput {
@@ -483,7 +490,6 @@ export interface ExecSessionViewResult {
   createdAt?: number
   lastActivityAt?: number
   transcript?: string
-  recovered?: boolean
   /** End offset. A non-contiguous response replaces the current terminal buffer. */
   offset?: number
   error?: string
@@ -602,6 +608,7 @@ export interface GGTermBridgeAPI {
   unregisterBrowserView: (tabId: string) => void
   activateBrowserView: (tabId: string) => void
   onBrowserOpenRequest: (listener: (event: BrowserOpenRequestEvent) => void) => () => void
+  onBrowserRevealRequest: (listener: (event: BrowserRevealRequestEvent) => void) => () => void
   onBrowserAgentControl: (listener: (event: BrowserAgentControlEvent) => void) => () => void
   releaseBrowserAgentControl: (tabId: string) => Promise<boolean>
   listBrowserDownloads: () => Promise<BrowserDownloadEntry[]>

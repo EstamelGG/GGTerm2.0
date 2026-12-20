@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DrawerTab, DrawerTabKind, PrimaryNavKey } from '@shared/types'
 
 export interface PersistedBrowserTabEntry {
@@ -20,11 +20,30 @@ const TAB_TITLES: Record<DrawerTabKind, string> = {
 interface DrawerTabState {
   tabs: DrawerTab[]
   activeTabId: string
+  unseenTabIds?: string[]
 }
 
 const DEFAULT_SESSION_DRAWER: DrawerTabState = {
   tabs: [{ id: 'tab-initial', kind: 'new-tab', title: '新标签页' }],
-  activeTabId: 'tab-initial'
+  activeTabId: 'tab-initial',
+  unseenTabIds: []
+}
+
+const DEFAULT_ASSET_DRAWER: DrawerTabState = {
+  tabs: [{ id: 'asset-metrics', kind: 'metrics', title: '性能卡片' }],
+  activeTabId: 'asset-metrics',
+  unseenTabIds: []
+}
+
+function pruneUnseenTabIds(unseenTabIds: string[] | undefined, nextTabs: DrawerTab[]): string[] {
+  if (!unseenTabIds?.length) return []
+  const validIds = new Set(nextTabs.map((tab) => tab.id))
+  return unseenTabIds.filter((id) => validIds.has(id))
+}
+
+function appendUnseenTabId(unseenTabIds: string[] | undefined, tabId: string): string[] {
+  if (!unseenTabIds?.length) return [tabId]
+  return unseenTabIds.includes(tabId) ? unseenTabIds : [...unseenTabIds, tabId]
 }
 
 export function getShellPaneKey(
@@ -51,12 +70,36 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerFullscreen, setDrawerFullscreen] = useState(false)
   const [sessionDrawerByKey, setSessionDrawerByKey] = useState<Record<string, DrawerTabState>>({})
-  const [assetDrawerTabs, setAssetDrawerTabs] = useState<DrawerTab[]>([
-    { id: 'asset-metrics', kind: 'metrics', title: '性能卡片' }
-  ])
-  const [activeAssetTabId, setActiveAssetTabId] = useState('asset-metrics')
+  const [assetDrawer, setAssetDrawer] = useState<DrawerTabState>(DEFAULT_ASSET_DRAWER)
+
+  const drawerOpenRef = useRef(drawerOpen)
+  drawerOpenRef.current = drawerOpen
+  const activeNavRef = useRef(activeNav)
+  activeNavRef.current = activeNav
+  const sessionKeyRef = useRef(sessionKey)
+  sessionKeyRef.current = sessionKey
 
   const currentSessionDrawer = sessionDrawerByKey[sessionKey] ?? DEFAULT_SESSION_DRAWER
+
+  useEffect(() => {
+    if (!drawerOpen) return
+    if (activeNav === 'hosts') {
+      setAssetDrawer((prev) =>
+        prev.unseenTabIds?.length ? { ...prev, unseenTabIds: [] } : prev
+      )
+      return
+    }
+    if (activeNav === 'chat') {
+      setSessionDrawerByKey((prevMap) => {
+        const current = prevMap[sessionKey]
+        if (!current?.unseenTabIds?.length) return prevMap
+        return {
+          ...prevMap,
+          [sessionKey]: { ...current, unseenTabIds: [] }
+        }
+      })
+    }
+  }, [activeNav, drawerOpen, sessionKey])
 
   const updateSessionDrawer = useCallback(
     (updater: (prev: DrawerTabState) => DrawerTabState) => {
@@ -68,11 +111,23 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     [sessionKey]
   )
 
+  const updateActiveDrawer = useCallback(
+    (updater: (prev: DrawerTabState) => DrawerTabState) => {
+      if (activeNav === 'hosts') {
+        setAssetDrawer(updater)
+      } else {
+        updateSessionDrawer(updater)
+      }
+    },
+    [activeNav, updateSessionDrawer]
+  )
+
   const openTabInStack = useCallback(
     (
       stack: 'session' | 'asset',
       kind: Exclude<DrawerTabKind, 'new-tab'>,
       options?: {
+        tabId?: string
         hostId?: string
         subAgentId?: string
         title?: string
@@ -82,9 +137,14 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
       },
       behavior?: { revealDrawer?: boolean }
     ) => {
-      if (behavior?.revealDrawer !== false) {
+      const willReveal = behavior?.revealDrawer !== false
+      if (willReveal) {
         setDrawerOpen(true)
       }
+      const isVisibleNow =
+        willReveal ||
+        (drawerOpenRef.current &&
+          (stack === 'asset' ? activeNavRef.current === 'hosts' : activeNavRef.current === 'chat'))
 
       const applyTabOpen = (prev: DrawerTabState): DrawerTabState => {
         const existing =
@@ -113,14 +173,20 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
                     : t
                 )
               : prev.tabs
-          return { tabs: updatedTabs, activeTabId: existing.id }
+          return {
+            tabs: updatedTabs,
+            activeTabId: existing.id,
+            unseenTabIds: isVisibleNow ? [] : prev.unseenTabIds
+          }
         }
 
         const activeIsNewTab = prev.tabs.find((t) => t.id === prev.activeTabId)?.kind === 'new-tab'
         if (activeIsNewTab) {
-          const nextId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${kind}${
-            options?.hostId ? `-${options.hostId}` : ''
-          }`
+          const nextId =
+            options?.tabId ??
+            `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${kind}${
+              options?.hostId ? `-${options.hostId}` : ''
+            }`
           return {
             activeTabId: nextId,
             tabs: prev.tabs.map((t) =>
@@ -135,14 +201,17 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
                     url: options?.url
                   }
                 : t
-            )
+            ),
+            unseenTabIds: isVisibleNow ? [] : appendUnseenTabId(prev.unseenTabIds, nextId)
           }
         }
 
         const newTab: DrawerTab = {
-          id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${kind}${
-            options?.hostId ? `-${options.hostId}` : ''
-          }`,
+          id:
+            options?.tabId ??
+            `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${kind}${
+              options?.hostId ? `-${options.hostId}` : ''
+            }`,
           kind,
           title: options?.title ?? TAB_TITLES[kind],
           hostId: options?.hostId,
@@ -151,21 +220,18 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
         }
         return {
           tabs: [...prev.tabs, newTab],
-          activeTabId: options?.background ? prev.activeTabId : newTab.id
+          activeTabId: options?.background ? prev.activeTabId : newTab.id,
+          unseenTabIds: isVisibleNow ? [] : appendUnseenTabId(prev.unseenTabIds, newTab.id)
         }
       }
 
       if (stack === 'asset') {
-        setAssetDrawerTabs((prevTabs) => {
-          const res = applyTabOpen({ tabs: prevTabs, activeTabId: activeAssetTabId })
-          setActiveAssetTabId(res.activeTabId)
-          return res.tabs
-        })
+        setAssetDrawer(applyTabOpen)
       } else {
         updateSessionDrawer(applyTabOpen)
       }
     },
-    [activeAssetTabId, updateSessionDrawer]
+    [updateSessionDrawer]
   )
 
   const openDrawerTab = useCallback(
@@ -195,21 +261,29 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
       targetSessionKey: string,
       options: { url: string; title?: string },
       behavior?: { reveal?: boolean }
-    ) => {
+    ): string => {
+      const nextId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-browser`
       if (behavior?.reveal && targetSessionKey === sessionKey) {
         openTabInStack('session', 'browser', {
+          tabId: nextId,
           url: options.url,
           title: options.title,
           forceNew: true,
-          background: true
+          background: false
         })
-        return
+        return nextId
       }
       setSessionDrawerByKey((prevMap) => {
         const current = prevMap[targetSessionKey] ?? DEFAULT_SESSION_DRAWER
+        const isVisibleNow =
+          drawerOpenRef.current &&
+          activeNavRef.current === 'chat' &&
+          targetSessionKey === sessionKeyRef.current
+        const nextUnseenTabIds = isVisibleNow
+          ? []
+          : appendUnseenTabId(current.unseenTabIds, nextId)
         const activeTab = current.tabs.find((tab) => tab.id === current.activeTabId)
         if (activeTab?.kind === 'new-tab') {
-          const nextId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-browser`
           return {
             ...prevMap,
             [targetSessionKey]: {
@@ -224,12 +298,13 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
                       url: options.url
                     }
                   : tab
-              )
+              ),
+              unseenTabIds: nextUnseenTabIds
             }
           }
         }
         const newTab: DrawerTab = {
-          id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-browser`,
+          id: nextId,
           kind: 'browser',
           title: options.title ?? TAB_TITLES.browser,
           url: options.url
@@ -238,23 +313,45 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
           ...prevMap,
           [targetSessionKey]: {
             tabs: [...current.tabs, newTab],
-            activeTabId: current.activeTabId
+            activeTabId: current.activeTabId,
+            unseenTabIds: nextUnseenTabIds
           }
         }
       })
+      return nextId
     },
     [openTabInStack, sessionKey]
   )
 
-  const selectTab = useCallback(
-    (tabId: string) => {
-      if (activeNav === 'hosts') {
-        setActiveAssetTabId(tabId)
-      } else {
-        updateSessionDrawer((prev) => ({ ...prev, activeTabId: tabId }))
+  const revealSessionTab = useCallback(
+    (tabId: string, targetSessionKey: string) => {
+      setSessionDrawerByKey((prevMap) => {
+        const current = prevMap[targetSessionKey]
+        if (!current || !current.tabs.some((tab) => tab.id === tabId)) return prevMap
+        return {
+          ...prevMap,
+          [targetSessionKey]: {
+            ...current,
+            activeTabId: tabId,
+            unseenTabIds:
+              targetSessionKey === sessionKeyRef.current && activeNavRef.current === 'chat'
+                ? []
+                : current.unseenTabIds
+          }
+        }
+      })
+      if (targetSessionKey === sessionKeyRef.current && activeNavRef.current === 'chat') {
+        setDrawerOpen(true)
       }
     },
-    [activeNav, updateSessionDrawer]
+    []
+  )
+
+  const selectTab = useCallback(
+    (tabId: string) => {
+      updateActiveDrawer((prev) => ({ ...prev, activeTabId: tabId }))
+    },
+    [updateActiveDrawer]
   )
 
   const addNewTab = useCallback(() => {
@@ -263,123 +360,92 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
       kind: 'new-tab',
       title: '新标签页'
     }
-    if (activeNav === 'hosts') {
-      setAssetDrawerTabs((prev) => [...prev, newTab])
-      setActiveAssetTabId(newTab.id)
-    } else {
-      updateSessionDrawer((prev) => ({
-        tabs: [...prev.tabs, newTab],
-        activeTabId: newTab.id
-      }))
-    }
-  }, [activeNav, updateSessionDrawer])
+    const isVisibleNow =
+      drawerOpenRef.current &&
+      (activeNav === 'hosts' || activeNavRef.current === 'chat')
+    updateActiveDrawer((prev) => ({
+      tabs: [...prev.tabs, newTab],
+      activeTabId: newTab.id,
+      unseenTabIds: isVisibleNow ? [] : appendUnseenTabId(prev.unseenTabIds, newTab.id)
+    }))
+  }, [activeNav, updateActiveDrawer])
 
   const closeTab = useCallback(
     (tabId: string) => {
-      const currentTabs = activeNav === 'hosts' ? assetDrawerTabs : currentSessionDrawer.tabs
-      const targetTabsIndex = currentTabs.findIndex((t) => t.id === tabId)
-      if (targetTabsIndex < 0) return
+      const currentTabs = activeNav === 'hosts' ? assetDrawer.tabs : currentSessionDrawer.tabs
+      if (!currentTabs.some((t) => t.id === tabId)) return
 
       if (currentTabs.length <= 1) {
         const blankTab = createBlankTab()
-        if (activeNav === 'hosts') {
-          setAssetDrawerTabs([blankTab])
-          setActiveAssetTabId(blankTab.id)
-        } else {
-          updateSessionDrawer(() => ({ tabs: [blankTab], activeTabId: blankTab.id }))
-        }
+        updateActiveDrawer(() => ({
+          tabs: [blankTab],
+          activeTabId: blankTab.id,
+          unseenTabIds: []
+        }))
         setDrawerOpen(false)
         return
       }
 
-      if (activeNav === 'hosts') {
-        setAssetDrawerTabs((prev) => {
-          const idx = prev.findIndex((t) => t.id === tabId)
-          const next = prev.filter((t) => t.id !== tabId)
-          if (activeAssetTabId === tabId) {
-            const fallback = next[Math.max(0, idx - 1)] ?? next[0]
-            if (fallback) setActiveAssetTabId(fallback.id)
-          }
-          return next
-        })
-        return
-      }
-      updateSessionDrawer((prev) => {
+      updateActiveDrawer((prev) => {
         const idx = prev.tabs.findIndex((t) => t.id === tabId)
+        if (idx < 0) return prev
         const next = prev.tabs.filter((t) => t.id !== tabId)
         const nextActive =
           prev.activeTabId === tabId
             ? (next[Math.max(0, idx - 1)] ?? next[0])?.id ?? prev.activeTabId
             : prev.activeTabId
-        return { tabs: next, activeTabId: nextActive }
+        return {
+          tabs: next,
+          activeTabId: nextActive,
+          unseenTabIds: pruneUnseenTabIds(prev.unseenTabIds, next)
+        }
       })
     },
-    [
-      activeNav,
-      activeAssetTabId,
-      assetDrawerTabs,
-      currentSessionDrawer.activeTabId,
-      currentSessionDrawer.tabs,
-      updateSessionDrawer
-    ]
+    [activeNav, assetDrawer.tabs, currentSessionDrawer.tabs, updateActiveDrawer]
   )
 
   const closeOtherTabs = useCallback(
     (tabId: string) => {
-      if (activeNav === 'hosts') {
-        const target = assetDrawerTabs.find((t) => t.id === tabId)
-        if (!target || assetDrawerTabs.length <= 1) return
-        setAssetDrawerTabs([target])
-        setActiveAssetTabId(target.id)
-        return
-      }
-
-      updateSessionDrawer((prev) => {
+      updateActiveDrawer((prev) => {
         const target = prev.tabs.find((t) => t.id === tabId)
         if (!target || prev.tabs.length <= 1) return prev
-        return { tabs: [target], activeTabId: target.id }
+        const next = [target]
+        return {
+          tabs: next,
+          activeTabId: target.id,
+          unseenTabIds: pruneUnseenTabIds(prev.unseenTabIds, next)
+        }
       })
     },
-    [activeNav, assetDrawerTabs, updateSessionDrawer]
+    [updateActiveDrawer]
   )
 
   const closeTabsToRight = useCallback(
     (tabId: string) => {
-      if (activeNav === 'hosts') {
-        const idx = assetDrawerTabs.findIndex((t) => t.id === tabId)
-        if (idx < 0 || idx >= assetDrawerTabs.length - 1) return
-        const next = assetDrawerTabs.slice(0, idx + 1)
-        setAssetDrawerTabs(next)
-        if (!next.some((t) => t.id === activeAssetTabId)) {
-          setActiveAssetTabId(tabId)
-        }
-        return
-      }
-
-      updateSessionDrawer((prev) => {
+      updateActiveDrawer((prev) => {
         const idx = prev.tabs.findIndex((t) => t.id === tabId)
         if (idx < 0 || idx >= prev.tabs.length - 1) return prev
         const next = prev.tabs.slice(0, idx + 1)
         const activeStillExists = next.some((t) => t.id === prev.activeTabId)
         return {
           tabs: next,
-          activeTabId: activeStillExists ? prev.activeTabId : tabId
+          activeTabId: activeStillExists ? prev.activeTabId : tabId,
+          unseenTabIds: pruneUnseenTabIds(prev.unseenTabIds, next)
         }
       })
     },
-    [activeNav, activeAssetTabId, assetDrawerTabs, updateSessionDrawer]
+    [updateActiveDrawer]
   )
 
   const closeAllTabs = useCallback(() => {
     const blankTab = createBlankTab()
-    if (activeNav === 'hosts') {
-      setAssetDrawerTabs([blankTab])
-      setActiveAssetTabId(blankTab.id)
-    } else {
-      updateSessionDrawer(() => ({ tabs: [blankTab], activeTabId: blankTab.id }))
-    }
+    updateActiveDrawer(() => ({
+      tabs: [blankTab],
+      activeTabId: blankTab.id,
+      unseenTabIds: []
+    }))
     setDrawerOpen(false)
-  }, [activeNav, updateSessionDrawer])
+  }, [updateActiveDrawer])
 
   const updateTabUrl = useCallback(
     (tabId: string, url: string, title: string, ownerSessionKey?: string) => {
@@ -418,56 +484,32 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
 
   const bindRemoteShellTab = useCallback(
     (fromTabId: string, hostId: string, title: string) => {
-      if (activeNav === 'hosts') {
-        setAssetDrawerTabs((prevTabs) => {
-          const existing = prevTabs.find(
-            (tab) =>
-              tab.id !== fromTabId &&
-              tab.kind === 'remote-shell' &&
-              tab.hostId === hostId
-          )
-          if (existing) {
-            setActiveAssetTabId(existing.id)
-            return prevTabs.filter((tab) => tab.id !== fromTabId)
-          }
-          return prevTabs.map((tab) =>
-            tab.id === fromTabId ? { ...tab, hostId, title } : tab
-          )
-        })
-        return
-      }
-
-      setSessionDrawerByKey((prevMap) => {
-        const current = prevMap[sessionKey] ?? DEFAULT_SESSION_DRAWER
-        const existing = current.tabs.find(
+      updateActiveDrawer((prev) => {
+        const existing = prev.tabs.find(
           (tab) =>
             tab.id !== fromTabId &&
             tab.kind === 'remote-shell' &&
             tab.hostId === hostId
         )
         if (existing) {
-          const nextTabs = current.tabs.filter((tab) => tab.id !== fromTabId)
+          const nextTabs = prev.tabs.filter((tab) => tab.id !== fromTabId)
+          const resolvedTabs = nextTabs.length > 0 ? nextTabs : prev.tabs
           return {
-            ...prevMap,
-            [sessionKey]: {
-              tabs: nextTabs.length > 0 ? nextTabs : current.tabs,
-              activeTabId: existing.id
-            }
+            tabs: resolvedTabs,
+            activeTabId: existing.id,
+            unseenTabIds: pruneUnseenTabIds(prev.unseenTabIds, resolvedTabs)
           }
         }
         return {
-          ...prevMap,
-          [sessionKey]: {
-            ...current,
-            tabs: current.tabs.map((tab) =>
-              tab.id === fromTabId ? { ...tab, hostId, title } : tab
-            ),
-            activeTabId: fromTabId
-          }
+          ...prev,
+          tabs: prev.tabs.map((tab) =>
+            tab.id === fromTabId ? { ...tab, hostId, title } : tab
+          ),
+          activeTabId: activeNav === 'hosts' ? prev.activeTabId : fromTabId
         }
       })
     },
-    [activeNav, sessionKey]
+    [activeNav, updateActiveDrawer]
   )
 
   const migrateSessionDrawer = useCallback((fromKey: string, toKey: string) => {
@@ -506,18 +548,25 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   }, [sessionDrawerByKey])
 
   const isHostsView = activeNav === 'hosts'
+  const hasUnseenTab =
+    !drawerOpen &&
+    (isHostsView
+      ? (assetDrawer.unseenTabIds?.length ?? 0) > 0
+      : (currentSessionDrawer.unseenTabIds?.length ?? 0) > 0)
 
   return {
     drawerOpen,
     setDrawerOpen,
     drawerFullscreen,
     setDrawerFullscreen,
-    tabs: isHostsView ? assetDrawerTabs : currentSessionDrawer.tabs,
-    activeTabId: isHostsView ? activeAssetTabId : currentSessionDrawer.activeTabId,
+    tabs: isHostsView ? assetDrawer.tabs : currentSessionDrawer.tabs,
+    activeTabId: isHostsView ? assetDrawer.activeTabId : currentSessionDrawer.activeTabId,
+    hasUnseenTab,
     allBrowserTabs,
     openTabInStack,
     openDrawerTab,
     openAgentBrowserTab,
+    revealSessionTab,
     selectTab,
     addNewTab,
     closeTab,

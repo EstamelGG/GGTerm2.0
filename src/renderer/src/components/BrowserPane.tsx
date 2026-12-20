@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { FolderOpen, History, ShieldAlert, Star } from 'lucide-react'
 import { errorMessage } from '@shared/error-message'
+import { formatByteSize } from '@shared/local-file-format'
 import type { BrowserDownloadEntry } from '@shared/ipc'
 import { getBridge } from '../state/bridge'
 import { useDismissable } from '../hooks/useDismissable'
@@ -31,6 +32,8 @@ interface BrowserPaneProps {
   sessionKey?: string
   url?: string
   isActive?: boolean
+  agentControlled?: boolean
+  onAgentControlSync?: (locked: boolean) => void
   recentUrls: BrowserHistoryEntry[]
   browserHistory: BrowserHistoryEntry[]
   browserFavorites: BrowserFavorite[]
@@ -68,20 +71,6 @@ function isCertificateError(errorCode?: number, errorDescription?: string): bool
 }
 
 type BrowserLibraryTab = 'history' | 'favorites' | 'downloads'
-
-function formatByteSize(bytes: number): string {
-  if (!Number.isFinite(bytes) || bytes <= 0) return '0 B'
-  const units = ['B', 'KB', 'MB', 'GB']
-  let value = bytes
-  let unitIndex = 0
-  while (value >= 1024 && unitIndex < units.length - 1) {
-    value /= 1024
-    unitIndex += 1
-  }
-  return `${value >= 100 || unitIndex === 0 ? Math.round(value) : value.toFixed(1)} ${
-    units[unitIndex]
-  }`
-}
 
 function formatVisitTime(timestamp: number): string {
   const date = new Date(timestamp)
@@ -124,6 +113,8 @@ export function BrowserPane({
   sessionKey,
   url,
   isActive = true,
+  agentControlled = false,
+  onAgentControlSync,
   recentUrls,
   browserHistory,
   browserFavorites,
@@ -169,15 +160,19 @@ export function BrowserPane({
   const currentUrlRef = useRef(normalizedUrl ?? '')
   const onNavigateRef = useRef(onNavigate)
   const onBeforeSideEffectRef = useRef(onBeforeSideEffect)
+  const onAgentControlSyncRef = useRef(onAgentControlSync)
   const registeredRef = useRef(false)
   const isActiveRef = useRef(isActive)
+  const agentLockedRef = useRef(agentControlled)
   const sessionKeyRef = useRef(sessionKey)
   desiredUrlRef.current = normalizedUrl ?? ''
   onNavigateRef.current = onNavigate
   onBeforeSideEffectRef.current = onBeforeSideEffect
+  onAgentControlSyncRef.current = onAgentControlSync
   isActiveRef.current = isActive
   sessionKeyRef.current = sessionKey
-  const agentLocked = agentControl !== null
+  const agentLocked = agentControlled || agentControl !== null
+  agentLockedRef.current = agentLocked
 
   const triggerSideEffect = () => {
     if (!isActiveRef.current) return
@@ -224,13 +219,27 @@ export function BrowserPane({
   }, [bridge, isElectronRuntime, sessionKey, tabId])
 
   useEffect(() => {
-    if (!agentLocked) return
-    try {
-      webviewRef.current?.blur()
-    } catch {
-      // Ignore focus errors while the guest is attaching.
+    const syncWebviewInert = () => {
+      const webview = webviewRef.current
+      if (!webview) return
+      const shouldBlockFocus = !isActive || agentLocked || !document.hasFocus()
+      webview.inert = shouldBlockFocus
+      if (shouldBlockFocus) {
+        try {
+          webview.blur()
+        } catch {
+          // Ignore focus errors while the guest is attaching or detaching.
+        }
+      }
     }
-  }, [agentLocked])
+    syncWebviewInert()
+    window.addEventListener('focus', syncWebviewInert)
+    window.addEventListener('blur', syncWebviewInert)
+    return () => {
+      window.removeEventListener('focus', syncWebviewInert)
+      window.removeEventListener('blur', syncWebviewInert)
+    }
+  }, [agentLocked, isActive])
 
   useEffect(() => {
     if (!isElectronRuntime || !isActive || !registeredRef.current) return
@@ -262,9 +271,24 @@ export function BrowserPane({
     const initialUrl = normalizeBrowserUrl(desiredUrlRef.current) ?? desiredUrlRef.current
     if (!initialUrl) return
 
+    const shouldRelinquishFocus = () =>
+      !isActiveRef.current || agentLockedRef.current || !document.hasFocus()
+    const blurIfNeeded = () => {
+      const relinquish = shouldRelinquishFocus()
+      webview.inert = relinquish
+      if (!relinquish) return
+      try {
+        webview.blur()
+      } catch {
+        // Ignore focus cleanup while the guest is attaching or unmounting.
+      }
+    }
+
     currentUrlRef.current = initialUrl
     const webview = document.createElement('webview') as unknown as WebviewElement
     webview.className = 'h-full w-full border-0 bg-white'
+    webview.tabIndex = -1
+    webview.inert = shouldRelinquishFocus()
     webview.setAttribute('partition', BROWSER_SESSION_PARTITION)
     webview.setAttribute(
       'webpreferences',
@@ -308,6 +332,10 @@ export function BrowserPane({
               setAgentControl({
                 ...(result.agentControl.label ? { label: result.agentControl.label } : {})
               })
+              onAgentControlSyncRef.current?.(true)
+            } else {
+              setAgentControl(null)
+              onAgentControlSyncRef.current?.(false)
             }
             if (isActiveRef.current) {
               bridge.activateBrowserView(tabId)
@@ -398,6 +426,7 @@ export function BrowserPane({
 
     const handleStopLoading = () => {
       if (disposed) return
+      blurIfNeeded()
       setIsLoading(false)
       syncHistoryState()
     }
@@ -423,8 +452,23 @@ export function BrowserPane({
       )
     }
 
+    const handleFocus = (event: Event) => {
+      const previousTarget = (event as FocusEvent).relatedTarget
+      blurIfNeeded()
+      if (
+        shouldRelinquishFocus() &&
+        previousTarget instanceof HTMLElement &&
+        previousTarget !== (webview as unknown as HTMLElement) &&
+        document.contains(previousTarget) &&
+        document.hasFocus()
+      ) {
+        previousTarget.focus({ preventScroll: true })
+      }
+    }
+
     const handleDomReady = () => {
       if (disposed) return
+      blurIfNeeded()
       tryRegisterView()
       syncHistoryState()
 
@@ -455,9 +499,11 @@ export function BrowserPane({
     webview.addEventListener('did-navigate-in-page', handleNavigateInPage)
     webview.addEventListener('page-title-updated', handleTitleUpdated)
     webview.addEventListener('did-fail-load', handleFailLoad)
+    webview.addEventListener('focus', handleFocus)
 
     container.replaceChildren(webview)
     webviewRef.current = webview
+    blurIfNeeded()
 
     // Register guest webContents as soon as Electron attaches it, without waiting for remote dom-ready.
     let pollAttempts = 0
@@ -480,6 +526,7 @@ export function BrowserPane({
       webview.removeEventListener('did-navigate-in-page', handleNavigateInPage)
       webview.removeEventListener('page-title-updated', handleTitleUpdated)
       webview.removeEventListener('did-fail-load', handleFailLoad)
+      webview.removeEventListener('focus', handleFocus)
       if (registered || webviewRef.current === webview) {
         registeredRef.current = false
         bridge.unregisterBrowserView(tabId)
@@ -679,6 +726,7 @@ export function BrowserPane({
 
   const handleInterruptAgentControl = async () => {
     setAgentControl(null)
+    onAgentControlSyncRef.current?.(false)
     try {
       await bridge.releaseBrowserAgentControl(tabId)
     } catch {

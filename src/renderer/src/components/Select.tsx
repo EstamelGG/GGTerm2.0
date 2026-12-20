@@ -152,7 +152,10 @@ export function Select({
   const closeMenu = useCallback((restoreFocus = false) => {
     setOpen(false)
     if (restoreFocus) {
-      requestAnimationFrame(() => triggerRef.current?.focus())
+      requestAnimationFrame(() => {
+        if (!document.hasFocus()) return
+        triggerRef.current?.focus()
+      })
     }
   }, [])
 

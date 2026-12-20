@@ -1,6 +1,6 @@
 import type { ModelPreset, ReasoningEffort } from './types'
 
-export const REASONING_EFFORT_LABELS: Record<string, string> = {
+const REASONING_EFFORT_LABELS: Record<string, string> = {
   default: '默认',
   none: '关闭',
   minimal: '极低',
@@ -95,7 +95,7 @@ export function normalizeReasoningEffort(value: unknown): ReasoningEffort {
   return normalized.toLowerCase() === 'default' ? 'default' : normalized
 }
 
-export function normalizeReasoningEfforts(value: unknown): ReasoningEffort[] {
+function normalizeReasoningEfforts(value: unknown): ReasoningEffort[] {
   const efforts: ReasoningEffort[] = []
   pushReasoningValues(efforts, new Set<string>(), value)
   return efforts

@@ -1,8 +1,17 @@
+import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { defineConfig } from 'electron-vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 import { macDevExecutable } from './scripts/mac-dev-executable'
+
+const packageMetadata = JSON.parse(readFileSync(resolve('package.json'), 'utf8')) as {
+  version: string
+}
+const buildMetadata = {
+  version: packageMetadata.version,
+  buildTime: new Date().toISOString()
+}
 
 const config = defineConfig({
   main: {
@@ -25,6 +34,10 @@ const config = defineConfig({
     },
     build: {
       rollupOptions: {
+        input: {
+          index: resolve('src/preload/index.ts'),
+          'webview-guard': resolve('src/preload/webview-guard.ts')
+        },
         output: {
           format: 'cjs',
           entryFileNames: '[name].cjs'
@@ -33,6 +46,10 @@ const config = defineConfig({
     }
   },
   renderer: {
+    define: {
+      __GGTERM_VERSION__: JSON.stringify(buildMetadata.version),
+      __GGTERM_BUILD_TIME__: JSON.stringify(buildMetadata.buildTime)
+    },
     resolve: {
       alias: {
         '@renderer': resolve('src/renderer/src'),

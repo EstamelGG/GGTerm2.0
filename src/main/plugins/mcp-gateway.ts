@@ -357,7 +357,6 @@ export class McpGatewayServer {
             hosts: allHosts.map((host) => ({
               ...describeHostForAgent(host, allHosts),
               folderId: host.folderId,
-              groupName: host.groupName,
               isPinned: host.isPinned
             }))
           })

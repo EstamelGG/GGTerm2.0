@@ -95,11 +95,11 @@ function normalizeDescription(value: string): string {
   return value.replace(/\s+/g, ' ').trim()
 }
 
-export function getManagedSkillsRoot(): string {
+function getManagedSkillsRoot(): string {
   return path.join(app.getPath('userData'), 'skills')
 }
 
-export function getBuiltinSkillsRoot(): string {
+function getBuiltinSkillsRoot(): string {
   return path.join(app.getPath('userData'), 'builtin-skills')
 }
 

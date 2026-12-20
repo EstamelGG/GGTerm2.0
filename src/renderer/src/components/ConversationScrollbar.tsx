@@ -87,10 +87,10 @@ export function ConversationScrollbar({
     <div
       role="navigation"
       aria-label="对话滚动条"
-      className="pointer-events-none absolute inset-y-0 left-5 z-20 hidden w-12 @[900px]:block"
+      className="pointer-events-none absolute inset-y-0 left-2 z-20 hidden w-8 @[900px]:block"
     >
       <div
-        className="pointer-events-auto relative mx-2 my-3 h-[calc(100%-24px)] w-8"
+        className="pointer-events-auto relative my-3 h-[calc(100%-24px)] w-full"
         onMouseLeave={() => setPointerId(null)}
       >
         {turns.map((turn, index) => {
@@ -122,7 +122,7 @@ export function ConversationScrollbar({
               onBlur={() => setFocusedId((current) => (current === turn.id ? null : current))}
               onClick={() => onJump(offset)}
               aria-label={`跳转到第 ${index + 1} 轮对话`}
-              className="group absolute left-1/2 flex w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded focus-visible:outline-none"
+              className="group absolute left-0 flex w-full -translate-y-1/2 items-center justify-start rounded focus-visible:outline-none"
               style={{
                 top: firstCenter + index * spacing,
                 height: Math.max(6, Math.min(16, spacing))
@@ -144,7 +144,7 @@ export function ConversationScrollbar({
 
         {hoveredTurn && hoveredPreview && (
           <div
-            className="pointer-events-none absolute left-11 z-30 w-[320px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[13.5px] leading-[21px] text-[var(--ink-primary)]"
+            className="pointer-events-none absolute left-full z-30 ml-2 w-[320px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[13.5px] leading-[21px] text-[var(--ink-primary)]"
             style={{
               top: hoveredTop,
               transform: 'translateY(-50%)',

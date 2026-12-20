@@ -23,7 +23,7 @@ export interface BrowserVisitContext {
   projectId?: string
 }
 
-export const BROWSER_HISTORY_LIMIT = 600
+const BROWSER_HISTORY_LIMIT = 600
 const BROWSER_HISTORY_STORAGE_KEY = 'ggterm.browser.history.v1'
 const BROWSER_FAVORITES_STORAGE_KEY = 'ggterm.browser.favorites.v1'
 
@@ -41,7 +41,7 @@ export function normalizeStoredBrowserUrl(raw: string): string | null {
   }
 }
 
-export function browserEntryTitle(url: string, rawTitle?: string): string {
+function browserEntryTitle(url: string, rawTitle?: string): string {
   const title = rawTitle?.trim()
   if (title && title !== '网页' && title !== '新标签页') return title
   return formatBrowserTabTitle(url)

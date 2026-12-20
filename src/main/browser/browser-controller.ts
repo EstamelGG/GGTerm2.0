@@ -23,6 +23,12 @@ import {
   type AgentCursorRect,
   type AgentCursorUpdate
 } from './virtual-cursor'
+import {
+  assignMissingAccessibilityRefs,
+  buildAccessibilitySnapshot,
+  isInteractiveAccessibilityNode,
+  type CdpAccessibilityNode
+} from './accessibility-snapshot'
 
 export interface BrowserPageInfo {
   ok: boolean
@@ -45,23 +51,71 @@ export interface BrowserElementSummary {
   tag: string
   role?: string
   type?: string
+  name?: string
   text: string
   placeholder?: string
   value?: string
   href?: string
   disabled?: boolean
   visible?: boolean
+  checked?: boolean
+  selected?: boolean
+}
+
+export interface BrowserViewportInfo {
+  width: number
+  height: number
+  scrollX: number
+  scrollY: number
+  scrollWidth: number
+  scrollHeight: number
+  canScrollUp: boolean
+  canScrollDown: boolean
 }
 
 export interface BrowserInspectResult extends BrowserPageInfo {
-  viewport?: { width: number; height: number; scrollX: number; scrollY: number }
+  viewport?: BrowserViewportInfo
+  snapshot?: string
   text?: string
   elements?: BrowserElementSummary[]
+  totalElements?: number
+  truncatedElements?: boolean
+  scopedSelector?: string
+  filter?: string
+}
+
+export interface BrowserQueryElement {
+  index: number
+  tag: string
+  id?: string
+  className?: string
+  role?: string
+  ref?: string
+  text: string
+  visible: boolean
+  attributes?: Record<string, string | null>
+  rect?: { x: number; y: number; width: number; height: number }
+  styles?: Record<string, string>
+}
+
+export interface BrowserQueryResult extends BrowserPageInfo {
+  selector?: string
+  totalMatched?: number
+  elements?: BrowserQueryElement[]
+  summary?: string
+}
+
+export interface BrowserEvalResult extends BrowserPageInfo {
+  value?: unknown
+  formatted?: string
+  truncated?: boolean
+  summary?: string
 }
 
 export interface BrowserActionResult extends BrowserPageInfo {
   summary?: string
   matched?: string
+  viewport?: BrowserViewportInfo
 }
 
 export interface BrowserTargetMetadata {
@@ -92,6 +146,7 @@ interface ViewEntry {
 interface PendingOpen {
   requestId: string
   url: string
+  ownerKey?: string
   resolve: (opened: { tabId: string; contents: WebContents }) => void
   reject: (error: Error) => void
   timer: NodeJS.Timeout
@@ -110,7 +165,7 @@ export function browserOwnerKeyForSubAgent(threadId: string, runId: string): str
   return `thread:${threadId}:sub:${runId}`
 }
 
-export function sessionKeyFromBrowserOwnerKey(ownerKey: string): string | null {
+function sessionKeyFromBrowserOwnerKey(ownerKey: string): string | null {
   if (!ownerKey.startsWith('thread:')) return null
   const rest = ownerKey.slice('thread:'.length)
   const subIndex = rest.indexOf(':sub:')
@@ -121,9 +176,14 @@ export function sessionKeyFromBrowserOwnerKey(ownerKey: string): string | null {
 const OPEN_TAB_TIMEOUT_MS = 12_000
 const NAVIGATION_TIMEOUT_MS = 25_000
 const DOM_READY_SETTLE_MS = 350
-const MAX_INSPECT_TEXT_CHARS = 8_000
-const MAX_INSPECT_ELEMENTS = 120
+const MAX_INSPECT_TEXT_CHARS = 6_000
+const MAX_SCOPED_INSPECT_TEXT_CHARS = 12_000
+const MAX_INSPECT_ELEMENTS = 160
+const MAX_QUERY_ELEMENTS = 50
+const MAX_EVAL_RESULT_CHARS = 16_000
 const MAX_SCREENSHOT_WIDTH = 1280
+const CDP_DESCRIBE_CONCURRENCY = 16
+const MAX_CDP_DESCRIBE_NODES = 180
 
 function isBlankUrl(url: string | undefined): boolean {
   const normalized = (url ?? '').trim().toLowerCase()
@@ -152,9 +212,115 @@ function urlsRoughlyMatch(left: string | undefined, right: string | undefined): 
   return normalize(left) === normalize(right)
 }
 
-const PAGE_HELPERS = String.raw`
+const PAGE_RUNTIME_FACTORY = String.raw`
 (() => {
+  const INTERACTIVE_SELECTOR = [
+    'a[href]',
+    'button',
+    'input:not([type="hidden"])',
+    'textarea',
+    'select',
+    'summary',
+    '[role="button"]',
+    '[role="link"]',
+    '[role="textbox"]',
+    '[role="searchbox"]',
+    '[role="combobox"]',
+    '[role="listbox"]',
+    '[role="option"]',
+    '[role="checkbox"]',
+    '[role="radio"]',
+    '[role="switch"]',
+    '[role="tab"]',
+    '[role="menuitem"]',
+    '[role="menuitemcheckbox"]',
+    '[role="menuitemradio"]',
+    '[role="treeitem"]',
+    '[role="slider"]',
+    '[role="spinbutton"]',
+    '[contenteditable="true"]',
+    '[onclick]',
+    '[tabindex]:not([tabindex="-1"])'
+  ].join(',');
   const normalizeText = (value) => String(value || '').replace(/\s+/g, ' ').trim();
+  const collectRoots = (root) => {
+    const roots = [root || document];
+    const visited = new Set(roots);
+    for (let i = 0; i < roots.length; i += 1) {
+      const current = roots[i];
+      if (!current || typeof current.querySelectorAll !== 'function') continue;
+      let all;
+      try {
+        all = current.querySelectorAll('*');
+      } catch {
+        continue;
+      }
+      for (const el of all) {
+        if (el.shadowRoot && !visited.has(el.shadowRoot)) {
+          visited.add(el.shadowRoot);
+          roots.push(el.shadowRoot);
+        }
+      }
+    }
+    return roots;
+  };
+  const querySelectorAllDeep = (selector, root) => {
+    const base = root || document;
+    const results = [];
+    const seen = new Set();
+    for (const scope of collectRoots(base)) {
+      let matched;
+      try {
+        matched = scope.querySelectorAll(selector);
+      } catch {
+        continue;
+      }
+      for (const el of matched) {
+        if (!seen.has(el)) {
+          seen.add(el);
+          results.push(el);
+        }
+      }
+    }
+    return results;
+  };
+  const querySelectorDeep = (selector, root) => {
+    const base = root || document;
+    try {
+      const direct = base.querySelector(selector);
+      if (direct) return direct;
+    } catch {
+      return null;
+    }
+    for (const scope of collectRoots(base)) {
+      if (scope === base) continue;
+      try {
+        const found = scope.querySelector(selector);
+        if (found) return found;
+      } catch {}
+    }
+    return null;
+  };
+  const getViewport = () => {
+    const docEl = document.documentElement;
+    const body = document.body;
+    const width = window.innerWidth;
+    const height = window.innerHeight;
+    const scrollX = Math.round(window.scrollX || 0);
+    const scrollY = Math.round(window.scrollY || 0);
+    const scrollWidth = Math.max(docEl ? docEl.scrollWidth : 0, body ? body.scrollWidth : 0, width);
+    const scrollHeight = Math.max(docEl ? docEl.scrollHeight : 0, body ? body.scrollHeight : 0, height);
+    return {
+      width,
+      height,
+      scrollX,
+      scrollY,
+      scrollWidth,
+      scrollHeight,
+      canScrollUp: scrollY > 4,
+      canScrollDown: scrollY + height < scrollHeight - 4
+    };
+  };
   const isVisible = (el) => {
     if (!el || !(el instanceof Element)) return false;
     const style = window.getComputedStyle(el);
@@ -164,6 +330,27 @@ const PAGE_HELPERS = String.raw`
     const rect = el.getBoundingClientRect();
     return rect.width > 0 && rect.height > 0;
   };
+  const isDisabled = (el) => {
+    if (!el || !(el instanceof Element)) return false;
+    return Boolean(
+      el.hasAttribute('disabled') ||
+      el.getAttribute('aria-disabled') === 'true' ||
+      ('disabled' in el && el.disabled === true)
+    );
+  };
+  const actionability = (el, action) => {
+    if (!el || !(el instanceof Element)) return { ok: false, reason: '页面元素不存在' };
+    if (!isVisible(el)) return { ok: false, reason: '页面元素不可见' };
+    if (isDisabled(el)) return { ok: false, reason: '页面元素已禁用' };
+    if (action === 'type' && el.getAttribute('readonly') !== null) {
+      return { ok: false, reason: '页面元素只读' };
+    }
+    const rect = el.getBoundingClientRect();
+    return {
+      ok: true,
+      rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height }
+    };
+  };
   const cssEscape = (value) => {
     if (window.CSS && typeof window.CSS.escape === 'function') return window.CSS.escape(value);
     return String(value).replace(/["\\]/g, '\\$&');
@@ -171,19 +358,16 @@ const PAGE_HELPERS = String.raw`
   const resolveTarget = (input) => {
     if (!input) return null;
     if (input.ref) {
-      const byRef = document.querySelector('[data-ggterm-ref="' + cssEscape(input.ref) + '"]');
+      const byRef = querySelectorDeep('[data-ggterm-ref="' + cssEscape(input.ref) + '"]');
       if (byRef) return byRef;
     }
     if (input.selector) {
-      try {
-        const bySelector = document.querySelector(input.selector);
-        if (bySelector) return bySelector;
-      } catch {}
+      const bySelector = querySelectorDeep(input.selector);
+      if (bySelector) return bySelector;
     }
     const needle = normalizeText(input.text || '').toLowerCase();
     if (needle) {
-      const selectors = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[contenteditable="true"],[onclick],label';
-      const candidates = Array.from(document.querySelectorAll(selectors)).filter(isVisible);
+      const candidates = querySelectorAllDeep(INTERACTIVE_SELECTOR).filter(isVisible);
       for (const el of candidates) {
         const label = normalizeText(
           el.innerText ||
@@ -203,6 +387,39 @@ const PAGE_HELPERS = String.raw`
     }
     return null;
   };
+  const clickElement = (target, button, clickCount) => {
+    if (!target || !(target instanceof Element)) return false;
+    const rect = target.getBoundingClientRect();
+    const clientX = Math.round(rect.left + rect.width / 2);
+    const clientY = Math.round(rect.top + rect.height / 2);
+    if (button === 'left') {
+      for (let index = 0; index < clickCount; index += 1) {
+        const mouseInit = { bubbles: true, cancelable: true, view: window, button: 0, buttons: 1, clientX, clientY };
+        try {
+          if (typeof PointerEvent === 'function') {
+            target.dispatchEvent(new PointerEvent('pointerdown', { ...mouseInit, pointerType: 'mouse', isPrimary: true }));
+          }
+        } catch {}
+        target.dispatchEvent(new MouseEvent('mousedown', mouseInit));
+        try {
+          if (typeof PointerEvent === 'function') {
+            target.dispatchEvent(new PointerEvent('pointerup', { ...mouseInit, buttons: 0, pointerType: 'mouse', isPrimary: true }));
+          }
+        } catch {}
+        target.dispatchEvent(new MouseEvent('mouseup', { ...mouseInit, buttons: 0 }));
+        target.click();
+      }
+      return true;
+    }
+    target.dispatchEvent(new MouseEvent(button === 'right' ? 'contextmenu' : 'auxclick', {
+      bubbles: true,
+      cancelable: true,
+      button: button === 'right' ? 2 : 1,
+      clientX,
+      clientY
+    }));
+    return true;
+  };
   const describe = (el) => {
     if (!el || !(el instanceof Element)) return '';
     const text = normalizeText(
@@ -216,7 +433,98 @@ const PAGE_HELPERS = String.raw`
     );
     return text.slice(0, 160);
   };
-  return { normalizeText, isVisible, resolveTarget, describe };
+  const accessibleName = (el) => {
+    if (!el || !(el instanceof Element)) return '';
+    const labelledBy = el.getAttribute('aria-labelledby');
+    if (labelledBy) {
+      const text = labelledBy.split(/\s+/).map((id) => document.getElementById(id)?.innerText || '').join(' ');
+      if (normalizeText(text)) return normalizeText(text).slice(0, 160);
+    }
+    const aria = el.getAttribute('aria-label');
+    if (aria) return normalizeText(aria).slice(0, 160);
+    const id = el.getAttribute('id');
+    if (id) {
+      const label = document.querySelector('label[for="' + cssEscape(id) + '"]');
+      if (label && normalizeText(label.innerText)) return normalizeText(label.innerText).slice(0, 160);
+    }
+    return describe(el);
+  };
+  const setValue = (el, value, clear) => {
+    if (!el) return false;
+    const text = String(value ?? '');
+    if (el.isContentEditable) {
+      el.textContent = (clear ? '' : String(el.textContent || '')) + text;
+    } else if ('value' in el) {
+      const next = (clear ? '' : String(el.value || '')) + text;
+      const proto = Object.getPrototypeOf(el);
+      const descriptor = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+      if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(el, next);
+      else el.value = next;
+    } else {
+      return false;
+    }
+    el.dispatchEvent(new Event('input', { bubbles: true }));
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    return true;
+  };
+  const submitOrEnter = (el) => {
+    if (el?.form && typeof el.form.requestSubmit === 'function') {
+      el.form.requestSubmit();
+      return;
+    }
+    el?.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+    el?.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+  };
+  const dispatchKey = (key, modifiers) => {
+    const active = document.activeElement && document.activeElement !== document.body
+      ? document.activeElement
+      : document.body;
+    const normalized = String(key || '');
+    if (normalized === 'Tab') {
+      const tabbables = Array.from(document.querySelectorAll('a,button,input,textarea,select,[tabindex]'))
+        .filter((el) => isVisible(el) && !isDisabled(el) && el.getAttribute('tabindex') !== '-1');
+      const index = tabbables.indexOf(active);
+      const next = tabbables[(index + 1) % Math.max(1, tabbables.length)];
+      if (next && typeof next.focus === 'function' && document.hasFocus()) {
+        next.focus({ preventScroll: true });
+      }
+      return true;
+    }
+    if (normalized === 'Enter' && active instanceof Element) {
+      submitOrEnter(active);
+      return true;
+    }
+    const init = {
+      key: normalized,
+      code: normalized,
+      bubbles: true,
+      cancelable: true,
+      ctrlKey: modifiers.includes('control'),
+      shiftKey: modifiers.includes('shift'),
+      altKey: modifiers.includes('alt'),
+      metaKey: modifiers.includes('meta')
+    };
+    active.dispatchEvent(new KeyboardEvent('keydown', init));
+    active.dispatchEvent(new KeyboardEvent('keyup', init));
+    return true;
+  };
+  return {
+    INTERACTIVE_SELECTOR,
+    normalizeText,
+    querySelectorAllDeep,
+    querySelectorDeep,
+    getViewport,
+    isVisible,
+    isDisabled,
+    actionability,
+    resolveTarget,
+    clickElement,
+    describe,
+    accessibleName,
+    setValue,
+    submitOrEnter,
+    dispatchKey
+  };
 })()
 `
 
@@ -244,38 +552,11 @@ function normalizeModifiers(modifiers?: string[]): Array<'control' | 'shift' | '
   return Array.from(result)
 }
 
-function mapKeyCode(key: string): string {
-  const normalized = key.trim()
-  const map: Record<string, string> = {
-    ArrowUp: 'Up',
-    Up: 'Up',
-    ArrowDown: 'Down',
-    Down: 'Down',
-    ArrowLeft: 'Left',
-    Left: 'Left',
-    ArrowRight: 'Right',
-    Right: 'Right',
-    Enter: 'Return',
-    Return: 'Return',
-    Escape: 'Escape',
-    Esc: 'Escape',
-    Tab: 'Tab',
-    Backspace: 'Backspace',
-    Delete: 'Delete',
-    Home: 'Home',
-    End: 'End',
-    PageUp: 'PageUp',
-    PageDown: 'PageDown',
-    Space: 'Space',
-    ' ': 'Space'
-  }
-  if (map[normalized]) return map[normalized]!
-  if (normalized.length === 1) return normalized.toUpperCase()
-  return normalized
-}
-
 export class BrowserController {
   private readonly views = new Map<string, ViewEntry>()
+  private readonly pageRuntimeByContents = new Set<number>()
+  private readonly backendNodeByRefByContents = new Map<number, Map<string, number>>()
+  private readonly inspectedUrlByContents = new Map<number, string>()
   private readonly trustedCertificateOrigins = new Map<number, Set<string>>()
   private readonly lastCursorPos = new Map<number, { x: number; y: number }>()
   private readonly agentControlByTab = new Map<string, BrowserAgentControlState>()
@@ -287,6 +568,20 @@ export class BrowserController {
   private openQueue: Promise<void> = Promise.resolve()
 
   constructor(private readonly getWindow: () => BrowserWindow | null) {}
+
+  private async ensurePageRuntime(contents: WebContents): Promise<void> {
+    if (this.pageRuntimeByContents.has(contents.id)) return
+    await contents.executeJavaScript(
+      `(() => {
+        if (!window.__ggtermBrowserRuntime) {
+          window.__ggtermBrowserRuntime = ${PAGE_RUNTIME_FACTORY};
+        }
+        return true;
+      })()`,
+      false
+    )
+    this.pageRuntimeByContents.add(contents.id)
+  }
 
   allowCertificate(tabId: string, rawUrl: string): boolean {
     const entry = this.views.get(tabId)
@@ -351,9 +646,9 @@ export class BrowserController {
     this.agentTabByOwner.set(ownerKey, tabId)
   }
 
-  private applyPendingAgentControl(ownerKey: string, tabId: string): void {
+  private applyPendingAgentControl(ownerKey: string | undefined, tabId: string): void {
     const index = this.pendingAgentControls.findIndex(
-      (pending) => !pending.ownerKey || pending.ownerKey === ownerKey
+      (pending) => !pending.ownerKey || (ownerKey ? pending.ownerKey === ownerKey : false)
     )
     if (index < 0) return
     const [pending] = this.pendingAgentControls.splice(index, 1)
@@ -514,6 +809,18 @@ export class BrowserController {
     return this.blockedControlThreads.has(threadId)
   }
 
+  isContentsAgentLocked(webContentsId: number): boolean {
+    for (const entry of this.views.values()) {
+      if (entry.webContentsId !== webContentsId) continue
+      return Boolean(this.agentControlByTab.get(entry.tabId)?.locked)
+    }
+    return false
+  }
+
+  hasPendingAgentOpen(): boolean {
+    return this.pendingOpen !== null || this.pendingAgentControls.length > 0
+  }
+
   releaseAgentControlForTab(tabId: string): boolean {
     const control = this.agentControlByTab.get(tabId)
     const pending = control?.threadId
@@ -599,6 +906,15 @@ export class BrowserController {
       webContentsId: input.webContentsId,
       ...(sessionKey ? { sessionKey } : {})
     })
+    if (isNewView) {
+      const resetPageRuntime = () => {
+        this.pageRuntimeByContents.delete(contents.id)
+        this.backendNodeByRefByContents.delete(contents.id)
+        this.inspectedUrlByContents.delete(contents.id)
+      }
+      contents.on('did-navigate', resetPageRuntime)
+      contents.once('destroyed', resetPageRuntime)
+    }
     if (!isNewView) {
       const agentControl = this.agentControlByTab.get(input.tabId) ?? null
       if (agentControl) this.broadcastAgentControl(input.tabId, agentControl)
@@ -610,15 +926,19 @@ export class BrowserController {
     } catch {
       // Background throttling preferences may be unavailable on older Electron builds.
     }
-    const agentControl = this.agentControlByTab.get(input.tabId) ?? null
-    if (agentControl) this.broadcastAgentControl(input.tabId, agentControl)
-
     const pending = this.pendingOpen
     if (pending) {
       this.pendingOpen = null
       clearTimeout(pending.timer)
+      if (pending.ownerKey) {
+        this.setAgentTarget(pending.ownerKey, input.tabId)
+      }
+      this.applyPendingAgentControl(pending.ownerKey, input.tabId)
       pending.resolve({ tabId: input.tabId, contents })
     }
+
+    const agentControl = this.agentControlByTab.get(input.tabId) ?? null
+    if (agentControl) this.broadcastAgentControl(input.tabId, agentControl)
     return { ok: true, ...(agentControl ? { agentControl } : {}) }
   }
 
@@ -627,6 +947,9 @@ export class BrowserController {
     if (existing) {
       this.lastCursorPos.delete(existing.webContentsId)
       this.trustedCertificateOrigins.delete(existing.webContentsId)
+      this.pageRuntimeByContents.delete(existing.webContentsId)
+      this.backendNodeByRefByContents.delete(existing.webContentsId)
+      this.inspectedUrlByContents.delete(existing.webContentsId)
     }
     this.views.delete(tabId)
     this.agentControlByTab.delete(tabId)
@@ -659,7 +982,8 @@ export class BrowserController {
 
   private sendRendererOpenRequest(
     url: string,
-    ownerKey?: string
+    ownerKey?: string,
+    reveal = false
   ): Promise<{ tabId: string; contents: WebContents }> {
     const win = this.getWindow()
     if (!win || win.isDestroyed()) {
@@ -676,20 +1000,44 @@ export class BrowserController {
         reject(new Error('打开内嵌网页超时，请确认右侧观察台可以显示网页标签'))
       }, OPEN_TAB_TIMEOUT_MS)
 
-      this.pendingOpen = { requestId, url, resolve, reject, timer }
+      this.pendingOpen = {
+        requestId,
+        url,
+        ...(ownerKey ? { ownerKey } : {}),
+        resolve,
+        reject,
+        timer
+      }
       win.webContents.send(IPC_CHANNELS.BROWSER_OPEN_REQUEST, {
         requestId,
         url,
-        ...(sessionKey ? { sessionKey } : {})
+        ...(sessionKey ? { sessionKey } : {}),
+        ...(reveal ? { reveal: true } : {})
       })
+    })
+  }
+
+  private sendRendererRevealRequest(
+    tabId: string,
+    ownerKey?: string,
+    highlight = true
+  ): void {
+    const win = this.getWindow()
+    if (!win || win.isDestroyed()) return
+    const sessionKey = ownerKey ? sessionKeyFromBrowserOwnerKey(ownerKey) : null
+    win.webContents.send(IPC_CHANNELS.BROWSER_REVEAL_REQUEST, {
+      tabId,
+      ...(sessionKey ? { sessionKey } : {}),
+      highlight
     })
   }
 
   private requestRendererOpenTab(
     url: string,
-    ownerKey?: string
+    ownerKey?: string,
+    reveal = false
   ): Promise<{ tabId: string; contents: WebContents }> {
-    const request = () => this.sendRendererOpenRequest(url, ownerKey)
+    const request = () => this.sendRendererOpenRequest(url, ownerKey, reveal)
     const next = this.openQueue.then(request, request)
     this.openQueue = next.then(
       () => undefined,
@@ -792,27 +1140,194 @@ export class BrowserController {
     })
   }
 
-  async open(ownerKey: string, rawUrl: string): Promise<BrowserPageInfo> {
+  private async highlightElement(
+    contents: WebContents,
+    options: { ref?: string; selector?: string; label?: string; durationMs?: number }
+  ): Promise<boolean> {
+    if (contents.isDestroyed()) return false
+    if (!options.ref && !options.selector) return false
+    try {
+      await this.ensurePageRuntime(contents)
+      if (options.ref) {
+        await this.hydrateRefFromBackendNode(contents, options.ref)
+      }
+      const payload = JSON.stringify({
+        ref: options.ref,
+        selector: options.selector,
+        label: options.label?.trim().slice(0, 48) ?? '',
+        durationMs: Math.max(1800, Math.min(12000, options.durationMs ?? 6000))
+      })
+      const highlighted = await contents.executeJavaScript(
+        String.raw`
+          (() => {
+            const opts = ${payload};
+            const helpers = window.__ggtermBrowserRuntime;
+            if (!helpers) return false;
+            const target = helpers.resolveTarget({ ref: opts.ref, selector: opts.selector });
+            if (!target) return false;
+            try {
+              target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'smooth' });
+            } catch {}
+
+            const STYLE_ID = '__ggterm-highlight-style';
+            if (!document.getElementById(STYLE_ID)) {
+              const style = document.createElement('style');
+              style.id = STYLE_ID;
+              style.textContent = [
+                '@keyframes __ggterm-highlight-pulse {',
+                '  0%, 100% {',
+                '    border-color: rgba(37, 99, 235, 0.95);',
+                '    box-shadow: 0 0 0 2px rgba(37, 99, 235, 0.35), 0 0 14px rgba(59, 130, 246, 0.45);',
+                '  }',
+                '  50% {',
+                '    border-color: rgba(96, 165, 250, 1);',
+                '    box-shadow: 0 0 0 6px rgba(59, 130, 246, 0.14), 0 0 22px rgba(59, 130, 246, 0.65);',
+                '  }',
+                '}',
+                '#__ggterm-highlight-overlay {',
+                '  position: fixed;',
+                '  pointer-events: none;',
+                '  z-index: 2147483647;',
+                '  border: 2px solid rgba(37, 99, 235, 0.95);',
+                '  border-radius: 8px;',
+                '  background: rgba(37, 99, 235, 0.06);',
+                '  box-sizing: border-box;',
+                '  animation: __ggterm-highlight-pulse 1.15s ease-in-out infinite;',
+                '  transition: opacity 280ms ease;',
+                '}',
+                '#__ggterm-highlight-label {',
+                '  position: absolute;',
+                '  left: -2px;',
+                '  bottom: calc(100% + 6px);',
+                '  padding: 2px 8px;',
+                '  border-radius: 6px;',
+                '  background: #2563eb;',
+                '  color: #ffffff;',
+                '  font: 500 12px/1.4 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;',
+                '  white-space: nowrap;',
+                '  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.24);',
+                '}'
+              ].join('\n');
+              (document.head || document.documentElement).appendChild(style);
+            }
+
+            const prevCleanup = window.__ggtermHighlightCleanup;
+            if (typeof prevCleanup === 'function') prevCleanup();
+
+            const overlay = document.createElement('div');
+            overlay.id = '__ggterm-highlight-overlay';
+            if (opts.label) {
+              const badge = document.createElement('div');
+              badge.id = '__ggterm-highlight-label';
+              badge.textContent = opts.label;
+              overlay.appendChild(badge);
+            }
+            document.documentElement.appendChild(overlay);
+
+            let rafId = 0;
+            let stopped = false;
+            const syncPosition = () => {
+              if (stopped || !target.isConnected) {
+                cleanup();
+                return;
+              }
+              const rect = target.getBoundingClientRect();
+              const pad = 3;
+              overlay.style.left = Math.max(0, rect.left - pad) + 'px';
+              overlay.style.top = Math.max(0, rect.top - pad) + 'px';
+              overlay.style.width = Math.max(8, rect.width + pad * 2) + 'px';
+              overlay.style.height = Math.max(8, rect.height + pad * 2) + 'px';
+              rafId = requestAnimationFrame(syncPosition);
+            };
+            syncPosition();
+
+            let fadeTimer = 0;
+            let removeTimer = 0;
+            const cleanup = () => {
+              if (stopped) return;
+              stopped = true;
+              if (rafId) cancelAnimationFrame(rafId);
+              if (fadeTimer) clearTimeout(fadeTimer);
+              if (removeTimer) clearTimeout(removeTimer);
+              overlay.remove();
+              if (window.__ggtermHighlightCleanup === cleanup) {
+                delete window.__ggtermHighlightCleanup;
+              }
+            };
+            window.__ggtermHighlightCleanup = cleanup;
+
+            fadeTimer = setTimeout(() => {
+              overlay.style.opacity = '0';
+              removeTimer = setTimeout(cleanup, 300);
+            }, opts.durationMs);
+            return true;
+          })()
+        `,
+        false
+      )
+      return Boolean(highlighted)
+    } catch {
+      return false
+    }
+  }
+
+  async revealTab(
+    ownerKey: string,
+    options?: {
+      tabId?: string
+      highlightRef?: string
+      highlightSelector?: string
+      highlightLabel?: string
+    }
+  ): Promise<{ ok: boolean; tabId?: string; highlighted?: boolean; error?: string }> {
+    const target = await this.ensureTargetContents(ownerKey, options?.tabId)
+    if ('error' in target) return { ok: false, error: target.error }
+    this.sendRendererRevealRequest(target.tabId, ownerKey, true)
+    let highlighted = false
+    if (options?.highlightRef || options?.highlightSelector) {
+      highlighted = await this.highlightElement(target.contents, {
+        ref: options.highlightRef,
+        selector: options.highlightSelector,
+        label: options.highlightLabel
+      })
+    }
+    return { ok: true, tabId: target.tabId, highlighted }
+  }
+
+  async open(
+    ownerKey: string,
+    rawUrl: string,
+    options?: {
+      reveal?: boolean
+      highlightSelector?: string
+      highlightLabel?: string
+    }
+  ): Promise<BrowserPageInfo> {
     const url = normalizeBrowserUrl(rawUrl)
     if (!url) return { ok: false, error: `无效的网址：${rawUrl}` }
 
     let opened: { tabId: string; contents: WebContents } | null = null
     try {
-      opened = await this.requestRendererOpenTab(url, ownerKey)
+      opened = await this.requestRendererOpenTab(url, ownerKey, Boolean(options?.reveal))
       this.setAgentTarget(ownerKey, opened.tabId)
       this.applyPendingAgentControl(ownerKey, opened.tabId)
       const contents = opened.contents
       const currentUrl = contents.getURL()
-      if (urlsRoughlyMatch(currentUrl, url) && !contents.isLoadingMainFrame()) {
-        return { ok: true, ...(await this.getPageInfo(contents)) }
-      }
-      if (contents.isLoading() || contents.isLoadingMainFrame()) {
-        await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
-        if (isBlankUrl(contents.getURL()) && !isBlankUrl(url)) {
+      if (!(urlsRoughlyMatch(currentUrl, url) && !contents.isLoadingMainFrame())) {
+        if (contents.isLoading() || contents.isLoadingMainFrame()) {
+          await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
+          if (isBlankUrl(contents.getURL()) && !isBlankUrl(url)) {
+            await this.loadUrlOn(contents, url)
+          }
+        } else if (!urlsRoughlyMatch(currentUrl, url)) {
           await this.loadUrlOn(contents, url)
         }
-      } else if (!urlsRoughlyMatch(currentUrl, url)) {
-        await this.loadUrlOn(contents, url)
+      }
+      if (options?.highlightSelector) {
+        await this.highlightElement(contents, {
+          selector: options.highlightSelector,
+          label: options.highlightLabel
+        })
       }
       return { ok: true, ...(await this.getPageInfo(contents)) }
     } catch (error) {
@@ -829,7 +1344,12 @@ export class BrowserController {
   async navigate(
     ownerKey: string,
     rawUrl: string,
-    explicitTabId?: string
+    explicitTabId?: string,
+    options?: {
+      reveal?: boolean
+      highlightSelector?: string
+      highlightLabel?: string
+    }
   ): Promise<BrowserPageInfo> {
     const url = normalizeBrowserUrl(rawUrl)
     if (!url) return { ok: false, error: `无效的网址：${rawUrl}` }
@@ -837,13 +1357,22 @@ export class BrowserController {
       const target = await this.ensureTargetContents(ownerKey, explicitTabId, url)
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
+      if (options?.reveal) {
+        this.sendRendererRevealRequest(target.tabId, ownerKey, true)
+      }
       if (urlsRoughlyMatch(contents.getURL(), url)) {
         if (contents.isLoadingMainFrame()) {
           await this.waitForNavigation(contents, () => {}, { expectNonBlank: !isBlankUrl(url) })
         }
-        return { ok: true, ...(await this.getPageInfo(contents)) }
+      } else {
+        await this.loadUrlOn(contents, url)
       }
-      await this.loadUrlOn(contents, url)
+      if (options?.highlightSelector) {
+        await this.highlightElement(contents, {
+          selector: options.highlightSelector,
+          label: options.highlightLabel
+        })
+      }
       return { ok: true, ...(await this.getPageInfo(contents)) }
     } catch (error) {
       return { ok: false, error: formatNavigationError(error) }
@@ -893,30 +1422,98 @@ export class BrowserController {
     }
   }
 
+  private async hydrateRefFromBackendNode(
+    contents: WebContents,
+    ref: string | undefined
+  ): Promise<void> {
+    if (!ref) return
+    const backendNodeId = this.backendNodeByRefByContents.get(contents.id)?.get(ref)
+    if (backendNodeId === undefined) return
+    let attachedHere = false
+    try {
+      if (!contents.debugger.isAttached()) {
+        contents.debugger.attach('1.3')
+        attachedHere = true
+      }
+      const resolved = (await contents.debugger.sendCommand('DOM.resolveNode', {
+        backendNodeId
+      })) as { object?: { objectId?: string } }
+      const objectId = resolved.object?.objectId
+      if (!objectId) return
+      await contents.debugger.sendCommand('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration:
+          'function(refValue) { if (this && this.setAttribute) this.setAttribute("data-ggterm-ref", refValue); }',
+        arguments: [{ value: ref }],
+        returnByValue: true
+      })
+    } catch {
+      // Fall back to existing DOM lookup if the backend node is stale.
+    } finally {
+      if (attachedHere) {
+        try {
+          contents.debugger.detach()
+        } catch {
+          // Ignore detach errors if the view was destroyed during hydration.
+        }
+      }
+    }
+  }
+
   async inspect(ownerKey: string, options?: {
     includeText?: boolean
     includeHidden?: boolean
     maxElements?: number
+    maxChars?: number
+    selector?: string
+    filter?: string
     tabId?: string
   }): Promise<BrowserInspectResult> {
     try {
       const target = await this.ensureTargetContents(ownerKey, options?.tabId)
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
+      await this.ensurePageRuntime(contents)
       const maxElements = Math.max(
         1,
         Math.min(MAX_INSPECT_ELEMENTS, options?.maxElements ?? 80)
       )
+      const scopedSelector = options?.selector?.trim() || ''
+      const filterText = options?.filter?.trim() || ''
       const script = String.raw`
         (() => {
-          const helpers = ${PAGE_HELPERS};
-          const selectors = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[contenteditable="true"],[onclick],label';
-          const nodes = Array.from(document.querySelectorAll(selectors)).filter((node) =>
+          const helpers = window.__ggtermBrowserRuntime;
+          const scopedSelector = ${JSON.stringify(scopedSelector)};
+          const filterNeedle = ${JSON.stringify(filterText.toLowerCase())};
+          const scopeRoot = scopedSelector ? helpers.querySelectorDeep(scopedSelector) : document;
+          if (scopedSelector && !scopeRoot) {
+            return { ok: false, error: '未找到匹配的局部选择器：' + scopedSelector };
+          }
+          const rawNodes = helpers.querySelectorAllDeep(helpers.INTERACTIVE_SELECTOR, scopeRoot);
+          const visibleNodes = rawNodes.filter((node) =>
             ${options?.includeHidden ? 'true' : 'helpers.isVisible(node)'}
           );
+          const filteredNodes = filterNeedle
+            ? visibleNodes.filter((el) => {
+                const haystack = helpers.normalizeText(
+                  [
+                    el.innerText,
+                    el.value,
+                    el.getAttribute('aria-label'),
+                    el.getAttribute('title'),
+                    el.getAttribute('placeholder'),
+                    el.getAttribute('name'),
+                    el.getAttribute('href'),
+                    el.getAttribute('role')
+                  ].filter(Boolean).join(' ')
+                ).toLowerCase();
+                return haystack.includes(filterNeedle);
+              })
+            : visibleNodes;
+          helpers.querySelectorAllDeep('[data-ggterm-ref]').forEach((node) => node.removeAttribute('data-ggterm-ref'));
           const elements = [];
-          for (let i = 0; i < nodes.length && elements.length < ${maxElements}; i += 1) {
-            const el = nodes[i];
+          for (let i = 0; i < filteredNodes.length && elements.length < ${maxElements}; i += 1) {
+            const el = filteredNodes[i];
             const ref = 'e' + (elements.length + 1);
             el.setAttribute('data-ggterm-ref', ref);
             const tag = el.tagName.toLowerCase();
@@ -925,53 +1522,247 @@ export class BrowserController {
               tag,
               role: el.getAttribute('role') || undefined,
               type: el.getAttribute('type') || undefined,
+              name: helpers.accessibleName(el) || undefined,
               text: helpers.describe(el),
               placeholder: el.getAttribute('placeholder') || undefined,
               value: 'value' in el ? String(el.value || '').slice(0, 200) : undefined,
               href: el.getAttribute('href') || undefined,
-              disabled: 'disabled' in el ? Boolean(el.disabled) : undefined,
-              visible: helpers.isVisible(el)
+              disabled: helpers.isDisabled(el),
+              visible: helpers.isVisible(el),
+              checked: 'checked' in el ? Boolean(el.checked) : undefined,
+              selected: 'selected' in el ? Boolean(el.selected) : undefined
             });
           }
+          const textHost = scopedSelector ? scopeRoot : document.body;
           const bodyText = ${options?.includeText === false
             ? "''"
             : options?.includeHidden
-              ? "(document.body && document.body.textContent) || ''"
-              : "(document.body && document.body.innerText) || ''"};
+              ? "(textHost && textHost.textContent) || ''"
+              : "(textHost && (textHost.innerText || textHost.textContent)) || ''"};
           return {
+            ok: true,
             url: location.href,
             title: document.title,
-            viewport: {
-              width: window.innerWidth,
-              height: window.innerHeight,
-              scrollX: window.scrollX,
-              scrollY: window.scrollY
-            },
-            text: bodyText.slice(0, ${MAX_INSPECT_TEXT_CHARS}),
-            elements
+            viewport: helpers.getViewport(),
+            text: bodyText.slice(0, ${scopedSelector ? MAX_SCOPED_INSPECT_TEXT_CHARS : MAX_INSPECT_TEXT_CHARS}),
+            elements,
+            totalElements: filteredNodes.length
           };
         })()
       `
-      const data = (await contents.executeJavaScript(script, true)) as {
-        url: string
-        title: string
-        viewport: { width: number; height: number; scrollX: number; scrollY: number }
-        text: string
-        elements: BrowserElementSummary[]
+      const data = (await contents.executeJavaScript(script, false)) as {
+        ok: boolean
+        error?: string
+        url?: string
+        title?: string
+        viewport?: BrowserViewportInfo
+        text?: string
+        elements?: BrowserElementSummary[]
+        totalElements?: number
       }
+      if (!data.ok) {
+        return { ok: false, error: data.error || '页面检查失败' }
+      }
+      const elements = data.elements ?? []
+      const url = data.url ?? contents.getURL()
       await this.updateVirtualCursor(contents, {
         kind: 'inspect',
         label: '检查页面',
         idleHideMs: 2200
       })
+      const snapshot = await this.captureAccessibilitySnapshot(contents, elements, {
+        maxChars: options?.maxChars,
+        filter: filterText || undefined,
+        scopedSelector: scopedSelector || undefined
+      })
+      this.inspectedUrlByContents.set(contents.id, url)
+      const totalElements = data.totalElements ?? elements.length
       return {
         ok: true,
         ...(await this.getPageInfo(contents)),
-        url: data.url,
-        title: data.title,
+        url,
+        title: data.title ?? contents.getTitle(),
         viewport: data.viewport,
-        text: data.text,
-        elements: data.elements
+        ...(snapshot ? { snapshot } : {}),
+        ...(options?.includeText === true || !snapshot || scopedSelector
+          ? { text: data.text ?? '' }
+          : {}),
+        elements,
+        totalElements,
+        truncatedElements: totalElements > elements.length,
+        ...(scopedSelector ? { scopedSelector } : {}),
+        ...(filterText ? { filter: filterText } : {})
+      }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) }
+    }
+  }
+
+  async query(ownerKey: string, input: {
+    selector: string
+    attributes?: string[]
+    styles?: string[]
+    includeRect?: boolean
+    includeHidden?: boolean
+    limit?: number
+    maxTextChars?: number
+    tabId?: string
+  }): Promise<BrowserQueryResult> {
+    try {
+      const target = await this.ensureTargetContents(ownerKey, input.tabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
+      await this.ensurePageRuntime(contents)
+      const limit = Math.max(1, Math.min(MAX_QUERY_ELEMENTS, input.limit ?? 20))
+      const maxTextChars = Math.max(50, Math.min(4000, input.maxTextChars ?? 500))
+      const payload = JSON.stringify({
+        selector: input.selector,
+        attributes: (input.attributes ?? []).slice(0, 20),
+        styles: (input.styles ?? []).slice(0, 20),
+        includeRect: Boolean(input.includeRect),
+        includeHidden: Boolean(input.includeHidden),
+        limit,
+        maxTextChars
+      })
+      const script = String.raw`
+        (() => {
+          const helpers = window.__ggtermBrowserRuntime;
+          const opts = ${payload};
+          let matched;
+          try {
+            matched = helpers.querySelectorAllDeep(opts.selector);
+          } catch (error) {
+            return { ok: false, error: '无效的 CSS 选择器：' + opts.selector };
+          }
+          const filtered = opts.includeHidden ? matched : matched.filter(helpers.isVisible);
+          const elements = filtered.slice(0, opts.limit).map((el, index) => {
+            const entry = {
+              index: index + 1,
+              tag: el.tagName.toLowerCase(),
+              id: el.id || undefined,
+              className: typeof el.className === 'string' && el.className.trim()
+                ? el.className.trim().slice(0, 120)
+                : undefined,
+              role: el.getAttribute('role') || undefined,
+              ref: el.getAttribute('data-ggterm-ref') || undefined,
+              text: helpers.normalizeText(el.innerText || el.textContent || '').slice(0, opts.maxTextChars),
+              visible: helpers.isVisible(el)
+            };
+            if (opts.attributes.length > 0) {
+              const attrs = {};
+              for (const name of opts.attributes) {
+                attrs[name] = el.getAttribute(name);
+              }
+              entry.attributes = attrs;
+            }
+            if (opts.includeRect) {
+              const rect = el.getBoundingClientRect();
+              entry.rect = {
+                x: Math.round(rect.left),
+                y: Math.round(rect.top),
+                width: Math.round(rect.width),
+                height: Math.round(rect.height)
+              };
+            }
+            if (opts.styles.length > 0) {
+              const computed = window.getComputedStyle(el);
+              const styles = {};
+              for (const prop of opts.styles) {
+                styles[prop] = computed.getPropertyValue(prop) || String(computed[prop] ?? '');
+              }
+              entry.styles = styles;
+            }
+            return entry;
+          });
+          return {
+            ok: true,
+            totalMatched: filtered.length,
+            elements
+          };
+        })()
+      `
+      const data = (await contents.executeJavaScript(script, false)) as {
+        ok: boolean
+        error?: string
+        totalMatched?: number
+        elements?: BrowserQueryElement[]
+      }
+      if (!data.ok) {
+        return { ok: false, error: data.error || 'DOM 查询失败' }
+      }
+      const totalMatched = data.totalMatched ?? 0
+      const elements = data.elements ?? []
+      return {
+        ok: true,
+        ...(await this.getPageInfo(contents)),
+        selector: input.selector,
+        totalMatched,
+        elements,
+        summary: `匹配 ${totalMatched} 个元素（返回前 ${elements.length} 个）`
+      }
+    } catch (error) {
+      return { ok: false, error: errorMessage(error) }
+    }
+  }
+
+  async evaluate(ownerKey: string, input: {
+    expression: string
+    maxResultChars?: number
+    tabId?: string
+  }): Promise<BrowserEvalResult> {
+    try {
+      const target = await this.ensureTargetContents(ownerKey, input.tabId)
+      if ('error' in target) return { ok: false, error: target.error }
+      const contents = target.contents
+      await this.ensurePageRuntime(contents)
+      const maxChars = Math.max(200, Math.min(MAX_EVAL_RESULT_CHARS, input.maxResultChars ?? 8000))
+      const rawExpression = input.expression.trim()
+      if (!rawExpression) {
+        return { ok: false, error: 'JavaScript 表达式不能为空' }
+      }
+      const script = String.raw`
+        (async () => {
+          const source = ${JSON.stringify(rawExpression)};
+          let result;
+          try {
+            const fn = new Function('helpers', 'return (' + source + ')');
+            result = await fn(window.__ggtermBrowserRuntime);
+          } catch (syntaxErr) {
+            const fn = new Function('helpers', source);
+            result = await fn(window.__ggtermBrowserRuntime);
+          }
+          if (result === undefined) {
+            return { ok: true, formatted: 'undefined', value: null };
+          }
+          if (typeof result === 'string') {
+            return { ok: true, formatted: result, value: result };
+          }
+          try {
+            const serialized = JSON.stringify(result, null, 2);
+            return { ok: true, formatted: serialized, value: JSON.parse(serialized) };
+          } catch {
+            const text = String(result);
+            return { ok: true, formatted: text, value: text };
+          }
+        })()
+      `
+      const evaluated = (await contents.executeJavaScript(script, false)) as {
+        ok: boolean
+        formatted?: string
+        value?: unknown
+      }
+      const rawFormatted = evaluated?.formatted ?? ''
+      const truncated = rawFormatted.length > maxChars
+      const formatted = truncated
+        ? `${rawFormatted.slice(0, maxChars)}\n…（结果已截断，原始长度 ${rawFormatted.length} 字符）`
+        : rawFormatted
+      return {
+        ok: true,
+        ...(await this.getPageInfo(contents)),
+        ...(truncated ? {} : { value: evaluated?.value }),
+        formatted,
+        truncated,
+        summary: `页面脚本执行完成（返回 ${rawFormatted.length} 字符${truncated ? '，已截断' : ''}）`
       }
     } catch (error) {
       return { ok: false, error: errorMessage(error) }
@@ -988,6 +1779,8 @@ export class BrowserController {
       const resolved = this.resolveTarget(ownerKey, input.tabId)
       const contents = resolved.contents
       if (!contents) return null
+      await this.ensurePageRuntime(contents)
+      await this.hydrateRefFromBackendNode(contents, input.ref)
       const payload = JSON.stringify({
         ref: input.ref,
         selector: input.selector,
@@ -995,7 +1788,7 @@ export class BrowserController {
       })
       const script = String.raw`
         (() => {
-          const helpers = ${PAGE_HELPERS};
+          const helpers = window.__ggtermBrowserRuntime;
           const target = helpers.resolveTarget(${payload});
           if (!target) return null;
           const tag = target.tagName.toLowerCase();
@@ -1008,7 +1801,7 @@ export class BrowserController {
           return { tag, role, type, href, ariaExpanded, ariaControls, label };
         })()
       `
-      const meta = (await contents.executeJavaScript(script, true)) as {
+      const meta = (await contents.executeJavaScript(script, false)) as {
         tag: string
         role: string
         type: string
@@ -1063,6 +1856,8 @@ export class BrowserController {
       const target = await this.ensureTargetContents(ownerKey, input.tabId)
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
+      await this.ensurePageRuntime(contents)
+      await this.hydrateRefFromBackendNode(contents, input.ref)
       const payload = JSON.stringify({
         ref: input.ref,
         selector: input.selector,
@@ -1070,10 +1865,12 @@ export class BrowserController {
       })
       const script = String.raw`
         (() => {
-          const helpers = ${PAGE_HELPERS};
+          const helpers = window.__ggtermBrowserRuntime;
           const target = helpers.resolveTarget(${payload});
           if (!target) return { ok: false };
           target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+          const state = helpers.actionability(target, 'click');
+          if (!state.ok) return { ok: false, reason: state.reason };
           const rect = target.getBoundingClientRect();
           const label = helpers.describe(target);
           const tag = target.tagName.toLowerCase();
@@ -1089,8 +1886,9 @@ export class BrowserController {
           };
         })()
       `
-      const resolved = (await contents.executeJavaScript(script, true)) as {
+      const resolved = (await contents.executeJavaScript(script, false)) as {
         ok: boolean
+        reason?: string
         rect?: { x: number; y: number; width: number; height: number }
         label?: string
         tag?: string
@@ -1100,7 +1898,7 @@ export class BrowserController {
       if (!resolved.ok || !resolved.rect) {
         return {
           ok: false,
-          error: '未找到可点击的元素，请先调用 browser_inspect 查看页面元素引用'
+          error: resolved.reason || '未找到可点击的元素，请先调用 browser_inspect 查看页面元素引用'
         }
       }
 
@@ -1133,35 +1931,19 @@ export class BrowserController {
 
       const button = input.button ?? 'left'
       const clickCount = Math.max(1, Math.min(3, input.clickCount ?? 1))
-      // Electron's native input events require the containing window to be
-      // focused. When the user is working in another app, use the page's DOM
-      // click path instead so the Agent can continue without activating GGTerm.
-      if (!(this.getWindow()?.isFocused() ?? false) && button === 'left' && clickCount === 1) {
-        await contents.executeJavaScript(
-          String.raw`
-            (() => {
-              const helpers = ${PAGE_HELPERS};
-              const target = helpers.resolveTarget(${payload});
-              if (!target || typeof target.click !== 'function') return false;
-              target.click();
-              return true;
-            })()
-          `,
-          true
-        )
-        await delay(180)
-        return {
-          ok: true,
-          ...(await this.getPageInfo(contents)),
-          matched: resolved.label,
-          summary: `已点击${resolved.label ? `「${resolved.label}」` : '页面元素'}`
-        }
-      }
-      contents.sendInputEvent({ type: 'mouseMove', x, y })
-      for (let i = 1; i <= clickCount; i += 1) {
-        contents.sendInputEvent({ type: 'mouseDown', x, y, button, clickCount: i })
-        contents.sendInputEvent({ type: 'mouseUp', x, y, button, clickCount: i })
-      }
+      const clicked = await contents.executeJavaScript(
+        String.raw`
+          (() => {
+            const helpers = window.__ggtermBrowserRuntime;
+            const target = helpers.resolveTarget(${payload});
+            if (!target) return false;
+            if (!helpers.actionability(target, 'click').ok) return false;
+            return helpers.clickElement(target, ${JSON.stringify(button)}, ${clickCount});
+          })()
+        `,
+        false
+      )
+      if (!clicked) return { ok: false, error: '页面元素无法执行点击，请重新调用 browser_inspect' }
       await delay(clickCount > 1 ? 260 : 180)
       if (contents.isLoading()) {
         await this.waitForNavigation(contents, () => {}).catch(() => {})
@@ -1189,36 +1971,17 @@ export class BrowserController {
       const target = await this.ensureTargetContents(ownerKey, input.tabId)
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
+      await this.ensurePageRuntime(contents)
+      await this.hydrateRefFromBackendNode(contents, input.ref)
       const payload = JSON.stringify({ ref: input.ref, selector: input.selector })
-      // Do not activate/focus the embedded page when GGTerm itself is in the
-      // background. Browser automation should not steal focus from another
-      // macOS application. Input still targets the resolved page contents.
-      const allowPageFocus = this.getWindow()?.isFocused() ?? false
       const script = String.raw`
         (() => {
-          const helpers = ${PAGE_HELPERS};
+          const helpers = window.__ggtermBrowserRuntime;
           const target = helpers.resolveTarget(${payload});
           if (!target) return { ok: false };
           target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-          if (${allowPageFocus ? 'true' : 'false'} && typeof target.focus === 'function') target.focus();
-          if (${
-            input.clear
-              ? 'true'
-              : 'false'
-          } && typeof target.select === 'function') {
-            target.select();
-          } else if (typeof target.setSelectionRange === 'function' && 'value' in target) {
-            const len = String(target.value || '').length;
-            try { target.setSelectionRange(len, len); } catch {}
-          } else if (target.isContentEditable) {
-            const selection = window.getSelection();
-            if (selection) {
-              selection.selectAllChildren(target);
-              if (!${
-                input.clear ? 'true' : 'false'
-              }) selection.collapseToEnd();
-            }
-          }
+          const state = helpers.actionability(target, 'type');
+          if (!state.ok) return { ok: false, reason: state.reason };
           const rect = target.getBoundingClientRect();
           return {
             ok: true,
@@ -1227,15 +1990,16 @@ export class BrowserController {
           };
         })()
       `
-      const resolved = (await contents.executeJavaScript(script, true)) as {
+      const resolved = (await contents.executeJavaScript(script, false)) as {
         ok: boolean
+        reason?: string
         label?: string
         rect?: AgentCursorRect
       }
       if (!resolved.ok) {
         return {
           ok: false,
-          error: '未找到可输入的页面元素，请先调用 browser_inspect 查看页面元素引用'
+            error: resolved.reason || '未找到可输入的页面元素，请先调用 browser_inspect 查看页面元素引用'
         }
       }
 
@@ -1250,78 +2014,19 @@ export class BrowserController {
         await delay(140)
       }
 
-      if (!(this.getWindow()?.isFocused() ?? false)) {
-        const backgroundInput = await contents.executeJavaScript(
-          String.raw`
-            (() => {
-              const helpers = ${PAGE_HELPERS};
-              const target = helpers.resolveTarget(${payload});
-              if (!target) return false;
-              const text = ${JSON.stringify(input.text)};
-              const clear = ${input.clear ? 'true' : 'false'};
-              if (target.isContentEditable) {
-                if (clear) target.textContent = '';
-                target.textContent = String(target.textContent || '') + text;
-              } else if ('value' in target) {
-                const next = clear ? text : String(target.value || '') + text;
-                const proto = Object.getPrototypeOf(target);
-                const descriptor = proto && Object.getOwnPropertyDescriptor(proto, 'value');
-                if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(target, next);
-                else target.value = next;
-              } else {
-                return false;
-              }
-              target.dispatchEvent(new Event('input', { bubbles: true }));
-              target.dispatchEvent(new Event('change', { bubbles: true }));
-              if (${input.pressEnter ? 'true' : 'false'}) {
-                if (target.form && typeof target.form.requestSubmit === 'function') target.form.requestSubmit();
-                else {
-                  target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-                  target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
-                }
-              }
-              return true;
-            })()
-          `,
-          true
-        )
-        if (!backgroundInput) {
-          return { ok: false, error: '后台操作时无法写入该页面元素，请将 GGTerm 切回前台后重试' }
-        }
-        await delay(180)
-        return {
-          ok: true,
-          ...(await this.getPageInfo(contents)),
-          matched: resolved.label,
-          summary: `已向${resolved.label ? `「${resolved.label}」` : '页面元素'}输入 ${input.text.length} 个字符`
-        }
-      }
-
-      if (input.clear) {
-        const selectAllModifier = process.platform === 'darwin' ? 'meta' : 'control'
-        contents.sendInputEvent({
-          type: 'keyDown',
-          keyCode: 'A',
-          modifiers: [selectAllModifier]
-        })
-        contents.sendInputEvent({
-          type: 'keyUp',
-          keyCode: 'A',
-          modifiers: [selectAllModifier]
-        })
-        await delay(40)
-        contents.sendInputEvent({ type: 'keyDown', keyCode: 'Backspace' })
-        contents.sendInputEvent({ type: 'keyUp', keyCode: 'Backspace' })
-        await delay(40)
-      }
-
-      if (input.text) {
-        await contents.insertText(input.text)
-      }
-      if (input.pressEnter) {
-        contents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' })
-        contents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
-      }
+      const updated = await contents.executeJavaScript(
+        String.raw`
+          (() => {
+            const helpers = window.__ggtermBrowserRuntime;
+            const target = helpers.resolveTarget(${payload});
+            if (!target || !helpers.actionability(target, 'type').ok || !helpers.setValue(target, ${JSON.stringify(input.text)}, ${input.clear ? 'true' : 'false'})) return false;
+            if (${input.pressEnter ? 'true' : 'false'}) helpers.submitOrEnter(target);
+            return true;
+          })()
+        `,
+        false
+      )
+      if (!updated) return { ok: false, error: '页面元素无法填写，请重新调用 browser_inspect' }
       await delay(180)
       if (contents.isLoading()) {
         await this.waitForNavigation(contents, () => {}).catch(() => {})
@@ -1347,24 +2052,47 @@ export class BrowserController {
       const target = await this.ensureTargetContents(ownerKey, input.tabId)
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
+      await this.ensurePageRuntime(contents)
       const modifiers = normalizeModifiers(input.modifiers)
-      const keyCode = mapKeyCode(input.key)
       const repeat = Math.max(1, Math.min(50, input.repeat ?? 1))
       await this.updateVirtualCursor(contents, {
         kind: 'key',
         label: `按键 ${modifiers.length ? `${modifiers.join('+')}+` : ''}${input.key}`
       })
+      const keyPayload = JSON.stringify({ key: input.key, modifiers })
       for (let i = 0; i < repeat; i += 1) {
-        contents.sendInputEvent({
-          type: 'keyDown',
-          keyCode,
-          ...(modifiers.length > 0 ? { modifiers } : {})
-        })
-        contents.sendInputEvent({
-          type: 'keyUp',
-          keyCode,
-          ...(modifiers.length > 0 ? { modifiers } : {})
-        })
+        const dispatched = await contents.executeJavaScript(
+          String.raw`
+            (() => {
+              const input = ${keyPayload};
+              const key = String(input.key || '');
+              const active = document.activeElement;
+              if (key === 'ArrowDown' || key === 'Down') window.scrollBy({ top: 120, behavior: 'instant' });
+              if (key === 'ArrowUp' || key === 'Up') window.scrollBy({ top: -120, behavior: 'instant' });
+              if (key === 'PageDown') window.scrollBy({ top: window.innerHeight * 0.85, behavior: 'instant' });
+              if (key === 'PageUp') window.scrollBy({ top: -window.innerHeight * 0.85, behavior: 'instant' });
+              if ((key === 'Backspace' || key === 'Delete') && active && 'value' in active &&
+                  typeof active.selectionStart === 'number' && typeof active.selectionEnd === 'number') {
+                const start = active.selectionStart;
+                const end = active.selectionEnd;
+                const value = String(active.value || '');
+                const from = start === end && key === 'Backspace' ? Math.max(0, start - 1) : start;
+                const to = start === end && key === 'Delete' ? Math.min(value.length, end + 1) : end;
+                const proto = Object.getPrototypeOf(active);
+                const descriptor = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+                const next = value.slice(0, from) + value.slice(to);
+                if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(active, next);
+                else active.value = next;
+                active.setSelectionRange(from, from);
+                active.dispatchEvent(new Event('input', { bubbles: true }));
+                active.dispatchEvent(new Event('change', { bubbles: true }));
+              }
+              return window.__ggtermBrowserRuntime.dispatchKey(key, input.modifiers || []);
+            })()
+          `,
+          false
+        )
+        if (!dispatched) return { ok: false, error: '页面未接受该按键' }
         await delay(35)
       }
       await delay(120)
@@ -1383,29 +2111,26 @@ export class BrowserController {
       const target = await this.ensureTargetContents(ownerKey, explicitTabId)
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
-      let selected = ''
-      try {
-        selected = String(
-          await contents.executeJavaScript(
-            'String(window.getSelection ? window.getSelection().toString() : "")',
-            true
-          )
+      await this.ensurePageRuntime(contents)
+      const selected = String(
+        await contents.executeJavaScript(
+          `(() => {
+            const selection = window.getSelection ? window.getSelection().toString() : '';
+            if (selection) return selection;
+            const active = document.activeElement;
+            if (active && 'value' in active && typeof active.selectionStart === 'number' && typeof active.selectionEnd === 'number') {
+              return String(active.value || '').slice(active.selectionStart, active.selectionEnd);
+            }
+            return '';
+          })()`,
+          false
         )
-      } catch {
-        selected = ''
-      }
-      contents.copy()
+      )
       await this.updateVirtualCursor(contents, {
         kind: 'inspect',
         label: '复制内容',
         idleHideMs: 2200
       })
-      if (selected) {
-        await delay(30)
-      } else {
-        await delay(50)
-        selected = await readClipboardText()
-      }
       return {
         ok: true,
         ...(await this.getPageInfo(contents)),
@@ -1428,89 +2153,58 @@ export class BrowserController {
       const target = await this.ensureTargetContents(ownerKey, input.tabId)
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
-      let targetRect: AgentCursorRect | undefined
-      if (input.ref || input.selector) {
-        const payload = JSON.stringify({ ref: input.ref, selector: input.selector })
-        const allowPageFocus = this.getWindow()?.isFocused() ?? false
-        const rectResult = (await contents.executeJavaScript(
-          String.raw`
-            (() => {
-              const helpers = ${PAGE_HELPERS};
-              const target = helpers.resolveTarget(${payload});
-              if (!target) return null;
-              target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-              if (${allowPageFocus ? 'true' : 'false'} && typeof target.focus === 'function') target.focus();
-              const rect = target.getBoundingClientRect();
-              return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
-            })()
-          `,
-          true
-        )) as AgentCursorRect | null
-        if (rectResult) targetRect = rectResult
+      await this.ensurePageRuntime(contents)
+      await this.hydrateRefFromBackendNode(contents, input.ref)
+      const payload = JSON.stringify({ ref: input.ref, selector: input.selector })
+      const resolved = (await contents.executeJavaScript(
+        String.raw`
+          (() => {
+            const helpers = window.__ggtermBrowserRuntime;
+            const target = helpers.resolveTarget(${payload}) || document.activeElement;
+            if (!target) return null;
+            target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
+            const state = helpers.actionability(target, 'type');
+            if (!state.ok) return { reason: state.reason };
+            const rect = target.getBoundingClientRect();
+            return { label: helpers.describe(target), rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height } };
+          })()
+        `,
+        false
+      )) as { label?: string; rect?: AgentCursorRect; reason?: string } | null
+      if (!resolved?.rect) {
+        return {
+          ok: false,
+          error: resolved?.reason || '未找到可粘贴的页面元素，请先调用 browser_inspect'
+        }
       }
       await this.updateVirtualCursor(contents, {
-        ...(targetRect
-          ? {
-              x: Math.round(targetRect.x + targetRect.width / 2),
-              y: Math.round(targetRect.y + targetRect.height / 2),
-              rect: targetRect
-            }
-          : {}),
+        x: Math.round(resolved.rect.x + resolved.rect.width / 2),
+        y: Math.round(resolved.rect.y + resolved.rect.height / 2),
+        rect: resolved.rect,
         kind: 'type',
-        label: '粘贴内容'
+        label: resolved.label ? `粘贴 ${resolved.label.slice(0, 18)}` : '粘贴内容'
       })
-      if (!(this.getWindow()?.isFocused() ?? false)) {
-        const pastedText = input.text ?? (await readClipboardText())
-        const backgroundPaste = await contents.executeJavaScript(
-          String.raw`
-            (() => {
-              const helpers = ${PAGE_HELPERS};
-              const target = helpers.resolveTarget(${JSON.stringify({ ref: input.ref, selector: input.selector })}) || document.activeElement;
-              if (!target) return false;
-              const text = ${JSON.stringify(pastedText)};
-              if (target.isContentEditable) target.textContent = String(target.textContent || '') + text;
-              else if ('value' in target) {
-                const proto = Object.getPrototypeOf(target);
-                const descriptor = proto && Object.getOwnPropertyDescriptor(proto, 'value');
-                const next = String(target.value || '') + text;
-                if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(target, next);
-                else target.value = next;
-              } else return false;
-              target.dispatchEvent(new Event('input', { bubbles: true }));
-              target.dispatchEvent(new Event('change', { bubbles: true }));
-              if (${input.pressEnter ? 'true' : 'false'}) {
-                if (target.form && typeof target.form.requestSubmit === 'function') target.form.requestSubmit();
-                else target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
-              }
-              return true;
-            })()
-          `,
-          true
-        )
-        if (!backgroundPaste) {
-          return { ok: false, error: '后台操作时无法粘贴到该页面元素，请将 GGTerm 切回前台后重试' }
-        }
-        await delay(180)
-        return {
-          ok: true,
-          ...(await this.getPageInfo(contents)),
-          summary: `已粘贴 ${pastedText.length} 个字符`
-        }
-      }
-      if (input.text !== undefined) {
-        await clipboard.writeText(input.text)
-      }
-      contents.paste()
-      await delay(120)
-      if (input.pressEnter) {
-        contents.sendInputEvent({ type: 'keyDown', keyCode: 'Return' })
-        contents.sendInputEvent({ type: 'keyUp', keyCode: 'Return' })
-        await delay(180)
-      }
+      await delay(140)
+      const pastedText = input.text ?? (await readClipboardText())
+      const pasted = await contents.executeJavaScript(
+        String.raw`
+          (() => {
+            const helpers = window.__ggtermBrowserRuntime;
+            const target = helpers.resolveTarget(${payload}) || document.activeElement;
+            if (!target || !helpers.actionability(target, 'type').ok || !helpers.setValue(target, ${JSON.stringify(pastedText)}, false)) return false;
+            if (${input.pressEnter ? 'true' : 'false'}) helpers.submitOrEnter(target);
+            return true;
+          })()
+        `,
+        false
+      )
+      if (!pasted) return { ok: false, error: '页面元素无法粘贴，请重新调用 browser_inspect' }
+      await delay(180)
       return {
         ok: true,
         ...(await this.getPageInfo(contents)),
-        summary: '已粘贴剪贴板内容'
+        matched: resolved.label,
+        summary: `已粘贴 ${pastedText.length} 个字符`
       }
     } catch (error) {
       return { ok: false, error: errorMessage(error) }
@@ -1537,19 +2231,24 @@ export class BrowserController {
             : input.direction === 'left'
               ? '向左滚动'
               : '向右滚动'
+      await this.ensurePageRuntime(contents)
       await this.updateVirtualCursor(contents, {
         kind: 'scroll',
         label: dirLabel
       })
-      await contents.executeJavaScript(
-        `window.scrollBy({ left: ${dx}, top: ${dy}, behavior: 'smooth' })`,
-        true
-      )
-      await delay(80)
+      const viewport = (await contents.executeJavaScript(
+        `(() => {
+          window.scrollBy({ left: ${dx}, top: ${dy}, behavior: 'instant' });
+          return window.__ggtermBrowserRuntime.getViewport();
+        })()`,
+        false
+      )) as BrowserViewportInfo
+      await delay(120)
       return {
         ok: true,
         ...(await this.getPageInfo(contents)),
-        summary: `已向${input.direction}滚动 ${amount}px`
+        viewport,
+        summary: `已向${input.direction}滚动 ${amount}px（scrollY=${viewport.scrollY}/${Math.max(0, viewport.scrollHeight - viewport.height)}，${viewport.canScrollDown ? '下方仍有内容' : '已到底部'}）`
       }
     } catch (error) {
       return { ok: false, error: errorMessage(error) }
@@ -1559,6 +2258,7 @@ export class BrowserController {
   async waitFor(ownerKey: string, input: {
     text?: string
     selector?: string
+    state?: 'attached' | 'visible' | 'enabled' | 'stable'
     timeoutMs?: number
     tabId?: string
   }): Promise<BrowserActionResult> {
@@ -1566,6 +2266,7 @@ export class BrowserController {
       const target = await this.ensureTargetContents(ownerKey, input.tabId)
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
+      await this.ensurePageRuntime(contents)
       const timeout = Math.max(100, Math.min(30_000, input.timeoutMs ?? 5000))
       const started = Date.now()
       if (!input.text && !input.selector) {
@@ -1578,26 +2279,33 @@ export class BrowserController {
       }
       const payload = JSON.stringify({
         text: input.text,
-        selector: input.selector
+        selector: input.selector,
+        state: input.state ?? 'visible'
       })
       const script = String.raw`
         (() => {
           const input = ${payload};
+          const state = input.state || 'visible';
           if (input.selector) {
             try {
-              if (document.querySelector(input.selector)) return true;
-            } catch {}
+              const element = document.querySelector(input.selector);
+              if (!element) return false;
+              if (state === 'attached') return true;
+              const actionability = window.__ggtermBrowserRuntime.actionability(element, 'click');
+              if (state === 'enabled') return !window.__ggtermBrowserRuntime.isDisabled(element);
+              return actionability.ok;
+            } catch { return false; }
           }
           if (input.text) {
             const needle = String(input.text).toLowerCase();
-            const body = (document.body && document.body.innerText) || '';
+            const body = (document.body && (state === 'attached' ? document.body.textContent : document.body.innerText)) || '';
             if (body.toLowerCase().includes(needle)) return true;
           }
           return false;
         })()
       `
       while (Date.now() - started < timeout) {
-        if (await contents.executeJavaScript(script, true)) {
+        if (await contents.executeJavaScript(script, false)) {
           return {
             ok: true,
             ...(await this.getPageInfo(contents)),
@@ -1616,11 +2324,28 @@ export class BrowserController {
     }
   }
 
-  async screenshot(ownerKey: string, explicitTabId?: string): Promise<BrowserScreenshotResult> {
+  async screenshot(
+    ownerKey: string,
+    explicitTabId?: string,
+    purpose?: 'layout' | 'canvas' | 'chart' | 'image' | 'css'
+  ): Promise<BrowserScreenshotResult> {
     try {
+      if (!purpose) {
+        return { ok: false, error: '截图必须声明视觉用途：layout、canvas、chart、image 或 css' }
+      }
       const target = await this.ensureTargetContents(ownerKey, explicitTabId)
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
+      const currentUrl = contents.getURL()
+      const lastInspectedUrl = this.inspectedUrlByContents.get(contents.id)
+      if (!lastInspectedUrl || !urlsRoughlyMatch(lastInspectedUrl, currentUrl)) {
+        return {
+          ok: false,
+          ...(await this.getPageInfo(contents)),
+          error:
+            '当前页面尚未执行结构化检查，禁止直接截图。请先调用 browser_inspect 读取 CDP 可访问性结构树（snapshot）和 DOM 元素，或使用 browser_query 查询属性、位置和计算样式；仅在结构化检查后仍需像素级视觉判断（canvas/chart/image/复杂视觉回归）时再调用 browser_screenshot。'
+        }
+      }
       let image: NativeImage = await this.capturePageImage(contents)
       const originalSize = image.getSize()
       if (originalSize.width > MAX_SCREENSHOT_WIDTH) {
@@ -1641,10 +2366,114 @@ export class BrowserController {
         height: size.height,
         bytes: png.length,
         imageBase64: png.toString('base64'),
-        summary: `截图已保存：${filePath}（${size.width}x${size.height}）`
+        summary: `已为 ${purpose} 保存截图：${filePath}（${size.width}x${size.height}）`
       }
     } catch (error) {
       return { ok: false, error: errorMessage(error) }
+    }
+  }
+
+  private async captureAccessibilitySnapshot(
+    contents: WebContents,
+    elements: readonly BrowserElementSummary[],
+    options?: { maxChars?: number; filter?: string; scopedSelector?: string }
+  ): Promise<string | undefined> {
+    let attachedHere = false
+    try {
+      if (!contents.debugger.isAttached()) {
+        contents.debugger.attach('1.3')
+        attachedHere = true
+      }
+
+      let rootBackendNodeId: number | undefined
+      if (options?.scopedSelector) {
+        try {
+          const evaluated = (await contents.debugger.sendCommand('Runtime.evaluate', {
+            expression: `window.__ggtermBrowserRuntime?.querySelectorDeep(${JSON.stringify(options.scopedSelector)}) ?? null`,
+            returnByValue: false
+          })) as { result?: { objectId?: string } }
+          const objectId = evaluated.result?.objectId
+          if (objectId) {
+            const described = (await contents.debugger.sendCommand('DOM.describeNode', {
+              objectId,
+              depth: 0
+            })) as { node?: { backendNodeId?: number } }
+            if (typeof described.node?.backendNodeId === 'number') {
+              rootBackendNodeId = described.node.backendNodeId
+            }
+          }
+        } catch {
+          // Fall back to full tree if scoped node cannot be resolved via CDP.
+        }
+      }
+
+      const tree = (await contents.debugger.sendCommand(
+        'Accessibility.getFullAXTree',
+        {}
+      )) as { nodes?: CdpAccessibilityNode[] }
+      const nodes = tree.nodes ?? []
+      if (nodes.length === 0) return undefined
+
+      const refByBackendNodeId = new Map<number, string>()
+      const seenBackendIds = new Set<number>()
+      const candidateBackendIds: number[] = []
+      for (const node of nodes) {
+        const backendId = node.backendDOMNodeId
+        if (backendId === undefined || seenBackendIds.has(backendId)) continue
+        if (!isInteractiveAccessibilityNode(node)) continue
+        seenBackendIds.add(backendId)
+        candidateBackendIds.push(backendId)
+        if (candidateBackendIds.length >= MAX_CDP_DESCRIBE_NODES) break
+      }
+
+      for (let offset = 0; offset < candidateBackendIds.length; offset += CDP_DESCRIBE_CONCURRENCY) {
+        const batch = candidateBackendIds.slice(offset, offset + CDP_DESCRIBE_CONCURRENCY)
+        await Promise.all(
+          batch.map(async (backendNodeId) => {
+            try {
+              const described = (await contents.debugger.sendCommand('DOM.describeNode', {
+                backendNodeId,
+                depth: 0
+              })) as { node?: { attributes?: string[] } }
+              const attributes = described.node?.attributes ?? []
+              for (let index = 0; index + 1 < attributes.length; index += 2) {
+                if (attributes[index] === 'data-ggterm-ref') {
+                  refByBackendNodeId.set(backendNodeId, attributes[index + 1]!)
+                  break
+                }
+              }
+            } catch {
+              // Some accessibility nodes do not map to a live DOM element.
+            }
+          })
+        )
+      }
+
+      assignMissingAccessibilityRefs(nodes, refByBackendNodeId, elements.length)
+
+      const backendNodeByRef = new Map<string, number>()
+      for (const [backendNodeId, ref] of refByBackendNodeId.entries()) {
+        backendNodeByRef.set(ref, backendNodeId)
+      }
+      this.backendNodeByRefByContents.set(contents.id, backendNodeByRef)
+
+      return (
+        buildAccessibilitySnapshot(nodes, elements, refByBackendNodeId, {
+          maxChars: options?.maxChars,
+          filter: options?.filter,
+          rootBackendNodeId
+        }) || undefined
+      )
+    } catch {
+      return undefined
+    } finally {
+      if (attachedHere) {
+        try {
+          contents.debugger.detach()
+        } catch {
+          // Ignore detach errors if the view was destroyed during capture.
+        }
+      }
     }
   }
 

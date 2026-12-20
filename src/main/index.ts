@@ -105,6 +105,37 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
     return { action: 'deny' }
   })
 
+  win.webContents.on('will-attach-webview', (_event, webPreferences) => {
+    webPreferences.preload = join(__dirname, '../preload/webview-guard.cjs')
+  })
+
+  win.webContents.on('did-attach-webview', (_event, guestContents) => {
+    // Defense-in-depth alongside webview-guard preload: neutralize window.focus()
+    // after navigation and blur the guest if it steals focus while locked or unfocused.
+    const neutralizeWindowFocus = () => {
+      if (guestContents.isDestroyed()) return
+      void guestContents
+        .executeJavaScript('window.focus = () => {};', false)
+        .catch(() => {})
+    }
+    const blurIfUnfocusedOrLocked = () => {
+      if (win.isDestroyed() || guestContents.isDestroyed()) return
+      const shouldBlockFocus =
+        !win.isFocused() ||
+        Boolean(browserController?.isContentsAgentLocked(guestContents.id)) ||
+        Boolean(browserController?.hasPendingAgentOpen())
+      if (shouldBlockFocus) {
+        win.blurWebView()
+      }
+    }
+    guestContents.on('dom-ready', () => {
+      neutralizeWindowFocus()
+      blurIfUnfocusedOrLocked()
+    })
+    guestContents.on('did-finish-load', blurIfUnfocusedOrLocked)
+    guestContents.on('focus', blurIfUnfocusedOrLocked)
+  })
+
   if (process.env.ELECTRON_RENDERER_URL) {
     void win.loadURL(process.env.ELECTRON_RENDERER_URL)
   } else {

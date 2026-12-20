@@ -84,7 +84,6 @@ import {
   ChevronRightIcon,
   CloseIcon,
   CopyIcon,
-  DrawerToggleIcon,
   EditPencilIcon,
   FileTextIcon,
   FolderIcon,
@@ -94,7 +93,6 @@ import {
   PlayIcon,
   PlusIcon,
   PolicyOctagonIcon,
-  SidebarToggleIcon,
   SubAgentGlyph,
   TargetGoalIcon
 } from './Icons'
@@ -103,6 +101,7 @@ import { ConversationScrollbar } from './ConversationScrollbar'
 import { ImageLightbox, type ImageLightboxSource } from './ImageLightbox'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { ModelChangeNotice } from './ModelChangeNotice'
+import { DrawerExpandButton, SidebarExpandButton } from './PaneToggleButtons'
 import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprovalPanel'
 import { ReasoningSlider } from './ReasoningSlider'
 import { SessionSummaryButton } from './SessionSummaryButton'
@@ -144,6 +143,7 @@ interface CenterStageProps {
   showContextUsage: boolean
   sidebarCollapsed: boolean
   drawerCollapsed: boolean
+  hasUnseenDrawerTab?: boolean
   isSending: boolean
   onStopExecution: () => Promise<{ ok?: boolean } | void> | void
   onResumeExecution: (activeModes?: ComposerMode[]) => Promise<void> | void
@@ -224,13 +224,17 @@ function renderHighlightedUserMessage(
   localDirs: readonly string[],
   localFiles: readonly string[],
   onOpenHostShell: (hostId: string) => void,
-  onOpenUrl: (url: string) => void,
   keyPrefix = 'user'
 ): ReactNode {
   const parsed = parseComposerInput(text, hosts, localDirs, [], [], localFiles)
   const spans: Array<
     | { start: number; end: number; kind: 'command'; title: string }
-    | { start: number; end: number; kind: 'mention'; mention: ResolvedMention }
+    | {
+        start: number
+        end: number
+        kind: 'mention'
+        mention: Exclude<ResolvedMention, { kind: 'url' }>
+      }
   > = []
 
   if (parsed.commandSpan && parsed.slashCommand) {
@@ -242,6 +246,7 @@ function renderHighlightedUserMessage(
     })
   }
   for (const mention of parsed.mentions) {
+    if (mention.kind === 'url') continue
     spans.push({
       start: mention.start,
       end: mention.end,
@@ -292,29 +297,6 @@ function renderHighlightedUserMessage(
           className="cursor-pointer select-text rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-85"
         >
           {rawSlice}
-        </span>
-      )
-    } else if (span.mention.kind === 'url') {
-      const m = span.mention
-      nodes.push(
-        <span
-          key={`${keyPrefix}-mention-${idx}`}
-          role="button"
-          tabIndex={0}
-          onClick={() => {
-            if (window.getSelection()?.toString()) return
-            onOpenUrl(m.url)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              onOpenUrl(m.url)
-            }
-          }}
-          title={m.url}
-          className="cursor-pointer select-text rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-85"
-        >
-          @{m.title}
         </span>
       )
     } else {
@@ -418,6 +400,7 @@ export function CenterStage({
   showContextUsage,
   sidebarCollapsed,
   drawerCollapsed,
+  hasUnseenDrawerTab = false,
   isSending,
   onStopExecution,
   onResumeExecution,
@@ -455,7 +438,6 @@ export function CenterStage({
   const [planMode, setPlanMode] = useState(false)
   const [goalMode, setGoalMode] = useState(false)
   const [caretPos, setCaretPos] = useState(0)
-  const [isComposing, setIsComposing] = useState(false)
   const [slashIndex, setSlashIndex] = useState(0)
   const [slashDismissed, setSlashDismissed] = useState(false)
   const [mentionIndex, setMentionIndex] = useState(0)
@@ -709,6 +691,7 @@ export function CenterStage({
 
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
+      if (!document.hasFocus()) return
       textareaRef.current?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
@@ -770,9 +753,7 @@ export function CenterStage({
   const popoverEffortKey = previewEffort ?? reasoningEffort
   const popoverHasExplicitEffort = previewEffort !== undefined || hasExplicitEffort
   const showEffortInTrigger = reasoningEfforts.length > 0 || reasoningEffort !== 'default'
-  // A hot-reloaded renderer can still be attached to the old two-call preload.
-  const needsRestart = window.ggterm && !window.ggterm.onTurnUpdate
-  const canSend = (composerDraft.trim().length > 0 || pendingImages.length > 0) && !isSending && !needsRestart
+  const canSend = (composerDraft.trim().length > 0 || pendingImages.length > 0) && !isSending
   const isAgentRunning =
     messages.some((message) => Boolean(message.isStreaming)) ||
     (isSending && Boolean(activeThread?.id))
@@ -786,7 +767,6 @@ export function CenterStage({
   const isEditingHistory =
     editingMessage !== null && editingMessage.threadId === activeThread?.id
   const canResumeStopped =
-    !needsRestart &&
     isUserStoppedAssistantMessage(lastAssistantMessage) &&
     !isAgentRunning &&
     !hasActiveSubAgent &&
@@ -1029,6 +1009,7 @@ export function CenterStage({
   const focusComposerAt = (nextCaret: number) => {
     setCaretPos(nextCaret)
     requestAnimationFrame(() => {
+      if (!document.hasFocus()) return
       const el = textareaRef.current
       if (!el) return
       el.focus({ preventScroll: true })
@@ -1187,8 +1168,8 @@ export function CenterStage({
     const selStart = el.selectionStart ?? composerDraft.length
     const selEnd = el.selectionEnd ?? selStart
 
-    // Hydrate copied messages containing `@[Title](https://...)` back into clean `@Title` mentions
-    const persistedUrlRe = /@\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi
+    // Hydrate copied messages containing `[Title](https://...)` back into clean `@Title` mentions
+    const persistedUrlRe = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi
     if (persistedUrlRe.test(pastedText)) {
       e.preventDefault()
       persistedUrlRe.lastIndex = 0
@@ -1432,7 +1413,6 @@ export function CenterStage({
                   selectedLocalDirs,
                   selectedLocalFiles,
                   onOpenHostShell,
-                  onOpenUrl,
                   keyPrefix
                 )
               }
@@ -1462,15 +1442,7 @@ export function CenterStage({
       } ${drawerCollapsed ? '' : 'border-b border-[var(--border-panel)]'}`}>
         <div className="flex min-w-0 items-center gap-1.5">
           {sidebarCollapsed && !integratedTitleBar && (
-            <button
-              type="button"
-              onClick={onExpandSidebar}
-              aria-label="展开左侧边栏"
-              title="展开侧边栏 (⌘B)"
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <SidebarToggleIcon size={15} />
-            </button>
+            <SidebarExpandButton onClick={onExpandSidebar} />
           )}
 
           <div className="flex min-w-0 items-center gap-1 px-1 text-[14.5px] font-semibold text-[var(--ink-primary)]">
@@ -1511,21 +1483,11 @@ export function CenterStage({
             onOpenSubAgents={(subAgentId) => onOpenSubAgentsDrawer(subAgentId)}
           />
           {drawerCollapsed && (
-            <button
-              type="button"
+            <DrawerExpandButton
               onClick={onToggleDrawer}
-              aria-label="展开右侧面板"
-              title="展开右侧面板"
-              className="relative inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <DrawerToggleIcon size={15} />
-              {hasPendingApproval && (
-                <span
-                  aria-label="有待确认步骤"
-                  className="absolute right-1 top-1 h-[6px] w-[6px] rounded-full bg-[var(--accent)]"
-                />
-              )}
-            </button>
+              hasPendingApproval={hasPendingApproval}
+              hasUnseenDrawerTab={hasUnseenDrawerTab}
+            />
           )}
         </div>
       </header>
@@ -1700,6 +1662,7 @@ export function CenterStage({
                   .join('\n\n')
                 const modelChange = modelChanges.get(index + 1)
                 const isAssistantCopied = copiedId === msg.id
+                const hasAssistantContinuation = messages[index + 1]?.role === 'assistant'
                 const assistantCompletedAt = !msg.isStreaming
                   ? msg.completedAt ?? msg.createdAt
                   : null
@@ -1762,7 +1725,9 @@ export function CenterStage({
                       )
                     }}
                   />
-                  {!msg.isStreaming && (assistantText.length > 0 || assistantCompletedAt !== null) && (
+                  {!msg.isStreaming &&
+                    !hasAssistantContinuation &&
+                    (assistantText.length > 0 || assistantCompletedAt !== null) && (
                     <div className="flex items-center gap-1.5 pt-0.5">
                       {assistantText.length > 0 && (
                         <button
@@ -1810,11 +1775,6 @@ export function CenterStage({
       {/* Clean Codex floating composer without upper host/folder shelf */}
       <div className="shrink-0 px-3 pb-3 pt-1.5 @[480px]:px-6 @[480px]:pb-4" ref={composerAreaRef}>
         <div className="relative mx-auto max-w-[700px]">
-          {needsRestart && (
-            <p role="status" className="mb-2 text-center text-[13px] text-[var(--ink-secondary)]">
-              发送方式已更新，请在当前任务结束后重启 GGTerm 开发版。
-            </p>
-          )}
           {pendingMessages.length > 0 && (
             <div aria-label="待处理消息" aria-live="polite" className="mb-2 max-h-32 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
               {pendingMessages.map(item => (
@@ -2200,9 +2160,7 @@ export function CenterStage({
               <div
                 ref={backdropRef}
                 aria-hidden="true"
-                className={`pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[14px] leading-relaxed text-[var(--ink-primary)] select-none ${
-                  isComposing ? 'opacity-0' : 'opacity-100'
-                }`}
+                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[14px] leading-relaxed text-[var(--ink-primary)] select-none"
               >
                 {renderComposerBackdrop(composerDraft, parsedDraft)}
               </div>
@@ -2231,9 +2189,7 @@ export function CenterStage({
                   setCaretPos(e.target.selectionStart ?? e.target.value.length)
                 }}
                 onPaste={handlePaste}
-                onCompositionStart={() => setIsComposing(true)}
                 onCompositionEnd={(event) => {
-                  setIsComposing(false)
                   onComposerDraftChange(event.currentTarget.value)
                   setCaretPos(
                     event.currentTarget.selectionStart ?? event.currentTarget.value.length
@@ -2362,10 +2318,7 @@ export function CenterStage({
                         ? '发送以引导当前任务，或按 Alt/⌥ + Enter 排队'
                         : '输入任务，/ 选择指令，@ 引用主机、目录或文件'
                 }
-                style={{ caretColor: 'var(--ink-primary)' }}
-                className={`relative z-10 block max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[14px] leading-relaxed placeholder:text-[var(--ink-secondary)] focus:outline-none ${
-                  isComposing ? 'text-[var(--ink-primary)]' : 'text-transparent'
-                }`}
+                className="composer-textarea-overlay relative z-10 block max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[14px] leading-relaxed focus:outline-none"
               />
             </div>
 

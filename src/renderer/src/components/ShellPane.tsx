@@ -48,6 +48,7 @@ interface ShellPaneProps {
   localDirs?: string[]
   folders?: HostFolder[]
   preferredHostIds?: string[]
+  isActive?: boolean
   onBeforeUserInput?: () => Promise<unknown> | unknown
   onSelectHost?: (hostId: string) => void
 }
@@ -91,6 +92,7 @@ export function ShellPane({
   localDirs = [],
   folders = [],
   preferredHostIds = [],
+  isActive = true,
   onBeforeUserInput,
   onSelectHost
 }: ShellPaneProps) {
@@ -385,7 +387,12 @@ export function ShellPane({
 
     const stopObserving = observeTerminal(entry)
     pushSize()
-    const frame = requestAnimationFrame(() => entry.term.focus())
+    const frame = requestAnimationFrame(() => {
+      if (!isActive || !document.hasFocus()) return
+      const activeEl = document.activeElement
+      if (activeEl instanceof HTMLTextAreaElement || activeEl instanceof HTMLInputElement) return
+      entry.term.focus()
+    })
 
     const dataDisposable = entry.term.onData((data) => {
       const writeNow = () => {

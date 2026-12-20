@@ -91,7 +91,7 @@ function useHorizontalScroll<T extends HTMLElement>(
     }
   }, [updateOverflowEdges, wheelEnabled])
 
-  return { ref, overflowEdges }
+  return { ref, overflowEdges, updateOverflowEdges }
 }
 
 interface HoverScrollTextProps {
@@ -104,7 +104,8 @@ interface HoverScrollTextProps {
 }
 
 /**
- * Single-line truncated text with edge fades. Overflowing text only scrolls via the mouse wheel.
+ * Single-line truncated text with edge fades. Supports optional mouse-wheel scrolling and
+ * automatic slow horizontal reveal.
  */
 export function HoverScrollText({
   text,
@@ -114,7 +115,7 @@ export function HoverScrollText({
   wheelScroll = true,
   autoScroll = false
 }: HoverScrollTextProps) {
-  const { ref, overflowEdges } = useHorizontalScroll<HTMLSpanElement>(
+  const { ref, overflowEdges, updateOverflowEdges } = useHorizontalScroll<HTMLSpanElement>(
     children ?? text,
     wheelScroll
   )
@@ -136,6 +137,7 @@ export function HoverScrollText({
         const nextScroll = (elapsed / 1000) * pixelsPerSecond
         if (nextScroll >= maxScroll) {
           el.scrollLeft = maxScroll
+          updateOverflowEdges()
           return
         }
         el.scrollLeft = nextScroll
@@ -148,15 +150,18 @@ export function HoverScrollText({
       window.clearTimeout(startTimer)
       cancelAnimationFrame(frame)
       el.scrollLeft = 0
+      updateOverflowEdges()
     }
-  }, [autoScroll, children, ref, text])
+  }, [autoScroll, children, ref, text, updateOverflowEdges])
 
   return (
     <span
       ref={ref}
       title={title}
       style={mask ? { WebkitMaskImage: mask, maskImage: mask } : undefined}
-      className={`no-scrollbar block min-w-0 overflow-x-auto whitespace-nowrap ${className}`}
+      className={`no-scrollbar block min-w-0 ${
+        wheelScroll ? 'overflow-x-auto' : 'overflow-x-hidden'
+      } whitespace-nowrap ${className}`}
     >
       {children ?? text}
     </span>

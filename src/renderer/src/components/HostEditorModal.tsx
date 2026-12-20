@@ -7,7 +7,6 @@ import {
   type FormEvent
 } from 'react'
 import {
-  buildFolderPath,
   buildTestHopsFromIds,
   getDefaultHostJumpChain,
   getHostAccounts,
@@ -535,8 +534,7 @@ export function HostEditorModal({
     authMethod: acc.authMethod,
     password: acc.password,
     privateKeyPath: acc.privateKeyPath,
-    privateKey: acc.privateKey,
-    isSample: host?.isSample ?? false
+    privateKey: acc.privateKey
   })
 
   const runTestAddress = async (addr: HostAddress) => {
@@ -818,7 +816,6 @@ export function HostEditorModal({
     }))
 
     const targetFolderId = folderId || null
-    const groupName = targetFolderId ? buildFolderPath(folders, targetFolderId, '') : '未分组'
 
     setInvalidKeys(new Set())
     setSaving(true)
@@ -829,7 +826,6 @@ export function HostEditorModal({
         port: defaultAddr.port,
         username: defaultAcc.username,
         authMethod: defaultAcc.authMethod,
-        groupName,
         folderId: targetFolderId,
         addresses: cleanAddresses,
         accounts: cleanAccounts,

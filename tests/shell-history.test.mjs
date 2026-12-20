@@ -5,7 +5,7 @@ import { join } from 'node:path'
 import test from 'node:test'
 import { loadModules } from './load-modules.mjs'
 
-test('Shell history survives reopening, cache pressure, and missing legacy snapshots', async (t) => {
+test('Shell snapshots survive reopening and cache pressure', async (t) => {
   const load = await loadModules(t)
   const { GGTermDatabase } = await load('/src/main/db/database.ts')
   const directory = mkdtempSync(join(tmpdir(), 'ggterm-history-'))
@@ -37,65 +37,11 @@ test('Shell history survives reopening, cache pressure, and missing legacy snaps
   for (let i = 1; i <= 130; i++) {
     db.saveExecSessionSnapshot({ ...snapshot, sessionId: String(i), createdAt: i })
   }
-  const part = {
-    type: 'execution-badge',
-    execSessionId: 'legacy',
-    toolName: 'exec_command',
-    hostAlias: '本机',
-    command: 'example',
-    status: 'completed'
-  }
-  db.upsertMessage({
-    id: 'msg',
-    threadId,
-    role: 'assistant',
-    createdAt: 1,
-    parts: [
-      { ...part, id: 'a', liveOutput: 'first\r\n' },
-      { ...part, id: 'b', execSessionId: 'other', liveOutput: 'unrelated' },
-      { ...part, id: 'c', toolName: 'write_stdin', liveOutput: 'second\r\n' }
-    ]
-  })
   db.close()
   db = new GGTermDatabase(path)
   assert.equal(db.getExecSessionSnapshot('first').transcript, snapshot.transcript)
-  assert.equal(db.getExecSessionHistory('legacy').transcript, 'first\r\nsecond\r\n')
-  assert.equal(db.getExecSessionHistory('missing'), null)
-  const python = {
-    ...snapshot,
-    sessionId: 'python',
-    command: 'python3 -i',
-    tty: false,
-    transcript: '>>> >>> 2\n>>> '
-  }
-  db.saveExecSessionSnapshot(python)
-  db.upsertMessage({
-    id: 'repl',
-    threadId,
-    role: 'assistant',
-    createdAt: 2,
-    parts: [
-      { ...part, execSessionId: 'python', id: 'd', command: python.command, liveOutput: '>>> ' },
-      {
-        ...part,
-        execSessionId: 'python',
-        id: 'e',
-        toolName: 'write_stdin',
-        command: '向 本机 会话 python 输入：x=1\\nx+1\\n',
-        liveOutput: '>>> 2\n>>> '
-      }
-    ]
-  })
-  const replay = db.getExecSessionHistory('python')
-  assert.ok(replay.recovered)
-  assert.equal(replay.transcript, '>>> x=1\n>>> x+1\n2\n>>> ')
-  assert.equal(db.getExecSessionSnapshot('python').transcript, python.transcript)
-  db.saveExecSessionSnapshot({ ...python, transcript: replay.transcript })
-  assert.equal(db.getExecSessionHistory('python').transcript, replay.transcript)
-  db.saveExecSessionSnapshot({ ...python, transcript: python.transcript + 'extra' })
-  assert.equal(db.getExecSessionHistory('python').transcript, python.transcript + 'extra')
+  assert.equal(db.getExecSessionSnapshot('missing'), null)
   db.deleteThread(threadId)
   db.saveExecSessionSnapshot(snapshot)
   assert.equal(db.getExecSessionSnapshot('first'), null)
-  assert.equal(db.getExecSessionHistory('legacy'), null)
 })

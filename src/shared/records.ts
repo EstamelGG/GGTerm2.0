@@ -7,16 +7,22 @@ function recordTimestamps(id: string) {
   return { id, createdAt: now, updatedAt: now }
 }
 
+export function normalizeProjectPrompt(value: string | undefined): string | undefined {
+  if (typeof value !== 'string') return undefined
+  return value.trim().length > 0 ? value : undefined
+}
+
 export function createProjectRecord(id: string, input: CreateProjectInput): ProjectRecord {
+  const prompt = normalizeProjectPrompt(input.prompt)
   return {
     ...recordTimestamps(id),
     name: input.name.trim(),
+    ...(prompt !== undefined ? { prompt } : {}),
     localDirs: input.localDirs,
     localFiles: input.localFiles ?? [],
     hostIds: input.hostIds,
     hostAccountScope: input.hostAccountScope,
     isPinned: false,
-    isSample: false,
     activeSubAgentCount: 0
   }
 }
@@ -29,14 +35,12 @@ export function createHostRecord(id: string, input: CreateHostInput): HostRecord
     hostname: input.hostname.trim(),
     port: input.port || 22,
     username: input.username.trim() || 'root',
-    groupName: input.groupName.trim() || '未分组',
     folderId: input.folderId ?? null,
     authMethod: input.authMethod,
     accounts: input.accounts,
     addresses: input.addresses,
     jumpChains: input.jumpChains,
     isPinned: false,
-    isSample: false,
     activeSubAgentCount: 0,
     lastUsedAt: timestamps.createdAt
   }
@@ -66,7 +70,6 @@ export function createThreadRecord(
     ...resolveThreadModelSelection(settings, options),
     ...(options.initialModelChange ? { modelChanges: [options.initialModelChange] } : {}),
     isPinned: false,
-    isSample: false,
     activeSubAgentCount: 0
   }
 }

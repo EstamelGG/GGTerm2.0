@@ -49,6 +49,7 @@ import {
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
 import { HoverScrollText } from './HoverScroll'
+import { appDisplayName } from '../utils/app-metadata'
 import type { ThreadContextMenuState } from './ThreadContextMenu'
 import {
   formatActivityDateLabel,
@@ -550,12 +551,13 @@ export function LeftSidebar({
   }, [activeProjectId])
 
   useEffect(() => {
-    if (searchOpen) searchRef.current?.focus()
+    if (searchOpen && document.hasFocus()) searchRef.current?.focus()
   }, [searchOpen])
 
   useEffect(() => {
     if (renamingThreadId) {
       requestAnimationFrame(() => {
+        if (!document.hasFocus()) return
         renameInputRef.current?.focus()
         renameInputRef.current?.select()
       })
@@ -809,15 +811,19 @@ export function LeftSidebar({
     setRenameDraft('')
   }
 
+  const renderPendingTag = () => (
+    <span
+      aria-label="需要处理"
+      title="有待确认步骤"
+      className="inline-flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[11px] font-medium leading-none text-[var(--accent-soft-ink)]"
+    >
+      需要处理
+    </span>
+  )
+
   const renderStatusIndicator = (hasPending: boolean, isRunning: boolean, isUnread = false) => {
     if (hasPending) {
-      return (
-        <span
-          aria-label="有待确认步骤"
-          title="有待确认步骤"
-          className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]"
-        />
-      )
+      return renderPendingTag()
     }
     if (isRunning) {
       return (
@@ -847,11 +853,9 @@ export function LeftSidebar({
     const isSelected = selectedThreadIds.has(thread.id)
     const isRenaming = renamingThreadId === thread.id
     const isTemporaryThread = !thread.projectId
-    const indicator = renderStatusIndicator(
-      pendingApprovalThreadIds.has(thread.id),
-      runningThreadIds.has(thread.id) || thread.activeSubAgentCount > 0,
-      Boolean(thread.isUnread)
-    )
+    const hasPendingApproval = pendingApprovalThreadIds.has(thread.id)
+    const isRunning = runningThreadIds.has(thread.id) || thread.activeSubAgentCount > 0
+    const indicator = renderStatusIndicator(hasPendingApproval, isRunning, Boolean(thread.isUnread))
     if (isRenaming) {
       return (
         <div key={`${keyPrefix}-${thread.id}`} className="px-1 py-0.5">
@@ -932,10 +936,16 @@ export function LeftSidebar({
               handleThreadRowClick(event, thread, rowKey)
             }}
             aria-current={isActive ? 'page' : undefined}
-            className="flex w-full min-w-0 items-center py-1.5 pl-2 pr-16 text-left text-[13.5px]"
+            className={`flex w-full min-w-0 items-center py-1.5 pl-2 text-left text-[13.5px] ${
+              hasPendingApproval
+                ? `sidebar-row-pending-trigger ${isTemporaryThread ? 'pr-24' : 'pr-20'}`
+                : 'pr-16'
+            }`}
           >
             <HoverScrollText
               text={thread.title}
+              wheelScroll={false}
+              autoScroll={isHovered}
               className={`min-w-0 flex-1 ${
                 thread.isUnread ? 'font-semibold text-[var(--ink-primary)]' : ''
               }`}
@@ -944,7 +954,9 @@ export function LeftSidebar({
 
           {indicator && (
             <div
-              className={`sidebar-row-status pointer-events-none absolute top-1/2 flex -translate-y-1/2 items-center ${
+              className={`${
+                hasPendingApproval ? 'sidebar-row-status-persistent' : 'sidebar-row-status'
+              } pointer-events-none absolute top-1/2 flex -translate-y-1/2 items-center ${
                 isTemporaryThread ? 'right-7' : 'right-2'
               }`}
             >
@@ -963,7 +975,7 @@ export function LeftSidebar({
             </span>
           )}
 
-          <div className="sidebar-row-action-layer absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-lg pl-6 pr-1">
+          <div className="sidebar-row-action-layer absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-lg pl-1 pr-1">
             <button
               type="button"
               onClick={(e) => {
@@ -1006,7 +1018,7 @@ export function LeftSidebar({
     const isComposingDraft =
       activeNav === 'chat' && activeProjectId === project.id && activeThreadId === null
     const isMenuOpen = projectMenu?.project.id === project.id
-    const hasPendingApproval = pendingApprovalProjectIds.has(project.id)
+    const hasPendingApproval = !isExpanded && pendingApprovalProjectIds.has(project.id)
     const isRunning =
       !isExpanded &&
       (project.activeSubAgentCount > 0 ||
@@ -1082,7 +1094,14 @@ export function LeftSidebar({
             type="button"
             aria-expanded={isExpanded}
             onClick={() => toggleProjectExpand(project.id)}
-            className="flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 pr-20 text-left"
+            style={
+              !isExpanded && hasPendingApproval
+                ? ({ '--row-pending-hover-pr': '134px' } as React.CSSProperties)
+                : undefined
+            }
+            className={`flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 pr-20 text-left ${
+              !isExpanded && hasPendingApproval ? 'sidebar-row-pending-trigger' : ''
+            }`}
           >
             {isExpanded ? (
               <FolderOpenIcon size={13} className="shrink-0 text-[var(--ink-primary)]" />
@@ -1096,12 +1115,23 @@ export function LeftSidebar({
           </button>
 
           {statusIndicator && (
-            <div className="sidebar-row-status pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center">
+            <div
+              style={
+                !isExpanded && hasPendingApproval
+                  ? ({ '--row-pending-hover-right': '74px' } as React.CSSProperties)
+                  : undefined
+              }
+              className={`${
+                !isExpanded && hasPendingApproval
+                  ? 'sidebar-row-status-persistent'
+                  : 'sidebar-row-status'
+              } pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center`}
+            >
               {statusIndicator}
             </div>
           )}
 
-          <div className="sidebar-row-action-layer absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-lg pl-6 pr-1">
+          <div className="sidebar-row-action-layer absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-lg pl-1 pr-1">
             <button
               type="button"
               data-project-menu-trigger={project.id}
@@ -1212,7 +1242,14 @@ export function LeftSidebar({
         <div className="flex items-center gap-2 px-1">
           <BrandMarkIcon size={19} />
           <span className="text-[18px] font-semibold leading-none tracking-[-0.02em] text-[var(--ink-primary)]">
-            <span className="text-[var(--accent)]">GG</span>Term
+            {appDisplayName.startsWith('GG') ? (
+              <>
+                <span className="text-[var(--accent)]">GG</span>
+                {appDisplayName.slice(2)}
+              </>
+            ) : (
+              appDisplayName
+            )}
           </span>
         </div>
 
@@ -1305,7 +1342,7 @@ export function LeftSidebar({
       <div
         ref={listContainerRef}
         onScroll={clearThreadInfoCard}
-        className="flex-1 overflow-x-hidden overflow-y-auto px-2 pb-2 pt-2"
+        className="flex-1 overflow-x-hidden overflow-y-auto pb-2 pl-2 pr-0.5 pt-2 [scrollbar-gutter:stable]"
       >
         {activityView ? (
           <section data-flip-id="sec:activity" aria-label="活动视图" className="space-y-3">
@@ -1361,11 +1398,7 @@ export function LeftSidebar({
                     />
                   </span>
                   {!pinnedExpanded && pinnedHasPending && (
-                    <span
-                      aria-label="有待确认步骤"
-                      title="有待确认步骤"
-                      className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]"
-                    />
+                    renderPendingTag()
                   )}
                 </button>
 
@@ -1402,11 +1435,7 @@ export function LeftSidebar({
                   />
                   {!projectsExpanded &&
                     unpinnedProjects.some((p) => pendingApprovalProjectIds.has(p.id)) && (
-                      <span
-                        aria-label="有待确认步骤"
-                        title="有待确认步骤"
-                        className="ml-1 h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]"
-                      />
+                      renderPendingTag()
                     )}
                 </button>
                 <button
@@ -1456,11 +1485,7 @@ export function LeftSidebar({
                 </span>
                 {!recentExpanded &&
                   recentActiveThreads.some((t) => pendingApprovalThreadIds.has(t.id)) && (
-                    <span
-                      aria-label="有待确认步骤"
-                      title="有待确认步骤"
-                      className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]"
-                    />
+                    renderPendingTag()
                   )}
               </button>
 

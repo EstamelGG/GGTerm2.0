@@ -70,3 +70,78 @@ for (const storage of ['SQLite', 'web']) {
     assert.deepEqual(again.projects, [])
   })
 }
+
+test('project prompt persists, migrates legacy DBs, and follows thread project moves', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const { DatabaseSync } = await import('node:sqlite')
+  const load = await loadModules(t)
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const { createProjectRecord, createThreadRecord } = await load('/src/shared/records.ts')
+  const {
+    composeSystemPromptWithProject,
+    resolveThreadProjectPrompt
+  } = await load('/src/main/agent/llm-helpers.ts')
+
+  const dir = mkdtempSync(join(tmpdir(), 'ggterm-project-prompt-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const legacyDbPath = join(dir, 'legacy.sqlite')
+  const raw = new DatabaseSync(legacyDbPath)
+  raw.exec(`
+    CREATE TABLE projects (
+      id TEXT PRIMARY KEY,
+      name TEXT NOT NULL,
+      local_dirs_json TEXT NOT NULL DEFAULT '[]',
+      local_files_json TEXT NOT NULL DEFAULT '[]',
+      host_ids_json TEXT NOT NULL DEFAULT '[]',
+      host_account_scope_json TEXT NOT NULL DEFAULT '{}',
+      is_pinned INTEGER NOT NULL DEFAULT 0,
+      is_archived INTEGER NOT NULL DEFAULT 0,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL
+    );
+    INSERT INTO projects (id, name, created_at, updated_at) VALUES ('legacy-p', 'Legacy', 1, 1);
+  `)
+  raw.close()
+
+  const db = new GGTermDatabase(legacyDbPath)
+  t.after(() => db.close())
+
+  const blank = { localDirs: [], localFiles: [], hostIds: [] }
+  const projA = db.insertProject(
+    createProjectRecord('proj-a', { name: 'Prod Cluster', prompt: '## 生产规范\n- 严禁直接重启', ...blank })
+  )
+  const projB = db.insertProject(
+    createProjectRecord('proj-b', { name: 'Staging', prompt: '测试环境允许重建容器', ...blank })
+  )
+  assert.equal(db.listProjects().find(p => p.id === 'legacy-p')?.prompt, undefined)
+  assert.equal(db.listProjects().find(p => p.id === projA.id)?.prompt, '## 生产规范\n- 严禁直接重启')
+
+  const thread = db.insertThread(
+    createThreadRecord('t-1', { title: '排查', projectId: projA.id, ...blank }, db.getSettings())
+  )
+  const basePrompt = 'BASE_SYSTEM_PROMPT'
+
+  const promptInA = composeSystemPromptWithProject(basePrompt, resolveThreadProjectPrompt(db, thread.id))
+  assert.match(promptInA, /Prod Cluster/)
+  assert.match(promptInA, /严禁直接重启/)
+
+  // Move to project B: project B prompt takes effect, project A prompt is completely gone.
+  db.moveThreadsToProject([thread.id], projB.id)
+  const promptInB = composeSystemPromptWithProject(basePrompt, resolveThreadProjectPrompt(db, thread.id))
+  assert.match(promptInB, /Staging/)
+  assert.match(promptInB, /测试环境允许重建容器/)
+  assert.doesNotMatch(promptInB, /严禁直接重启/)
+
+  // Move out of project: exact byte-identical base prompt with zero project instructions.
+  db.moveThreadsToProject([thread.id], null)
+  const promptOutside = composeSystemPromptWithProject(basePrompt, resolveThreadProjectPrompt(db, thread.id))
+  assert.equal(promptOutside, basePrompt)
+
+  // Clearing project prompt removes it from DB and runtime.
+  db.moveThreadsToProject([thread.id], projA.id)
+  db.updateProject(projA.id, { prompt: '   ' })
+  assert.equal(db.listProjects().find(p => p.id === projA.id)?.prompt, undefined)
+  assert.equal(composeSystemPromptWithProject(basePrompt, resolveThreadProjectPrompt(db, thread.id)), basePrompt)
+})

@@ -331,13 +331,17 @@ function ProcessEntryRow({
       return
     }
     const sync = () => {
-      node.scrollTop = node.scrollHeight
+      const keepTop =
+        part.toolName === 'browser_inspect' ||
+        part.toolName === 'browser_query' ||
+        part.toolName === 'browser_eval'
+      node.scrollTop = keepTop ? 0 : node.scrollHeight
       setOutputOverflowing(node.scrollHeight > node.clientHeight + 1)
     }
     sync()
     const frame = requestAnimationFrame(sync)
     return () => cancelAnimationFrame(frame)
-  }, [expanded, status, rawLiveOutput, displayOutput])
+  }, [expanded, status, rawLiveOutput, displayOutput, part.toolName])
 
   return (
     <div>

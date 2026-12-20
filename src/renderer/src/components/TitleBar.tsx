@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink } from 'lucide-react'
 import { getBridge } from '../state/bridge'
+import { appVersion, buildTime } from '../utils/app-metadata'
 import {
   BrandMarkIcon,
   ChevronLeftIcon,
@@ -365,7 +366,11 @@ export function TitleBar({
             <div className="mt-4 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[12.5px]">
               <div className="flex items-center justify-between gap-4 px-3 py-2.5">
                 <span className="text-[var(--ink-secondary)]">版本</span>
-                <span className="font-mono text-[var(--ink-primary)]">2.0.0</span>
+                <span className="font-mono text-[var(--ink-primary)]">{appVersion}</span>
+              </div>
+              <div className="flex items-center justify-between gap-4 px-3 py-2.5">
+                <span className="text-[var(--ink-secondary)]">构建时间</span>
+                <span className="font-mono text-[var(--ink-primary)]">{buildTime}</span>
               </div>
               <div className="flex flex-col gap-1.5 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
                 <span className="shrink-0 text-[var(--ink-secondary)]">更新地址</span>

@@ -20,7 +20,7 @@ import {
 const MAX_MEDIA_FILE_BYTES = 80 * 1024 * 1024
 const MAX_MEDIA_FILE_MEGABYTES = Math.floor(MAX_MEDIA_FILE_BYTES / (1024 * 1024))
 
-export function formatFileError(error: unknown): string {
+function formatFileError(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | null)?.code
   switch (code) {
     case 'ENOENT':

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { ArrowDown, History, LockKeyhole } from 'lucide-react'
+import { ArrowDown, LockKeyhole } from 'lucide-react'
 import type { Terminal } from '@xterm/xterm'
 import type { ExecSessionViewResult } from '@shared/ipc'
 import { getBridge } from '../state/bridge'
@@ -174,15 +174,6 @@ function SessionTerminal({ sessionId, onClose }: ReadOnlyTerminalProps) {
         >
           {view?.command}
         </span>
-        {view?.recovered && (
-          <span
-            title="由历史消息恢复，内容可能不完整"
-            aria-label="由历史消息恢复"
-            className="shrink-0 text-[var(--term-muted)]"
-          >
-            <History size={13} />
-          </span>
-        )}
         {view?.ok && (
           <span
             className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--term-muted)]"

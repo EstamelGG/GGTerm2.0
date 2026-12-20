@@ -63,7 +63,9 @@ export function useDismissable({
       if (idx >= 0) layerStack.splice(idx, 1)
       if (previousFocus && document.contains(previousFocus)) {
         requestAnimationFrame(() => {
-          if (document.contains(previousFocus)) previousFocus.focus({ preventScroll: true })
+          if (document.hasFocus() && document.contains(previousFocus)) {
+            previousFocus.focus({ preventScroll: true })
+          }
         })
       }
     }

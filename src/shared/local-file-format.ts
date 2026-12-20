@@ -71,6 +71,23 @@ export function decodeTextBytes(bytes: Uint8Array): { content: string; binary: b
   }
 }
 
+export function formatByteSize(bytes?: number, emptyFallback = '0 B'): string {
+  if (bytes === undefined || !Number.isFinite(bytes) || bytes < 0) return emptyFallback
+  if (bytes === 0) return emptyFallback === '' ? '0 B' : emptyFallback
+  const units = ['B', 'KB', 'MB', 'GB']
+  let value = bytes
+  let unitIndex = 0
+  while (value >= 1024 && unitIndex < units.length - 1) {
+    value /= 1024
+    unitIndex += 1
+  }
+  const formatted =
+    unitIndex === 0 || value >= 100
+      ? String(Math.round(value))
+      : value.toFixed(1).replace(/\.0$/, '')
+  return `${formatted} ${units[unitIndex]}`
+}
+
 export function compareLocalFileEntries(
   left: { isDirectory: boolean; name: string },
   right: { isDirectory: boolean; name: string }

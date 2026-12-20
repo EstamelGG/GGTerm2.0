@@ -214,7 +214,6 @@ function summarizeHost(host: HostRecord, allHosts: HostRecord[], authorized: boo
   return {
     ...describeHostForAgent(host, allHosts),
     folderId: host.folderId,
-    groupName: host.groupName,
     isPinned: host.isPinned,
     authorized
   }
@@ -241,7 +240,6 @@ function summarizeThread(thread: ThreadRecord) {
     isPinned: thread.isPinned,
     isUnread: Boolean(thread.isUnread),
     isArchived: Boolean(thread.isArchived),
-    isSample: thread.isSample,
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt
   }
@@ -814,7 +812,6 @@ export function createAgentTools(
         hostname: z.string().min(1),
         port: z.number().int().min(1).max(65535).optional(),
         username: z.string().optional(),
-        groupName: z.string().optional(),
         folderId: z.string().nullable().optional(),
         authMethod: z.enum(['key', 'password']).optional(),
         accounts: z.array(hostAccountSchema).optional(),
@@ -865,7 +862,6 @@ export function createAgentTools(
               hostname: input.hostname,
               port,
               username,
-              groupName: input.groupName ?? '',
               folderId,
               authMethod,
               accounts,
@@ -895,7 +891,6 @@ export function createAgentTools(
         hostname: z.string().min(1).optional(),
         port: z.number().int().min(1).max(65535).optional(),
         username: z.string().min(1).optional(),
-        groupName: z.string().optional(),
         folderId: z.string().nullable().optional(),
         authMethod: z.enum(['key', 'password']).optional(),
         accounts: z.array(hostAccountSchema).optional(),
@@ -931,7 +926,6 @@ export function createAgentTools(
             if (input.hostname !== undefined) patch.hostname = input.hostname.trim()
             if (input.port !== undefined) patch.port = input.port
             if (input.username !== undefined) patch.username = input.username.trim()
-            if (input.groupName !== undefined) patch.groupName = input.groupName.trim()
             if (input.folderId !== undefined) patch.folderId = input.folderId
             if (input.authMethod !== undefined) patch.authMethod = input.authMethod
 
@@ -2906,6 +2900,23 @@ export function createAgentTools(
   }
 
   const browserOwnerKey = executor.deps.browserOwnerKey
+  const browserRevealFields = {
+    reveal: z
+      .boolean()
+      .optional()
+      .describe(
+        'Set true only when the user must see or interact with this page right away. Defaults to false (keeps right panel untouched).'
+      ),
+    highlightSelector: z
+      .string()
+      .optional()
+      .describe('Optional CSS selector to highlight with a flashing border to draw user attention.'),
+    highlightLabel: z
+      .string()
+      .optional()
+      .describe('Optional short label shown above the highlighted element (e.g. "请在此处登录").')
+  }
+
   const browserTools: ToolSet = {
     browser_list_tabs: tool({
       description:
@@ -2943,10 +2954,11 @@ export function createAgentTools(
     }),
     browser_open: tool({
       description:
-        'Open a URL in a new embedded browser tab and make it your target tab. This target is independent from the user foreground tab. Use browser_navigate to reuse your target tab, pass tabId to work on another open tab, or browser_inspect if the target page is already open.',
+        'Open a URL in a new embedded browser tab and make it your target tab. By default (reveal=false), the tab opens quietly in the background without expanding the right panel (the UI shows a subtle ripple dot). Only pass reveal=true when the user explicitly needs to see or interact with the page (e.g., login, CAPTCHA, or key visual UI), optionally with highlightSelector and highlightLabel to flash a border around the target DOM element. After opening, call browser_inspect to read the CDP accessibility tree and element refs (never screenshot immediately).',
       inputSchema: z.object({
         url: z.string().min(1),
-        reason: z.string().min(1)
+        reason: z.string().min(1),
+        ...browserRevealFields
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
         return executor.runGated({
@@ -2963,7 +2975,11 @@ export function createAgentTools(
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.open(browserOwnerKey, input.url)
+            return browserController.open(browserOwnerKey, input.url, {
+              reveal: input.reveal,
+              highlightSelector: input.highlightSelector,
+              highlightLabel: input.highlightLabel
+            })
           },
           summarize: (value) =>
             value.ok && 'title' in value && value.title
@@ -2974,11 +2990,12 @@ export function createAgentTools(
     }),
     browser_navigate: tool({
       description:
-        'Navigate your target embedded browser tab (or the tab specified by tabId) to a different URL. If the page already matches the target URL, preserve its state without reloading and use browser_inspect instead.',
+        'Navigate your target embedded browser tab (or the tab specified by tabId) to a different URL. Keeps the right panel untouched unless reveal=true is explicitly passed for user attention. After navigation, call browser_inspect to read the CDP accessibility tree and element refs.',
       inputSchema: z.object({
         url: z.string().min(1),
         tabId: z.string().optional(),
-        reason: z.string().min(1)
+        reason: z.string().min(1),
+        ...browserRevealFields
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
         return executor.runGated({
@@ -2995,7 +3012,11 @@ export function createAgentTools(
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.navigate(browserOwnerKey, input.url, input.tabId)
+            return browserController.navigate(browserOwnerKey, input.url, input.tabId, {
+              reveal: input.reveal,
+              highlightSelector: input.highlightSelector,
+              highlightLabel: input.highlightLabel
+            })
           },
           summarize: (value) => (value.ok ? '页面导航完成' : '页面导航失败')
         })
@@ -3032,11 +3053,20 @@ export function createAgentTools(
     }),
     browser_inspect: tool({
       description:
-        'Inspect your target embedded browser page (or the tab specified by tabId) without navigating or reloading it. Returns URL, title, viewport, page text, and interactive DOM elements with refs for browser_click/browser_type/browser_press_key. By default it returns visible controls. Set includeHidden only when a collapsed menu or hidden form control must be inspected.',
+        'Primary structured page inspection tool powered by CDP Accessibility tree + DOM (pierces open Shadow DOM). Call this first on any page instead of taking screenshots. Returns `snapshot` (hierarchical ARIA tree with roles, names, states, values, and stable `ref=eN` handles for browser_click/browser_type/browser_paste), viewport/scroll metrics (`canScrollDown`, `scrollHeight`), and element counts. On large pages, pass `selector` to scope inspection to a specific container (e.g. "main", "[role=dialog]", "table") or `filter` to narrow by keyword instead of taking a screenshot. Set `includeText=true` only when raw body text is needed in addition to `snapshot`, and `includeHidden=true` only for collapsed menus or hidden inputs.',
       inputSchema: z.object({
+        selector: z
+          .string()
+          .optional()
+          .describe('Optional CSS selector to scope DOM inspection to a specific region (pierces open Shadow DOM).'),
+        filter: z
+          .string()
+          .optional()
+          .describe('Optional case-insensitive keyword to filter the accessibility snapshot and interactive elements.'),
         includeText: z.boolean().optional(),
         includeHidden: z.boolean().optional(),
-        maxElements: z.number().int().min(1).max(120).optional(),
+        maxElements: z.number().int().min(1).max(160).optional(),
+        maxChars: z.number().int().min(1000).max(20000).optional(),
         tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
@@ -3045,22 +3075,63 @@ export function createAgentTools(
           toolName: 'browser_inspect',
           toolCallId,
           abortSignal,
-          action: '检查当前网页内容与可交互元素',
+          action: input.selector
+            ? `检查网页局部区域（${input.selector}）`
+            : input.filter
+              ? `检查网页内容（筛选：${input.filter}）`
+              : '检查当前网页结构树与可交互元素',
           reason: input.reason,
           category: 'readonly',
           hostAlias: '内嵌浏览器',
           audit: false,
           browserTargetTabId: input.tabId,
-          execute: async () => {
+          execute: async (onOutput) => {
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.inspect(browserOwnerKey, {
+            const result = await browserController.inspect(browserOwnerKey, {
+              selector: input.selector,
+              filter: input.filter,
               includeText: input.includeText,
               includeHidden: input.includeHidden,
               maxElements: input.maxElements,
+              maxChars: input.maxChars,
               tabId: input.tabId
             })
+            if (result.ok) {
+              const headerParts: string[] = []
+              if (result.title) headerParts.push(result.title)
+              if (result.url) headerParts.push(result.url)
+              const metaParts: string[] = []
+              if (result.viewport) {
+                metaParts.push(
+                  `视口 ${result.viewport.width}x${result.viewport.height} · scrollY=${result.viewport.scrollY}/${Math.max(0, result.viewport.scrollHeight - result.viewport.height)}`
+                )
+              }
+              if (result.totalElements !== undefined) {
+                metaParts.push(
+                  `交互元素 ${result.elements?.length ?? 0}/${result.totalElements}`
+                )
+              }
+              if (result.scopedSelector) metaParts.push(`范围 ${result.scopedSelector}`)
+              if (result.filter) metaParts.push(`筛选 "${result.filter}"`)
+              const lines: string[] = []
+              if (headerParts.length > 0) lines.push(headerParts.join(' · '))
+              if (metaParts.length > 0) lines.push(metaParts.join(' | '))
+              if (result.snapshot) {
+                lines.push('', result.snapshot)
+              } else if (result.elements && result.elements.length > 0) {
+                lines.push(
+                  '',
+                  ...result.elements.map(
+                    (el) =>
+                      `- ${el.role || el.tag}${el.name || el.text ? ` "${el.name || el.text}"` : ''} [ref=${el.ref}]`
+                  )
+                )
+              }
+              if (lines.length > 0) onOutput('stdout', lines.join('\n'))
+            }
+            return result
           },
           summarize: (value) =>
             value.ok
@@ -3071,6 +3142,250 @@ export function createAgentTools(
                   : '页面检查完成'
               : '检查网页失败'
         })
+      },
+      toModelOutput: ({ output }) => {
+        if (!output.ok) {
+          return {
+            type: 'text',
+            value: JSON.stringify({
+              ok: false,
+              error: 'error' in output ? output.error : '检查网页失败'
+            })
+          }
+        }
+        const inspect = output as {
+          ok: true
+          tabId?: string
+          url?: string
+          title?: string
+          viewport?: {
+            width: number
+            height: number
+            scrollX: number
+            scrollY: number
+            scrollWidth: number
+            scrollHeight: number
+            canScrollUp: boolean
+            canScrollDown: boolean
+          }
+          snapshot?: string
+          text?: string
+          elements?: Array<{
+            ref: string
+            tag: string
+            role?: string
+            type?: string
+            name?: string
+            text: string
+            placeholder?: string
+            value?: string
+            href?: string
+            disabled?: boolean
+            checked?: boolean
+            selected?: boolean
+          }>
+          totalElements?: number
+          truncatedElements?: boolean
+          scopedSelector?: string
+          filter?: string
+        }
+        const snapshot = inspect.snapshot ?? ''
+        const elements = inspect.elements ?? []
+        // Omit elements already represented by [ref=eN] in snapshot to avoid redundant token bloat.
+        const extraElements = snapshot
+          ? elements.filter((el) => !snapshot.includes(`ref=${el.ref}`))
+          : elements
+        const compactPayload: Record<string, unknown> = {
+          ok: true,
+          tabId: inspect.tabId,
+          url: inspect.url,
+          title: inspect.title,
+          viewport: inspect.viewport,
+          ...(inspect.scopedSelector ? { scopedSelector: inspect.scopedSelector } : {}),
+          ...(inspect.filter ? { filter: inspect.filter } : {}),
+          ...(inspect.totalElements !== undefined
+            ? {
+                interactiveCount: elements.length,
+                totalInteractiveElements: inspect.totalElements,
+                ...(inspect.truncatedElements
+                  ? {
+                      truncatedElements: true,
+                      hint: '页面交互元素较多，可传入 selector 聚焦局部区域或 filter 关键词精确筛选，无需截图。'
+                    }
+                  : {})
+              }
+            : {}),
+          ...(snapshot ? { snapshot } : {}),
+          ...(inspect.text ? { text: inspect.text } : {}),
+          ...(extraElements.length > 0 ? { elements: extraElements } : {})
+        }
+        return {
+          type: 'text',
+          value: JSON.stringify(compactPayload)
+        }
+      }
+    }),
+    browser_query: tool({
+      description:
+        'Structured DOM query tool (pierces open Shadow DOM) for targeted inspection without taking screenshots. Use this to count elements, extract table rows or list items, inspect HTML attributes, check element bounding boxes (`includeRect=true`), or verify computed CSS styles (`styles: ["display", "color", "background-color", "font-size", "overflow"]`). Always prefer browser_query over browser_screenshot for DOM/attribute/CSS/geometry checks.',
+      inputSchema: z.object({
+        selector: z.string().min(1).describe('CSS selector to query (pierces open Shadow DOM).'),
+        attributes: z
+          .array(z.string().min(1))
+          .max(20)
+          .optional()
+          .describe('Optional HTML attribute names to read from each matched element.'),
+        styles: z
+          .array(z.string().min(1))
+          .max(20)
+          .optional()
+          .describe('Optional computed CSS property names (e.g. "display", "color", "font-size", "position").'),
+        includeRect: z
+          .boolean()
+          .optional()
+          .describe('Set true to include bounding box {x, y, width, height} for layout/alignment verification.'),
+        includeHidden: z.boolean().optional(),
+        limit: z.number().int().min(1).max(50).optional(),
+        maxTextChars: z
+          .number()
+          .int()
+          .min(50)
+          .max(4000)
+          .optional()
+          .describe('Max characters of text per matched element (default 500, up to 4000).'),
+        tabId: z.string().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'browser_query',
+          toolCallId,
+          abortSignal,
+          action: `查询网页元素 ${input.selector}`,
+          reason: input.reason,
+          category: 'readonly',
+          hostAlias: '内嵌浏览器',
+          audit: false,
+          browserTargetTabId: input.tabId,
+          execute: async (onOutput) => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            const result = await browserController.query(browserOwnerKey, {
+              selector: input.selector,
+              attributes: input.attributes,
+              styles: input.styles,
+              includeRect: input.includeRect,
+              includeHidden: input.includeHidden,
+              limit: input.limit,
+              maxTextChars: input.maxTextChars,
+              tabId: input.tabId
+            })
+            if (result.ok && result.elements && result.elements.length > 0) {
+              const lines = [
+                `${result.selector} → 匹配 ${result.totalMatched ?? result.elements.length} 个元素`,
+                ...result.elements.map((el) => {
+                  const tags = [el.tag]
+                  if (el.id) tags.push(`#${el.id}`)
+                  if (el.ref) tags.push(`[ref=${el.ref}]`)
+                  if (el.rect) tags.push(`rect(${el.rect.x},${el.rect.y},${el.rect.width}x${el.rect.height})`)
+                  const textPart = el.text ? `: ${el.text.slice(0, 120)}` : ''
+                  const stylePart = el.styles
+                    ? ` { ${Object.entries(el.styles)
+                        .map(([k, v]) => `${k}: ${v}`)
+                        .join('; ')} }`
+                    : ''
+                  return `- ${tags.join(' ')}${textPart}${stylePart}`
+                })
+              ]
+              onOutput('stdout', lines.join('\n'))
+            }
+            return result
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '查询网页元素完成'
+        })
+      }
+    }),
+    browser_eval: tool({
+      description:
+        'Evaluate a JavaScript expression in your target embedded browser page (or the tab specified by tabId) to extract structured data (tables, lists, API docs, Shadow DOM text, or page state) in a single step instead of guessing many CSS selectors. A `helpers` argument with `querySelectorDeep(sel)` and `querySelectorAllDeep(sel)` is available. Read-only data extraction runs automatically; expressions that mutate the DOM, trigger network requests, or access storage require approval.',
+      inputSchema: z.object({
+        expression: z
+          .string()
+          .min(1)
+          .describe(
+            'JavaScript expression or function body returning JSON-serializable data (e.g. "Array.from(document.querySelectorAll(\'a\')).map(a => ({ text: a.innerText.trim(), href: a.href }))").'
+          ),
+        maxResultChars: z.number().int().min(200).max(16000).optional(),
+        tabId: z.string().optional(),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const mutationPattern =
+          /\b(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|localStorage|sessionStorage|indexedDB|cookie|open|close|alert|confirm|prompt|eval|Function)\b|\.(click|submit|requestSubmit|remove|replaceWith|append|prepend|appendChild|insertBefore|insertAdjacentHTML|insertAdjacentElement|setAttribute|removeAttribute|dispatchEvent|focus|assign|replace|reload)\s*\(|\.(innerHTML|outerHTML|textContent|value|href|src)\s*=[^=]/
+        const category = mutationPattern.test(input.expression) ? 'mutation' : 'readonly'
+        return executor.runGated({
+          toolName: 'browser_eval',
+          toolCallId,
+          abortSignal,
+          action: `执行页面脚本（${category === 'readonly' ? '只读提取' : '页面变更'}）`,
+          reason: input.reason,
+          category,
+          hostAlias: '内嵌浏览器',
+          audit: category === 'mutation',
+          browserTargetTabId: input.tabId,
+          execute: async (onOutput) => {
+            if (!browserController) {
+              return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+            }
+            const result = await browserController.evaluate(browserOwnerKey, {
+              expression: input.expression,
+              maxResultChars: input.maxResultChars,
+              tabId: input.tabId
+            })
+            if (result.ok && result.formatted) {
+              onOutput('stdout', result.formatted)
+            }
+            return result
+          },
+          summarize: (value) =>
+            value.ok && 'summary' in value && value.summary
+              ? value.summary
+              : '页面脚本执行完成'
+        })
+      },
+      toModelOutput: ({ output }) => {
+        if (!output.ok) {
+          return {
+            type: 'text',
+            value: JSON.stringify({
+              ok: false,
+              error: 'error' in output ? output.error : '页面脚本执行失败'
+            })
+          }
+        }
+        const evalResult = output as {
+          ok: true
+          tabId?: string
+          url?: string
+          title?: string
+          formatted?: string
+          truncated?: boolean
+        }
+        return {
+          type: 'text',
+          value: JSON.stringify({
+            ok: true,
+            tabId: evalResult.tabId,
+            url: evalResult.url,
+            title: evalResult.title,
+            ...(evalResult.truncated ? { truncated: true } : {}),
+            result: evalResult.formatted ?? ''
+          })
+        }
       }
     }),
     browser_click: tool({
@@ -3128,7 +3443,7 @@ export function createAgentTools(
     }),
     browser_type: tool({
       description:
-        'Focus an input, textarea, or contenteditable element in your target tab (or the tab specified by tabId) and type text. Set clear=true to replace existing content, pressEnter=true to submit.',
+        'Fill an input, textarea, or contenteditable element in your target tab (or the tab specified by tabId) through the structured page model. Set clear=true to replace existing content, pressEnter=true to submit. This does not activate the desktop window.',
       inputSchema: z.object({
         ref: z.string().optional(),
         selector: z.string().optional(),
@@ -3281,7 +3596,7 @@ export function createAgentTools(
     }),
     browser_scroll: tool({
       description:
-        'Scroll your target embedded browser page (or the tab specified by tabId) up, down, left, or right.',
+        'Scroll your target embedded browser page (or the tab specified by tabId) up, down, left, or right. Returns updated viewport scroll metrics (`scrollY`, `scrollHeight`, `canScrollDown`). Call browser_inspect afterwards to read newly revealed content; never take a screenshot just to see scroll results.',
       inputSchema: z.object({
         direction: z.enum(['up', 'down', 'left', 'right']),
         amount: z.number().int().min(20).max(5000).optional(),
@@ -3318,10 +3633,11 @@ export function createAgentTools(
     }),
     browser_wait_for: tool({
       description:
-        'Wait until page text or a CSS selector appears in your target tab (or the tab specified by tabId), or wait a short time if neither is provided.',
+        'Wait for page text or a CSS selector in your target tab (or the tab specified by tabId). For selectors, state controls the condition: attached, visible, enabled, or stable. If neither text nor selector is provided, wait briefly without inspecting a screenshot.',
       inputSchema: z.object({
         text: z.string().optional(),
         selector: z.string().optional(),
+        state: z.enum(['attached', 'visible', 'enabled', 'stable']).optional(),
         timeoutMs: z.number().int().min(100).max(30_000).optional(),
         tabId: z.string().optional(),
         reason: z.string().min(1)
@@ -3344,6 +3660,7 @@ export function createAgentTools(
             return browserController.waitFor(browserOwnerKey, {
               text: input.text,
               selector: input.selector,
+              state: input.state,
               timeoutMs: input.timeoutMs,
               tabId: input.tabId
             })
@@ -3357,8 +3674,9 @@ export function createAgentTools(
     }),
     browser_screenshot: tool({
       description:
-        'Capture a screenshot of your target tab (or the tab specified by tabId) only when visual verification is necessary (layout, canvas, charts, images, CSS) or DOM inspection is insufficient. Do not use screenshots as the primary way to read text or find controls; prefer browser_inspect first.',
+        'LAST-RESORT visual tool (high latency and token cost). Requires calling browser_inspect on the current page first (direct calls without prior browser_inspect are rejected). Use ONLY when pixel-level visual inspection is strictly unavoidable (canvas rendering, raster charts/graphs, image content, or complex visual regressions that cannot be verified with browser_inspect or browser_query). NEVER use for reading text, discovering buttons/links/forms, checking tables/lists, verifying scroll results, or reading basic CSS/bounding-box values (use browser_inspect and browser_query instead).',
       inputSchema: z.object({
+        purpose: z.enum(['layout', 'canvas', 'chart', 'image', 'css']),
         tabId: z.string().optional(),
         reason: z.string().min(1)
       }),
@@ -3367,7 +3685,7 @@ export function createAgentTools(
           toolName: 'browser_screenshot',
           toolCallId,
           abortSignal,
-          action: '截取当前网页画面',
+          action: `截取当前网页画面（${input.purpose}）`,
           reason: input.reason,
           category: 'readonly',
           hostAlias: '内嵌浏览器',
@@ -3377,7 +3695,7 @@ export function createAgentTools(
             if (!browserController) {
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
-            return browserController.screenshot(browserOwnerKey, input.tabId)
+            return browserController.screenshot(browserOwnerKey, input.tabId, input.purpose)
           },
           summarize: (value) =>
             value.ok && 'summary' in value && value.summary
@@ -3430,9 +3748,15 @@ export function createAgentTools(
     }),
     browser_release_control: tool({
       description:
-        'Release the manual browser control lock so the user can interact with the embedded webpage again. Call this when you finish operating the page or need the user to take over (for example login, CAPTCHA, or manual confirmation).',
+        'Release the manual browser control lock so the user can interact with the embedded webpage again. Call this when you finish operating the page or need the user to take over (for example login, CAPTCHA, or manual confirmation). Pass reveal=true (and optional highlightRef/highlightSelector + highlightLabel) when you want to expand the right panel and flash-highlight a specific DOM element for the user.',
       inputSchema: z.object({
-        reason: z.string().optional()
+        reason: z.string().optional(),
+        tabId: z.string().optional(),
+        ...browserRevealFields,
+        highlightRef: z
+          .string()
+          .optional()
+          .describe('Optional element ref from browser_inspect to highlight with a flashing border.')
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
         return executor.runGated({
@@ -3449,10 +3773,24 @@ export function createAgentTools(
               return { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
             }
             browserController.releaseAgentControlForThread(executor.deps.threadId)
+            if (input.reveal || input.highlightRef || input.highlightSelector) {
+              const revealed = await browserController.revealTab(browserOwnerKey, {
+                tabId: input.tabId,
+                highlightRef: input.highlightRef,
+                highlightSelector: input.highlightSelector,
+                highlightLabel: input.highlightLabel
+              })
+              return {
+                ok: true,
+                summary: revealed.highlighted
+                  ? '已释放网页控制权并展开高亮目标元素'
+                  : '已释放网页控制权并展开右侧面板'
+              }
+            }
             return { ok: true, summary: '已释放网页控制权' }
           },
           summarize: (value) =>
-            value.ok ? '已释放网页控制权' : '释放网页控制权失败'
+            value.ok ? value.summary || '已释放网页控制权' : '释放网页控制权失败'
         })
       }
     })

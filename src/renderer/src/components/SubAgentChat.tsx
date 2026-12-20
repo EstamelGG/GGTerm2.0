@@ -203,7 +203,7 @@ export function SubAgentChat({
       requestAnimationFrame(() => {
         const node = scrollRef.current
         if (node) node.scrollTop = node.scrollHeight
-        textareaRef.current?.focus()
+        if (document.hasFocus()) textareaRef.current?.focus()
       })
     } catch (error) {
       setSendError(error instanceof Error ? error.message : '发送消息失败')

@@ -19,14 +19,12 @@ CREATE TABLE IF NOT EXISTS hosts (
   hostname TEXT NOT NULL,
   port INTEGER NOT NULL DEFAULT 22,
   username TEXT NOT NULL DEFAULT 'root',
-  group_name TEXT NOT NULL DEFAULT '默认分组',
   folder_id TEXT,
   auth_method TEXT NOT NULL DEFAULT 'password',
   accounts_json TEXT NOT NULL DEFAULT '[]',
   addresses_json TEXT NOT NULL DEFAULT '[]',
   jump_chains_json TEXT NOT NULL DEFAULT '[]',
   is_pinned INTEGER NOT NULL DEFAULT 0,
-  is_sample INTEGER NOT NULL DEFAULT 0,
   last_used_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -36,13 +34,13 @@ CREATE TABLE IF NOT EXISTS hosts (
 CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
+  prompt TEXT NOT NULL DEFAULT '',
   local_dirs_json TEXT NOT NULL DEFAULT '[]',
   local_files_json TEXT NOT NULL DEFAULT '[]',
   host_ids_json TEXT NOT NULL DEFAULT '[]',
   host_account_scope_json TEXT NOT NULL DEFAULT '{}',
   is_pinned INTEGER NOT NULL DEFAULT 0,
   is_archived INTEGER NOT NULL DEFAULT 0,
-  is_sample INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL
 );
@@ -61,7 +59,6 @@ CREATE TABLE IF NOT EXISTS threads (
   is_pinned INTEGER NOT NULL DEFAULT 0,
   is_unread INTEGER NOT NULL DEFAULT 0,
   is_archived INTEGER NOT NULL DEFAULT 0,
-  is_sample INTEGER NOT NULL DEFAULT 0,
   title_auto_round INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -98,7 +95,6 @@ CREATE TABLE IF NOT EXISTS subagent_runs (
   messages_json TEXT NOT NULL DEFAULT '[]',
   started_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
-  is_sample INTEGER NOT NULL DEFAULT 0,
   FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
 );
 
@@ -122,8 +118,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   output_gzip BLOB,
   output_size INTEGER,
   duration_ms INTEGER,
-  created_at INTEGER NOT NULL,
-  is_sample INTEGER NOT NULL DEFAULT 0
+  created_at INTEGER NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_host_created

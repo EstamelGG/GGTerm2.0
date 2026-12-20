@@ -106,14 +106,12 @@ export interface HostRecord {
   hostname: string
   port: number
   username: string
-  groupName: string
   folderId: string | null
   authMethod: 'key' | 'password'
   accounts?: HostAccount[]
   addresses?: HostAddress[]
   jumpChains?: JumpChain[]
   isPinned: boolean
-  isSample: boolean
   activeSubAgentCount: number
   lastUsedAt: number
   createdAt: number
@@ -130,9 +128,9 @@ export interface ResourceScope {
 export interface ProjectRecord extends ResourceScope {
   id: string
   name: string
+  prompt?: string
   isPinned: boolean
   isArchived?: boolean
-  isSample: boolean
   activeSubAgentCount: number
   createdAt: number
   updatedAt: number
@@ -161,7 +159,6 @@ export interface ThreadRecord extends ResourceScope {
   isPinned: boolean
   isUnread?: boolean
   isArchived?: boolean
-  isSample: boolean
   activeSubAgentCount: number
   createdAt: number
   updatedAt: number
@@ -319,7 +316,6 @@ export interface SubAgentRun {
   messages?: SubAgentMessage[]
   startedAt: number
   updatedAt: number
-  isSample?: boolean
 }
 
 export interface AuditLogEntry {
@@ -344,14 +340,12 @@ export interface AuditLogEntry {
   /** Uncompressed character count of the full output. */
   outputSize?: number
   durationMs?: number
-  isSample?: boolean
 }
 
 export interface HostMetricSnapshot {
   hostId: string
   hostAlias: string
   hostname: string
-  isSample: boolean
   updatedAt: string
   cpuPercent: number
   memoryPercent: number

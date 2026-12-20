@@ -1350,12 +1350,11 @@ export function registerIpcHandlers(
       if (view) {
         return { ok: true, ...view }
       }
-      const stored = db.getExecSessionHistory(sessionId)
+      const stored = db.getExecSessionSnapshot(sessionId)
       if (stored) {
         return {
           ok: true,
           sessionId: stored.sessionId,
-          recovered: stored.recovered,
           kind: stored.kind,
           hostId: stored.hostId,
           hostAlias: stored.hostAlias,

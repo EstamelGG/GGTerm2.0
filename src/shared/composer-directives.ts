@@ -82,11 +82,11 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     id: 'web',
     command: 'web',
     title: '网页操作',
-    description: '用内置浏览器打开页面、检查状态、交互并截图验证',
+    description: '用内置浏览器打开页面、检查状态、交互并进行必要的视觉验证',
     argHint: '网址或验证目标',
     aliases: ['browser'],
     promptDirective:
-      '使用内置浏览器工具（browser_open / browser_navigate / browser_inspect / browser_click / browser_screenshot）访问并操作目标页面，依据真实页面状态与截图汇报结果。'
+      '使用内置浏览器工具访问并操作目标页面。优先使用 browser_inspect 读取 CDP 可访问性结构树（snapshot）与交互元素 ref（大页面可配合 selector/filter 聚焦），使用 browser_query 查询 DOM 属性、位置与计算样式，使用 browser_click / browser_type / browser_press_key 操作元素。严禁靠截图分析页面或查找元素；仅在已完成 browser_inspect 且确实需要像素级判断（Canvas、图表、图片或复杂视觉回归）时才使用 browser_screenshot。'
   },
   {
     id: 'plan',
@@ -192,7 +192,6 @@ export interface DraftUrlMention {
 export interface ResolvedHostMention {
   kind: 'host'
   raw: string
-  token: string
   start: number
   end: number
   hostId: string
@@ -207,7 +206,6 @@ export interface ResolvedHostMention {
 export interface ResolvedAdhocHostMention {
   kind: 'adhoc-host'
   raw: string
-  token: string
   start: number
   end: number
   hostname: string
@@ -218,7 +216,6 @@ export interface ResolvedAdhocHostMention {
 export interface ResolvedLocalDirMention {
   kind: 'local-dir'
   raw: string
-  token: string
   start: number
   end: number
   path: string
@@ -228,7 +225,6 @@ export interface ResolvedLocalDirMention {
 export interface ResolvedLocalFileMention {
   kind: 'local-file'
   raw: string
-  token: string
   start: number
   end: number
   path: string
@@ -238,7 +234,6 @@ export interface ResolvedLocalFileMention {
 export interface ResolvedUrlMention {
   kind: 'url'
   raw: string
-  token: string
   start: number
   end: number
   title: string
@@ -253,7 +248,6 @@ export type ResolvedMention =
   | ResolvedUrlMention
 
 export interface ParsedComposerInput {
-  raw: string
   slashCommand: SlashCommandDef | null
   commandSpan: { start: number; end: number } | null
   /** Prompt text with the leading /command removed (or full text if none). */
@@ -284,13 +278,13 @@ function isAsciiIdentifierChar(ch: string | undefined): boolean {
   return Boolean(ch && /[A-Za-z0-9_-]/.test(ch))
 }
 
-export function getSlashCommandById(id: SlashCommandId): SlashCommandDef | undefined {
+function getSlashCommandById(id: SlashCommandId): SlashCommandDef | undefined {
   return SLASH_COMMANDS.find((item) => item.id === id)
 }
 
 const COMMAND_LINK_URI_RE = /^ggterm:\/\/command\/([a-z][a-z0-9-]*)\/?$/i
 
-export function findSlashCommandByName(name: string): SlashCommandDef | undefined {
+function findSlashCommandByName(name: string): SlashCommandDef | undefined {
   const token = name.trim().replace(/^\/+/, '').toLowerCase()
   if (!token) return undefined
   return SLASH_COMMANDS.find(
@@ -452,7 +446,7 @@ export function formatFallbackUrlTitle(rawUrl: string): string {
 }
 
 /**
- * Cleans a fetched page title so it stays single-line, compact, and safe inside `@[Title](url)`.
+ * Cleans a fetched page title so it stays single-line, compact, and safe inside `[Title](url)`.
  */
 export function sanitizeUrlMentionTitle(rawTitle: string | undefined, fallbackUrl: string): string {
   const cleaned = (rawTitle ?? '')
@@ -525,9 +519,7 @@ function resolveHostGroupLabel(
   foldersById: ReadonlyMap<string, HostFolder>
 ): string {
   const folderLabel = buildFolderPath(foldersById, host.folderId, '')
-  if (folderLabel) return folderLabel
-  const legacyGroup = host.groupName?.trim()
-  return legacyGroup && legacyGroup !== '未分组' ? legacyGroup : '未分组'
+  return folderLabel || '未分组'
 }
 
 export function getMentionCandidates(
@@ -713,7 +705,7 @@ export function applyAutocompleteInsertion(
 
 /**
  * Parses a composer message into optional leading `/command`, inline `@mentions`, and clean prompt.
- * Handles CJK-adjacent mentions like `/host 请登陆主机@1.2.3.4查看系统登陆日志` and URL mentions `@[Title](url)`.
+ * Handles CJK-adjacent mentions like `/host 请登陆主机@1.2.3.4查看系统登陆日志` and URL mentions `[Title](url)`.
  */
 export function parseComposerInput(
   raw: string,
@@ -763,6 +755,27 @@ export function parseComposerInput(
   let i = scanOffset
 
   while (i < raw.length) {
+    if (raw[i] === '[') {
+      const markdownUrlMatch = raw
+        .slice(i)
+        .match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/i)
+      if (markdownUrlMatch) {
+        const end = i + markdownUrlMatch[0].length
+        mentions.push({
+          kind: 'url',
+          raw: raw.slice(i, end),
+          start: i,
+          end,
+          title: markdownUrlMatch[1]!,
+          url: markdownUrlMatch[2]!
+        })
+        i = end
+        continue
+      }
+      i += 1
+      continue
+    }
+
     if (raw[i] !== '@') {
       i += 1
       continue
@@ -782,23 +795,7 @@ export function parseComposerInput(
 
     let matchedMention: ResolvedMention | null = null
 
-    // 0a. Persisted URL mention syntax `@[Title](https://...)`
-    const markdownUrlMatch = afterAt.match(/^\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/i)
-    if (markdownUrlMatch) {
-      const fullLen = markdownUrlMatch[0]!.length
-      const end = i + 1 + fullLen
-      matchedMention = {
-        kind: 'url',
-        raw: raw.slice(i, end),
-        token: markdownUrlMatch[1]!,
-        start: i,
-        end,
-        title: markdownUrlMatch[1]!,
-        url: markdownUrlMatch[2]!
-      }
-    }
-
-    // 0b. Active draft URL mentions `@Title` (resolved while editing in composer)
+    // 0a. Active draft URL mentions `@Title` (resolved while editing in composer)
     if (!matchedMention && sortedUrlMentions.length > 0) {
       for (const entry of sortedUrlMentions) {
         if (afterAt.startsWith(entry.title)) {
@@ -808,7 +805,6 @@ export function parseComposerInput(
             matchedMention = {
               kind: 'url',
               raw: raw.slice(i, end),
-              token: entry.title,
               start: i,
               end,
               title: entry.title,
@@ -820,7 +816,7 @@ export function parseComposerInput(
       }
     }
 
-    // 0c. Raw `@https://...` URL mention
+    // 0b. Raw `@https://...` URL mention
     if (!matchedMention && /^https?:\/\//i.test(afterAt)) {
       const rawUrlMatch = afterAt.match(/^https?:\/\/[^\s<>"'\u4e00-\u9fff]+/i)
       if (rawUrlMatch) {
@@ -831,7 +827,6 @@ export function parseComposerInput(
           matchedMention = {
             kind: 'url',
             raw: raw.slice(i, end),
-            token: cleanedUrl,
             start: i,
             end,
             title: formatFallbackUrlTitle(parsedUrl),
@@ -851,7 +846,6 @@ export function parseComposerInput(
             matchedMention = {
               kind: 'local-file',
               raw: raw.slice(i, end),
-              token: file,
               start: i,
               end,
               path: file,
@@ -873,7 +867,6 @@ export function parseComposerInput(
             matchedMention = {
               kind: 'local-dir',
               raw: raw.slice(i, end),
-              token: dir,
               start: i,
               end,
               path: dir,
@@ -899,7 +892,6 @@ export function parseComposerInput(
             matchedMention = {
               kind: 'host',
               raw: raw.slice(i, end),
-              token: raw.slice(i + 1, end),
               start: i,
               end,
               hostId: host.id,
@@ -928,7 +920,6 @@ export function parseComposerInput(
           matchedMention = {
             kind: 'host',
             raw: raw.slice(i, end),
-            token: rawToken,
             start: i,
             end,
             hostId: hostMatch.host.id,
@@ -944,7 +935,6 @@ export function parseComposerInput(
           matchedMention = {
             kind: 'local-dir',
             raw: raw.slice(i, end),
-            token: rawToken,
             start: i,
             end,
             path: rawToken,
@@ -955,7 +945,6 @@ export function parseComposerInput(
           matchedMention = {
             kind: 'adhoc-host',
             raw: raw.slice(i, end),
-            token: rawToken,
             start: i,
             end,
             hostname: parsedHost.hostname,
@@ -1000,7 +989,6 @@ export function parseComposerInput(
   )
 
   return {
-    raw,
     slashCommand,
     commandSpan,
     cleanPrompt,
@@ -1103,7 +1091,7 @@ export function buildTurnDirectiveLines(
 }
 
 /**
- * Expands composer draft `@Title` URL mentions into self-contained `@[Title](url)` markers before send/persist.
+ * Expands composer draft `@Title` URL mentions into self-contained `[Title](url)` markers before send/persist.
  */
 export function expandDraftUrlMentions(
   raw: string,
@@ -1112,7 +1100,7 @@ export function expandDraftUrlMentions(
   if (!raw || draftUrlMentions.length === 0) return raw
   const parsed = parseComposerInput(raw, [], [], [], draftUrlMentions)
   const urlSpans = parsed.mentions.filter(
-    (m): m is ResolvedUrlMention => m.kind === 'url' && !m.raw.startsWith('@[')
+    (m): m is ResolvedUrlMention => m.kind === 'url' && m.raw.startsWith('@')
   )
   if (urlSpans.length === 0) return raw
 
@@ -1121,7 +1109,7 @@ export function expandDraftUrlMentions(
   for (const span of urlSpans) {
     if (span.start < cursor) continue
     output += raw.slice(cursor, span.start)
-    output += `@[${span.title}](${span.url})`
+    output += `[${span.title}](${span.url})`
     cursor = span.end
   }
   output += raw.slice(cursor)
@@ -1138,8 +1126,8 @@ export function deriveThreadTitleFromPrompt(
 ): string {
   const parsed = parseComposerInput(raw, hosts, localDirs)
   const base = (parsed.cleanPrompt || raw.trim()).replace(
-    /@\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi,
-    '@$1'
+    /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi,
+    '$1'
   )
   return base.slice(0, 26)
 }

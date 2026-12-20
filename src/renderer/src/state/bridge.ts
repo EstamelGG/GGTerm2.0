@@ -2,6 +2,7 @@ import { rejectionSummary } from '@shared/approval-policy'
 import type {
   ApprovalDecisionInput,
   BrowserOpenRequestEvent,
+  BrowserRevealRequestEvent,
   BrowserRegisterViewInput,
   ContextUsageProfile,
   CreateFolderInput,
@@ -30,7 +31,8 @@ import {
   createFolderRecord,
   createHostRecord,
   createProjectRecord,
-  createThreadRecord
+  createThreadRecord,
+  normalizeProjectPrompt
 } from '@shared/records'
 import { getDescendantFolderIds } from '@shared/host-utils'
 import { discoverAvailableModels } from '@shared/model-discovery'
@@ -279,8 +281,17 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         ...state,
         projects: state.projects.map((p) => {
           if (p.id !== projectId) return p
-          target = { ...p, ...patch, updatedAt: Date.now() }
-          return target
+          const nextPrompt =
+            patch.prompt !== undefined ? normalizeProjectPrompt(patch.prompt) : p.prompt
+          const next: ProjectRecord = {
+            ...p,
+            ...patch,
+            prompt: nextPrompt,
+            updatedAt: Date.now()
+          }
+          if (next.prompt === undefined) delete next.prompt
+          target = next
+          return next
         })
       }
       return target
@@ -373,7 +384,6 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             ...(patch.hostname !== undefined ? { hostname: patch.hostname.trim() } : {}),
             ...(patch.port !== undefined ? { port: patch.port } : {}),
             ...(patch.username !== undefined ? { username: patch.username.trim() } : {}),
-            ...(patch.groupName !== undefined ? { groupName: patch.groupName.trim() } : {}),
             ...(patch.folderId !== undefined ? { folderId: patch.folderId } : {}),
             ...(patch.authMethod !== undefined ? { authMethod: patch.authMethod } : {}),
             ...(patch.accounts !== undefined ? { accounts: patch.accounts } : {}),
@@ -493,7 +503,6 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         isPinned: false,
         isUnread: false,
         isArchived: false,
-        isSample: false,
         activeSubAgentCount: 0,
         createdAt: now,
         updatedAt: now
@@ -932,6 +941,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     unregisterBrowserView: (_tabId: string) => {},
     activateBrowserView: (_tabId: string) => {},
     onBrowserOpenRequest: (_listener: (event: BrowserOpenRequestEvent) => void) => () => {},
+    onBrowserRevealRequest: (_listener: (event: BrowserRevealRequestEvent) => void) => () => {},
     onBrowserAgentControl: (_listener) => () => {},
     releaseBrowserAgentControl: async () => false,
     allowBrowserCertificate: async () => false,

@@ -99,13 +99,16 @@ interface RightDrawerProps {
   activeTabId: string
   allBrowserTabs: PersistedBrowserTabEntry[]
   agentBrowserTabIds: ReadonlySet<string>
+  onSyncAgentBrowserControl?: (tabId: string, locked: boolean) => void
   recentBrowserUrls: BrowserHistoryEntry[]
   browserHistory: BrowserHistoryEntry[]
   browserFavorites: BrowserFavorite[]
   browserDownloads: BrowserDownloadEntry[]
   onToggleBrowserFavorite: (url: string, title?: string) => void
   onClearBrowserHistory: () => void
+  isOpen: boolean
   isFullscreen: boolean
+  revealFlashNonce?: number
   sessionLocalDirs: string[]
   sessionLocalFiles: string[]
   scopedHosts: HostRecord[]
@@ -200,13 +203,16 @@ export function RightDrawer({
   activeTabId,
   allBrowserTabs,
   agentBrowserTabIds,
+  onSyncAgentBrowserControl,
   recentBrowserUrls,
   browserHistory,
   browserFavorites,
   browserDownloads,
   onToggleBrowserFavorite,
   onClearBrowserHistory,
+  isOpen,
   isFullscreen,
+  revealFlashNonce = 0,
   sessionLocalDirs,
   sessionLocalFiles,
   scopedHosts,
@@ -264,8 +270,6 @@ export function RightDrawer({
   const [closingTabIds, setClosingTabIds] = useState<Set<string>>(() => new Set())
   const closeTimersRef = useRef<number[]>([])
   const copiedAuditResetTimerRef = useRef<number | null>(null)
-  const previousTabsRef = useRef(tabs)
-  const previousContextKeyRef = useRef(`${contextMode}:${sessionKey}`)
   const loadingAuditOutputIdsRef = useRef<Set<string>>(new Set())
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
@@ -310,23 +314,6 @@ export function RightDrawer({
       setTabContextMenu(null)
     }
   }, [tabs, tabContextMenu])
-
-  useEffect(() => {
-    const contextKey = `${contextMode}:${sessionKey}`
-    const contextChanged = previousContextKeyRef.current !== contextKey
-    previousContextKeyRef.current = contextKey
-
-    const previousTabs = previousTabsRef.current
-    previousTabsRef.current = tabs
-    if (contextChanged) return
-    const previousActiveTab = previousTabs.find((tab) => tab.id === activeTabId)
-    const openedByAddTab = !previousActiveTab && tabs.length > previousTabs.length
-    const openedByReplacingBlankTab =
-      previousActiveTab?.kind === 'new-tab' && activeTab?.kind !== 'new-tab'
-    if (openedByAddTab || openedByReplacingBlankTab) {
-      activeTabRef.current?.focus({ preventScroll: true })
-    }
-  }, [tabs, activeTab, activeTabId, contextMode, sessionKey])
 
   useEffect(() => {
     if (!tabsViewportWidth) return
@@ -664,10 +651,17 @@ export function RightDrawer({
   return (
     <aside
       aria-label={contextMode === 'asset' ? '右侧主机观察台' : '右侧会话观察台'}
-      className={`flex h-full w-full flex-col border-[var(--border-panel)] bg-[var(--bg-canvas)] ${
+      className={`relative flex h-full w-full flex-col border-[var(--border-panel)] bg-[var(--bg-canvas)] ${
         integratedTitleBar && isFullscreen ? '' : 'border-l'
       }`}
     >
+      {revealFlashNonce > 0 && isOpen && (
+        <div
+          key={revealFlashNonce}
+          aria-hidden="true"
+          className="drawer-reveal-flash pointer-events-none absolute inset-0 z-30"
+        />
+      )}
       <header className={`app-drag-region flex shrink-0 items-center justify-between gap-1 border-b border-[var(--border-panel)] px-2 ${
         integratedTitleBar ? 'h-10' : 'h-11'
       } ${integratedTitleBar && isFullscreen ? 'mac-pane-title' : ''}`}>
@@ -803,6 +797,7 @@ export function RightDrawer({
           <Suspense fallback={<div className="h-full bg-[var(--bg-canvas)]" />}>
             {allBrowserTabs.map((entry) => {
               const isVisibleBrowser =
+                isOpen &&
                 contextMode === 'session' &&
                 entry.sessionKey === sessionKey &&
                 activeTab?.kind === 'browser' &&
@@ -823,6 +818,10 @@ export function RightDrawer({
                     sessionKey={entry.sessionKey}
                     url={entry.tab.url}
                     isActive={isVisibleBrowser}
+                    agentControlled={agentBrowserTabIds.has(entry.tab.id)}
+                    onAgentControlSync={(locked) =>
+                      onSyncAgentBrowserControl?.(entry.tab.id, locked)
+                    }
                     recentUrls={recentBrowserUrls}
                     browserHistory={browserHistory}
                     browserFavorites={browserFavorites}
@@ -1033,6 +1032,7 @@ export function RightDrawer({
               key={shellPaneKeyForTab(activeTab)}
               paneKey={shellPaneKeyForTab(activeTab)}
               mode="remote"
+              isActive={isOpen}
               hosts={allHosts}
               allHosts={allHosts}
               folders={folders}
@@ -1075,6 +1075,7 @@ export function RightDrawer({
               key={shellPaneKeyForTab(activeTab)}
               paneKey={shellPaneKeyForTab(activeTab)}
               mode="local"
+              isActive={isOpen}
               localDirs={sessionLocalDirs}
               onBeforeUserInput={
                 contextMode === 'session' ? onBeforeSideEffect : undefined

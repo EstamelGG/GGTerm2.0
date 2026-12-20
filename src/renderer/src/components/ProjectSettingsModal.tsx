@@ -11,6 +11,7 @@ import {
   HostNodeIcon,
   PlusIcon
 } from './Icons'
+import { MarkdownBlocks } from './MarkdownBlocks'
 import { useDismissable } from '../hooks/useDismissable'
 
 interface ProjectSettingsModalProps {
@@ -31,6 +32,7 @@ interface ProjectSettingsModalProps {
   projectThreadCount?: number
   onCreate: (input: {
     name: string
+    prompt?: string
     localDirs: string[]
     localFiles: string[]
     hostIds: string[]
@@ -40,6 +42,7 @@ interface ProjectSettingsModalProps {
     projectId: string,
     patch: {
       name: string
+      prompt?: string
       localDirs: string[]
       localFiles: string[]
       hostIds: string[]
@@ -48,7 +51,8 @@ interface ProjectSettingsModalProps {
   ) => Promise<void>
 }
 
-type ProjectSettingsTab = 'folders' | 'hosts'
+type ProjectSettingsTab = 'folders' | 'hosts' | 'prompt'
+type PromptEditorMode = 'edit' | 'preview'
 
 export function ProjectSettingsModal({
   open,
@@ -70,6 +74,8 @@ export function ProjectSettingsModal({
   onSave
 }: ProjectSettingsModalProps) {
   const [name, setName] = useState('')
+  const [prompt, setPrompt] = useState('')
+  const [promptMode, setPromptMode] = useState<PromptEditorMode>('edit')
   const [localDirs, setLocalDirs] = useState<string[]>([])
   const [localFiles, setLocalFiles] = useState<string[]>([])
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
@@ -109,17 +115,20 @@ export function ProjectSettingsModal({
   useEffect(() => {
     if (!open) return
     setActiveTab('folders')
+    setPromptMode('edit')
     setNameInvalid(false)
     setNameShaking(false)
     setDeleteError(null)
     if (project) {
       setName(project.name)
+      setPrompt(project.prompt ?? '')
       setLocalDirs(project.localDirs)
       setLocalFiles(project.localFiles ?? [])
       setSelectedHostIds(project.hostIds)
       setAccountScope(project.hostAccountScope ? { ...project.hostAccountScope } : {})
     } else {
       setName('')
+      setPrompt('')
       setLocalDirs(initialLocalDirs)
       setLocalFiles(initialLocalFiles)
       setSelectedHostIds(initialHostIds)
@@ -206,6 +215,7 @@ export function ProjectSettingsModal({
     }
     const payload = {
       name: trimmedName,
+      prompt: prompt.trim().length > 0 ? prompt : '',
       localDirs,
       localFiles,
       hostIds: selectedHostIds,
@@ -250,12 +260,17 @@ export function ProjectSettingsModal({
   const handleTabListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     event.preventDefault()
-    const nextTab: ProjectSettingsTab = activeTab === 'folders' ? 'hosts' : 'folders'
+    const order: ProjectSettingsTab[] = ['folders', 'hosts', 'prompt']
+    const currentIndex = order.indexOf(activeTab)
+    const delta = event.key === 'ArrowRight' ? 1 : -1
+    const nextTab = order[(currentIndex + delta + order.length) % order.length]!
     setActiveTab(nextTab)
     requestAnimationFrame(() => {
       document.getElementById(`project-tab-${nextTab}`)?.focus()
     })
   }
+
+  const hasPrompt = prompt.trim().length > 0
 
   return (
     <div
@@ -335,7 +350,7 @@ export function ProjectSettingsModal({
             role="tablist"
             aria-label="项目设置"
             onKeyDown={handleTabListKeyDown}
-            className="grid shrink-0 grid-cols-2 gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1"
+            className="grid shrink-0 grid-cols-3 gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1"
           >
             <button
               id="project-tab-folders"
@@ -403,6 +418,41 @@ export function ProjectSettingsModal({
               >
                 {selectedHosts.length}
               </span>
+            </button>
+
+            <button
+              id="project-tab-prompt"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'prompt'}
+              aria-controls="project-tabpanel-prompt"
+              tabIndex={activeTab === 'prompt' ? 0 : -1}
+              onClick={() => setActiveTab('prompt')}
+              className={`flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg px-3 text-[13.5px] font-medium transition-colors ${
+                activeTab === 'prompt'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <FileTextIcon
+                size={14}
+                className={`shrink-0 ${
+                  activeTab === 'prompt'
+                    ? 'text-[var(--accent)]'
+                    : 'text-[var(--ink-secondary)]'
+                }`}
+              />
+              <span className="truncate">提示词</span>
+              {hasPrompt && (
+                <span
+                  aria-label="已配置项目提示词"
+                  className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                    activeTab === 'prompt'
+                      ? 'bg-[var(--accent)]'
+                      : 'bg-[var(--ink-secondary)]'
+                  }`}
+                />
+              )}
             </button>
           </div>
 
@@ -501,7 +551,7 @@ export function ProjectSettingsModal({
                 </button>
               </div>
             </section>
-          ) : (
+          ) : activeTab === 'hosts' ? (
             <section
               id="project-tabpanel-hosts"
               role="tabpanel"
@@ -600,6 +650,81 @@ export function ProjectSettingsModal({
                 <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
                 <span>选择主机</span>
               </button>
+            </section>
+          ) : (
+            <section
+              id="project-tabpanel-prompt"
+              role="tabpanel"
+              aria-labelledby="project-tab-prompt"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+            >
+              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 px-2.5">
+                <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-0.5">
+                  <button
+                    type="button"
+                    onClick={() => setPromptMode('edit')}
+                    className={`rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors ${
+                      promptMode === 'edit'
+                        ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    编辑
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setPromptMode('preview')}
+                    className={`rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors ${
+                      promptMode === 'preview'
+                        ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                        : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    预览
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--ink-secondary)]">
+                  <span className="font-mono tabular-nums">
+                    {prompt.trim().length} 字符
+                  </span>
+                  {hasPrompt && (
+                    <button
+                      type="button"
+                      onClick={() => setPrompt('')}
+                      className="rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      清空
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {promptMode === 'edit' ? (
+                <textarea
+                  value={prompt}
+                  onChange={(e) => setPrompt(e.target.value)}
+                  placeholder={
+                    '输入项目级提示词（支持 Markdown），例如：\n- 环境架构与主机分工约定\n- 变更前必须执行的检查步骤\n- 回答格式、语言或禁止操作规范'
+                  }
+                  spellCheck={false}
+                  className="min-h-0 flex-1 resize-none bg-transparent p-3 font-mono text-[13px] leading-[1.65] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/70 focus:outline-none"
+                />
+              ) : (
+                <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-3.5 py-3 text-[13.5px] leading-relaxed text-[var(--ink-primary)]">
+                  {hasPrompt ? (
+                    <MarkdownBlocks content={prompt} />
+                  ) : (
+                    <div className="flex h-full min-h-[140px] items-center justify-center text-[13px] text-[var(--ink-secondary)]">
+                      暂无项目级提示词，切换到「编辑」输入 Markdown 内容
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                该项目下所有会话及子代理自动携带此提示词；会话移入自动生效，移出后自动移除。
+              </div>
             </section>
           )}
         </div>

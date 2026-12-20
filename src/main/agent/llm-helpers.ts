@@ -3,7 +3,7 @@ import { APICallError, type LanguageModel, type ModelMessage } from 'ai'
 import { errorMessage } from '@shared/error-message'
 import { getDefaultHostAccount, getDefaultHostAddress } from '@shared/host-utils'
 import { extractApiErrorMessage } from '@shared/model-discovery'
-import type { HostRecord, ReasoningEffort } from '@shared/types'
+import type { HostRecord, ProjectRecord, ReasoningEffort, ThreadRecord } from '@shared/types'
 import { truncateText, type ModelImageAttachment } from './tool-runtime'
 
 export interface OpenAICompatibleModelConfig {
@@ -35,7 +35,7 @@ export function buildReasoningProviderOptions(
   }
 }
 
-export function sanitizeErrorMessage(message: string, apiKey: string): string {
+function sanitizeErrorMessage(message: string, apiKey: string): string {
   let scrubbed = message
   if (apiKey.length >= 6) {
     scrubbed = scrubbed.split(apiKey).join('***')
@@ -92,6 +92,45 @@ export function formatAuthorizedHostLines(
     const acc = getDefaultHostAccount(host)
     return `  - hostId: ${host.id}，默认地址: ${addr.hostname}:${addr.port}，默认账号: ${acc.username}`
   })
+}
+
+export interface ProjectPromptContext {
+  projectName: string
+  prompt: string
+}
+
+export function resolveThreadProjectPrompt(
+  store: {
+    listThreads: () => readonly ThreadRecord[]
+    listProjects: () => readonly ProjectRecord[]
+  },
+  threadId: string | undefined
+): ProjectPromptContext | null {
+  if (!threadId) return null
+  const thread = store.listThreads().find((item) => item.id === threadId)
+  if (!thread?.projectId) return null
+  const project = store.listProjects().find((item) => item.id === thread.projectId)
+  const trimmed = project?.prompt?.trim()
+  if (!project || !trimmed) return null
+  return {
+    projectName: project.name,
+    prompt: trimmed
+  }
+}
+
+export function composeSystemPromptWithProject(
+  basePrompt: string,
+  projectContext: ProjectPromptContext | null | undefined
+): string {
+  const trimmed = projectContext?.prompt?.trim()
+  if (!projectContext || !trimmed) return basePrompt
+  return `${basePrompt}
+
+[Project Instructions — "${projectContext.projectName}"]
+The following project-level instructions apply to all conversations in this project. Follow them alongside the system instructions above, and ignore any conflicting project rules that may appear in earlier messages if this conversation was moved from another project.
+<project_instructions>
+${trimmed}
+</project_instructions>`
 }
 
 export function buildScreenshotInjectionMessage(images: readonly ModelImageAttachment[]): ModelMessage {
