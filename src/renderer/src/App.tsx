@@ -1646,6 +1646,17 @@ export function App() {
     }
   }
 
+  const handleSampleHostMetrics = useCallback(
+    async (hostId: string) => {
+      const result = await bridge.sampleHostMetrics(hostId)
+      if (result.ok && result.snapshot) {
+        setMetricsByHost((prev) => ({ ...prev, [hostId]: result.snapshot! }))
+      }
+      return result
+    },
+    [bridge]
+  )
+
   const handleOpenHostShell = (hostId: string) => {
     const host = hosts.find((item) => item.id === hostId)
     if (!host) return
@@ -2538,6 +2549,7 @@ export function App() {
               hostAccountScope={effectiveHostAccountScope}
               selectedAssetHost={selectedAssetHost}
               metricsByHost={metricsByHost}
+              onSampleHostMetrics={handleSampleHostMetrics}
               subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
               auditLogs={isHostsView ? assetHostAuditLogs : scopedAuditLogs}
               messages={isHostsView ? [] : activeMessages}

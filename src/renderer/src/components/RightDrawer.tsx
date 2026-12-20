@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { Minimize2 } from 'lucide-react'
 import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import { getHostAccounts, getHostAddresses, getHostJumpChains } from '@shared/host-utils'
@@ -33,6 +33,7 @@ import {
   HostNodeIcon,
   MetricsPulseIcon,
   PlusIcon,
+  RefreshIcon,
   SearchIcon,
   SubAgentGlyph,
   SubAgentTreeIcon,
@@ -117,6 +118,7 @@ interface RightDrawerProps {
   hostAccountScope?: Record<string, string[]>
   selectedAssetHost: HostRecord | null
   metricsByHost: Record<string, HostMetricSnapshot>
+  onSampleHostMetrics?: (hostId: string) => Promise<{ ok: boolean; error?: string }>
   subAgents: SubAgentRun[]
   auditLogs: AuditLogEntry[]
   messages: ChatMessage[]
@@ -185,12 +187,18 @@ function buildSparkPath(values: number[], width: number, height: number): string
   if (values.length === 0) return ''
   const padY = 6
   const usableHeight = height - padY * 2
+  const toY = (v: number) => {
+    const clamped = Math.max(0, Math.min(100, v))
+    return height - padY - (clamped / 100) * usableHeight
+  }
+  if (values.length === 1) {
+    const y = toY(values[0]!).toFixed(1)
+    return `M0,${y} L${width},${y}`
+  }
   return values
     .map((v, i) => {
-      const x = values.length === 1 ? 0 : (i / (values.length - 1)) * width
-      const clamped = Math.max(0, Math.min(100, v))
-      const y = height - padY - (clamped / 100) * usableHeight
-      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${y.toFixed(1)}`
+      const x = (i / (values.length - 1)) * width
+      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${toY(v).toFixed(1)}`
     })
     .join(' ')
 }
@@ -221,6 +229,7 @@ export function RightDrawer({
   hostAccountScope,
   selectedAssetHost,
   metricsByHost,
+  onSampleHostMetrics,
   subAgents,
   auditLogs,
   messages,
@@ -361,6 +370,58 @@ export function RightDrawer({
     }
     return scopedHosts
   }, [contextMode, selectedAssetHost, scopedHosts])
+
+  const [samplingHostIds, setSamplingHostIds] = useState<Set<string>>(() => new Set())
+  const [metricErrorsByHost, setMetricErrorsByHost] = useState<Record<string, string>>({})
+  const [metricsPaused, setMetricsPaused] = useState(false)
+  const samplingHostIdsRef = useRef<Set<string>>(new Set())
+
+  const sampleHostMetric = useCallback(
+    async (hostId: string) => {
+      if (!onSampleHostMetrics || samplingHostIdsRef.current.has(hostId)) return
+      samplingHostIdsRef.current.add(hostId)
+      setSamplingHostIds(new Set(samplingHostIdsRef.current))
+      try {
+        const result = await onSampleHostMetrics(hostId)
+        setMetricErrorsByHost((prev) => {
+          if (result.ok) {
+            if (!(hostId in prev)) return prev
+            const next = { ...prev }
+            delete next[hostId]
+            return next
+          }
+          return { ...prev, [hostId]: result.error || '采样失败' }
+        })
+      } catch (error) {
+        setMetricErrorsByHost((prev) => ({
+          ...prev,
+          [hostId]: error instanceof Error ? error.message : '采样失败'
+        }))
+      } finally {
+        samplingHostIdsRef.current.delete(hostId)
+        setSamplingHostIds(new Set(samplingHostIdsRef.current))
+      }
+    },
+    [onSampleHostMetrics]
+  )
+
+  const metricHostIdsKey = metricHosts.map((h) => h.id).join(',')
+
+  useEffect(() => {
+    if (!isOpen || activeTab?.kind !== 'metrics' || !onSampleHostMetrics || metricHosts.length === 0) {
+      return
+    }
+    const sampleVisibleHosts = () => {
+      if (document.hidden) return
+      for (const host of metricHosts) {
+        void sampleHostMetric(host.id)
+      }
+    }
+    sampleVisibleHosts()
+    if (metricsPaused) return
+    const timer = window.setInterval(sampleVisibleHosts, 5_000)
+    return () => window.clearInterval(timer)
+  }, [activeTab?.kind, isOpen, metricHostIdsKey, metricsPaused, onSampleHostMetrics, sampleHostMetric])
 
   const activeResourceAuthorizations = useMemo(() => {
     const sourceOrder: Record<SessionResourceAuthorization['source'], number> = {
@@ -1452,8 +1513,34 @@ export function RightDrawer({
               </div>
             ) : (
               <div className="space-y-3">
+                <div className="flex items-center justify-between gap-2 px-0.5 text-[12px] text-[var(--ink-secondary)]">
+                  <span>{metricsPaused ? '自动采样已暂停' : '每 5 秒自动采样'}</span>
+                  <div className="flex items-center gap-1.5">
+                    <button
+                      type="button"
+                      onClick={() => setMetricsPaused((prev) => !prev)}
+                      className="rounded-md px-2 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      {metricsPaused ? '继续' : '暂停'}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        for (const host of metricHosts) {
+                          void sampleHostMetric(host.id)
+                        }
+                      }}
+                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      <RefreshIcon size={11} />
+                      <span>刷新</span>
+                    </button>
+                  </div>
+                </div>
                 {metricHosts.map((host) => {
                   const snapshot = metricsByHost[host.id]
+                  const isSampling = samplingHostIds.has(host.id)
+                  const metricError = metricErrorsByHost[host.id]
                   const addrCount = getHostAddresses(host).length
                   const accCount = getHostAccounts(host).length
                   const jumpCount = getHostJumpChains(host).length
@@ -1482,14 +1569,46 @@ export function RightDrawer({
                             {extraMeta ? ` · ${extraMeta}` : ''}
                           </div>
                         </div>
-                        <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--ink-secondary)]">
-                          {snapshot ? snapshot.updatedAt : '未采样'}
-                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          <span className="whitespace-nowrap font-mono text-[11.5px] tabular-nums text-[var(--ink-secondary)]">
+                            {snapshot ? snapshot.updatedAt : isSampling ? '采样中...' : '未采样'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isSampling}
+                            onClick={() => void sampleHostMetric(host.id)}
+                            aria-label={`刷新 ${host.alias} 性能指标`}
+                            title="立即采样"
+                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                          >
+                            <RefreshIcon
+                              size={12}
+                              className={isSampling ? 'activity-ring' : undefined}
+                            />
+                          </button>
+                        </div>
                       </div>
 
+                      {metricError && (
+                        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-1.5 text-[12px] text-[var(--status-err-ink)]">
+                          <span className="min-w-0 truncate" title={metricError}>
+                            {metricError}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isSampling}
+                            onClick={() => void sampleHostMetric(host.id)}
+                            className="shrink-0 font-medium underline-offset-2 hover:underline disabled:opacity-50"
+                          >
+                            重试
+                          </button>
+                        </div>
+                      )}
+
                       {!snapshot ? (
-                        <div className="mt-2.5 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2 text-[12.5px] text-[var(--ink-secondary)]">
-                          暂无采样
+                        <div className="mt-2.5 flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2 text-[12.5px] text-[var(--ink-secondary)]">
+                          {isSampling && <ActivityRingIcon size={12} />}
+                          <span>{isSampling ? '正在连接主机并采样指标...' : '暂无采样'}</span>
                         </div>
                       ) : (
                         <>

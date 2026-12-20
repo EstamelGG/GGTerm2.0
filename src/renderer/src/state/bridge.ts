@@ -427,6 +427,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     testHostConnection: async (input: TestHostConnectionInput): Promise<TestHostConnectionResult> =>
       runSimulatedConnectionTest(input),
+    sampleHostMetrics: async () => ({
+      ok: false,
+      error: '浏览器预览模式不支持 SSH 实时采样'
+    }),
     createFolder: async (input: CreateFolderInput) => {
       const folder = createFolderRecord(`folder-${Math.random().toString(36).slice(2, 10)}`, input)
       state = { ...state, folders: [...state.folders, folder] }

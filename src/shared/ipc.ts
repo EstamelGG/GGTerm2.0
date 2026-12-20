@@ -9,6 +9,7 @@ import type {
   HostAccount,
   HostAddress,
   HostFolder,
+  HostMetricSnapshot,
   HostRecord,
   ImageAttachmentInput,
   JumpChain,
@@ -60,6 +61,7 @@ export const IPC_CHANNELS = {
   HOST_TOGGLE_PIN: 'ggterm:host:toggle-pin',
   HOST_TOUCH: 'ggterm:host:touch',
   HOST_TEST_CONNECTION: 'ggterm:host:test-connection',
+  HOST_METRICS_SAMPLE: 'ggterm:host:metrics-sample',
   FOLDER_CREATE: 'ggterm:folder:create',
   FOLDER_DELETE: 'ggterm:folder:delete',
   THREAD_CREATE: 'ggterm:thread:create',
@@ -382,6 +384,12 @@ export interface TestConnectionStepResult {
   error?: string
 }
 
+export interface HostMetricsSampleResult {
+  ok: boolean
+  snapshot?: HostMetricSnapshot
+  error?: string
+}
+
 export interface TestHostConnectionResult {
   ok: boolean
   totalMs: number
@@ -570,6 +578,7 @@ export interface GGTermBridgeAPI {
   toggleHostPin: (hostId: string) => Promise<HostRecord | null>
   touchHost: (hostId: string) => Promise<HostRecord | null>
   testHostConnection: (input: TestHostConnectionInput) => Promise<TestHostConnectionResult>
+  sampleHostMetrics: (hostId: string) => Promise<HostMetricsSampleResult>
   createFolder: (input: CreateFolderInput) => Promise<HostFolder>
   deleteFolder: (folderId: string) => Promise<{ deleted: boolean }>
   createThread: (options: CreateThreadInput) => Promise<ThreadRecord>

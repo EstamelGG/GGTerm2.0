@@ -337,6 +337,67 @@ export class SshManager extends ShellSessionManager {
     return { ok: true, lease: this.createLease(entry) }
   }
 
+  async execProbe(
+    host: HostRecord,
+    command: string,
+    options: SshSftpOptions & { timeoutMs?: number } = {}
+  ): Promise<{ ok: true; stdout: string; stderr: string; exitCode: number } | { ok: false; error: string }> {
+    const timeoutMs = Math.max(2_000, Math.min(15_000, options.timeoutMs ?? 8_000))
+    const acquired = await this.acquirePooledChain(host, options, timeoutMs)
+    if (!acquired.ok) return { ok: false, error: acquired.error }
+    const { lease } = acquired
+
+    return new Promise((resolve) => {
+      let settled = false
+      let stdout = ''
+      let stderr = ''
+      let activeStream: ClientChannel | null = null
+
+      const finish = (
+        result:
+          | { ok: true; stdout: string; stderr: string; exitCode: number }
+          | { ok: false; error: string },
+        invalidate = false
+      ) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        if (invalidate) lease.invalidate()
+        else lease.release()
+        resolve(result)
+      }
+
+      const timer = setTimeout(() => {
+        try {
+          activeStream?.close()
+        } catch {
+          // Ignore stream cleanup errors on timeout.
+        }
+        finish({ ok: false, error: `指标采样超时（>${Math.round(timeoutMs / 1000)}s）` }, true)
+      }, timeoutMs)
+
+      lease.targetClient.exec(command, {}, (error, stream) => {
+        if (error) {
+          finish({ ok: false, error: this.formatSshError(error) }, true)
+          return
+        }
+        activeStream = stream
+        stream.on('data', (chunk: Buffer) => {
+          if (stdout.length < 131_072) stdout += chunk.toString('utf8')
+        })
+        stream.stderr?.on('data', (chunk: Buffer) => {
+          if (stderr.length < 32_768) stderr += chunk.toString('utf8')
+        })
+        stream.on('error', (streamErr: Error) => {
+          finish({ ok: false, error: this.formatSshError(streamErr) }, true)
+        })
+        stream.on('close', (code: number | null) => {
+          finish({ ok: true, stdout, stderr, exitCode: typeof code === 'number' ? code : 0 })
+        })
+      })
+    })
+  }
+
   async execUnified(
     host: HostRecord,
     command: string,

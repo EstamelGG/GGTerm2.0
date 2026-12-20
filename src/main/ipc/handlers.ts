@@ -126,6 +126,7 @@ import {
   scanSkills,
   updateManagedSkill
 } from '../plugins/skills'
+import { HostMetricsCollector } from '../ssh/host-metrics'
 import type { SshManager, SshSftpReadResult } from '../ssh/ssh-manager'
 import { IpcDeltaCoalescer } from './delta-coalescer'
 
@@ -280,6 +281,7 @@ export function registerIpcHandlers(
   mcpGateway: McpGatewayServer
 ): void {
   const API_KEY_SECRET = 'model_api_key'
+  const metricsCollector = new HostMetricsCollector()
 
   const readStoredApiKey = (): string => {
     const stored = db.getSecret(API_KEY_SECRET)
@@ -804,7 +806,7 @@ export function registerIpcHandlers(
       subAgents: subAgentManager.reconcileInterruptedRuns(),
       auditLogs,
       resourceAuthorizations,
-      metricsByHost: {},
+      metricsByHost: metricsCollector.getCachedSnapshots(),
       settings,
       models: []
     }
@@ -1431,6 +1433,15 @@ export function registerIpcHandlers(
       return sshManager.testConnection(input)
     }
   )
+
+  ipcMain.handle(IPC_CHANNELS.HOST_METRICS_SAMPLE, async (_event, hostId: string) => {
+    const allHosts = db.listHosts()
+    const host = allHosts.find((item) => item.id === hostId)
+    if (!host) {
+      return { ok: false, error: `主机不存在：${hostId}` }
+    }
+    return metricsCollector.sampleHost(sshManager, host, { allHosts })
+  })
 
   ipcMain.handle(IPC_CHANNELS.FOLDER_CREATE, (_event, input: CreateFolderInput): HostFolder => {
     const folder = createFolderRecord(`folder-${randomUUID().slice(0, 8)}`, input)
