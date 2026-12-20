@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
   CheckCircle2,
@@ -227,6 +227,19 @@ export function ExtensionsSettings({
   onGetMcpGatewayStatus,
   onPickDirectory
 }: ExtensionsSettingsProps) {
+  const gatewayNoticeTimerRef = useRef<number | null>(null)
+  const copiedConfigTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (gatewayNoticeTimerRef.current !== null) {
+        window.clearTimeout(gatewayNoticeTimerRef.current)
+      }
+      if (copiedConfigTimerRef.current !== null) {
+        window.clearTimeout(copiedConfigTimerRef.current)
+      }
+    }
+  }, [])
   const [gatewayDraft, setGatewayDraft] = useState<McpGatewayConfig>(settings.mcpGateway)
   const [gatewayStatus, setGatewayStatus] = useState<McpGatewayStatus | null>(null)
   const [gatewayBusy, setGatewayBusy] = useState(false)
@@ -306,7 +319,13 @@ export function ExtensionsSettings({
       await onSave({ mcpGateway: saved })
       await refreshGatewayStatus()
       setGatewayNotice(true)
-      window.setTimeout(() => setGatewayNotice(false), 1800)
+      if (gatewayNoticeTimerRef.current !== null) {
+        window.clearTimeout(gatewayNoticeTimerRef.current)
+      }
+      gatewayNoticeTimerRef.current = window.setTimeout(() => {
+        gatewayNoticeTimerRef.current = null
+        setGatewayNotice(false)
+      }, 1800)
     } catch (error) {
       setGatewayError(error instanceof Error ? error.message : '应用 MCP 服务配置失败')
     } finally {
@@ -338,7 +357,13 @@ export function ExtensionsSettings({
   const copyClientConfig = () => {
     void navigator.clipboard?.writeText(clientConfigText)
     setCopiedConfig(true)
-    window.setTimeout(() => setCopiedConfig(false), 1500)
+    if (copiedConfigTimerRef.current !== null) {
+      window.clearTimeout(copiedConfigTimerRef.current)
+    }
+    copiedConfigTimerRef.current = window.setTimeout(() => {
+      copiedConfigTimerRef.current = null
+      setCopiedConfig(false)
+    }, 1500)
   }
 
   const saveMcpServers = async (next: McpServerConfig[]) => {

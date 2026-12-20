@@ -257,6 +257,7 @@ export function RightDrawer({
   const drawerScrollRef = useRef<HTMLDivElement>(null)
   const [closingTabIds, setClosingTabIds] = useState<Set<string>>(() => new Set())
   const closeTimersRef = useRef<number[]>([])
+  const copiedAuditResetTimerRef = useRef<number | null>(null)
   const previousTabsRef = useRef(tabs)
   const previousContextKeyRef = useRef(`${contextMode}:${sessionKey}`)
   const loadingAuditOutputIdsRef = useRef<Set<string>>(new Set())
@@ -282,6 +283,9 @@ export function RightDrawer({
     return () => {
       for (const timer of closeTimersRef.current) window.clearTimeout(timer)
       closeTimersRef.current = []
+      if (copiedAuditResetTimerRef.current !== null) {
+        window.clearTimeout(copiedAuditResetTimerRef.current)
+      }
     }
   }, [])
 
@@ -349,7 +353,13 @@ export function RightDrawer({
   const handleCopyAuditCommand = (id: string, command: string) => {
     void navigator.clipboard?.writeText(command)
     setCopiedAuditId(id)
-    setTimeout(() => setCopiedAuditId((prev) => (prev === id ? null : prev)), 1500)
+    if (copiedAuditResetTimerRef.current !== null) {
+      window.clearTimeout(copiedAuditResetTimerRef.current)
+    }
+    copiedAuditResetTimerRef.current = window.setTimeout(() => {
+      copiedAuditResetTimerRef.current = null
+      setCopiedAuditId((prev) => (prev === id ? null : prev))
+    }, 1500)
   }
 
   const metricHosts = useMemo(() => {

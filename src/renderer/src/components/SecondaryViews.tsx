@@ -548,6 +548,7 @@ export function SecondaryViews({
   const [leavingHostIds, setLeavingHostIds] = useState<Set<string>>(() => new Set())
   const [confirmDeleteHost, setConfirmDeleteHost] = useState<HostRecord | null>(null)
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<HostFolder | null>(null)
+  const copiedHostIpTimerRef = useRef<number | null>(null)
 
   const [creatingFolderParent, setCreatingFolderParent] = useState<string | null | undefined>(
     undefined
@@ -562,6 +563,9 @@ export function SecondaryViews({
     return () => {
       if (folderShakeTimerRef.current !== null) {
         window.clearTimeout(folderShakeTimerRef.current)
+      }
+      if (copiedHostIpTimerRef.current !== null) {
+        window.clearTimeout(copiedHostIpTimerRef.current)
       }
     }
   }, [])
@@ -817,7 +821,11 @@ export function SecondaryViews({
     try {
       await navigator.clipboard.writeText(host.hostname)
       setCopiedHostIpId(host.id)
-      window.setTimeout(() => {
+      if (copiedHostIpTimerRef.current !== null) {
+        window.clearTimeout(copiedHostIpTimerRef.current)
+      }
+      copiedHostIpTimerRef.current = window.setTimeout(() => {
+        copiedHostIpTimerRef.current = null
         setCopiedHostIpId((prev) => (prev === host.id ? null : prev))
       }, 1500)
     } catch {

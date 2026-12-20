@@ -486,12 +486,21 @@ export function CenterStage({
   const backdropRef = useRef<HTMLDivElement>(null)
   const composerAreaRef = useRef<HTMLDivElement>(null)
   const modelPopoverRef = useRef<HTMLDivElement>(null)
+  const copiedResetTimerRef = useRef<number | null>(null)
   const composerDraftRef = useRef(composerDraft)
   composerDraftRef.current = composerDraft
   const draftUrlMentionsRef = useRef(draftUrlMentions)
   draftUrlMentionsRef.current = draftUrlMentions
   const onPredictComposerRef = useRef(onPredictComposer)
   onPredictComposerRef.current = onPredictComposer
+
+  useEffect(() => {
+    return () => {
+      if (copiedResetTimerRef.current !== null) {
+        window.clearTimeout(copiedResetTimerRef.current)
+      }
+    }
+  }, [])
 
   const lastChatMessage = messages[messages.length - 1]
   const latestUserMessage = useMemo(() => {
@@ -991,7 +1000,13 @@ export function CenterStage({
   const handleCopyCommand = (id: string, command: string) => {
     void navigator.clipboard?.writeText(command)
     setCopiedId(id)
-    setTimeout(() => setCopiedId((prev) => (prev === id ? null : prev)), 1500)
+    if (copiedResetTimerRef.current !== null) {
+      window.clearTimeout(copiedResetTimerRef.current)
+    }
+    copiedResetTimerRef.current = window.setTimeout(() => {
+      copiedResetTimerRef.current = null
+      setCopiedId((prev) => (prev === id ? null : prev))
+    }, 1500)
   }
 
   const handlePickLocalFolder = async () => {

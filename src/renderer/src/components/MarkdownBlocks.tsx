@@ -1,4 +1,4 @@
-import { Fragment, memo, useEffect, useMemo, useState, type ReactNode } from 'react'
+import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { formatPathMiddleEllipsis, getPathDisplayName } from '@shared/local-path'
 import { parseResourceLinkUrl, type ResourceLink } from '@shared/resource-links'
 import type { SlashCommandDef } from '@shared/composer-directives'
@@ -670,6 +670,15 @@ const MemoMarkdownBlock = memo(
     onSelectCommand
   }: BlockViewProps) {
     const [copied, setCopied] = useState(false)
+    const copiedResetTimerRef = useRef<number | null>(null)
+
+    useEffect(() => {
+      return () => {
+        if (copiedResetTimerRef.current !== null) {
+          window.clearTimeout(copiedResetTimerRef.current)
+        }
+      }
+    }, [])
     const fadeFor = (suffix: string): InlineFadeOptions | undefined =>
       streamFadeFrom === undefined
         ? undefined
@@ -799,7 +808,13 @@ const MemoMarkdownBlock = memo(
       const handleCopy = () => {
         void navigator.clipboard?.writeText(block.code)
         setCopied(true)
-        setTimeout(() => setCopied(false), 1500)
+        if (copiedResetTimerRef.current !== null) {
+          window.clearTimeout(copiedResetTimerRef.current)
+        }
+        copiedResetTimerRef.current = window.setTimeout(() => {
+          copiedResetTimerRef.current = null
+          setCopied(false)
+        }, 1500)
       }
 
       return (
