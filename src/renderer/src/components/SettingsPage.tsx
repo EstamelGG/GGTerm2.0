@@ -942,7 +942,7 @@ export function SettingsPage({
   const customAccentValue =
     normalizeHexColor(settings.customAccentColor) ?? DEFAULT_CUSTOM_ACCENT
   const hasCustomAppearance =
-    settings.theme !== 'light' ||
+    settings.theme !== 'system' ||
     settings.themePreset !== 'default' ||
     settings.accentColor !== 'blue' ||
     settings.customBackground !== null ||
@@ -988,7 +988,7 @@ export function SettingsPage({
 
   const handleResetAppearance = () => {
     void onSave({
-      theme: 'light',
+      theme: 'system',
       themePreset: 'default',
       accentColor: 'blue',
       customAccentColor: DEFAULT_CUSTOM_ACCENT,

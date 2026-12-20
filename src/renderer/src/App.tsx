@@ -139,7 +139,28 @@ export function App() {
   >([])
   const [metricsByHost, setMetricsByHost] = useState<Record<string, HostMetricSnapshot>>({})
   const [baseModels, setBaseModels] = useState<ModelPreset[]>([])
-  const [settings, setSettings] = useState<AppSettings>(() => structuredClone(DEFAULT_APP_SETTINGS))
+  const [settings, setSettings] = useState<AppSettings>(() => {
+    const base = structuredClone(DEFAULT_APP_SETTINGS)
+    const initial = (
+      window as Window & {
+        __GGTERM_INITIAL_APPEARANCE__?: Partial<
+          Pick<AppSettings, 'theme' | 'themePreset' | 'customBackground'>
+        >
+      }
+    ).__GGTERM_INITIAL_APPEARANCE__
+    if (initial) {
+      if (initial.theme === 'light' || initial.theme === 'dark' || initial.theme === 'system') {
+        base.theme = initial.theme
+      }
+      if (initial.themePreset) {
+        base.themePreset = initial.themePreset
+      }
+      if (initial.customBackground !== undefined) {
+        base.customBackground = initial.customBackground
+      }
+    }
+    return base
+  })
   const [systemDark, setSystemDark] = useState(() =>
     window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
   )
@@ -778,6 +799,18 @@ export function App() {
       root.style.removeProperty('--custom-accent-ink')
     }
     bridge.setNativeTheme?.(settings.theme)
+    try {
+      window.localStorage.setItem(
+        'ggterm:appearance-cache',
+        JSON.stringify({
+          theme: settings.theme,
+          themePreset: settings.themePreset,
+          customBackground: settings.customBackground
+        })
+      )
+    } catch {
+      // Ignore storage errors in restricted environments.
+    }
   }, [
     effectiveTheme,
     settings.theme,

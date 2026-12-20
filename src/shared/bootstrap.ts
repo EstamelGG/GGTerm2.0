@@ -2,7 +2,7 @@ import { DEFAULT_CONTEXT_WINDOW } from './context-window'
 import type { AppSettings, BootstrapPayload } from './types'
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
-  theme: 'light',
+  theme: 'system',
   themePreset: 'default',
   accentColor: 'blue',
   customAccentColor: '#2563eb',

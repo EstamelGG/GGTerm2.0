@@ -5,7 +5,7 @@ import { gzipSync, gunzipSync } from 'node:zlib'
 import { app, BrowserWindow, Menu, nativeImage, nativeTheme, net, shell } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc'
 import { configureModelsDevCatalog } from '@shared/model-catalog'
-import type { ThemeMode } from '@shared/types'
+import type { AppSettings, ThemePreset } from '@shared/types'
 import { installMacWindowDrag } from './window-drag'
 import { installMacApplicationMenu } from './application-menu'
 import { AgentRuntime } from './agent/runtime'
@@ -59,9 +59,43 @@ function resolveAppIconPath(): string | null {
   return candidates.find((candidate) => existsSync(candidate)) ?? null
 }
 
-function createMainWindow(theme: ThemeMode): BrowserWindow {
-  nativeTheme.themeSource = theme
+const WINDOW_BG_BY_THEME: Record<'light' | 'dark', Record<ThemePreset, string>> = {
+  light: {
+    default: '#ffffff',
+    graphite: '#f7f7f8',
+    warm: '#fbf8f2',
+    ocean: '#f7fafc'
+  },
+  dark: {
+    default: '#1c1c1f',
+    graphite: '#18181b',
+    warm: '#201d19',
+    ocean: '#141c22'
+  }
+}
+
+function resolveWindowBackground(
+  resolvedTheme: 'light' | 'dark',
+  themePreset: ThemePreset,
+  customBackground: string | null
+): string {
+  if (customBackground && /^#[0-9a-fA-F]{6}$/.test(customBackground.trim())) {
+    return customBackground.trim()
+  }
+  return WINDOW_BG_BY_THEME[resolvedTheme][themePreset] ?? WINDOW_BG_BY_THEME[resolvedTheme].default
+}
+
+function createMainWindow(
+  appearance: Pick<AppSettings, 'theme' | 'themePreset' | 'customBackground'>
+): BrowserWindow {
+  nativeTheme.themeSource = appearance.theme
+  const resolvedTheme: 'light' | 'dark' = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
   const iconPath = resolveAppIconPath()
+  const backgroundColor = resolveWindowBackground(
+    resolvedTheme,
+    appearance.themePreset,
+    appearance.customBackground
+  )
 
   const win = new BrowserWindow({
     width: 1320,
@@ -72,7 +106,7 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
     title: 'GGTerm2.0',
     icon: process.platform === 'darwin' ? undefined : (iconPath ?? undefined),
     autoHideMenuBar: true,
-    backgroundColor: nativeTheme.shouldUseDarkColors ? '#1C1C1F' : '#FFFFFF',
+    backgroundColor,
     frame: process.platform === 'darwin',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 12 } : undefined,
@@ -136,10 +170,23 @@ function createMainWindow(theme: ThemeMode): BrowserWindow {
     guestContents.on('focus', blurIfUnfocusedOrLocked)
   })
 
+  const query: Record<string, string> = {
+    initialTheme: appearance.theme,
+    resolvedTheme,
+    themePreset: appearance.themePreset
+  }
+  if (appearance.customBackground && /^#[0-9a-fA-F]{6}$/.test(appearance.customBackground.trim())) {
+    query.customBg = appearance.customBackground.trim()
+  }
+
   if (process.env.ELECTRON_RENDERER_URL) {
-    void win.loadURL(process.env.ELECTRON_RENDERER_URL)
+    const devUrl = new URL(process.env.ELECTRON_RENDERER_URL)
+    for (const [k, v] of Object.entries(query)) {
+      devUrl.searchParams.set(k, v)
+    }
+    void win.loadURL(devUrl.toString())
   } else {
-    void win.loadFile(join(__dirname, '../renderer/index.html'))
+    void win.loadFile(join(__dirname, '../renderer/index.html'), { query })
   }
 
   return win
@@ -221,11 +268,11 @@ app.whenReady().then(async () => {
       callback(true)
     }
   })
-  mainWindow = createMainWindow(db.getSettings().theme)
+  mainWindow = createMainWindow(db.getSettings())
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0 && db) {
-      mainWindow = createMainWindow(db.getSettings().theme)
+      mainWindow = createMainWindow(db.getSettings())
     }
   })
 })
