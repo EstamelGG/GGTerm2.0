@@ -486,6 +486,36 @@
   -webkit-app-region: no-drag;
 }
 
+/* Keep sidebar rows dimensionally stable while their actions fade in. */
+.sidebar-row-action-layer {
+  visibility: hidden;
+  pointer-events: none;
+  opacity: 0;
+  transition:
+    opacity 140ms cubic-bezier(0.22, 1, 0.36, 1),
+    visibility 0s linear 140ms;
+}
+
+[data-row-hover-host]:hover > .sidebar-row-action-layer,
+[data-row-hover-host]:focus-within > .sidebar-row-action-layer,
+[data-row-hover-host][data-menu-open='true'] > .sidebar-row-action-layer {
+  visibility: visible;
+  pointer-events: auto;
+  opacity: 1;
+  transition-delay: 0s;
+}
+
+.sidebar-row-status {
+  opacity: 1;
+  transition: opacity 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+[data-row-hover-host]:hover > .sidebar-row-status,
+[data-row-hover-host]:focus-within > .sidebar-row-status,
+[data-row-hover-host][data-menu-open='true'] > .sidebar-row-status {
+  opacity: 0;
+}
+
 /* Lay out the summary once at full size. The reveal leaves room for its shadow. */
 .session-summary-panel {
   clip-path: inset(-40px -40px -56px);

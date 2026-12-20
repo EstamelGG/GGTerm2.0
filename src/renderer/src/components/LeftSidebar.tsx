@@ -11,7 +11,14 @@ import {
 import { createPortal } from 'react-dom'
 import { MessageSquareDashed } from 'lucide-react'
 import type { DeleteProjectResult } from '@shared/ipc'
-import type { ChatMessage, PrimaryNavKey, ProjectRecord, ThemeMode, ThreadRecord } from '@shared/types'
+import type {
+  ChatMessage,
+  HostRecord,
+  PrimaryNavKey,
+  ProjectRecord,
+  ThemeMode,
+  ThreadRecord
+} from '@shared/types'
 import {
   ActivityRingIcon,
   ArchiveIcon,
@@ -22,6 +29,7 @@ import {
   ClockTaskIcon,
   ComposeIcon,
   EditPencilIcon,
+  FileTextIcon,
   FilterIcon,
   FolderIcon,
   FolderMoveIcon,
@@ -60,6 +68,7 @@ interface LeftSidebarProps {
   activeThreadId: string | null
   projects: ProjectRecord[]
   threads: ThreadRecord[]
+  hosts: HostRecord[]
   messagesByThread: Record<string, ChatMessage[]>
   pendingApprovalProjectIds: Set<string>
   pendingApprovalThreadIds: Set<string>
@@ -129,6 +138,7 @@ export function LeftSidebar({
   activeThreadId,
   projects,
   threads,
+  hosts,
   messagesByThread,
   pendingApprovalProjectIds,
   pendingApprovalThreadIds,
@@ -187,6 +197,11 @@ export function LeftSidebar({
     left: number
     top: number
   } | null>(null)
+  const [hoveredProjectCard, setHoveredProjectCard] = useState<{
+    projectId: string
+    left: number
+    top: number
+  } | null>(null)
 
   const sidebarRef = useRef<HTMLElement>(null)
   const listContainerRef = useRef<HTMLDivElement>(null)
@@ -195,6 +210,7 @@ export function LeftSidebar({
   const selectedAnchorRef = useRef<string | null>(null)
   const animTimersRef = useRef<number[]>([])
   const hoverCardTimerRef = useRef<number | null>(null)
+  const hoverCardDismissTimerRef = useRef<number | null>(null)
   const flipSnapshotRef = useRef<{
     rects: Map<string, DOMRect>
     flyingKey: string
@@ -210,6 +226,10 @@ export function LeftSidebar({
         window.clearTimeout(hoverCardTimerRef.current)
         hoverCardTimerRef.current = null
       }
+      if (hoverCardDismissTimerRef.current !== null) {
+        window.clearTimeout(hoverCardDismissTimerRef.current)
+        hoverCardDismissTimerRef.current = null
+      }
     }
   }, [])
 
@@ -218,10 +238,32 @@ export function LeftSidebar({
       window.clearTimeout(hoverCardTimerRef.current)
       hoverCardTimerRef.current = null
     }
+    if (hoverCardDismissTimerRef.current !== null) {
+      window.clearTimeout(hoverCardDismissTimerRef.current)
+      hoverCardDismissTimerRef.current = null
+    }
     setHoveredThreadCard(null)
+    setHoveredProjectCard(null)
+  }
+
+  const cancelHoverCardDismiss = () => {
+    if (hoverCardDismissTimerRef.current !== null) {
+      window.clearTimeout(hoverCardDismissTimerRef.current)
+      hoverCardDismissTimerRef.current = null
+    }
+  }
+
+  const scheduleHoverCardDismiss = () => {
+    cancelHoverCardDismiss()
+    hoverCardDismissTimerRef.current = window.setTimeout(() => {
+      hoverCardDismissTimerRef.current = null
+      clearThreadInfoCard()
+    }, 140)
   }
 
   const scheduleThreadInfoCard = (thread: ThreadRecord, rowEl: HTMLElement) => {
+    cancelHoverCardDismiss()
+    setHoveredProjectCard(null)
     if (hoverCardTimerRef.current !== null) {
       window.clearTimeout(hoverCardTimerRef.current)
     }
@@ -242,6 +284,28 @@ export function LeftSidebar({
         Math.min(rowRect.top - 4, window.innerHeight - cardHeight - 8)
       )
       setHoveredThreadCard({ threadId: thread.id, left, top })
+    }, 260)
+  }
+
+  const scheduleProjectInfoCard = (project: ProjectRecord, rowEl: HTMLElement) => {
+    clearThreadInfoCard()
+    hoverCardTimerRef.current = window.setTimeout(() => {
+      hoverCardTimerRef.current = null
+      const aside = sidebarRef.current
+      if (!aside || !rowEl.isConnected) return
+      const asideRect = aside.getBoundingClientRect()
+      const rowRect = rowEl.getBoundingClientRect()
+      const cardWidth = 296
+      const cardHeight = 220
+      const left = Math.max(
+        8,
+        Math.min(asideRect.right + 8, window.innerWidth - cardWidth - 8)
+      )
+      const top = Math.max(
+        8,
+        Math.min(rowRect.top - 4, window.innerHeight - cardHeight - 8)
+      )
+      setHoveredProjectCard({ projectId: project.id, left, top })
     }, 260)
   }
 
@@ -739,8 +803,6 @@ export function LeftSidebar({
       runningThreadIds.has(thread.id) || thread.activeSubAgentCount > 0,
       Boolean(thread.isUnread)
     )
-    const rowBgToken = isSelected || isActive ? 'var(--bg-active)' : 'var(--bg-hover)'
-
     if (isRenaming) {
       return (
         <div key={`${keyPrefix}-${thread.id}`} className="px-1 py-0.5">
@@ -787,7 +849,7 @@ export function LeftSidebar({
           data-row-hover-host="true"
           draggable
           onMouseEnter={(event) => scheduleThreadInfoCard(thread, event.currentTarget)}
-          onMouseLeave={clearThreadInfoCard}
+          onMouseLeave={scheduleHoverCardDismiss}
           onDragStart={(e) => {
             clearThreadInfoCard()
             e.dataTransfer.setData('text/ggterm-thread-id', thread.id)
@@ -813,15 +875,7 @@ export function LeftSidebar({
               handleThreadRowClick(event, thread, rowKey)
             }}
             aria-current={isActive ? 'page' : undefined}
-            className={`flex w-full min-w-0 items-center py-1.5 pl-2 text-left text-[13.5px] transition-[padding] duration-150 group-hover:pr-16 focus-within:pr-16 ${
-              isTemporaryThread
-                ? indicator
-                  ? 'pr-11'
-                  : 'pr-8'
-                : indicator
-                  ? 'pr-7'
-                  : 'pr-2'
-            }`}
+            className="flex w-full min-w-0 items-center py-1.5 pl-2 pr-16 text-left text-[13.5px]"
           >
             <HoverScrollText
               text={thread.title}
@@ -833,7 +887,7 @@ export function LeftSidebar({
 
           {indicator && (
             <div
-              className={`pointer-events-none absolute top-1/2 flex -translate-y-1/2 items-center group-hover:hidden group-focus-within:hidden ${
+              className={`sidebar-row-status pointer-events-none absolute top-1/2 flex -translate-y-1/2 items-center ${
                 isTemporaryThread ? 'right-7' : 'right-2'
               }`}
             >
@@ -846,18 +900,13 @@ export function LeftSidebar({
               role="img"
               aria-label="临时对话"
               title="临时对话"
-              className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center text-[var(--ink-secondary)] opacity-70 group-hover:hidden group-focus-within:hidden"
+              className="sidebar-row-status pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center text-[var(--ink-secondary)] opacity-70"
             >
               <MessageSquareDashed size={13} strokeWidth={1.7} />
             </span>
           )}
 
-          <div
-            style={{
-              background: `linear-gradient(to left, ${rowBgToken} 62%, color-mix(in srgb, ${rowBgToken} 0%, transparent) 100%)`
-            }}
-            className="absolute inset-y-0 right-0 hidden items-center gap-0.5 rounded-r-lg pl-6 pr-1 focus-within:flex group-hover:flex"
-          >
+          <div className="sidebar-row-action-layer absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-lg pl-6 pr-1">
             <button
               type="button"
               onClick={(e) => {
@@ -927,7 +976,10 @@ export function LeftSidebar({
         <div data-flip-id={`project:${project.id}`} className="min-w-0">
           <div
             data-project-menu="true"
+            data-menu-open={isMenuOpen ? 'true' : undefined}
             data-row-hover-host="true"
+            onMouseEnter={(event) => scheduleProjectInfoCard(project, event.currentTarget)}
+            onMouseLeave={scheduleHoverCardDismiss}
             onDragOver={(e) => {
               if (!e.dataTransfer.types.includes('text/ggterm-thread-id')) return
               e.preventDefault()
@@ -948,6 +1000,7 @@ export function LeftSidebar({
               setConfirmMoveThread({ thread: found, project })
             }}
             onContextMenu={(event) => {
+              clearThreadInfoCard()
               event.preventDefault()
               openProjectMenuAt(project, event.clientX, event.clientY)
             }}
@@ -963,14 +1016,7 @@ export function LeftSidebar({
             type="button"
             aria-expanded={isExpanded}
             onClick={() => toggleProjectExpand(project.id)}
-            title={
-              project.localDirs.length + project.localFiles.length > 0
-                ? `${project.name} (${[...project.localDirs, ...project.localFiles].join(', ')})`
-                : project.name
-            }
-            className={`flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 text-left transition-[padding] duration-150 group-hover:pr-20 focus-within:pr-20 ${
-              statusIndicator ? 'pr-7' : 'pr-2'
-            }`}
+            className="flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 pr-20 text-left"
           >
             {isExpanded ? (
               <FolderOpenIcon size={13} className="shrink-0 text-[var(--ink-primary)]" />
@@ -984,26 +1030,19 @@ export function LeftSidebar({
           </button>
 
           {statusIndicator && (
-            <div className="pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center group-hover:hidden">
+            <div className="sidebar-row-status pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center">
               {statusIndicator}
             </div>
           )}
 
-          <div
-            style={{
-              background:
-                'linear-gradient(to left, var(--bg-hover) 62%, color-mix(in srgb, var(--bg-hover) 0%, transparent) 100%)'
-            }}
-            className={`absolute inset-y-0 right-0 items-center gap-0.5 rounded-r-lg pl-6 pr-1 ${
-              isMenuOpen ? 'flex' : 'hidden focus-within:flex group-hover:flex'
-            }`}
-          >
+          <div className="sidebar-row-action-layer absolute inset-y-0 right-0 flex items-center gap-0.5 rounded-r-lg pl-6 pr-1">
             <button
               type="button"
               data-project-menu-trigger={project.id}
               aria-expanded={isMenuOpen}
               aria-haspopup="menu"
               onClick={(event) => {
+                clearThreadInfoCard()
                 const triggerRect = event.currentTarget.getBoundingClientRect()
                 const rowRect = event.currentTarget
                   .closest<HTMLElement>('[data-project-menu="true"]')
@@ -1025,6 +1064,7 @@ export function LeftSidebar({
             <button
               type="button"
               onClick={() => {
+                clearThreadInfoCard()
                 setProjectMenu(null)
                 setExpandedProjectIds((prev) => ({ ...prev, [project.id]: true }))
                 onNewProjectThread(project.id)
@@ -1732,6 +1772,7 @@ export function LeftSidebar({
         )}
       {hoveredThreadCard &&
         hoveredCardThread &&
+        !hoveredProjectCard &&
         !contextMenu &&
         !renamingThreadId &&
         createPortal(
@@ -1746,12 +1787,11 @@ export function LeftSidebar({
             }}
           >
             <div className="flex items-start justify-between gap-3">
-              <span
-                title={hoveredCardThread.title}
-                className="min-w-0 flex-1 truncate text-[15px] font-semibold leading-[21px] tracking-[-0.01em]"
-              >
-                {hoveredCardThread.title || '未命名会话'}
-              </span>
+              <HoverScrollText
+                text={hoveredCardThread.title || '未命名会话'}
+                autoScroll
+                className="min-w-0 flex-1 text-[15px] font-semibold leading-[21px] tracking-[-0.01em]"
+              />
               <span className="inline-flex shrink-0 items-center gap-1 text-[12px] leading-[21px] text-[var(--ink-secondary)]">
                 <MonitorIcon size={12} className="shrink-0" />
                 <span>{formatThreadRelativeTime(threadTimes.get(hoveredCardThread.id))}</span>
@@ -1773,6 +1813,86 @@ export function LeftSidebar({
           </div>,
           document.body
         )}
+      {hoveredProjectCard &&
+        !hoveredThreadCard &&
+        (() => {
+          const project = projects.find((item) => item.id === hoveredProjectCard.projectId)
+          if (!project || projectMenu || contextMenu || renamingThreadId) return null
+          const projectThreads = threads.filter(
+            (thread) => thread.projectId === project.id && !thread.isArchived
+          )
+          const activeThreadCount = projectThreads.filter(
+            (thread) =>
+              pendingApprovalThreadIds.has(thread.id) ||
+              runningThreadIds.has(thread.id) ||
+              thread.activeSubAgentCount > 0
+          ).length
+          const resources = [
+            ...project.localDirs.map((path) => ({ path, kind: 'directory' as const })),
+            ...project.localFiles.map((path) => ({ path, kind: 'file' as const })),
+            ...project.hostIds.map((hostId) => ({
+              path: (() => {
+                const host = hosts.find((item) => item.id === hostId)
+                if (!host) return hostId
+                return host.alias && host.alias !== host.hostname
+                  ? `${host.alias} · ${host.hostname}`
+                  : host.hostname
+              })(),
+              kind: 'host' as const
+            }))
+          ]
+          return createPortal(
+            <div
+              role="tooltip"
+              aria-label={`${project.name} 项目信息`}
+              className="thread-info-card-enter pointer-events-none fixed z-[85] w-[296px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] select-none"
+              style={{
+                left: hoveredProjectCard.left,
+                top: hoveredProjectCard.top,
+                boxShadow: 'var(--shadow-popover)'
+              }}
+            >
+              <div className="flex items-center gap-2 px-3.5 py-3">
+                <FolderIcon size={17} className="shrink-0 text-[var(--ink-secondary)]" />
+                <HoverScrollText
+                  text={project.name}
+                  autoScroll
+                  className="min-w-0 flex-1 text-[17px] font-semibold leading-[21px] tracking-[-0.01em]"
+                />
+                {project.isPinned && (
+                  <PinIcon size={17} className="shrink-0 text-[var(--ink-secondary)]" />
+                )}
+              </div>
+              <div className="flex items-center gap-2 px-3.5 pb-3 text-[14px] leading-[20px] text-[var(--ink-primary)]">
+                <MessageSquareDashed size={17} strokeWidth={1.55} className="shrink-0 text-[var(--ink-secondary)]" />
+                <span>{projectThreads.length} 次聊天 · {activeThreadCount} 个活跃聊天</span>
+              </div>
+              <div className="border-t border-[var(--border-hairline)]" />
+              <div className="max-h-40 overflow-y-auto px-3.5 py-2">
+                {resources.length === 0 ? (
+                  <div className="py-1 text-[13px] text-[var(--ink-secondary)]">暂无资源范围</div>
+                ) : (
+                  resources.map((resource) => (
+                    <div key={`${resource.kind}:${resource.path}`} className="flex min-w-0 items-center gap-2 py-1 text-[13.5px] leading-[20px] text-[var(--ink-secondary)]">
+                      {resource.kind === 'directory' ? (
+                        <FolderIcon size={16} className="shrink-0" />
+                      ) : resource.kind === 'host' ? (
+                        <HostNodeIcon size={16} className="shrink-0" />
+                      ) : (
+                        <FileTextIcon size={16} className="shrink-0" />
+                      )}
+                      <HoverScrollText
+                        text={resource.path}
+                        className="min-w-0 flex-1"
+                      />
+                    </div>
+                  ))
+                )}
+              </div>
+            </div>,
+            document.body
+          )
+        })()}
     </aside>
   )
 }

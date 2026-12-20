@@ -99,6 +99,7 @@ interface HoverScrollTextProps {
   className?: string
   title?: string
   wheelScroll?: boolean
+  autoScroll?: boolean
 }
 
 /**
@@ -109,13 +110,45 @@ export function HoverScrollText({
   children,
   className = '',
   title,
-  wheelScroll = true
+  wheelScroll = true,
+  autoScroll = false
 }: HoverScrollTextProps) {
   const { ref, overflowEdges } = useHorizontalScroll<HTMLSpanElement>(
     children ?? text,
     wheelScroll
   )
   const mask = getOverflowMask(overflowEdges)
+
+  useEffect(() => {
+    if (!autoScroll) return
+    const el = ref.current
+    if (!el) return
+
+    let frame = 0
+    const startTimer = window.setTimeout(() => {
+      const maxScroll = el.scrollWidth - el.clientWidth
+      if (maxScroll <= 1) return
+      const startedAt = performance.now()
+      const pixelsPerSecond = 42
+      const tick = (now: number) => {
+        const elapsed = now - startedAt
+        const nextScroll = (elapsed / 1000) * pixelsPerSecond
+        if (nextScroll >= maxScroll) {
+          el.scrollLeft = maxScroll
+          return
+        }
+        el.scrollLeft = nextScroll
+        frame = requestAnimationFrame(tick)
+      }
+      frame = requestAnimationFrame(tick)
+    }, 500)
+
+    return () => {
+      window.clearTimeout(startTimer)
+      cancelAnimationFrame(frame)
+      el.scrollLeft = 0
+    }
+  }, [autoScroll, children, ref, text])
 
   return (
     <span
