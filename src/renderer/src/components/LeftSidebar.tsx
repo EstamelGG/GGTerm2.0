@@ -211,6 +211,11 @@ export function LeftSidebar({
   const animTimersRef = useRef<number[]>([])
   const hoverCardTimerRef = useRef<number | null>(null)
   const hoverCardDismissTimerRef = useRef<number | null>(null)
+  const hoverCardTargetRef = useRef<{
+    kind: 'thread' | 'project'
+    id: string
+    rowEl: HTMLElement
+  } | null>(null)
   const flipSnapshotRef = useRef<{
     rects: Map<string, DOMRect>
     flyingKey: string
@@ -234,6 +239,7 @@ export function LeftSidebar({
   }, [])
 
   const clearThreadInfoCard = () => {
+    hoverCardTargetRef.current = null
     if (hoverCardTimerRef.current !== null) {
       window.clearTimeout(hoverCardTimerRef.current)
       hoverCardTimerRef.current = null
@@ -253,7 +259,10 @@ export function LeftSidebar({
     }
   }
 
-  const scheduleHoverCardDismiss = () => {
+  const scheduleHoverCardDismiss = (kind: 'thread' | 'project', id: string) => {
+    const currentTarget = hoverCardTargetRef.current
+    if (!currentTarget || currentTarget.kind !== kind || currentTarget.id !== id) return
+    hoverCardTargetRef.current = null
     cancelHoverCardDismiss()
     hoverCardDismissTimerRef.current = window.setTimeout(() => {
       hoverCardDismissTimerRef.current = null
@@ -263,12 +272,22 @@ export function LeftSidebar({
 
   const scheduleThreadInfoCard = (thread: ThreadRecord, rowEl: HTMLElement) => {
     cancelHoverCardDismiss()
+    const previousTarget = hoverCardTargetRef.current
+    hoverCardTargetRef.current = { kind: 'thread', id: thread.id, rowEl }
+    if (previousTarget?.kind === 'thread' && previousTarget.id === thread.id) return
     setHoveredProjectCard(null)
     if (hoverCardTimerRef.current !== null) {
       window.clearTimeout(hoverCardTimerRef.current)
     }
     hoverCardTimerRef.current = window.setTimeout(() => {
       hoverCardTimerRef.current = null
+      const currentTarget = hoverCardTargetRef.current
+      if (
+        !currentTarget ||
+        currentTarget.kind !== 'thread' ||
+        currentTarget.id !== thread.id ||
+        currentTarget.rowEl !== rowEl
+      ) return
       const aside = sidebarRef.current
       if (!aside || !rowEl.isConnected) return
       const asideRect = aside.getBoundingClientRect()
@@ -288,9 +307,24 @@ export function LeftSidebar({
   }
 
   const scheduleProjectInfoCard = (project: ProjectRecord, rowEl: HTMLElement) => {
-    clearThreadInfoCard()
+    cancelHoverCardDismiss()
+    const previousTarget = hoverCardTargetRef.current
+    hoverCardTargetRef.current = { kind: 'project', id: project.id, rowEl }
+    if (previousTarget?.kind === 'project' && previousTarget.id === project.id) return
+    if (hoverCardTimerRef.current !== null) {
+      window.clearTimeout(hoverCardTimerRef.current)
+      hoverCardTimerRef.current = null
+    }
+    setHoveredThreadCard(null)
     hoverCardTimerRef.current = window.setTimeout(() => {
       hoverCardTimerRef.current = null
+      const currentTarget = hoverCardTargetRef.current
+      if (
+        !currentTarget ||
+        currentTarget.kind !== 'project' ||
+        currentTarget.id !== project.id ||
+        currentTarget.rowEl !== rowEl
+      ) return
       const aside = sidebarRef.current
       if (!aside || !rowEl.isConnected) return
       const asideRect = aside.getBoundingClientRect()
@@ -849,7 +883,7 @@ export function LeftSidebar({
           data-row-hover-host="true"
           draggable
           onMouseEnter={(event) => scheduleThreadInfoCard(thread, event.currentTarget)}
-          onMouseLeave={scheduleHoverCardDismiss}
+          onMouseLeave={() => scheduleHoverCardDismiss('thread', thread.id)}
           onDragStart={(e) => {
             clearThreadInfoCard()
             e.dataTransfer.setData('text/ggterm-thread-id', thread.id)
@@ -979,7 +1013,7 @@ export function LeftSidebar({
             data-menu-open={isMenuOpen ? 'true' : undefined}
             data-row-hover-host="true"
             onMouseEnter={(event) => scheduleProjectInfoCard(project, event.currentTarget)}
-            onMouseLeave={scheduleHoverCardDismiss}
+            onMouseLeave={() => scheduleHoverCardDismiss('project', project.id)}
             onDragOver={(e) => {
               if (!e.dataTransfer.types.includes('text/ggterm-thread-id')) return
               e.preventDefault()
