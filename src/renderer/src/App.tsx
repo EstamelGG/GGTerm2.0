@@ -34,6 +34,7 @@ import type {
   PendingMessage,
   ProjectRecord,
   ReasoningEffort,
+  ScheduledTask,
   SessionResourceAuthorization,
   SubAgentRun,
   ThemeMode,
@@ -41,6 +42,7 @@ import type {
   ViewLoadState
 } from '@shared/types'
 import { CenterStage } from './components/CenterStage'
+import { ExecSessionViewerModal } from './components/ExecSessionViewerModal'
 import { DraftSessionDialog } from './components/DraftSessionDialog'
 import { LeftSidebar } from './components/LeftSidebar'
 import { LocalFileActionsProvider } from './components/LocalFileActions'
@@ -122,6 +124,7 @@ export function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [auditFocusRequest, setAuditFocusRequest] = useState<AuditFocusRequest | null>(null)
   const [auditRecordsRequestNonce, setAuditRecordsRequestNonce] = useState(0)
+  const [execSessionViewerId, setExecSessionViewerId] = useState<string | null>(null)
   const [browserHistory, setBrowserHistory] = useState<BrowserHistoryEntry[]>(() =>
     loadBrowserHistory()
   )
@@ -129,6 +132,7 @@ export function App() {
     loadBrowserFavorites()
   )
   const [browserDownloads, setBrowserDownloads] = useState<BrowserDownloadEntry[]>([])
+  const [agentBrowserTabIds, setAgentBrowserTabIds] = useState<Set<string>>(() => new Set())
   const [resourceAuthorizations, setResourceAuthorizations] = useState<
     SessionResourceAuthorization[]
   >([])
@@ -404,8 +408,9 @@ export function App() {
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
   const [hostPickerOpen, setHostPickerOpen] = useState(false)
   const hostPickerConfirmedRef = useRef<((pickedAliases: string[]) => void) | null>(null)
-  const [hostPickerMode, setHostPickerMode] = useState<'session' | 'project'>('session')
+  const [hostPickerMode, setHostPickerMode] = useState<'session' | 'project' | 'scheduled'>('session')
   const [hostPickerSeedIds, setHostPickerSeedIds] = useState<string[]>([])
+  const scheduledHostPickerConfirmedRef = useRef<((hostIds: string[]) => void) | null>(null)
   const [projectModalOpen, setProjectModalOpen] = useState(false)
   const [editingProjectId, setEditingProjectId] = useState<string | null>(null)
   const [projectModalSeed, setProjectModalSeed] = useState<{
@@ -662,8 +667,13 @@ export function App() {
       setResourceAuthorizations(data.resourceAuthorizations)
       setMetricsByHost(data.metricsByHost)
       setBaseModels(data.models)
-      setSettings(data.settings)
-      setApprovalPolicy(data.settings.defaultApprovalPolicy)
+      const nextSettings: AppSettings = {
+        ...DEFAULT_APP_SETTINGS,
+        ...data.settings,
+        scheduledTasks: data.settings.scheduledTasks ?? []
+      }
+      setSettings(nextSettings)
+      setApprovalPolicy(nextSettings.defaultApprovalPolicy)
       setLoadState('ready')
     } catch (err) {
       setLoadError(err instanceof Error ? err.message : '初始化工作区失败')
@@ -903,12 +913,21 @@ export function App() {
         { reveal }
       )
     })
+    const offBrowserControl = bridge.onBrowserAgentControl((event) => {
+      setAgentBrowserTabIds((previous) => {
+        const next = new Set(previous)
+        if (event.locked) next.add(event.tabId)
+        else next.delete(event.tabId)
+        return next
+      })
+    })
 
     return () => {
       if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
       offData()
       offThreadTitle()
       offBrowser()
+      offBrowserControl()
     }
   }, [bridge, openAgentBrowserTab, refreshWorkspaceData])
 
@@ -1103,6 +1122,11 @@ export function App() {
     }
   }
 
+  const handleUpdateScheduledTasks = async (scheduledTasks: ScheduledTask[]) => {
+    const updated = await bridge.updateScheduledTasks(scheduledTasks)
+    setSettings(updated)
+  }
+
   const handleCreateProject = async (input: CreateProjectInput) => {
     const threadToMove = projectThreadToMoveId
       ? threads.find(
@@ -1212,6 +1236,16 @@ export function App() {
 
   const openProjectHostPicker = (currentIds: string[]) => {
     setHostPickerMode('project')
+    setHostPickerSeedIds(currentIds)
+    setHostPickerOpen(true)
+  }
+
+  const openScheduledHostPicker = (
+    currentIds: string[],
+    onConfirmed: (hostIds: string[]) => void
+  ) => {
+    scheduledHostPickerConfirmedRef.current = onConfirmed
+    setHostPickerMode('scheduled')
     setHostPickerSeedIds(currentIds)
     setHostPickerOpen(true)
   }
@@ -1479,6 +1513,13 @@ export function App() {
   )
 
   const handleConfirmHostPicker = (nextHostIds: string[]) => {
+    if (hostPickerMode === 'scheduled') {
+      const onConfirmed = scheduledHostPickerConfirmedRef.current
+      scheduledHostPickerConfirmedRef.current = null
+      onConfirmed?.(nextHostIds)
+      setHostPickerOpen(false)
+      return
+    }
     if (hostPickerMode === 'project') {
       setPendingProjectHostIds(nextHostIds)
       setHostPickerOpen(false)
@@ -2038,19 +2079,6 @@ export function App() {
     )
   }
 
-  const handleToggleSubAgentPause = async (runId: string) => {
-    const updated = await bridge.toggleSubAgentPause(runId)
-    if (updated) {
-      setSubAgents((prev) => {
-        const index = prev.findIndex((item) => item.id === runId)
-        if (index === -1) return [updated, ...prev]
-        const next = prev.slice()
-        next[index] = updated
-        return next
-      })
-    }
-  }
-
   const handleSendSubAgentMessage = async (runId: string, message: string) => {
     const result = await bridge.sendSubAgentMessage({ runId, message })
     if (result.ok && result.run) {
@@ -2419,6 +2447,7 @@ export function App() {
               tabs={activeDrawerTabs}
               activeTabId={activeDrawerTabId}
               allBrowserTabs={allBrowserTabs}
+              agentBrowserTabIds={agentBrowserTabIds}
               recentBrowserUrls={recentBrowserUrls}
               browserHistory={browserHistory}
               browserFavorites={browserFavorites}
@@ -2471,6 +2500,7 @@ export function App() {
               onRemoveLocalDir={handleRemoveLocalDir}
               onRemoveLocalFile={handleRemoveLocalFile}
               onOpenHostPicker={openSessionHostPicker}
+              onOpenExecSessionView={setExecSessionViewerId}
             />
           }
         >
@@ -2536,6 +2566,7 @@ export function App() {
               onOpenAuditDrawer={openAuditRecordsTab}
               onOpenAuditEntry={handleOpenAuditEntry}
               onOpenSettings={() => openSettings('models')}
+              onOpenExecSessionView={setExecSessionViewerId}
               onDecideApprovals={handleDecideApprovals}
               onPredictComposer={(input) => bridge.predictComposer(input)}
             />
@@ -2549,6 +2580,11 @@ export function App() {
               threads={threads}
               selectedHostId={selectedAssetHost?.id ?? null}
               subAgents={subAgents}
+              scheduledTasks={settings.scheduledTasks}
+              models={models}
+              defaultModelId={settings.selectedModelId}
+              defaultReasoningEffort={settings.reasoningEffort}
+              defaultApprovalPolicy={settings.defaultApprovalPolicy}
               auditLogs={auditLogs}
               loadState={loadState}
               loadError={loadError}
@@ -2568,11 +2604,17 @@ export function App() {
               onCreateFolder={handleCreateFolder}
               onDeleteFolder={handleDeleteFolder}
               onDecideAuditApproval={handleDecideAuditApproval}
-              onToggleSubAgentPause={(id) => void handleToggleSubAgentPause(id)}
+              onUpdateScheduledTasks={handleUpdateScheduledTasks}
+              onRunScheduledTask={(id) => bridge.runScheduledTask(id)}
+              onOpenScheduledHostPicker={openScheduledHostPicker}
               onOpenThread={handleSelectThread}
             />
           )}
         </WorkspaceLayout>
+        <ExecSessionViewerModal
+          sessionId={execSessionViewerId}
+          onClose={() => setExecSessionViewerId(null)}
+        />
 
       {hostPickerOpen && (
         <Suspense fallback={null}>

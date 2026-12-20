@@ -33,6 +33,7 @@ import type {
   McpServerConfig,
   SkillCreateInput,
   SkillUpdateInput,
+  ScheduledTask,
   ThemeMode
 } from '@shared/types'
 
@@ -99,6 +100,10 @@ const bridge: GGTermBridgeAPI = {
   onTurnUpdate: (listener) => subscribe(IPC_CHANNELS.THREAD_TURN_UPDATE, listener),
   stopAgent: (input: AbortAgentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_STOP_AGENT, input),
+  updateScheduledTasks: (tasks: ScheduledTask[]) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SCHEDULED_TASKS_UPDATE, tasks),
+  runScheduledTask: (taskId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SCHEDULED_TASK_RUN, taskId),
   decideApproval: (input: ApprovalDecisionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.APPROVAL_DECIDE, input),
   updateApprovalPolicy: (input: UpdateAgentApprovalPolicyInput) =>

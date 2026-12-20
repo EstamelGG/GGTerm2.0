@@ -31,7 +31,8 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
     authToken: ''
   },
   skills: [],
-  skillDirectories: []
+  skillDirectories: [],
+  scheduledTasks: []
 }
 
 export function createEmptyBootstrapPayload(settings: AppSettings): BootstrapPayload {

@@ -230,10 +230,6 @@ export function BrowserPane({
     } catch {
       // Ignore focus errors while the guest is attaching.
     }
-    const frame = requestAnimationFrame(() => {
-      lockOverlayRef.current?.focus({ preventScroll: true })
-    })
-    return () => cancelAnimationFrame(frame)
   }, [agentLocked])
 
   useEffect(() => {

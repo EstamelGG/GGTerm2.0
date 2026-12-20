@@ -50,6 +50,7 @@ export interface BrowserElementSummary {
   value?: string
   href?: string
   disabled?: boolean
+  visible?: boolean
 }
 
 export interface BrowserInspectResult extends BrowserPageInfo {
@@ -600,6 +601,7 @@ export class BrowserController {
     })
     if (!isNewView) {
       const agentControl = this.agentControlByTab.get(input.tabId) ?? null
+      if (agentControl) this.broadcastAgentControl(input.tabId, agentControl)
       return { ok: true, ...(agentControl ? { agentControl } : {}) }
     }
     this.attachWindowOpenHandler(contents)
@@ -609,6 +611,7 @@ export class BrowserController {
       // Background throttling preferences may be unavailable on older Electron builds.
     }
     const agentControl = this.agentControlByTab.get(input.tabId) ?? null
+    if (agentControl) this.broadcastAgentControl(input.tabId, agentControl)
 
     const pending = this.pendingOpen
     if (pending) {
@@ -892,6 +895,7 @@ export class BrowserController {
 
   async inspect(ownerKey: string, options?: {
     includeText?: boolean
+    includeHidden?: boolean
     maxElements?: number
     tabId?: string
   }): Promise<BrowserInspectResult> {
@@ -907,7 +911,9 @@ export class BrowserController {
         (() => {
           const helpers = ${PAGE_HELPERS};
           const selectors = 'a,button,input,textarea,select,[role="button"],[role="link"],[role="tab"],[contenteditable="true"],[onclick],label';
-          const nodes = Array.from(document.querySelectorAll(selectors)).filter(helpers.isVisible);
+          const nodes = Array.from(document.querySelectorAll(selectors)).filter((node) =>
+            ${options?.includeHidden ? 'true' : 'helpers.isVisible(node)'}
+          );
           const elements = [];
           for (let i = 0; i < nodes.length && elements.length < ${maxElements}; i += 1) {
             const el = nodes[i];
@@ -923,10 +929,15 @@ export class BrowserController {
               placeholder: el.getAttribute('placeholder') || undefined,
               value: 'value' in el ? String(el.value || '').slice(0, 200) : undefined,
               href: el.getAttribute('href') || undefined,
-              disabled: 'disabled' in el ? Boolean(el.disabled) : undefined
+              disabled: 'disabled' in el ? Boolean(el.disabled) : undefined,
+              visible: helpers.isVisible(el)
             });
           }
-          const bodyText = ${options?.includeText === false ? "''" : "(document.body && document.body.innerText) || ''"};
+          const bodyText = ${options?.includeText === false
+            ? "''"
+            : options?.includeHidden
+              ? "(document.body && document.body.textContent) || ''"
+              : "(document.body && document.body.innerText) || ''"};
           return {
             url: location.href,
             title: document.title,
@@ -1122,6 +1133,30 @@ export class BrowserController {
 
       const button = input.button ?? 'left'
       const clickCount = Math.max(1, Math.min(3, input.clickCount ?? 1))
+      // Electron's native input events require the containing window to be
+      // focused. When the user is working in another app, use the page's DOM
+      // click path instead so the Agent can continue without activating GGTerm.
+      if (!(this.getWindow()?.isFocused() ?? false) && button === 'left' && clickCount === 1) {
+        await contents.executeJavaScript(
+          String.raw`
+            (() => {
+              const helpers = ${PAGE_HELPERS};
+              const target = helpers.resolveTarget(${payload});
+              if (!target || typeof target.click !== 'function') return false;
+              target.click();
+              return true;
+            })()
+          `,
+          true
+        )
+        await delay(180)
+        return {
+          ok: true,
+          ...(await this.getPageInfo(contents)),
+          matched: resolved.label,
+          summary: `已点击${resolved.label ? `「${resolved.label}」` : '页面元素'}`
+        }
+      }
       contents.sendInputEvent({ type: 'mouseMove', x, y })
       for (let i = 1; i <= clickCount; i += 1) {
         contents.sendInputEvent({ type: 'mouseDown', x, y, button, clickCount: i })
@@ -1155,13 +1190,17 @@ export class BrowserController {
       if ('error' in target) return { ok: false, error: target.error }
       const contents = target.contents
       const payload = JSON.stringify({ ref: input.ref, selector: input.selector })
+      // Do not activate/focus the embedded page when GGTerm itself is in the
+      // background. Browser automation should not steal focus from another
+      // macOS application. Input still targets the resolved page contents.
+      const allowPageFocus = this.getWindow()?.isFocused() ?? false
       const script = String.raw`
         (() => {
           const helpers = ${PAGE_HELPERS};
           const target = helpers.resolveTarget(${payload});
           if (!target) return { ok: false };
           target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-          if (typeof target.focus === 'function') target.focus();
+          if (${allowPageFocus ? 'true' : 'false'} && typeof target.focus === 'function') target.focus();
           if (${
             input.clear
               ? 'true'
@@ -1209,6 +1248,53 @@ export class BrowserController {
           label: resolved.label ? `输入 ${resolved.label.slice(0, 18)}` : '输入文本'
         })
         await delay(140)
+      }
+
+      if (!(this.getWindow()?.isFocused() ?? false)) {
+        const backgroundInput = await contents.executeJavaScript(
+          String.raw`
+            (() => {
+              const helpers = ${PAGE_HELPERS};
+              const target = helpers.resolveTarget(${payload});
+              if (!target) return false;
+              const text = ${JSON.stringify(input.text)};
+              const clear = ${input.clear ? 'true' : 'false'};
+              if (target.isContentEditable) {
+                if (clear) target.textContent = '';
+                target.textContent = String(target.textContent || '') + text;
+              } else if ('value' in target) {
+                const next = clear ? text : String(target.value || '') + text;
+                const proto = Object.getPrototypeOf(target);
+                const descriptor = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+                if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(target, next);
+                else target.value = next;
+              } else {
+                return false;
+              }
+              target.dispatchEvent(new Event('input', { bubbles: true }));
+              target.dispatchEvent(new Event('change', { bubbles: true }));
+              if (${input.pressEnter ? 'true' : 'false'}) {
+                if (target.form && typeof target.form.requestSubmit === 'function') target.form.requestSubmit();
+                else {
+                  target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+                  target.dispatchEvent(new KeyboardEvent('keyup', { key: 'Enter', code: 'Enter', bubbles: true }));
+                }
+              }
+              return true;
+            })()
+          `,
+          true
+        )
+        if (!backgroundInput) {
+          return { ok: false, error: '后台操作时无法写入该页面元素，请将 GGTerm 切回前台后重试' }
+        }
+        await delay(180)
+        return {
+          ok: true,
+          ...(await this.getPageInfo(contents)),
+          matched: resolved.label,
+          summary: `已向${resolved.label ? `「${resolved.label}」` : '页面元素'}输入 ${input.text.length} 个字符`
+        }
       }
 
       if (input.clear) {
@@ -1345,6 +1431,7 @@ export class BrowserController {
       let targetRect: AgentCursorRect | undefined
       if (input.ref || input.selector) {
         const payload = JSON.stringify({ ref: input.ref, selector: input.selector })
+        const allowPageFocus = this.getWindow()?.isFocused() ?? false
         const rectResult = (await contents.executeJavaScript(
           String.raw`
             (() => {
@@ -1352,7 +1439,7 @@ export class BrowserController {
               const target = helpers.resolveTarget(${payload});
               if (!target) return null;
               target.scrollIntoView({ block: 'center', inline: 'center', behavior: 'instant' });
-              if (typeof target.focus === 'function') target.focus();
+              if (${allowPageFocus ? 'true' : 'false'} && typeof target.focus === 'function') target.focus();
               const rect = target.getBoundingClientRect();
               return { x: rect.left, y: rect.top, width: rect.width, height: rect.height };
             })()
@@ -1372,6 +1459,44 @@ export class BrowserController {
         kind: 'type',
         label: '粘贴内容'
       })
+      if (!(this.getWindow()?.isFocused() ?? false)) {
+        const pastedText = input.text ?? (await readClipboardText())
+        const backgroundPaste = await contents.executeJavaScript(
+          String.raw`
+            (() => {
+              const helpers = ${PAGE_HELPERS};
+              const target = helpers.resolveTarget(${JSON.stringify({ ref: input.ref, selector: input.selector })}) || document.activeElement;
+              if (!target) return false;
+              const text = ${JSON.stringify(pastedText)};
+              if (target.isContentEditable) target.textContent = String(target.textContent || '') + text;
+              else if ('value' in target) {
+                const proto = Object.getPrototypeOf(target);
+                const descriptor = proto && Object.getOwnPropertyDescriptor(proto, 'value');
+                const next = String(target.value || '') + text;
+                if (descriptor && typeof descriptor.set === 'function') descriptor.set.call(target, next);
+                else target.value = next;
+              } else return false;
+              target.dispatchEvent(new Event('input', { bubbles: true }));
+              target.dispatchEvent(new Event('change', { bubbles: true }));
+              if (${input.pressEnter ? 'true' : 'false'}) {
+                if (target.form && typeof target.form.requestSubmit === 'function') target.form.requestSubmit();
+                else target.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', bubbles: true }));
+              }
+              return true;
+            })()
+          `,
+          true
+        )
+        if (!backgroundPaste) {
+          return { ok: false, error: '后台操作时无法粘贴到该页面元素，请将 GGTerm 切回前台后重试' }
+        }
+        await delay(180)
+        return {
+          ok: true,
+          ...(await this.getPageInfo(contents)),
+          summary: `已粘贴 ${pastedText.length} 个字符`
+        }
+      }
       if (input.text !== undefined) {
         await clipboard.writeText(input.text)
       }

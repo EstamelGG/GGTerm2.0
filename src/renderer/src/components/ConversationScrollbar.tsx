@@ -33,7 +33,8 @@ export function ConversationScrollbar({
   totalHeight,
   onJump
 }: ConversationScrollbarProps) {
-  const [hoveredId, setHoveredId] = useState<string | null>(null)
+  const [pointerId, setPointerId] = useState<string | null>(null)
+  const [focusedId, setFocusedId] = useState<string | null>(null)
   const maxScroll = Math.max(0, totalHeight - viewportHeight)
   const scrollable = maxScroll > 24 && turns.length > 0
 
@@ -57,8 +58,9 @@ export function ConversationScrollbar({
 
   if (!scrollable) return null
 
+  const activeId = pointerId ?? focusedId
   const hoveredIndex =
-    hoveredId === null ? null : turns.findIndex((turn) => turn.id === hoveredId)
+    activeId === null ? null : turns.findIndex((turn) => turn.id === activeId)
   const safeHoveredIndex =
     hoveredIndex !== null && hoveredIndex >= 0 ? hoveredIndex : null
   const hoveredTurn = safeHoveredIndex === null ? null : turns[safeHoveredIndex]
@@ -89,11 +91,11 @@ export function ConversationScrollbar({
     >
       <div
         className="pointer-events-auto relative mx-2 my-3 h-[calc(100%-24px)] w-8"
-        onMouseLeave={() => setHoveredId(null)}
+        onMouseLeave={() => setPointerId(null)}
       >
         {turns.map((turn, index) => {
           const offset = offsets[turn.index] ?? 0
-          const isHovered = hoveredId === turn.id
+          const isHovered = activeId === turn.id
           const isVisible = visibleTurns.has(index)
           const tickWidth =
             safeHoveredIndex === null
@@ -110,9 +112,14 @@ export function ConversationScrollbar({
             <button
               key={turn.id}
               type="button"
-              onMouseEnter={() => setHoveredId(turn.id)}
-              onFocus={() => setHoveredId(turn.id)}
-              onBlur={() => setHoveredId((current) => (current === turn.id ? null : current))}
+              onMouseEnter={() => setPointerId(turn.id)}
+              onMouseLeave={() => setPointerId((current) => (current === turn.id ? null : current))}
+              onFocus={(event) => {
+                if (event.currentTarget.matches(':focus-visible')) {
+                  setFocusedId(turn.id)
+                }
+              }}
+              onBlur={() => setFocusedId((current) => (current === turn.id ? null : current))}
               onClick={() => onJump(offset)}
               aria-label={`跳转到第 ${index + 1} 轮对话`}
               className="group absolute left-1/2 flex w-8 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded focus-visible:outline-none"

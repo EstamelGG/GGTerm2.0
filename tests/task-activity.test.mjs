@@ -20,7 +20,7 @@ test('updates stay in chronological order, only the final reply stays outside th
   assert.deepEqual(layout([...parts, text('answer')]).steps, [text('first')])
   parts.push(command('a', 'running'), command('b', 'running'), command('c', 'running'))
   const live = layout(parts)
-  assert.equal(live.status, null)
+  assert.equal(live.status, '正在思考问题')
   assert.equal(live.steps[1].running, 3)
   assert.deepEqual(live.steps.map(step => step.id), ['first', 'a'])
   for (const part of parts.slice(2)) part.status = 'completed'
@@ -42,10 +42,10 @@ test('plain replies have no summary, approvals and compaction keep their own sta
   const approval = { type: 'approval-request', id: 'p', status: 'pending', command: 'uptime' }
   assert.equal(layout([update, approval]).status, '等待确认')
   const compact = { type: 'context-compaction', id: 'c', status: 'running' }
-  assert.equal(layout([update, compact]).status, null)
+  assert.equal(layout([update, compact]).status, '正在思考问题')
   const approved = layout([update, { ...approval, status: 'approved' }])
   assert.equal(approved.steps[1].running, 1)
-  assert.equal(approved.status, null)
+  assert.equal(approved.status, '正在思考问题')
 })
 
 test('provider reuse of text and reasoning IDs across steps cannot merge the answer into an update', async t => {

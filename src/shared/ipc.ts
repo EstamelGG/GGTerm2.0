@@ -28,6 +28,7 @@ import type {
   StreamCoalescedChunk,
   StreamDoneEvent,
   StreamPartUpdate,
+  ScheduledTask,
   SubAgentRun,
   ThemeMode,
   ModelSelectionChange,
@@ -72,6 +73,8 @@ export const IPC_CHANNELS = {
   THREAD_PENDING_ACTION: 'ggterm:thread:pending-action',
   THREAD_TURN_UPDATE: 'ggterm:thread:turn-update',
   THREAD_STOP_AGENT: 'ggterm:thread:stop-agent',
+  SCHEDULED_TASKS_UPDATE: 'ggterm:scheduled-tasks:update',
+  SCHEDULED_TASK_RUN: 'ggterm:scheduled-task:run',
   APPROVAL_DECIDE: 'ggterm:approval:decide',
   AGENT_APPROVAL_POLICY_UPDATE: 'ggterm:agent:approval-policy-update',
   SUBAGENT_TOGGLE_PAUSE: 'ggterm:subagent:toggle-pause',
@@ -577,6 +580,8 @@ export interface GGTermBridgeAPI {
   pendingAction: (threadId: string, id: string, action: 'remove' | 'resend') => Promise<void>
   onTurnUpdate: (listener: (update: TurnUpdate) => void) => () => void
   stopAgent: (input: AbortAgentInput) => Promise<AgentAbortResult>
+  updateScheduledTasks: (tasks: ScheduledTask[]) => Promise<AppSettings>
+  runScheduledTask: (taskId: string) => Promise<{ ok: boolean; error?: string; threadId?: string }>
   decideApproval: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>
   updateApprovalPolicy: (
     input: UpdateAgentApprovalPolicyInput

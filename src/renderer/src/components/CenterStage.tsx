@@ -100,7 +100,6 @@ import {
 } from './Icons'
 import { renderComposerBackdrop } from './ComposerBackdrop'
 import { ConversationScrollbar } from './ConversationScrollbar'
-import { ExecSessionViewerModal } from './ExecSessionViewerModal'
 import { ImageLightbox, type ImageLightboxSource } from './ImageLightbox'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { ModelChangeNotice } from './ModelChangeNotice'
@@ -175,6 +174,7 @@ interface CenterStageProps {
   onOpenSubAgentsDrawer: (subAgentId?: string) => void
   onOpenAuditDrawer: (hostId?: string) => void
   onOpenAuditEntry: (entryId: string) => void
+  onOpenExecSessionView: (sessionId: string) => void
   onOpenSettings: () => void
   onDecideApprovals: (
     items: Array<{ messageId: string; toolCallId: string }>,
@@ -182,6 +182,7 @@ interface CenterStageProps {
     rejectionReason?: string
   ) => Promise<void> | void
   onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
+  execSessionViewerId?: string | null
 }
 
 const POLICY_OPTIONS = APPROVAL_POLICY_OPTIONS
@@ -441,6 +442,7 @@ export function CenterStage({
   onOpenSubAgentsDrawer,
   onOpenAuditDrawer,
   onOpenAuditEntry,
+  onOpenExecSessionView,
   onOpenSettings,
   onDecideApprovals,
   onPredictComposer
@@ -468,7 +470,6 @@ export function CenterStage({
     previousUrlMentions: DraftUrlMention[]
   } | null>(null)
   const [imagePreview, setImagePreview] = useState<ImageLightboxSource | null>(null)
-  const [execSessionViewerId, setExecSessionViewerId] = useState<string | null>(null)
   const [decidingToolCalls, setDecidingToolCalls] = useState<Set<string>>(() => new Set())
   const [pendingImages, setPendingImages] = useState<ImageAttachmentInput[]>([])
   const [imageError, setImageError] = useState<string | null>(null)
@@ -528,7 +529,7 @@ export function CenterStage({
     !hasActiveSubAgent &&
     !hasPendingApproval &&
     lastAssistantText.length > 0 &&
-    !lastAssistantText.startsWith('> Agent 执行失败')
+    lastAssistantMessage.status !== 'failed'
       ? `${activeThread.id}:${lastAssistantMessage.id}`
       : null
 
@@ -1711,7 +1712,7 @@ export function CenterStage({
                     message={msg}
                     onSelectCommand={insertSlashCommand}
                     onOpenAuditDrawer={onOpenAuditDrawer}
-                    onOpenExecSessionView={setExecSessionViewerId}
+                    onOpenExecSessionView={onOpenExecSessionView}
                     renderSteering={(part) => (
                       <div key={part.id} className="flex flex-col items-end gap-1.5">
                         {renderUserContent(part.text, part.images)}
@@ -2861,10 +2862,6 @@ export function CenterStage({
           </div>
         </div>
       </div>
-      <ExecSessionViewerModal
-        sessionId={execSessionViewerId}
-        onClose={() => setExecSessionViewerId(null)}
-      />
       <ImageLightbox image={imagePreview} onClose={() => setImagePreview(null)} />
     </main>
   )

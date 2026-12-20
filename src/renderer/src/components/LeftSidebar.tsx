@@ -117,7 +117,7 @@ const PRIMARY_NAV: Array<{
 }> = [
   { key: 'chat', label: '新聊天', Icon: ComposeIcon },
   { key: 'hosts', label: '主机资产', Icon: HostNodeIcon },
-  { key: 'tasks', label: '后台任务', Icon: ClockTaskIcon },
+  { key: 'tasks', label: '计划任务', Icon: ClockTaskIcon },
   { key: 'audit', label: '操作审计', Icon: AuditShieldIcon }
 ]
 

@@ -22,6 +22,7 @@ import {
   resolveThreadModelSelection
 } from '@shared/records'
 import { uniqueStrings } from '@shared/resource-scope'
+import { getNextScheduledRunAt } from '@shared/scheduled-tasks'
 import type {
   HostAccount,
   HostAddress,
@@ -29,6 +30,9 @@ import type {
   JumpChain,
   ProjectRecord,
   ResourceScope,
+  ScheduledTask,
+  ScheduledTaskSchedule,
+  ScheduledTaskNotification,
   ThreadRecord
 } from '@shared/types'
 import type { CreateHostInput, LocalOpenRequestEvent, ShellLaunchKind } from '@shared/ipc'
@@ -103,6 +107,15 @@ const remoteTargetSchema = {
 }
 
 const accountScopeSchema = z.record(z.string(), z.array(z.string()))
+
+const scheduledTaskScheduleSchema = z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('once'), at: z.number().int().positive(), timezone: z.string().min(1) }),
+  z.object({ kind: z.literal('interval'), everyMinutes: z.number().positive(), timezone: z.string().min(1) }),
+  z.object({ kind: z.literal('daily'), time: z.string().regex(/^\d{1,2}:\d{2}$/), timezone: z.string().min(1) }),
+  z.object({ kind: z.literal('weekdays'), time: z.string().regex(/^\d{1,2}:\d{2}$/), timezone: z.string().min(1) }),
+  z.object({ kind: z.literal('weekly'), time: z.string().regex(/^\d{1,2}:\d{2}$/), weekdays: z.array(z.number().int().min(1).max(7)).min(1), timezone: z.string().min(1) }),
+  z.object({ kind: z.literal('monthly'), time: z.string().regex(/^\d{1,2}:\d{2}$/), dayOfMonth: z.number().int().min(1).max(31), timezone: z.string().min(1) })
+])
 
 function normalizeAccounts(
   raw: z.infer<typeof hostAccountSchema>[] | undefined,
@@ -1297,6 +1310,208 @@ export function createAgentTools(
           summarize: (value) => (value.ok ? '目录已删除' : '删除目录失败')
         })
       }
+    })
+  }
+
+  const scheduledTaskTools: ToolSet = {
+    list_scheduled_tasks: tool({
+      description: 'List the user\'s scheduled Agent tasks, including their recurrence, enabled state, next run, scope, model, and latest run status.',
+      inputSchema: z.object({}),
+      execute: async (_input, { toolCallId, abortSignal }) => executor.runGated({
+        toolName: 'list_scheduled_tasks',
+        toolCallId,
+        abortSignal,
+        action: '读取计划任务列表',
+        reason: '查看已配置的定时 Agent 任务',
+        category: 'readonly',
+        hostAlias: '计划任务',
+        audit: false,
+        execute: async () => ({
+          ok: true,
+          tasks: executor.deps.db.getSettings().scheduledTasks.map((task) => ({
+            id: task.id,
+            name: task.name,
+            prompt: task.prompt,
+            enabled: task.enabled,
+            schedule: task.schedule,
+            projectId: task.projectId,
+            hostIds: task.hostIds,
+            modelId: task.modelId,
+            reasoningEffort: task.reasoningEffort,
+            nextRunAt: task.nextRunAt,
+            lastRunAt: task.lastRunAt,
+            lastRunStatus: task.lastRunStatus,
+            lastRunError: task.lastRunError
+          }))
+        }),
+        summarize: (value) => `共 ${value.tasks.length} 个计划任务`
+      })
+    }),
+    create_scheduled_task: tool({
+      description: 'Create a recurring or one-time Agent task. Use this after the user clearly asks to schedule repeated work. The task is saved locally and will create a conversation when it runs. Always explain the exact schedule and scope in the user-facing response.',
+      inputSchema: z.object({
+        name: z.string().trim().min(1),
+        prompt: z.string().trim().min(1),
+        schedule: scheduledTaskScheduleSchema,
+        projectId: z.string().nullable().optional(),
+        hostIds: z.array(z.string()).optional(),
+        localDirs: z.array(z.string()).optional(),
+        localFiles: z.array(z.string()).optional(),
+        modelId: z.string().optional(),
+        reasoningEffort: z.string().optional(),
+        approvalPolicy: z.enum(['readonly-auto', 'confirm-all', 'full-auto']).optional(),
+        runOnThisComputer: z.boolean().optional(),
+        newThreadEachRun: z.boolean().optional(),
+        notification: z.enum(['important', 'always', 'never']).optional(),
+        reason: z.string().trim().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => executor.runGated({
+        toolName: 'create_scheduled_task',
+        toolCallId,
+        abortSignal,
+        action: `创建计划任务「${input.name}」`,
+        reason: input.reason,
+        category: 'mutation',
+        hostAlias: '计划任务',
+        execute: async () => {
+          const settings = executor.deps.db.getSettings()
+          const projectId = input.projectId ?? null
+          if (projectId && !executor.deps.db.listProjects().some((project) => project.id === projectId)) {
+            return { ok: false, error: `项目不存在：${projectId}` }
+          }
+          const hostIds = uniqueStrings(input.hostIds ?? [])
+          const invalidHosts = validateAuthorizedHostIds(executor, hostIds)
+          if (invalidHosts) return invalidHosts
+          const localDirs = uniqueStrings(input.localDirs ?? [])
+          const localFiles = uniqueStrings(input.localFiles ?? [])
+          const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
+          if (invalidDirs) return invalidDirs
+          const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
+          if (invalidFiles) return invalidFiles
+          const now = Date.now()
+          const schedule = input.schedule as ScheduledTaskSchedule
+          const task: ScheduledTask = {
+            id: `scheduled-${randomUUID().slice(0, 8)}`,
+            name: input.name.trim(),
+            prompt: input.prompt.trim(),
+            enabled: true,
+            schedule,
+            projectId,
+            hostIds,
+            localDirs,
+            localFiles,
+            approvalPolicy: input.approvalPolicy ?? settings.defaultApprovalPolicy,
+            modelId: input.modelId?.trim() || settings.selectedModelId,
+            reasoningEffort: input.reasoningEffort?.trim() || settings.reasoningEffort,
+            runOnThisComputer: input.runOnThisComputer ?? true,
+            newThreadEachRun: input.newThreadEachRun ?? true,
+            notification: (input.notification ?? 'important') as ScheduledTaskNotification,
+            createdAt: now,
+            updatedAt: now,
+            nextRunAt: getNextScheduledRunAt(schedule, now),
+            lastRunAt: null,
+            lastRunThreadId: null,
+            lastRunStatus: 'idle'
+          }
+          executor.deps.db.saveSettings({ scheduledTasks: [task, ...settings.scheduledTasks] })
+          executor.notifyDataChanged('all')
+          return { ok: true, task }
+        },
+        summarize: (value) => value.ok && 'task' in value ? `已创建计划任务 ${value.task.name}` : '创建计划任务失败'
+      })
+    }),
+    update_scheduled_task: tool({
+      description: 'Update, pause, or resume an existing scheduled Agent task. Omitted fields keep their current values.',
+      inputSchema: z.object({
+        taskId: z.string().min(1),
+        name: z.string().trim().min(1).optional(),
+        prompt: z.string().trim().min(1).optional(),
+        enabled: z.boolean().optional(),
+        schedule: scheduledTaskScheduleSchema.optional(),
+        projectId: z.string().nullable().optional(),
+        hostIds: z.array(z.string()).optional(),
+        localDirs: z.array(z.string()).optional(),
+        localFiles: z.array(z.string()).optional(),
+        modelId: z.string().optional(),
+        reasoningEffort: z.string().optional(),
+        runOnThisComputer: z.boolean().optional(),
+        newThreadEachRun: z.boolean().optional(),
+        notification: z.enum(['important', 'always', 'never']).optional(),
+        reason: z.string().trim().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => executor.runGated({
+        toolName: 'update_scheduled_task',
+        toolCallId,
+        abortSignal,
+        action: `更新计划任务 ${input.taskId}`,
+        reason: input.reason,
+        category: 'mutation',
+        hostAlias: '计划任务',
+        execute: async () => {
+          const settings = executor.deps.db.getSettings()
+          const current = settings.scheduledTasks.find((task) => task.id === input.taskId)
+          if (!current) return { ok: false, error: `计划任务不存在：${input.taskId}` }
+          const schedule = input.schedule ?? current.schedule
+          const enabled = input.enabled ?? current.enabled
+          const projectId = input.projectId !== undefined ? input.projectId : current.projectId
+          if (projectId && !executor.deps.db.listProjects().some((project) => project.id === projectId)) {
+            return { ok: false, error: `项目不存在：${projectId}` }
+          }
+          const hostIds = input.hostIds !== undefined ? uniqueStrings(input.hostIds) : current.hostIds
+          const invalidHosts = validateAuthorizedHostIds(executor, hostIds)
+          if (invalidHosts) return invalidHosts
+          const localDirs = input.localDirs !== undefined ? uniqueStrings(input.localDirs) : current.localDirs
+          const localFiles = input.localFiles !== undefined ? uniqueStrings(input.localFiles) : current.localFiles
+          const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
+          if (invalidDirs) return invalidDirs
+          const invalidFiles = validateAuthorizedLocalFiles(executor, localFiles)
+          if (invalidFiles) return invalidFiles
+          const updated: ScheduledTask = {
+            ...current,
+            ...(input.name !== undefined ? { name: input.name.trim() } : {}),
+            ...(input.prompt !== undefined ? { prompt: input.prompt.trim() } : {}),
+            projectId,
+            hostIds,
+            localDirs,
+            localFiles,
+            ...(input.modelId !== undefined ? { modelId: input.modelId.trim() } : {}),
+            ...(input.reasoningEffort !== undefined ? { reasoningEffort: input.reasoningEffort.trim() } : {}),
+            ...(input.runOnThisComputer !== undefined ? { runOnThisComputer: input.runOnThisComputer } : {}),
+            ...(input.newThreadEachRun !== undefined ? { newThreadEachRun: input.newThreadEachRun } : {}),
+            ...(input.notification !== undefined ? { notification: input.notification as ScheduledTaskNotification } : {}),
+            schedule,
+            enabled,
+            nextRunAt: enabled ? getNextScheduledRunAt(schedule) : null,
+            updatedAt: Date.now()
+          }
+          executor.deps.db.saveSettings({ scheduledTasks: settings.scheduledTasks.map((task) => task.id === current.id ? updated : task) })
+          executor.notifyDataChanged('all')
+          return { ok: true, task: updated }
+        },
+        summarize: (value) => value.ok && 'task' in value ? `已更新计划任务 ${value.task.name}` : '更新计划任务失败'
+      })
+    }),
+    delete_scheduled_task: tool({
+      description: 'Delete an existing scheduled Agent task after the user asks to remove it.',
+      inputSchema: z.object({ taskId: z.string().min(1), reason: z.string().trim().min(1) }),
+      execute: async (input, { toolCallId, abortSignal }) => executor.runGated({
+        toolName: 'delete_scheduled_task',
+        toolCallId,
+        abortSignal,
+        action: `删除计划任务 ${input.taskId}`,
+        reason: input.reason,
+        category: 'mutation',
+        hostAlias: '计划任务',
+        execute: async () => {
+          const settings = executor.deps.db.getSettings()
+          const exists = settings.scheduledTasks.some((task) => task.id === input.taskId)
+          if (!exists) return { ok: false, error: `计划任务不存在：${input.taskId}` }
+          executor.deps.db.saveSettings({ scheduledTasks: settings.scheduledTasks.filter((task) => task.id !== input.taskId) })
+          executor.notifyDataChanged('all')
+          return { ok: true, taskId: input.taskId }
+        },
+        summarize: (value) => value.ok ? '计划任务已删除' : '删除计划任务失败'
+      })
     })
   }
 
@@ -2817,9 +3032,10 @@ export function createAgentTools(
     }),
     browser_inspect: tool({
       description:
-        'Inspect your target embedded browser page (or the tab specified by tabId) without navigating or reloading it. Returns URL, title, viewport, visible text, and interactive DOM elements with refs for browser_click/browser_type/browser_press_key. Use this as the primary way to understand and continue an already-open page.',
+        'Inspect your target embedded browser page (or the tab specified by tabId) without navigating or reloading it. Returns URL, title, viewport, page text, and interactive DOM elements with refs for browser_click/browser_type/browser_press_key. By default it returns visible controls. Set includeHidden only when a collapsed menu or hidden form control must be inspected.',
       inputSchema: z.object({
         includeText: z.boolean().optional(),
+        includeHidden: z.boolean().optional(),
         maxElements: z.number().int().min(1).max(120).optional(),
         tabId: z.string().optional(),
         reason: z.string().min(1)
@@ -2841,6 +3057,7 @@ export function createAgentTools(
             }
             return browserController.inspect(browserOwnerKey, {
               includeText: input.includeText,
+              includeHidden: input.includeHidden,
               maxElements: input.maxElements,
               tabId: input.tabId
             })
@@ -3630,6 +3847,7 @@ export function createAgentTools(
 
   return {
     ...hostTools,
+    ...scheduledTaskTools,
     ...projectTools,
     ...threadTools,
     ...execTools,

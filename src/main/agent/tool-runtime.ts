@@ -529,7 +529,8 @@ export class AgentToolExecutor {
     auditId: string,
     status: AuditLogEntry['status'],
     outputDetails?: AuditOutputDetails,
-    durationMs?: number
+    durationMs?: number,
+    sessionId?: string
   ): AuditLogEntry {
     const actionSummary = normalizeSummaryText(options.summary)
     return {
@@ -544,6 +545,7 @@ export class AgentToolExecutor {
       summary: actionSummary || options.reason.trim() || options.action,
       category: options.category,
       status,
+      ...(sessionId ? { sessionId } : {}),
       ...(outputDetails?.preview !== undefined
         ? { outputPreview: truncateText(outputDetails.preview, MAX_AUDIT_PREVIEW_CHARS) }
         : {}),
@@ -822,7 +824,8 @@ export class AgentToolExecutor {
           auditId,
           success ? 'completed' : 'failed',
           auditOutput,
-          durationMs
+          durationMs,
+          options.toolName === 'exec_command' ? resultSessionId : undefined
         )
       )
     }

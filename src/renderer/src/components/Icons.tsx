@@ -537,6 +537,14 @@ export function GlobeIcon(props: IconProps) {
   )
 }
 
+export function VirtualCursorIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M4.25 2.75L4.5 12.8L7.2 10.25L9.2 14.8L11.05 13.95L9.05 9.45H13.25L4.25 2.75Z" />
+    </BaseIcon>
+  )
+}
+
 export function RefreshIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

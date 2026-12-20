@@ -87,7 +87,10 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
   }
   let status: string | null = null
   if (pending) status = '等待确认'
-  else if (!busy && thinking) status = '正在思考问题'
+  // Keep the thinking indicator mounted while a tool is running as well. Tool
+  // calls are part of the model's current turn, and removing this row between
+  // two parts makes the conversation jump vertically.
+  else if (thinking) status = '正在思考问题'
   else if (!busy && steps.length) status = '正在生成回复'
   return { steps, answer, status, failedCount }
 }
@@ -118,8 +121,9 @@ interface TaskActivityProps {
 
 function ProcessGroupRow({
   group,
-  onOpenAuditDrawer
-}: { group: ProcessGroup } & Pick<TaskActivityProps, 'onOpenAuditDrawer'>) {
+  onOpenAuditDrawer,
+  onOpenExecSessionView
+}: { group: ProcessGroup } & Pick<TaskActivityProps, 'onOpenAuditDrawer' | 'onOpenExecSessionView'>) {
   const [open, setOpen] = useState(false)
   const Icon = getProcessCategoryIcon(group.category)
   return (
@@ -141,7 +145,12 @@ function ProcessGroupRow({
       </button>
       <Collapse open={open} lightweight unmountWhenClosed>
         <div className="pt-1 pl-5">
-          <ProcessTrace entries={group.entries} category={group.category} onOpenAuditDrawer={onOpenAuditDrawer} />
+          <ProcessTrace
+            entries={group.entries}
+            category={group.category}
+            onOpenAuditDrawer={onOpenAuditDrawer}
+            onOpenExecSessionView={onOpenExecSessionView}
+          />
         </div>
       </Collapse>
     </div>
@@ -207,7 +216,14 @@ export function TaskActivity({
                   case 'context-compaction':
                     return <ContextCompactionNotice key={step.id} part={step} />
                   case 'process':
-                    return <ProcessGroupRow key={step.id} group={step} onOpenAuditDrawer={onOpenAuditDrawer} />
+                    return (
+                      <ProcessGroupRow
+                        key={step.id}
+                        group={step}
+                        onOpenAuditDrawer={onOpenAuditDrawer}
+                        onOpenExecSessionView={onOpenExecSessionView}
+                      />
+                    )
                 }
               })}
               {interactiveShellSessions.length > 0 && (

@@ -121,6 +121,7 @@ interface ProcessTraceProps {
   entries: ProcessTraceEntry[]
   category?: ProcessCategory
   onOpenAuditDrawer: (hostId?: string) => void
+  onOpenExecSessionView: (sessionId: string) => void
 }
 
 function entryStatus(
@@ -242,11 +243,13 @@ function getExitCode(entry: ProcessTraceEntry): number | undefined {
 function ProcessEntryRow({
   entry,
   category,
-  onOpenAuditDrawer
+  onOpenAuditDrawer,
+  onOpenExecSessionView
 }: {
   entry: ProcessTraceEntry
   category: ProcessCategory
   onOpenAuditDrawer: (hostId?: string) => void
+  onOpenExecSessionView: (sessionId: string) => void
 }) {
   const [expanded, setExpanded] = useState(false)
   const [now, setNow] = useState(() => Date.now())
@@ -483,6 +486,7 @@ function ProcessEntryRow({
             ) : null}
 
             <div className="flex justify-end px-3 pb-2.5 pt-1">
+              <div className="flex items-center gap-1">
               {status === 'running' ? (
                 <span className="inline-flex items-center gap-1 text-[12px] text-[var(--ink-secondary)]">
                   <ActivityRingIcon size={10} />
@@ -510,6 +514,18 @@ function ProcessEntryRow({
                   <span>{statusText}</span>
                 </button>
               )}
+              {part.execSessionId && (
+                <button
+                  type="button"
+                  onClick={() => onOpenExecSessionView(part.execSessionId!)}
+                  title="查看运行中的终端"
+                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
+                >
+                  <TerminalPromptIcon size={10} />
+                  <span>查看终端</span>
+                </button>
+              )}
+              </div>
             </div>
           </div>
         </div>
@@ -521,7 +537,8 @@ function ProcessEntryRow({
 export function ProcessTrace({
   entries,
   category = 'command',
-  onOpenAuditDrawer
+  onOpenAuditDrawer,
+  onOpenExecSessionView
 }: ProcessTraceProps) {
   return (
     <div className="process-trace space-y-1">
@@ -531,6 +548,7 @@ export function ProcessTrace({
           entry={entry}
           category={category}
           onOpenAuditDrawer={onOpenAuditDrawer}
+          onOpenExecSessionView={onOpenExecSessionView}
         />
       ))}
     </div>

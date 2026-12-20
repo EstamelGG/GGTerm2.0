@@ -16,6 +16,43 @@ export type ApprovalPolicy = 'readonly-auto' | 'confirm-all' | 'full-auto'
 
 export type PrimaryNavKey = 'chat' | 'hosts' | 'tasks' | 'audit'
 
+export type ScheduledTaskSchedule =
+  | { kind: 'once'; at: number; timezone: string }
+  | { kind: 'interval'; everyMinutes: number; timezone: string }
+  | { kind: 'daily'; time: string; timezone: string }
+  | { kind: 'weekdays'; time: string; timezone: string }
+  | { kind: 'weekly'; time: string; weekdays: number[]; timezone: string }
+  | { kind: 'monthly'; time: string; dayOfMonth: number; timezone: string }
+
+export type ScheduledTaskNotification = 'important' | 'always' | 'never'
+
+export type ScheduledTaskRunStatus = 'idle' | 'running' | 'completed' | 'failed'
+
+export interface ScheduledTask {
+  id: string
+  name: string
+  prompt: string
+  enabled: boolean
+  schedule: ScheduledTaskSchedule
+  projectId: string | null
+  hostIds: string[]
+  localDirs: string[]
+  localFiles: string[]
+  approvalPolicy: ApprovalPolicy
+  modelId: string
+  reasoningEffort: ReasoningEffort
+  runOnThisComputer: boolean
+  newThreadEachRun: boolean
+  notification: ScheduledTaskNotification
+  createdAt: number
+  updatedAt: number
+  nextRunAt: number | null
+  lastRunAt: number | null
+  lastRunThreadId: string | null
+  lastRunStatus: ScheduledTaskRunStatus
+  lastRunError?: string
+}
+
 export type DrawerTabKind =
   | 'new-tab'
   | 'browser'
@@ -250,6 +287,7 @@ export interface ChatMessage {
   createdAt: number
   completedAt?: number
   isStreaming?: boolean
+  status?: 'completed' | 'failed'
 }
 
 export interface SubAgentStep {
@@ -296,6 +334,8 @@ export interface AuditLogEntry {
   summary: string
   category: 'readonly' | 'mutation'
   status: 'completed' | 'pending' | 'running' | 'rejected' | 'failed'
+  /** Structured ID for a background exec session, when one was created. */
+  sessionId?: string
   outputPreview?: string
   /** Full output text. Persisted compressed in SQLite and stripped before list IPC. */
   output?: string
@@ -509,6 +549,7 @@ export interface AppSettings {
   skills: SkillReference[]
   skillDirectories: string[]
   builtinSkillsVersion?: number
+  scheduledTasks: ScheduledTask[]
 }
 
 export interface DrawerTab {

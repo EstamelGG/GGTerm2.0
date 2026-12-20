@@ -27,6 +27,8 @@ import { Select, type SelectOption } from './Select'
 
 interface ShellRouteOption {
   id: string
+  kind: 'direct' | 'jump'
+  targetId: string
   label: string
   detail: string
   sublabel: string
@@ -135,6 +137,8 @@ export function ShellPane({
       const routeId = `direct:${addr.id}`
       return {
         id: routeId,
+        kind: 'direct' as const,
+        targetId: addr.id,
         label: `直连 · ${addr.label || addr.hostname}`,
         detail: `${addr.hostname}:${addr.port}`,
         sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${addr.hostname}:${addr.port}`,
@@ -151,6 +155,8 @@ export function ShellPane({
       const routeId = `jump:${chain.id}`
       list.push({
         id: routeId,
+        kind: 'jump' as const,
+        targetId: chain.id,
         label: `${chain.name} (${hops || '直连'} → ${targetAddr.label || targetAddr.hostname})`,
         detail: routeDetail,
         sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${routeDetail}`,
@@ -270,11 +276,11 @@ export function ShellPane({
   const fallbackRoute = useMemo(() => {
     if (!activeHost || !activeRoute) return null
     const defaultJumpRouteId = defaultJumpChain ? `jump:${defaultJumpChain.id}` : ''
-    if (activeRoute.id.startsWith('direct:') && defaultJumpRouteId) {
+    if (activeRoute.kind === 'direct' && defaultJumpRouteId) {
       const jumpRoute = routeOptions.find((route) => route.id === defaultJumpRouteId)
       if (jumpRoute && jumpRoute.id !== activeRoute.id) return jumpRoute
     }
-    if (activeRoute.id.startsWith('jump:') && activeHost) {
+    if (activeRoute.kind === 'jump' && activeHost) {
       const directRouteId = `direct:${getDefaultHostAddress(activeHost).id}`
       const directRoute = routeOptions.find((route) => route.id === directRouteId)
       if (directRoute && directRoute.id !== activeRoute.id) return directRoute
@@ -498,10 +504,8 @@ export function ShellPane({
                 hostId: activeHost.id,
                 addressId: activeRoute.address.id,
                 accountId: activeAccount.id,
-                jumpChainId: activeRoute.id.startsWith('jump:')
-                  ? activeRoute.id.slice(5)
-                  : undefined,
-                direct: activeRoute.id.startsWith('direct:'),
+                jumpChainId: activeRoute.kind === 'jump' ? activeRoute.targetId : undefined,
+                direct: activeRoute.kind === 'direct',
                 hostAccountScope,
                 cols: size.cols,
                 rows: size.rows
@@ -782,7 +786,7 @@ export function ShellPane({
               title={`切换到 ${fallbackRoute.label}`}
               className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--term-ink)] transition-colors hover:bg-[var(--bg-hover)]"
             >
-              {fallbackRoute.id.startsWith('jump:') ? '尝试跳板' : '尝试直连'}
+              {fallbackRoute.kind === 'jump' ? '尝试跳板' : '尝试直连'}
             </button>
           )}
         </div>

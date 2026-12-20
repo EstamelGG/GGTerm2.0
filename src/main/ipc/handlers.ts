@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { TextDecoder } from 'node:util'
-import { app, BrowserWindow, dialog, ipcMain, nativeTheme, safeStorage } from 'electron'
+import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage } from 'electron'
 import { rejectionSummary } from '@shared/approval-policy'
 import { errorMessage } from '@shared/error-message'
 import {
@@ -69,6 +69,7 @@ import {
   resolveReasoningEffortForModel
 } from '@shared/reasoning-effort'
 import { isUserStoppedAssistantMessage } from '@shared/streaming'
+import { getNextScheduledRunAt } from '@shared/scheduled-tasks'
 import type {
   AppSettings,
   AuditLogEntry,
@@ -84,6 +85,7 @@ import type {
   ProjectRecord,
   ReasoningEffort,
   SessionResourceAuthorization,
+  ScheduledTask,
   SkillCreateInput,
   SkillUpdateInput,
   StreamCoalescedChunk,
@@ -325,8 +327,47 @@ export function registerIpcHandlers(
   const sendPartUpdate = (update: StreamPartUpdate): void =>
     sendToWindow(IPC_CHANNELS.STREAM_PART_UPDATE, update)
 
-  const sendStreamDone = (event: StreamDoneEvent): void =>
+  const scheduledThreadToTask = new Map<string, string>()
+
+  const patchScheduledTask = (taskId: string, patch: Partial<ScheduledTask>): ScheduledTask | null => {
+    const settings = db.getSettings()
+    const current = settings.scheduledTasks.find((item) => item.id === taskId)
+    if (!current) return null
+    const updated: ScheduledTask = { ...current, ...patch, updatedAt: Date.now() }
+    db.saveSettings({
+      scheduledTasks: settings.scheduledTasks.map((item) => item.id === taskId ? updated : item)
+    })
+    sendDataChanged('all')
+    return updated
+  }
+
+  const notifyScheduledTaskResult = (
+    task: ScheduledTask,
+    status: 'completed' | 'failed',
+    error?: string
+  ): void => {
+    if (task.notification === 'never') return
+    if (task.notification === 'important' && status === 'completed') return
+    if (!Notification.isSupported()) return
+    const title = status === 'completed' ? '计划任务已完成' : '计划任务执行失败'
+    const body = status === 'completed'
+      ? task.name
+      : `${task.name}${error ? `：${error}` : ''}`
+    new Notification({ title: 'GGTerm · ' + title, body }).show()
+  }
+
+  const sendStreamDone = (event: StreamDoneEvent): void => {
     sendToWindow(IPC_CHANNELS.STREAM_DONE, event)
+    const taskId = scheduledThreadToTask.get(event.threadId)
+    if (!taskId) return
+    scheduledThreadToTask.delete(event.threadId)
+    const task = db.getSettings().scheduledTasks.find((item) => item.id === taskId)
+    patchScheduledTask(taskId, {
+      lastRunStatus: 'completed',
+      lastRunError: undefined
+    })
+    if (task) notifyScheduledTaskResult(task, 'completed')
+  }
 
   const toUiAuditLogEntry = (entry: AuditLogEntry): AuditLogEntry => {
     const { output: _output, outputCompressed: _outputCompressed, ...rest } = entry
@@ -506,16 +547,15 @@ export function registerIpcHandlers(
     const roundCount = rawMessages.filter((message) => message.role === 'user').length
     if (roundCount === 0) return
     const lastMessage = rawMessages[rawMessages.length - 1]
-    if (lastMessage?.role === 'assistant' && !lastMessage.isStreaming) {
-      const lastAssistantContent = lastMessage.parts
-        .filter(
-          (part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text'
-        )
-        .map((part) => part.text)
-        .join('\n')
-        .trim()
-      if (lastAssistantContent.startsWith('> Agent 执行失败')) return
-    }
+    if (
+      lastMessage?.role === 'assistant' &&
+      !lastMessage.isStreaming &&
+      lastMessage.parts.some(
+        (part) =>
+          (part.type === 'execution-badge' && part.status === 'failed') ||
+          (part.type === 'approval-request' && part.status === 'rejected')
+      )
+    ) return
     const lastAutoRound = db.getThreadTitleAutoRound(threadId)
     const shouldSummarize =
       roundCount === 1 || (roundCount > 0 && roundCount % 10 === 0) || lastAutoRound === 0
@@ -851,6 +891,58 @@ export function registerIpcHandlers(
     }
   )
 
+  ipcMain.handle(IPC_CHANNELS.SCHEDULED_TASKS_UPDATE, (_event, tasks: ScheduledTask[]) => {
+    const current = db.getSettings().scheduledTasks
+    const now = Date.now()
+    const normalized = Array.isArray(tasks)
+      ? tasks
+          .filter((task): task is ScheduledTask => Boolean(task && typeof task.id === 'string'))
+          .map((task) => ({
+            ...task,
+            name: task.name.trim(),
+            prompt: task.prompt.trim(),
+            hostIds: Array.isArray(task.hostIds) ? task.hostIds : [],
+            localDirs: Array.isArray(task.localDirs) ? task.localDirs : [],
+            localFiles: Array.isArray(task.localFiles) ? task.localFiles : [],
+            updatedAt: now,
+            createdAt: task.createdAt || now,
+            lastRunAt: task.lastRunAt ?? null,
+            lastRunThreadId: task.lastRunThreadId ?? null,
+            lastRunStatus: task.lastRunStatus ?? 'idle',
+            nextRunAt: task.enabled
+              ? task.nextRunAt ?? getNextScheduledRunAt(task.schedule, now)
+              : null
+          }))
+      : current
+    const saved = db.saveSettings({ scheduledTasks: normalized })
+    sendDataChanged('all')
+    return saved
+  })
+
+  ipcMain.handle(IPC_CHANNELS.SCHEDULED_TASK_RUN, (_event, taskId: string) => {
+    return runScheduledTask(taskId)
+  })
+
+  const scheduledTaskTimer = setInterval(() => {
+    const now = Date.now()
+    for (const task of db.getSettings().scheduledTasks) {
+      if (!task.enabled || !task.nextRunAt || task.nextRunAt > now) continue
+      if (task.lastRunStatus === 'running') continue
+      try {
+        runScheduledTask(task.id)
+      } catch (error) {
+        const message = errorMessage(error)
+        patchScheduledTask(task.id, {
+          lastRunStatus: 'failed',
+          lastRunError: message,
+          nextRunAt: getNextScheduledRunAt(task.schedule, now)
+        })
+        notifyScheduledTaskResult(task, 'failed', message)
+      }
+    }
+  }, 15_000)
+  scheduledTaskTimer.unref?.()
+
   ipcMain.handle(
     IPC_CHANNELS.MODELS_DISCOVER,
     async (_event, input: DiscoverModelsInput): Promise<ModelDiscoveryResult> => {
@@ -1042,10 +1134,10 @@ export function registerIpcHandlers(
         path: result.path || remotePath
       }
       if (!result.ok) {
-        if (result.error?.includes('目标是目录')) {
+        if (result.errorCode === 'directory') {
           return { ...base, ok: true, kind: 'directory' }
         }
-        if (result.error?.startsWith('文件大小')) {
+        if (result.errorCode === 'too-large') {
           return { ...base, ok: true, kind: 'too-large', error: result.error }
         }
         return {
@@ -1498,6 +1590,75 @@ export function registerIpcHandlers(
     return { userMessage, assistantMessage }
   }
 
+  const runScheduledTask = (taskId: string): { ok: boolean; error?: string; threadId?: string } => {
+    const task = db.getSettings().scheduledTasks.find((item) => item.id === taskId)
+    if (!task) return { ok: false, error: '计划任务不存在' }
+    if (!task.prompt.trim()) return { ok: false, error: '计划任务内容不能为空' }
+    const settings = db.getSettings()
+    const now = Date.now()
+    const existingThread = !task.newThreadEachRun && task.lastRunThreadId
+      ? db.listThreads().find((item) => item.id === task.lastRunThreadId) ?? null
+      : null
+    const localDirs = task.runOnThisComputer ? task.localDirs : []
+    const localFiles = task.runOnThisComputer ? task.localFiles : []
+    const thread = existingThread
+      ? db.updateThread(existingThread.id, {
+          title: `计划任务：${task.name}`,
+          projectId: task.projectId,
+          hostIds: task.hostIds,
+          localDirs,
+          localFiles,
+          modelId: task.modelId || settings.selectedModelId,
+          reasoningEffort: task.reasoningEffort
+        }) ?? existingThread
+      : createThreadRecord(
+          `thread-${randomUUID().slice(0, 8)}`,
+          {
+            title: `计划任务：${task.name}`,
+            projectId: task.projectId,
+            hostIds: task.hostIds,
+            localDirs,
+            localFiles,
+            modelId: task.modelId || settings.selectedModelId,
+            reasoningEffort: task.reasoningEffort
+          },
+          settings
+        )
+    if (!existingThread) db.insertThread(thread)
+    scheduledThreadToTask.set(thread.id, task.id)
+    const nextRunAt = getNextScheduledRunAt(task.schedule, now)
+    patchScheduledTask(task.id, {
+      enabled: task.schedule.kind === 'once' ? false : task.enabled,
+      lastRunAt: now,
+      lastRunThreadId: thread.id,
+      lastRunStatus: 'running',
+      lastRunError: undefined,
+      nextRunAt
+    })
+    sendDataChanged('threads')
+    const result = sendMessage({
+      threadId: thread.id,
+      content: task.prompt,
+      approvalPolicy: task.approvalPolicy,
+      modelId: thread.modelId ?? settings.selectedModelId,
+      reasoningEffort: thread.reasoningEffort ?? settings.reasoningEffort,
+      hostIds: task.hostIds,
+      localDirs,
+      localFiles
+    })
+    if (!result.assistantMessage.isStreaming) {
+      scheduledThreadToTask.delete(thread.id)
+      const latestTask = db.getSettings().scheduledTasks.find((item) => item.id === task.id)
+      patchScheduledTask(task.id, {
+        lastRunStatus: 'failed',
+        lastRunError: '当前未配置可用的模型接口',
+        nextRunAt: getNextScheduledRunAt(task.schedule, now)
+      })
+      if (latestTask) notifyScheduledTaskResult(latestTask, 'failed', '当前未配置可用的模型接口')
+    }
+    return { ok: true, threadId: thread.id }
+  }
+
   function startWaiting(input: SendMessageInput) {
     const thread = db.listThreads().find(t => t.id === input.threadId)
     if (!thread) return
@@ -1655,7 +1816,12 @@ export function registerIpcHandlers(
       const nextParts = hasSameError ? current.parts : [...current.parts, errorPart]
       const completedAt = Date.now()
       // Preflight errors can precede the IPC response, so return the settled message too.
-      Object.assign(assistantMessage, { parts: nextParts, isStreaming: false, completedAt })
+      Object.assign(assistantMessage, {
+        parts: nextParts,
+        isStreaming: false,
+        completedAt,
+        status: 'failed' as const
+      })
       db.upsertMessage(assistantMessage)
       if (!hasSameError) {
         sendPartUpdate({
@@ -1868,7 +2034,8 @@ export function registerIpcHandlers(
             ...assistantMessage,
             parts,
             isStreaming: false,
-            completedAt
+            completedAt,
+            status: failed ? 'failed' : 'completed'
           })
           sendStreamDone({
             threadId: input.threadId,
@@ -2157,7 +2324,7 @@ export function registerIpcHandlers(
             return { ok: true }
           }
           const lastHistory = history[history.length - 1]
-          if (!lastHistory || lastHistory.content.startsWith('> Agent 执行失败')) {
+          if (!lastHistory || lastMessage.status === 'failed') {
             return { ok: true }
           }
           const key = `thread:${thread.id}:${lastMessage.id}:${lastHistory.content.length}:${lastMessage.parts.length}`

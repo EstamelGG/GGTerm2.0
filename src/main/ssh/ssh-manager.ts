@@ -65,6 +65,7 @@ export interface SshSftpReadResult {
   encoding?: 'utf8' | 'base64'
   content?: string
   binary?: boolean
+  errorCode?: 'directory' | 'too-large'
   error?: string
 }
 
@@ -73,6 +74,15 @@ export interface SshSftpWriteResult {
   path: string
   bytes?: number
   error?: string
+}
+
+class SftpReadError extends Error {
+  constructor(
+    public readonly code: 'directory' | 'too-large',
+    message: string
+  ) {
+    super(message)
+  }
 }
 
 export interface SshSftpRenameResult {
@@ -656,7 +666,7 @@ export class SshManager extends ShellSessionManager {
     host: HostRecord,
     opts: SshSftpOptions,
     operation: (sftp: SFTPWrapper) => Promise<T>
-  ): Promise<{ ok: true; value: T } | { ok: false; error: string }> {
+  ): Promise<{ ok: true; value: T } | { ok: false; error: string; code?: string }> {
     const acquired = await this.acquirePooledChain(host, opts, opts.timeoutMs ?? 15_000)
     if (!acquired.ok) return acquired
     let sftp: SFTPWrapper | null = null
@@ -667,7 +677,11 @@ export class SshManager extends ShellSessionManager {
       return { ok: true, value }
     } catch (error) {
       failed = true
-      return { ok: false, error: this.formatSshError(error) }
+      return {
+        ok: false,
+        error: this.formatSshError(error),
+        ...(error instanceof SftpReadError ? { code: error.code } : {})
+      }
     } finally {
       try {
         sftp?.end()
@@ -766,10 +780,11 @@ export class SshManager extends ShellSessionManager {
         }
       )
       if (stats.isDirectory()) {
-        throw new Error('目标是目录，无法作为文件读取')
+        throw new SftpReadError('directory', '目标是目录，无法作为文件读取')
       }
       if (stats.size > maxBytes) {
-        throw new Error(
+        throw new SftpReadError(
+          'too-large',
           `文件大小 ${stats.size} 字节超过读取上限 ${maxBytes} 字节，请使用 exec_command 读取片段或先下载`
         )
       }
@@ -782,7 +797,16 @@ export class SshManager extends ShellSessionManager {
       return { buffer, size: buffer.length }
     })
 
-    if (!result.ok) return { ok: false, path: targetPath, error: result.error }
+    if (!result.ok) {
+      return {
+        ok: false,
+        path: targetPath,
+        error: result.error,
+        ...(result.code === 'directory' || result.code === 'too-large'
+          ? { errorCode: result.code }
+          : {})
+      }
+    }
     const decoded = decodeSftpBuffer(result.value.buffer, encoding)
     return {
       ok: true,

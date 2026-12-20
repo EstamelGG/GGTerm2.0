@@ -36,7 +36,8 @@ import {
   SearchIcon,
   SubAgentGlyph,
   SubAgentTreeIcon,
-  TerminalPromptIcon
+  TerminalPromptIcon,
+  VirtualCursorIcon
 } from './Icons'
 import { HoverAutoScroll, HoverScrollText } from './HoverScroll'
 import { Collapse } from './Collapse'
@@ -56,6 +57,7 @@ import { getBridge } from '../state/bridge'
 import { useNow } from '../hooks/useNow'
 import { SubAgentChat } from './SubAgentChat'
 import { collectExecShellSessions } from '../utils/exec-sessions'
+import { formatCommandDuration } from '../utils/format-duration'
 
 const BrowserPane = lazy(() =>
   import('./BrowserPane').then((m) => ({ default: m.BrowserPane }))
@@ -77,7 +79,7 @@ export interface AuditFocusRequest {
 }
 
 function getAuditOutputKey(entry: AuditLogEntry): string {
-  return `${entry.status}:${entry.durationMs ?? ''}:${entry.outputSize ?? ''}`
+  return `${entry.status}:${entry.sessionId ?? ''}:${entry.durationMs ?? ''}:${entry.outputSize ?? ''}`
 }
 
 function formatExecSessionTime(timestamp?: number): string {
@@ -96,6 +98,7 @@ interface RightDrawerProps {
   tabs: DrawerTab[]
   activeTabId: string
   allBrowserTabs: PersistedBrowserTabEntry[]
+  agentBrowserTabIds: ReadonlySet<string>
   recentBrowserUrls: BrowserHistoryEntry[]
   browserHistory: BrowserHistoryEntry[]
   browserFavorites: BrowserFavorite[]
@@ -143,6 +146,7 @@ interface RightDrawerProps {
   onRemoveLocalDir: (dirPath: string) => void
   onRemoveLocalFile: (filePath: string) => void
   onOpenHostPicker: () => void
+  onOpenExecSessionView: (sessionId: string) => void
 }
 
 const SESSION_TILES: Array<{
@@ -195,6 +199,7 @@ export function RightDrawer({
   tabs,
   activeTabId,
   allBrowserTabs,
+  agentBrowserTabIds,
   recentBrowserUrls,
   browserHistory,
   browserFavorites,
@@ -235,7 +240,8 @@ export function RightDrawer({
   onAddLocalFiles,
   onRemoveLocalDir,
   onRemoveLocalFile,
-  onOpenHostPicker
+  onOpenHostPicker,
+  onOpenExecSessionView
 }: RightDrawerProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [auditHostFilter, setAuditHostFilter] = useState<string>('all')
@@ -711,7 +717,17 @@ export function RightDrawer({
                     className="flex min-w-0 flex-1 items-center gap-1 text-left"
                   >
                     {tab.kind === 'new-tab' && <PlusIcon size={12} />}
-                    {tab.kind === 'browser' && <GlobeIcon size={11} />}
+                    {tab.kind === 'browser' && (
+                      agentBrowserTabIds.has(tab.id) ? (
+                        <VirtualCursorIcon
+                          size={12}
+                          className="browser-agent-cursor-icon shrink-0 text-[var(--accent-link)]"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <GlobeIcon size={11} />
+                      )
+                    )}
                     {tab.kind === 'remote-shell' && <TerminalPromptIcon size={11} />}
                     <HoverScrollText
                       text={tab.title}
@@ -1257,8 +1273,12 @@ export function RightDrawer({
                       : null
                   const displayOutput =
                     fullOutput !== undefined ? fullOutput || entry.outputPreview : entry.outputPreview
+                  const backgroundSessionId = entry.sessionId
+                  const isBackgroundSession = backgroundSessionId !== undefined
                   const statusText =
-                    entry.status === 'completed' && entry.category === 'mutation'
+                    isBackgroundSession
+                      ? '已转后台'
+                      : entry.status === 'completed' && entry.category === 'mutation'
                       ? '已完成'
                       : isPending
                         ? '待确认'
@@ -1310,31 +1330,36 @@ export function RightDrawer({
                               >
                                 {entry.hostAlias}
                               </span>
-                              {entry.durationMs !== undefined && entry.durationMs > 0 && (
-                                <span className="shrink-0 whitespace-nowrap tabular-nums">
-                                  {entry.durationMs}ms
-                                </span>
-                              )}
                             </div>
                           </div>
                         </div>
-                        <span
-                          className="shrink-0 whitespace-nowrap text-[12.5px]"
-                          style={{
-                            color: isPending
-                              ? 'var(--status-warn-text)'
-                              : isRunning
-                                ? 'var(--accent-link)'
-                                : entry.status === 'rejected' || entry.status === 'failed'
-                                  ? 'var(--status-err-ink)'
-                                  : entry.category === 'mutation' &&
-                                      entry.status === 'completed'
-                                    ? 'var(--status-ok-ink)'
-                                    : 'var(--ink-secondary)'
-                          }}
-                        >
-                          {statusText}
-                        </span>
+                        <div className="flex shrink-0 flex-col items-end gap-1">
+                          <span
+                            className="whitespace-nowrap text-[12.5px]"
+                            style={{
+                              color: isPending
+                                ? 'var(--status-warn-text)'
+                                : isRunning
+                                  ? 'var(--accent-link)'
+                                  : isBackgroundSession
+                                    ? 'var(--accent-link)'
+                                  : entry.status === 'rejected' || entry.status === 'failed'
+                                    ? 'var(--status-err-ink)'
+                                    : entry.category === 'mutation' &&
+                                        entry.status === 'completed'
+                                      ? 'var(--status-ok-ink)'
+                                      : 'var(--ink-secondary)'
+                            }}
+                          >
+                            {statusText}
+                          </span>
+                          {entry.durationMs !== undefined && entry.durationMs > 0 && (
+                            <span className="whitespace-nowrap text-[12.5px] tabular-nums text-[var(--ink-secondary)]">
+                              {isBackgroundSession ? '等待 ' : ''}
+                              {formatCommandDuration(entry.durationMs)}
+                            </span>
+                          )}
+                        </div>
                       </button>
 
                       <Collapse open={isExpanded}>
@@ -1382,6 +1407,16 @@ export function RightDrawer({
                               <ActivityRingIcon size={9} />
                               <span>命令正在执行中...</span>
                             </div>
+                          )}
+                          {backgroundSessionId && (
+                            <button
+                              type="button"
+                              onClick={() => onOpenExecSessionView(backgroundSessionId)}
+                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
+                            >
+                              <TerminalPromptIcon size={11} />
+                              <span>查看终端</span>
+                            </button>
                           )}
                         </div>
                       </Collapse>

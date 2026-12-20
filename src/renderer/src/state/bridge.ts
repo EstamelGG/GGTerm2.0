@@ -764,6 +764,11 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       error: '当前处于浏览器预览模式，无法停止 Agent'
     }),
+    updateScheduledTasks: async (tasks) => {
+      state = { ...state, settings: { ...state.settings, scheduledTasks: tasks } }
+      return structuredClone(state.settings)
+    },
+    runScheduledTask: async () => ({ ok: false, error: '浏览器预览模式未启用计划任务执行' }),
     decideApproval: async (input: ApprovalDecisionInput) => {
       const decisionStatus = input.decision === 'approve' ? 'approved' : 'rejected'
       const status = input.decision === 'approve' ? 'executed' : 'rejected'

@@ -125,12 +125,14 @@ export class GGTermDatabase {
     this.ensureColumns('audit_logs', [
       ['message_id', 'TEXT'],
       ['tool_call_id', 'TEXT'],
+      ['session_id', 'TEXT'],
       ['output_gzip', 'BLOB'],
       ['output_size', 'INTEGER']
     ])
     this.ensureColumns('messages', [
       ['completed_at', 'INTEGER'],
-      ['is_streaming', 'INTEGER NOT NULL DEFAULT 0']
+      ['is_streaming', 'INTEGER NOT NULL DEFAULT 0'],
+      ['status', 'TEXT']
     ])
   }
 
@@ -871,9 +873,7 @@ export class GGTermDatabase {
     const log = new ExecTranscript(saved?.command)
     let matched = 0
     let record: ExecSessionSnapshotRecord | undefined
-    const threadId = saved?.threadId ?? null
-    for (const row of messages.iterate(threadId, threadId, sessionId)) {
-      // Forked threads may contain copies of the same sequence.
+    for (const row of messages.iterate(saved?.threadId ?? null, saved?.threadId ?? null, sessionId)) {
       if (record && record.threadId !== row.thread_id) continue
       const parts = JSON.parse(String(row.parts_json)) as MessagePart[]
       for (const part of parts) {
@@ -899,12 +899,10 @@ export class GGTermDatabase {
         let output = part.liveOutput
         if (!output) continue
         if (output.startsWith('…\n') && part.toolCallId) {
-          const match = audit.get(String(row.id), part.toolCallId)
+          const match = audit.get(String(row.id), part.toolCallId) as { id: string } | undefined
           if (match) output = this.getAuditLogOutput(String(match.id)) ?? output
         }
         if (saved) {
-          // Only augment legacy output-only Python logs when every byte matches.
-          // Never replace a newer log that already includes input or extra output.
           if (!saved.transcript.startsWith(output, matched)) return null
           matched += output.length
           const marker = sessionId + ' 输入：'
@@ -1057,7 +1055,7 @@ export class GGTermDatabase {
   listMessagesByThread(threadId: string): ChatMessage[] {
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, role, parts_json, created_at, completed_at, is_streaming
+        `SELECT id, thread_id, role, parts_json, created_at, completed_at, is_streaming, status
          FROM messages
          WHERE thread_id = ?
          ORDER BY created_at ASC`
@@ -1074,18 +1072,22 @@ export class GGTermDatabase {
         ? { completedAt: Number(row.completed_at) }
         : {}),
       isStreaming: Number(row.is_streaming ?? 0) === 1
+      ,...(row.status === 'completed' || row.status === 'failed'
+        ? { status: row.status as ChatMessage['status'] }
+        : {})
     }))
   }
 
   upsertMessage(message: ChatMessage): void {
     this.db
       .prepare(
-        `INSERT INTO messages (id, thread_id, role, parts_json, created_at, completed_at, is_streaming)
-         VALUES (?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO messages (id, thread_id, role, parts_json, created_at, completed_at, is_streaming, status)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            parts_json = excluded.parts_json,
            completed_at = excluded.completed_at,
-           is_streaming = excluded.is_streaming`
+           is_streaming = excluded.is_streaming,
+           status = excluded.status`
       )
       .run(
         message.id,
@@ -1094,7 +1096,8 @@ export class GGTermDatabase {
         JSON.stringify(message.parts),
         message.createdAt,
         message.completedAt ?? null,
-        message.isStreaming ? 1 : 0
+        message.isStreaming ? 1 : 0,
+        message.status ?? null
       )
     this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(Date.now(), message.threadId)
   }
@@ -1167,7 +1170,7 @@ export class GGTermDatabase {
   listAuditLogs(limit = 100): AuditLogEntry[] {
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, output_size, duration_ms, is_sample
+        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_size, duration_ms, is_sample
          FROM audit_logs
          ORDER BY created_at DESC
          LIMIT ?`
@@ -1186,6 +1189,7 @@ export class GGTermDatabase {
       summary: String(row.summary),
       category: row.category as AuditLogEntry['category'],
       status: row.status as AuditLogEntry['status'],
+      sessionId: row.session_id ? String(row.session_id) : undefined,
       outputPreview: row.output_preview ? String(row.output_preview) : undefined,
       outputSize:
         row.output_size !== null && row.output_size !== undefined
@@ -1224,8 +1228,8 @@ export class GGTermDatabase {
 
     this.db
       .prepare(
-        `INSERT INTO audit_logs (id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, output_preview, output_gzip, output_size, duration_ms, created_at, is_sample)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO audit_logs (id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_gzip, output_size, duration_ms, created_at, is_sample)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            thread_id = excluded.thread_id,
            message_id = excluded.message_id,
@@ -1237,6 +1241,7 @@ export class GGTermDatabase {
            summary = excluded.summary,
            category = excluded.category,
            status = excluded.status,
+           session_id = excluded.session_id,
            output_preview = excluded.output_preview,
            output_gzip = COALESCE(excluded.output_gzip, audit_logs.output_gzip),
            output_size = COALESCE(excluded.output_size, audit_logs.output_size),
@@ -1255,6 +1260,7 @@ export class GGTermDatabase {
         entry.summary,
         entry.category,
         entry.status,
+        entry.sessionId ?? null,
         entry.outputPreview ?? null,
         compressedOutput,
         outputSize ?? null,

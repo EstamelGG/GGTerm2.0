@@ -307,6 +307,30 @@ export function HostEditorModal({
     [addresses]
   )
 
+  const accountTestRoutes = useMemo(() => {
+    const routes: Array<{
+      id: string
+      kind: 'direct' | 'jump'
+      targetId: string
+      address?: HostAddress
+    }> = addresses.map((addr) => ({
+      id: `direct:${addr.id}`,
+      kind: 'direct' as const,
+      targetId: addr.id,
+      address: addr
+    }))
+    for (const chain of jumpChains) {
+      if (chain.hopHostIds.length === 0) continue
+      routes.push({
+        id: `jump:${chain.id}`,
+        kind: 'jump' as const,
+        targetId: chain.id,
+        address: addresses.find((a) => a.id === chain.addressId) ?? addresses[0]
+      })
+    }
+    return routes
+  }, [addresses, jumpChains])
+
   const accountTestRouteOptions = useMemo<SelectOption[]>(() => {
     const opts: SelectOption[] = addresses.map((addr) => ({
       value: `direct:${addr.id}`,
@@ -551,12 +575,11 @@ export function HostEditorModal({
     let targetAddr = addresses.find((a) => a.isDefault) ?? addresses[0]
     let hops: TestConnectionHopInput[] = []
 
-    if (accountTestRouteId.startsWith('direct:')) {
-      const addrId = accountTestRouteId.slice('direct:'.length)
-      targetAddr = addresses.find((a) => a.id === addrId) ?? targetAddr
-    } else if (accountTestRouteId.startsWith('jump:')) {
-      const chainId = accountTestRouteId.slice('jump:'.length)
-      const chain = jumpChains.find((c) => c.id === chainId)
+    const selectedRoute = accountTestRoutes.find((route) => route.id === accountTestRouteId)
+    if (selectedRoute?.kind === 'direct') {
+      targetAddr = selectedRoute.address ?? targetAddr
+    } else if (selectedRoute?.kind === 'jump') {
+      const chain = jumpChains.find((c) => c.id === selectedRoute.targetId)
       if (chain) {
         targetAddr = addresses.find((a) => a.id === chain.addressId) ?? targetAddr
         hops = buildTestHopsFromIds(chain.hopHostIds, hostById)

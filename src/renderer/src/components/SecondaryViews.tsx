@@ -15,8 +15,10 @@ import type {
   AuditLogEntry,
   HostFolder,
   HostRecord,
+  ModelPreset,
   PrimaryNavKey,
   ProjectRecord,
+  ScheduledTask,
   SubAgentRun,
   ThreadRecord,
   ViewLoadState
@@ -50,11 +52,13 @@ import {
 import { RejectionForm } from './RejectionForm'
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
+import { ScheduledTasksView } from './ScheduledTasksView'
 import {
   AUDIT_GROUP_OPTIONS,
   groupAuditLogs,
   type AuditGroupMode
 } from '../utils/audit-groups'
+import { formatCommandDuration } from '../utils/format-duration'
 
 const AUDIT_PAGE_SIZE = 20
 
@@ -67,6 +71,11 @@ interface SecondaryViewsProps {
   threads: ThreadRecord[]
   selectedHostId: string | null
   subAgents: SubAgentRun[]
+  scheduledTasks: ScheduledTask[]
+  models: ModelPreset[]
+  defaultModelId: string
+  defaultReasoningEffort: ScheduledTask['reasoningEffort']
+  defaultApprovalPolicy: ScheduledTask['approvalPolicy']
   auditLogs: AuditLogEntry[]
   loadState: ViewLoadState
   loadError: string | null
@@ -86,7 +95,9 @@ interface SecondaryViewsProps {
   onCreateFolder: (input: CreateFolderInput) => Promise<HostFolder>
   onDeleteFolder: (folderId: string) => Promise<void>
   onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject', reason?: string) => Promise<void>
-  onToggleSubAgentPause: (runId: string) => void
+  onUpdateScheduledTasks: (tasks: ScheduledTask[]) => Promise<void>
+  onRunScheduledTask: (taskId: string) => Promise<{ ok: boolean; error?: string; threadId?: string }>
+  onOpenScheduledHostPicker: (currentIds: string[], onConfirmed: (hostIds: string[]) => void) => void
   onOpenThread: (threadId: string) => void
 }
 
@@ -359,7 +370,9 @@ function AuditLogEntryRow({
     }
   }
   const statusLabel =
-    entry.status === 'pending'
+    entry.sessionId
+      ? '已转后台'
+      : entry.status === 'pending'
       ? '待确认'
       : entry.status === 'running'
         ? '执行中'
@@ -373,7 +386,9 @@ function AuditLogEntryRow({
                 ? '只读'
                 : '已中断'
   const statusColor =
-    entry.status === 'pending'
+    entry.sessionId
+      ? 'var(--accent-link)'
+      : entry.status === 'pending'
       ? 'var(--status-warn-text)'
       : entry.status === 'running'
         ? 'var(--accent-link)'
@@ -421,7 +436,7 @@ function AuditLogEntryRow({
             {entry.durationMs !== undefined && entry.durationMs > 0 && (
               <>
                 <span className="opacity-40">·</span>
-                <span className="shrink-0 tabular-nums">{entry.durationMs}ms</span>
+                <span className="shrink-0 tabular-nums">{formatCommandDuration(entry.durationMs)}</span>
               </>
             )}
           </div>
@@ -508,6 +523,11 @@ export function SecondaryViews({
   threads,
   selectedHostId,
   subAgents,
+  scheduledTasks,
+  models,
+  defaultModelId,
+  defaultReasoningEffort,
+  defaultApprovalPolicy,
   auditLogs,
   loadState,
   loadError,
@@ -527,7 +547,9 @@ export function SecondaryViews({
   onCreateFolder,
   onDeleteFolder,
   onDecideAuditApproval,
-  onToggleSubAgentPause,
+  onUpdateScheduledTasks,
+  onRunScheduledTask,
+  onOpenScheduledHostPicker,
   onOpenThread
 }: SecondaryViewsProps) {
   const [expandedAssetFolders, setExpandedAssetFolders] = useState<Record<string, boolean>>({
@@ -966,7 +988,7 @@ export function SecondaryViews({
   }
 
   const pageTitles: Record<Exclude<PrimaryNavKey, 'chat'>, string> = {
-    tasks: '后台任务',
+    tasks: '计划任务',
     hosts: '主机资产',
     audit: '操作审计'
   }
@@ -1505,76 +1527,19 @@ export function SecondaryViews({
       )}
 
       {loadState === 'ready' && activeNav === 'tasks' && (
-        <div className="flex-1 overflow-y-auto px-5 py-5">
-          <div className="mx-auto max-w-[760px] divide-y divide-[var(--border-hairline)] rounded-xl border border-[var(--border-hairline)]">
-            {subAgents.length === 0 ? (
-              <div className="p-8 text-center text-[14px] text-[var(--ink-secondary)]">
-                暂无任务
-              </div>
-            ) : (
-              subAgents.map((run) => (
-                <div key={run.id} className="p-4">
-                  <div className="flex items-center justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="truncate text-[14.5px] font-semibold text-[var(--ink-primary)]">
-                          {run.title}
-                        </span>
-                        {(run.modelLabel || run.modelId) && (
-                          <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--ink-secondary)]">
-                            {run.modelLabel || run.modelId}
-                          </span>
-                        )}
-                      </div>
-                      <div className="mt-0.5 font-mono text-[13px] text-[var(--ink-secondary)]">
-                        {run.hostAlias}
-                        {run.role ? ` · ${run.role}` : ''}
-                      </div>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-1.5 whitespace-nowrap">
-                      {(run.status === 'running' || run.status === 'paused') && (
-                        <button
-                          type="button"
-                          onClick={() => onToggleSubAgentPause(run.id)}
-                          className="h-7 rounded-md border border-[var(--border-hairline)] px-2.5 text-[13px] text-[var(--ink-primary)] hover:bg-[var(--bg-subtle)]"
-                        >
-                          {run.status === 'paused' ? '恢复' : '暂停'}
-                        </button>
-                      )}
-                      <button
-                        type="button"
-                        onClick={() => onOpenThread(run.threadId)}
-                        className="h-7 rounded-md bg-[var(--bg-subtle)] px-2.5 text-[13px] font-medium text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]"
-                      >
-                        查看
-                      </button>
-                    </div>
-                  </div>
-                  <ul className="mt-2.5 space-y-1">
-                    {run.steps.map((step) => (
-                      <li
-                        key={step.id}
-                        className="flex items-center gap-2 text-[13.5px] text-[var(--ink-primary)]"
-                      >
-                        {step.status === 'done' ? (
-                          <CheckIcon size={13} className="text-[var(--status-ok-dot)]" />
-                        ) : step.status === 'running' ? (
-                          <ActivityRingIcon size={13} className="text-[var(--ink-secondary)]" />
-                        ) : (
-                          <span
-                            aria-hidden="true"
-                            className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-                          />
-                        )}
-                        <span>{step.label}</span>
-                      </li>
-                    ))}
-                  </ul>
-                </div>
-              ))
-            )}
-          </div>
-        </div>
+        <ScheduledTasksView
+          tasks={scheduledTasks}
+          projects={projects}
+          hosts={hosts}
+          models={models}
+          defaultModelId={defaultModelId}
+          defaultReasoningEffort={defaultReasoningEffort}
+          defaultApprovalPolicy={defaultApprovalPolicy}
+          onSave={onUpdateScheduledTasks}
+          onRun={onRunScheduledTask}
+          onOpenHostPicker={onOpenScheduledHostPicker}
+          onOpenThread={onOpenThread}
+        />
       )}
 
       {loadState === 'ready' && activeNav === 'audit' && (
