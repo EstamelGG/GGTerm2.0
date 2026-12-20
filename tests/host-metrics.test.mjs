@@ -12,15 +12,23 @@ const SAMPLE_HOST = {
   hostname: '10.0.0.10'
 }
 
-test('parses Linux cold-start metrics including CPU, memory, disk, network, and GPU', () => {
+test('parses Linux cold-start metrics including per-core CPU, memory breakdown, partitions, sysinfo, and GPU', () => {
   const raw = [
-    '===OS===',
+    '===SYS===',
     'Linux',
+    '5.15.0-91-generic',
+    'x86_64',
+    'CST +0800',
+    'PRETTY_NAME="Ubuntu 22.04.4 LTS"',
+    '===IP===',
+    'eth0 inet 10.0.0.10/24',
+    'wg0 inet 10.66.66.1/24',
+    'lo inet 127.0.0.1/8',
     '===STAT1===',
     'cpu  1000 0 500 8500 0 0 0 0 0 0',
+    'cpu0 500 0 250 4250 0 0 0 0 0 0',
+    'cpu1 500 0 250 4250 0 0 0 0 0 0',
     '===NET1===',
-    'Inter-|   Receive |  Transmit',
-    ' face |bytes packets errs drop fifo frame compressed multicast|bytes packets errs drop fifo colls carrier compressed',
     '    lo: 10000 100 0 0 0 0 0 0 10000 100 0 0 0 0 0 0',
     '  eth0: 1048576 100 0 0 0 0 0 0 2097152 100 0 0 0 0 0 0',
     '===DISK1===',
@@ -28,12 +36,20 @@ test('parses Linux cold-start metrics including CPU, memory, disk, network, and 
     '   8       1 sda1 100 0 2000 0 100 0 4000 0 0 0 0',
     '===STAT===',
     'cpu  1300 0 600 9100 0 0 0 0 0 0',
+    'cpu0 700 0 300 4500 0 0 0 0 0 0',
+    'cpu1 600 0 300 4600 0 0 0 0 0 0',
     '===MEM===',
-    'MemTotal:       16000000 kB',
-    'MemFree:         2000000 kB',
-    'MemAvailable:    4000000 kB',
+    'MemTotal:       16384000 kB',
+    'MemFree:         2048000 kB',
+    'MemAvailable:    4096000 kB',
+    'Buffers:          512000 kB',
+    'Cached:          1536000 kB',
+    'SReclaimable:     512000 kB',
     '===DF===',
-    '/dev/sda1 100000000 62000000 38000000 62% /',
+    'Filesystem     1024-blocks      Used Available Capacity Mounted on',
+    'tmpfs              1638400       100   1638300       1% /run',
+    '/dev/sda1        104857600  65011712  39845888      62% /',
+    '/dev/sdb1        524288000 104857600 419430400      20% /data',
     '===NET===',
     '    lo: 20000 200 0 0 0 0 0 0 20000 200 0 0 0 0 0 0',
     '  eth0: 1363149 120 0 0 0 0 0 0 2254438 110 0 0 0 0 0 0',
@@ -45,28 +61,51 @@ test('parses Linux cold-start metrics including CPU, memory, disk, network, and 
     '===UPTIME===',
     '1051200.50 4000000.00',
     '===GPU===',
-    '64, 8192, 16384, 67',
-    '36, 4096, 16384, 71'
+    'NVIDIA RTX 4090, 64, 8192, 16384, 67, 210.4',
+    'NVIDIA RTX 4090, 36, 4096, 16384, 71, 149.6'
   ].join('\n')
 
   const { snapshot, nextCounters } = parseHostMetricsOutput(raw, SAMPLE_HOST, null, 1_700_000_000_000)
 
+  assert.equal(snapshot.osName, 'Ubuntu 22.04.4 LTS')
+  assert.equal(snapshot.kernel, '5.15.0-91-generic')
+  assert.equal(snapshot.arch, 'x86_64')
+  assert.equal(snapshot.timezone, 'CST +0800')
+  assert.deepEqual(snapshot.ipAddresses, ['10.0.0.10', '10.66.66.1'])
+  assert.deepEqual(snapshot.networkInterfaces, [
+    { name: 'eth0', addresses: ['10.0.0.10'] },
+    { name: 'wg0', addresses: ['10.66.66.1'] }
+  ])
   assert.equal(snapshot.cpuPercent, 40)
+  assert.equal(snapshot.cpuCoreCount, 2)
+  assert.deepEqual(snapshot.cpuCores, [50, 30])
   assert.equal(snapshot.memoryPercent, 75)
+  assert.equal(snapshot.memoryUsedPercent, 75)
+  assert.equal(snapshot.memoryCachedPercent, 16)
+  assert.equal(snapshot.memoryTotalMB, 16000)
+  assert.equal(snapshot.memoryUsedMB, 12000)
+  assert.equal(snapshot.memoryCachedMB, 2500)
+  assert.equal(snapshot.memoryFreeMB, 1500)
   assert.equal(snapshot.diskPercent, 62)
+  assert.equal(snapshot.diskPartitions?.length, 2)
+  assert.equal(snapshot.diskPartitions?.[0]?.mount, '/')
+  assert.equal(snapshot.diskPartitions?.[1]?.mount, '/data')
   assert.equal(snapshot.networkRxMBps, 1)
   assert.equal(snapshot.networkTxMBps, 0.5)
-  assert.equal(snapshot.networkMBps, 1.5)
   assert.equal(snapshot.diskReadMBps, 2)
   assert.equal(snapshot.diskWriteMBps, 1)
+  assert.equal(snapshot.gpuName, 'NVIDIA RTX 4090 ×2')
   assert.equal(snapshot.gpuPercent, 50)
   assert.equal(snapshot.gpuMemoryPercent, 38)
+  assert.equal(snapshot.gpuMemoryUsedMB, 12288)
+  assert.equal(snapshot.gpuMemoryTotalMB, 32768)
   assert.equal(snapshot.gpuTempC, 71)
+  assert.equal(snapshot.gpuPowerW, 360)
   assert.deepEqual(snapshot.loadAverage, [1.25, 0.9, 0.75])
   assert.equal(snapshot.uptime, '12天 4小时')
   assert.deepEqual(snapshot.cpuSeries, [40])
   assert.deepEqual(snapshot.memorySeries, [75])
-  assert.ok(nextCounters.cpuTotal && nextCounters.netRxBytes)
+  assert.equal(nextCounters.cpuCoreCounters?.length, 2)
 })
 
 test('computes warm-start deltas from previous counters and appends rolling series', () => {
@@ -74,6 +113,7 @@ test('computes warm-start deltas from previous counters and appends rolling seri
     [
       '===STAT===',
       'cpu  1000 0 500 8500 0 0 0 0',
+      'cpu0 500 0 250 4250 0 0 0 0',
       '===MEM===',
       'MemTotal: 10000 kB',
       'MemAvailable: 6000 kB',
@@ -93,6 +133,7 @@ test('computes warm-start deltas from previous counters and appends rolling seri
     [
       '===STAT===',
       'cpu  1500 0 500 9000 0 0 0 0',
+      'cpu0 1000 0 250 4750 0 0 0 0',
       '===MEM===',
       'MemTotal: 10000 kB',
       'MemAvailable: 5000 kB',
@@ -109,6 +150,7 @@ test('computes warm-start deltas from previous counters and appends rolling seri
   )
 
   assert.equal(second.snapshot.cpuPercent, 50)
+  assert.deepEqual(second.snapshot.cpuCores, [50])
   assert.equal(second.snapshot.memoryPercent, 50)
   assert.equal(second.snapshot.diskPercent, 55)
   assert.equal(second.snapshot.networkRxMBps, 1)
@@ -117,6 +159,8 @@ test('computes warm-start deltas from previous counters and appends rolling seri
   assert.equal(second.snapshot.diskWriteMBps, 1)
   assert.deepEqual(second.snapshot.cpuSeries, [0, 50])
   assert.deepEqual(second.snapshot.memorySeries, [40, 50])
+  assert.deepEqual(second.snapshot.networkRxSeries, [0, 1])
+  assert.deepEqual(second.snapshot.networkTxSeries, [0, 0.5])
 })
 
 test('builds cold vs warm probe commands and formats uptime cleanly', () => {

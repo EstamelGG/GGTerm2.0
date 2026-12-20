@@ -225,12 +225,143 @@ export function ScheduledTasksView({
         <div className="grid gap-3">
           <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="任务名称，例如：每日检查 WireGuard" className="h-9 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[13px]" />
           <textarea value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} rows={3} placeholder="让 Agent 定期执行什么任务？" className="resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px]" />
-          <div className="grid gap-2 sm:grid-cols-3"><Select ariaLabel="重复规则" value={draft.scheduleKind} options={SCHEDULE_OPTIONS} onChange={(value) => setDraft({ ...draft, scheduleKind: value as Draft['scheduleKind'] })} size="sm" minMenuWidth={160} />{draft.scheduleKind === 'interval' && <label className="flex h-8 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]"><input type="number" min="1" value={draft.intervalMinutes} onChange={(e) => setDraft({ ...draft, intervalMinutes: e.target.value })} className="min-w-0 flex-1 bg-transparent text-[var(--ink-primary)] outline-none" aria-label="间隔分钟数" /><span className="shrink-0 text-[12px] text-[var(--ink-secondary)]">分钟</span></label>}{(draft.scheduleKind === 'daily' || draft.scheduleKind === 'weekdays' || draft.scheduleKind === 'weekly' || draft.scheduleKind === 'monthly') && <input type="time" value={draft.dailyTime} onChange={(e) => setDraft({ ...draft, dailyTime: e.target.value })} className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]" aria-label="执行时间" />}{draft.scheduleKind === 'once' && <input type="datetime-local" value={draft.onceAt} onChange={(e) => setDraft({ ...draft, onceAt: e.target.value })} className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]" aria-label="一次性执行时间" />}<Select ariaLabel="归入项目" value={draft.projectId} options={projectOptions} onChange={(value) => setDraft({ ...draft, projectId: value })} size="sm" minMenuWidth={180} /></div>
+          <div className="grid gap-2.5 sm:grid-cols-3">
+            <div className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--ink-secondary)]">重复规则</span>
+              <Select
+                ariaLabel="重复规则"
+                value={draft.scheduleKind}
+                options={SCHEDULE_OPTIONS}
+                onChange={(value) =>
+                  setDraft({ ...draft, scheduleKind: value as Draft['scheduleKind'] })
+                }
+                size="sm"
+                minMenuWidth={160}
+              />
+            </div>
+            {draft.scheduleKind === 'interval' && (
+              <div className="flex flex-col gap-1">
+                <span className="text-[12px] text-[var(--ink-secondary)]">执行间隔</span>
+                <label className="flex h-8 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]">
+                  <input
+                    type="number"
+                    min="1"
+                    value={draft.intervalMinutes}
+                    onChange={(e) => setDraft({ ...draft, intervalMinutes: e.target.value })}
+                    className="min-w-0 flex-1 bg-transparent text-[var(--ink-primary)] outline-none"
+                    aria-label="间隔分钟数"
+                  />
+                  <span className="shrink-0 text-[12px] text-[var(--ink-secondary)]">分钟</span>
+                </label>
+              </div>
+            )}
+            {(draft.scheduleKind === 'daily' ||
+              draft.scheduleKind === 'weekdays' ||
+              draft.scheduleKind === 'weekly' ||
+              draft.scheduleKind === 'monthly') && (
+              <div className="flex flex-col gap-1">
+                <span className="text-[12px] text-[var(--ink-secondary)]">执行时间</span>
+                <input
+                  type="time"
+                  value={draft.dailyTime}
+                  onChange={(e) => setDraft({ ...draft, dailyTime: e.target.value })}
+                  className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]"
+                  aria-label="执行时间"
+                />
+              </div>
+            )}
+            {draft.scheduleKind === 'once' && (
+              <div className="flex flex-col gap-1">
+                <span className="text-[12px] text-[var(--ink-secondary)]">执行时间</span>
+                <input
+                  type="datetime-local"
+                  value={draft.onceAt}
+                  onChange={(e) => setDraft({ ...draft, onceAt: e.target.value })}
+                  className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]"
+                  aria-label="一次性执行时间"
+                />
+              </div>
+            )}
+            <div className="flex flex-col gap-1">
+              <span className="text-[12px] text-[var(--ink-secondary)]">归入项目</span>
+              <Select
+                ariaLabel="归入项目"
+                value={draft.projectId}
+                options={projectOptions}
+                onChange={(value) => setDraft({ ...draft, projectId: value })}
+                size="sm"
+                minMenuWidth={180}
+              />
+            </div>
+          </div>
           {draft.scheduleKind === 'weekly' && <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-[12px] text-[var(--ink-secondary)]">重复于</span>{WEEKDAY_OPTIONS.map(([value, label]) => <button key={value} type="button" onClick={() => setDraft({ ...draft, weekdays: draft.weekdays.includes(value) ? draft.weekdays.filter((day) => day !== value) : [...draft.weekdays, value].sort() })} className={`h-7 min-w-7 rounded-md border px-2 text-[12px] ${draft.weekdays.includes(value) ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]' : 'border-[var(--border-hairline)] text-[var(--ink-secondary)]'}`}>周{label}</button>)}</div>}
           {draft.scheduleKind === 'monthly' && <label className="flex h-8 max-w-[220px] items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]"><span className="text-[var(--ink-secondary)]">每月第</span><input type="number" min="1" max="31" value={draft.dayOfMonth} onChange={(e) => setDraft({ ...draft, dayOfMonth: e.target.value })} className="min-w-0 flex-1 bg-transparent outline-none" aria-label="每月第几日" /><span className="text-[var(--ink-secondary)]">日</span></label>}
           <div><div className="mb-1.5 text-[12px] text-[var(--ink-secondary)]">执行主机</div><button type="button" onClick={() => onOpenHostPicker(draft.hostIds, (hostIds) => setDraft((current) => current ? { ...current, hostIds } : current))} className="flex h-9 w-full items-center justify-between rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-left text-[13px] text-[var(--ink-primary)] transition-colors hover:border-[var(--border-control)] hover:bg-[var(--bg-hover)]"><span>{draft.hostIds.length > 0 ? `已选择 ${draft.hostIds.length} 台主机` : '选择主机'}</span><span className="text-[12px] text-[var(--ink-secondary)]">打开选择器</span></button>{draft.hostIds.length > 0 && <div className="mt-1.5 flex flex-wrap gap-1.5">{draft.hostIds.map((hostId) => { const host = hosts.find((item) => item.id === hostId); return host ? <span key={host.id} className="rounded-md bg-[var(--bg-subtle)] px-2 py-1 text-[12px] text-[var(--ink-secondary)]">{host.alias}</span> : null })}</div>}</div>
           <button type="button" onClick={() => setAdvancedOpen((open) => !open)} className="flex items-center gap-1 text-left text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]">高级设置 <span aria-hidden="true">{advancedOpen ? '⌃' : '⌄'}</span></button>
-          {advancedOpen && <div className="grid gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 sm:grid-cols-2"><Select ariaLabel="时区" value={draft.timezone} options={timezoneOptions} onChange={(value) => setDraft({ ...draft, timezone: value })} size="sm" minMenuWidth={210} /><Select ariaLabel="通知" value={draft.notification} options={NOTIFICATION_OPTIONS} onChange={(value) => setDraft({ ...draft, notification: value as ScheduledTaskNotification })} size="sm" minMenuWidth={150} /><Select ariaLabel="模型" value={draft.modelId} options={modelOptions} onChange={(value) => setDraft({ ...draft, modelId: value })} size="sm" minMenuWidth={240} /><Select ariaLabel="思维强度" value={draft.reasoningEffort} options={REASONING_OPTIONS} onChange={(value) => setDraft({ ...draft, reasoningEffort: value })} size="sm" minMenuWidth={120} /><Toggle checked={draft.runOnThisComputer} onChange={() => setDraft({ ...draft, runOnThisComputer: !draft.runOnThisComputer })} label="在此电脑上运行" /><Toggle checked={draft.newThreadEachRun} onChange={() => setDraft({ ...draft, newThreadEachRun: !draft.newThreadEachRun })} label="每次运行时都开启新聊天" /></div>}
+          {advancedOpen && (
+            <div className="grid gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1">
+                <span className="text-[12px] text-[var(--ink-secondary)]">时区</span>
+                <Select
+                  ariaLabel="时区"
+                  value={draft.timezone}
+                  options={timezoneOptions}
+                  onChange={(value) => setDraft({ ...draft, timezone: value })}
+                  size="sm"
+                  minMenuWidth={210}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[12px] text-[var(--ink-secondary)]">通知方式</span>
+                <Select
+                  ariaLabel="通知"
+                  value={draft.notification}
+                  options={NOTIFICATION_OPTIONS}
+                  onChange={(value) =>
+                    setDraft({ ...draft, notification: value as ScheduledTaskNotification })
+                  }
+                  size="sm"
+                  minMenuWidth={150}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[12px] text-[var(--ink-secondary)]">模型</span>
+                <Select
+                  ariaLabel="模型"
+                  value={draft.modelId}
+                  options={modelOptions}
+                  onChange={(value) => setDraft({ ...draft, modelId: value })}
+                  size="sm"
+                  minMenuWidth={240}
+                />
+              </div>
+              <div className="flex flex-col gap-1">
+                <span className="text-[12px] text-[var(--ink-secondary)]">思维强度</span>
+                <Select
+                  ariaLabel="思维强度"
+                  value={draft.reasoningEffort}
+                  options={REASONING_OPTIONS}
+                  onChange={(value) => setDraft({ ...draft, reasoningEffort: value })}
+                  size="sm"
+                  minMenuWidth={120}
+                />
+              </div>
+              <Toggle
+                checked={draft.runOnThisComputer}
+                onChange={() =>
+                  setDraft({ ...draft, runOnThisComputer: !draft.runOnThisComputer })
+                }
+                label="在此电脑上运行"
+              />
+              <Toggle
+                checked={draft.newThreadEachRun}
+                onChange={() =>
+                  setDraft({ ...draft, newThreadEachRun: !draft.newThreadEachRun })
+                }
+                label="每次运行时都开启新聊天"
+              />
+            </div>
+          )}
           <div className="flex justify-end gap-2"><button type="button" onClick={() => setDraft(null)} className="h-8 rounded-lg px-3 text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]">取消</button><button type="button" disabled={saving || !draft.name.trim() || !draft.prompt.trim()} onClick={() => void saveDraft()} className="h-8 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[13px] font-medium text-[var(--btn-solid-ink)] disabled:opacity-50">{saving ? '保存中…' : '保存计划'}</button></div>
         </div>
       </div>}

@@ -8,6 +8,7 @@ interface WorkspaceLayoutProps {
   drawerFullscreen: boolean
   resizingSidebar: boolean
   resizingDrawer: boolean
+  drawerSnapAnimating?: boolean
   onResizeSidebar: () => void
   onResizeDrawer: () => void
   onResetDrawer: () => void
@@ -39,9 +40,15 @@ function ResizeHandle({ label, active, onStart, onReset }: {
       className="app-no-drag group relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize"
     >
       <span
-        className={`pointer-events-none absolute inset-y-0 left-1/2 w-[2px] -translate-x-1/2 transition-colors ${
-          active ? 'bg-[var(--accent)]' : 'bg-transparent group-hover:bg-[var(--border-hairline)]'
+        aria-hidden="true"
+        className={`pointer-events-none absolute inset-y-3 left-1/2 -translate-x-1/2 rounded-full transition-opacity duration-200 ${
+          active ? 'w-[1.5px] opacity-100' : 'w-[1px] opacity-0 group-hover:opacity-100'
         }`}
+        style={{
+          background: active
+            ? 'linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--ink-primary) 52%, transparent) 18%, color-mix(in srgb, var(--ink-primary) 52%, transparent) 82%, transparent 100%)'
+            : 'linear-gradient(to bottom, transparent 0%, color-mix(in srgb, var(--ink-secondary) 55%, transparent) 18%, color-mix(in srgb, var(--ink-secondary) 55%, transparent) 82%, transparent 100%)'
+        }}
       />
     </div>
   )
@@ -51,6 +58,7 @@ const slide = '220ms cubic-bezier(0.22, 1, 0.36, 1)'
 
 export function WorkspaceLayout({
   integratedTitleBar, layout, drawerOpen, drawerFullscreen, resizingSidebar, resizingDrawer,
+  drawerSnapAnimating = false,
   onResizeSidebar, onResizeDrawer, onResetDrawer, titleBar, settings, sidebar, drawer, children
 }: WorkspaceLayoutProps) {
   const { leftVisible, sidebarWidthPx, drawerWidth } = layout
@@ -91,8 +99,32 @@ export function WorkspaceLayout({
           {/* Allow chat popovers to extend over the sidebar. Only a full-width drawer needs clipping. */}
           <div className={`flex min-w-0 flex-1 bg-[var(--bg-canvas)] ${
             integratedTitleBar ? 'mac-workspace' : ''
-          } ${drawerFullscreen ? 'overflow-clip' : ''}`}>
-            <Activity mode={drawerFullscreen ? 'hidden' : 'visible'}>{children}</Activity>
+          } ${drawerFullscreen || drawerSnapAnimating ? 'overflow-clip' : ''}`}>
+            <div
+              className={
+                drawerFullscreen || drawerSnapAnimating
+                  ? 'min-w-0 flex-1 overflow-hidden'
+                  : 'flex min-w-0 flex-1 flex-col'
+              }
+            >
+              <div
+                className="flex h-full min-w-0 flex-1 flex-col"
+                style={
+                  drawerFullscreen || drawerSnapAnimating
+                    ? {
+                        width: `calc(100vw - var(--sidebar-width) - ${drawerWidth}px)`,
+                        transform: drawerFullscreen ? 'translateX(-40px)' : 'translateX(0)',
+                        opacity: drawerFullscreen ? 0 : 1,
+                        transition: `transform ${slide}, opacity 180ms ease`
+                      }
+                    : undefined
+                }
+              >
+                <Activity mode={drawerFullscreen && !drawerSnapAnimating ? 'hidden' : 'visible'}>
+                  {children}
+                </Activity>
+              </div>
+            </div>
             {drawerOpen && !drawerFullscreen && (
               <ResizeHandle
                 label="拖动调整右侧面板宽度"
@@ -104,13 +136,15 @@ export function WorkspaceLayout({
             <div
               aria-hidden={!drawerOpen}
               inert={!drawerOpen}
-              className={drawerFullscreen ? 'min-w-0 flex-1' : 'shrink-0'}
-              style={drawerFullscreen ? undefined : {
-                width: drawerWidth,
+              className="shrink-0"
+              style={{
+                width: drawerFullscreen ? '100%' : drawerWidth,
                 marginRight: drawerOpen ? 0 : -drawerWidth,
-                transition: resizingDrawer || resizingSidebar
+                transition: resizingSidebar
                   ? 'none'
-                  : `width ${slide}, margin-right ${slide}`
+                  : resizingDrawer
+                    ? `margin-right ${slide}`
+                    : `width ${slide}, margin-right ${slide}`
               }}
             >
               {drawer}

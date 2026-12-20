@@ -342,26 +342,60 @@ export interface AuditLogEntry {
   durationMs?: number
 }
 
+export interface HostDiskPartition {
+  mount: string
+  device?: string
+  usedGB: number
+  totalGB: number
+  percent: number
+}
+
+export interface HostNetworkInterface {
+  name: string
+  addresses: string[]
+}
+
 export interface HostMetricSnapshot {
   hostId: string
   hostAlias: string
   hostname: string
   updatedAt: string
   cpuPercent: number
+  cpuCoreCount?: number
+  cpuCores?: number[]
   memoryPercent: number
+  memoryTotalMB?: number
+  memoryUsedMB?: number
+  memoryCachedMB?: number
+  memoryFreeMB?: number
+  memoryUsedPercent?: number
+  memoryCachedPercent?: number
   diskPercent: number
+  diskPartitions?: HostDiskPartition[]
   networkMBps: number
   diskReadMBps?: number
   diskWriteMBps?: number
+  gpuName?: string
   gpuPercent?: number
   gpuMemoryPercent?: number
+  gpuMemoryUsedMB?: number
+  gpuMemoryTotalMB?: number
   gpuTempC?: number
+  gpuPowerW?: number
   networkRxMBps?: number
   networkTxMBps?: number
+  networkInterfaces?: HostNetworkInterface[]
   loadAverage?: [number, number, number]
   uptime?: string
+  ipAddresses?: string[]
+  timezone?: string
+  kernel?: string
+  osName?: string
+  arch?: string
   cpuSeries: number[]
   memorySeries: number[]
+  networkRxSeries?: number[]
+  networkTxSeries?: number[]
 }
 
 export type ContextWindowSource =

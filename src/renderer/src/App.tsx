@@ -85,7 +85,12 @@ import { useNavigationHistory } from './hooks/useNavigationHistory'
 import { getBridge } from './state/bridge'
 import { closeShellPane } from './state/shell-sessions'
 
-const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 64
+const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 80
+const DRAWER_DRAG_MIN_WIDTH = 350
+const DRAWER_COLLAPSE_DRAG_OVERSHOOT = 80
+const SIDEBAR_MIN_WIDTH = 200
+const SIDEBAR_COLLAPSE_DRAG_OVERSHOOT = 80
+const SIDEBAR_COLLAPSE_THRESHOLD = SIDEBAR_MIN_WIDTH - SIDEBAR_COLLAPSE_DRAG_OVERSHOOT
 
 function resolveBrowserVisitContext(
   ownerSessionKey: string,
@@ -450,7 +455,23 @@ export function App() {
 
   const resizingRef = useRef(false)
   const dragFullscreenRef = useRef(false)
+  const dragCollapsedRef = useRef(false)
   const resizingSidebarRef = useRef(false)
+  const sidebarDragCollapsedRef = useRef(false)
+  const [sidebarSnapAnimating, setSidebarSnapAnimating] = useState(false)
+  const sidebarSnapTimerRef = useRef<number | null>(null)
+  const [drawerSnapAnimating, setDrawerSnapAnimating] = useState(false)
+  const drawerSnapTimerRef = useRef<number | null>(null)
+  const triggerDrawerSnapAnimation = useCallback(() => {
+    if (drawerSnapTimerRef.current !== null) {
+      window.clearTimeout(drawerSnapTimerRef.current)
+    }
+    setDrawerSnapAnimating(true)
+    drawerSnapTimerRef.current = window.setTimeout(() => {
+      drawerSnapTimerRef.current = null
+      setDrawerSnapAnimating(false)
+    }, 240)
+  }, [])
   const sidebarWidthRef = useRef(sidebarWidth)
   sidebarWidthRef.current = sidebarWidth
   const activityViewRef = useRef(activityView)
@@ -1016,10 +1037,38 @@ export function App() {
         if (next && !layoutRef.current.leftVisible) menuActionRef.current('toggle-sidebar')
       }
     }
+    const triggerSidebarSnapAnimation = () => {
+      if (sidebarSnapTimerRef.current !== null) {
+        window.clearTimeout(sidebarSnapTimerRef.current)
+      }
+      setSidebarSnapAnimating(true)
+      sidebarSnapTimerRef.current = window.setTimeout(() => {
+        sidebarSnapTimerRef.current = null
+        setSidebarSnapAnimating(false)
+      }, 240)
+    }
+
     const onMouseMove = (e: MouseEvent) => {
       if (resizingSidebarRef.current) {
         const maxSidebar = layoutRef.current.maxSidebarWidth
-        const next = Math.min(maxSidebar, Math.max(200, e.clientX))
+        if (sidebarDragCollapsedRef.current) {
+          if (e.clientX >= SIDEBAR_COLLAPSE_THRESHOLD) {
+            sidebarDragCollapsedRef.current = false
+            const next = Math.min(maxSidebar, Math.max(SIDEBAR_MIN_WIDTH, e.clientX))
+            sidebarWidthRef.current = next
+            setSidebarWidth(next)
+            triggerSidebarSnapAnimation()
+            setSidebarOpen(true)
+          }
+          return
+        }
+        if (e.clientX < SIDEBAR_COLLAPSE_THRESHOLD) {
+          sidebarDragCollapsedRef.current = true
+          triggerSidebarSnapAnimation()
+          setSidebarOpen(false)
+          return
+        }
+        const next = Math.min(maxSidebar, Math.max(SIDEBAR_MIN_WIDTH, e.clientX))
         sidebarWidthRef.current = next
         setSidebarWidth(next)
         return
@@ -1028,10 +1077,28 @@ export function App() {
       const viewport = window.innerWidth
       const requestedWidth = viewport - e.clientX
       const { maxDrawerWidth } = layoutRef.current
-      const drawerWidth = clampDrawerWidth(requestedWidth, maxDrawerWidth)
+      const clampedMin = Math.min(DRAWER_DRAG_MIN_WIDTH, maxDrawerWidth)
+      const collapseThreshold = clampedMin - DRAWER_COLLAPSE_DRAG_OVERSHOOT
+      const drawerWidth = clampDrawerWidth(Math.max(clampedMin, requestedWidth), maxDrawerWidth)
+      if (dragCollapsedRef.current) {
+        if (requestedWidth >= collapseThreshold) {
+          dragCollapsedRef.current = false
+          setDrawerOpen(true)
+          setPreferredDrawerWidth(drawerWidth)
+        }
+        return
+      }
+      if (requestedWidth < collapseThreshold) {
+        dragCollapsedRef.current = true
+        dragFullscreenRef.current = false
+        setDrawerFullscreen(false)
+        setDrawerOpen(false)
+        return
+      }
       if (dragFullscreenRef.current) {
         if (requestedWidth <= maxDrawerWidth) {
           dragFullscreenRef.current = false
+          triggerDrawerSnapAnimation()
           setDrawerFullscreen(false)
           setPreferredDrawerWidth(drawerWidth)
         }
@@ -1039,6 +1106,7 @@ export function App() {
       }
       if (requestedWidth >= maxDrawerWidth + DRAWER_FULLSCREEN_DRAG_OVERSHOOT) {
         dragFullscreenRef.current = true
+        triggerDrawerSnapAnimation()
         setPreferredDrawerWidth(maxDrawerWidth)
         setDrawerFullscreen(true)
         return
@@ -1047,22 +1115,27 @@ export function App() {
     }
     const onMouseUp = () => {
       if (resizingSidebarRef.current) {
+        const wasCollapsed = sidebarDragCollapsedRef.current
         resizingSidebarRef.current = false
+        sidebarDragCollapsedRef.current = false
         setIsResizingSidebar(false)
         document.body.style.cursor = ''
         document.body.style.userSelect = ''
-        try {
-          window.localStorage.setItem(
-            'ggterm2.sidebarWidth.v2',
-            String(Math.round(sidebarWidthRef.current))
-          )
-        } catch {
-          // ignore storage errors
+        if (!wasCollapsed) {
+          try {
+            window.localStorage.setItem(
+              'ggterm2.sidebarWidth.v2',
+              String(Math.round(sidebarWidthRef.current))
+            )
+          } catch {
+            // ignore storage errors
+          }
         }
       }
       if (resizingRef.current) {
         resizingRef.current = false
         dragFullscreenRef.current = false
+        dragCollapsedRef.current = false
         setIsResizingDrawer(false)
         document.body.style.cursor = ''
         document.body.style.userSelect = ''
@@ -2429,15 +2502,18 @@ export function App() {
           layout={layout}
           drawerOpen={showRightDrawer}
           drawerFullscreen={isDrawerFullscreen}
-          resizingSidebar={isResizingSidebar}
-          resizingDrawer={isResizingDrawer}
+          resizingSidebar={isResizingSidebar && !sidebarSnapAnimating}
+          resizingDrawer={isResizingDrawer && !drawerSnapAnimating}
+          drawerSnapAnimating={drawerSnapAnimating}
           onResizeSidebar={() => {
             resizingSidebarRef.current = true
+            sidebarDragCollapsedRef.current = false
             setIsResizingSidebar(true)
           }}
           onResizeDrawer={() => {
             resizingRef.current = true
             dragFullscreenRef.current = false
+            dragCollapsedRef.current = false
             setIsResizingDrawer(true)
           }}
           onResetDrawer={() => setPreferredDrawerWidth(null)}
@@ -2574,6 +2650,7 @@ export function App() {
               }}
               onToggleFullscreen={() => {
                 if (layout.compact) setDrawerOpen(false)
+                triggerDrawerSnapAnimation()
                 setDrawerFullscreen(!isDrawerFullscreen)
               }}
               onCollapseDrawer={() => {

@@ -1,27 +1,41 @@
-import type { HostMetricSnapshot, HostRecord } from '@shared/types'
+import type {
+  HostDiskPartition,
+  HostMetricSnapshot,
+  HostNetworkInterface,
+  HostRecord
+} from '@shared/types'
 import type { SshManager, SshSftpOptions } from './ssh-manager'
 
 const MAX_SERIES_POINTS = 24
+const MAX_NET_SERIES_POINTS = 120
 const COUNTER_FRESH_WINDOW_MS = 30_000
 const COLD_START_DELAY_SEC = 0.3
+
+interface CpuCounter {
+  total: number
+  idle: number
+}
 
 export interface PreviousHostCounters {
   sampledAtMs: number
   cpuTotal?: number
   cpuIdle?: number
+  cpuCoreCounters?: CpuCounter[]
   netRxBytes?: number
   netTxBytes?: number
   diskReadSectors?: number
   diskWriteSectors?: number
   cpuSeries: number[]
   memorySeries: number[]
+  networkRxSeries: number[]
+  networkTxSeries: number[]
   lastSnapshot?: HostMetricSnapshot
 }
 
 export function buildHostMetricsProbeCommand(coldStart: boolean): string {
   const coldSnippet = coldStart
     ? [
-        'echo "===STAT1==="; head -n 1 /proc/stat 2>/dev/null',
+        'echo "===STAT1==="; grep "^cpu" /proc/stat 2>/dev/null',
         'echo "===NET1==="; cat /proc/net/dev 2>/dev/null',
         'echo "===DISK1==="; cat /proc/diskstats 2>/dev/null',
         `sleep ${COLD_START_DELAY_SEC}`
@@ -30,16 +44,17 @@ export function buildHostMetricsProbeCommand(coldStart: boolean): string {
 
   const body = [
     'LC_ALL=C',
-    'echo "===OS==="; uname -s 2>/dev/null',
+    'echo "===SYS==="; uname -s 2>/dev/null; uname -r 2>/dev/null; uname -m 2>/dev/null; date "+%Z %z" 2>/dev/null; grep "^PRETTY_NAME=" /etc/os-release 2>/dev/null | head -n 1',
+    'echo "===IP==="; if command -v ip >/dev/null 2>&1; then ip -o addr show scope global 2>/dev/null | awk "{print \\$2, \\$3, \\$4}"; else hostname -I 2>/dev/null; fi',
     coldSnippet,
-    'echo "===STAT==="; head -n 1 /proc/stat 2>/dev/null',
-    'echo "===MEM==="; if [ -r /proc/meminfo ]; then grep -E "^(MemTotal|MemAvailable|MemFree|Buffers|Cached):" /proc/meminfo; else sysctl -n hw.memsize 2>/dev/null; vm_stat 2>/dev/null; fi',
-    'echo "===DF==="; df -Pk / 2>/dev/null | tail -n 1',
+    'echo "===STAT==="; grep "^cpu" /proc/stat 2>/dev/null',
+    'echo "===MEM==="; if [ -r /proc/meminfo ]; then grep -E "^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SReclaimable):" /proc/meminfo; else sysctl -n hw.memsize 2>/dev/null; vm_stat 2>/dev/null; fi',
+    'echo "===DF==="; df -Pk 2>/dev/null',
     'echo "===NET==="; cat /proc/net/dev 2>/dev/null',
     'echo "===DISK==="; cat /proc/diskstats 2>/dev/null',
     'echo "===LOAD==="; if [ -r /proc/loadavg ]; then cat /proc/loadavg; else sysctl -n vm.loadavg 2>/dev/null || uptime 2>/dev/null; fi',
     'echo "===UPTIME==="; if [ -r /proc/uptime ]; then cat /proc/uptime; else sysctl -n kern.boottime 2>/dev/null; fi',
-    'echo "===GPU==="; if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi --query-gpu=utilization.gpu,memory.used,memory.total,temperature.gpu --format=csv,noheader,nounits 2>/dev/null; fi'
+    'echo "===GPU==="; if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null; fi'
   ]
     .filter(Boolean)
     .join('; ')
@@ -65,14 +80,9 @@ function splitSections(raw: string): Record<string, string> {
   return sections
 }
 
-function parseCpuLine(text: string | undefined): { total: number; idle: number } | null {
-  if (!text) return null
-  const line = text
-    .split('\n')
-    .map((item) => item.trim())
-    .find((item) => item.startsWith('cpu '))
-  if (!line) return null
+function parseCpuStatRow(line: string): CpuCounter | null {
   const nums = line
+    .trim()
     .split(/\s+/)
     .slice(1)
     .map((v) => Number(v))
@@ -83,23 +93,78 @@ function parseCpuLine(text: string | undefined): { total: number; idle: number }
   return { total, idle }
 }
 
-function parseMemoryPercent(text: string | undefined): number {
-  if (!text) return 0
+function parseCpuStats(
+  text: string | undefined
+): { aggregate: CpuCounter | null; cores: CpuCounter[] } {
+  if (!text) return { aggregate: null, cores: [] }
+  let aggregate: CpuCounter | null = null
+  const cores: CpuCounter[] = []
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim()
+    if (line.startsWith('cpu ')) {
+      aggregate = parseCpuStatRow(line)
+    } else if (/^cpu\d+\s+/.test(line)) {
+      const parsed = parseCpuStatRow(line)
+      if (parsed) cores.push(parsed)
+    }
+  }
+  return { aggregate, cores }
+}
+
+function computeCpuPercent(now: CpuCounter | null, prev: CpuCounter | null): number | null {
+  if (!now || !prev) return null
+  const deltaTotal = now.total - prev.total
+  const deltaIdle = now.idle - prev.idle
+  if (deltaTotal <= 0) return null
+  return Math.max(0, Math.min(100, Math.round(((deltaTotal - deltaIdle) / deltaTotal) * 100)))
+}
+
+interface MemoryBreakdown {
+  percent: number
+  totalMB?: number
+  usedMB?: number
+  cachedMB?: number
+  freeMB?: number
+  usedPercent?: number
+  cachedPercent?: number
+}
+
+function parseMemory(text: string | undefined): MemoryBreakdown {
+  if (!text) return { percent: 0 }
   const values: Record<string, number> = {}
   for (const line of text.split('\n')) {
     const match = line.match(/^(\w+):\s+(\d+)/)
     if (match) values[match[1]!] = Number(match[2])
   }
   if (values.MemTotal && values.MemTotal > 0) {
-    const available =
-      values.MemAvailable ??
-      (values.MemFree ?? 0) + (values.Buffers ?? 0) + (values.Cached ?? 0)
-    const usedRatio = 1 - Math.max(0, Math.min(values.MemTotal, available)) / values.MemTotal
-    return Math.round(usedRatio * 100)
+    const totalKB = values.MemTotal
+    const freeKB = values.MemFree ?? 0
+    const cachedKB = (values.Buffers ?? 0) + (values.Cached ?? 0) + (values.SReclaimable ?? 0)
+    const availableKB = values.MemAvailable ?? freeKB + cachedKB
+    const usedKB = Math.max(0, totalKB - availableKB)
+    const effectiveCachedKB = Math.max(0, Math.min(totalKB - usedKB, cachedKB))
+    const effectiveFreeKB = Math.max(0, totalKB - usedKB - effectiveCachedKB)
+    const usedPercent = Math.max(0, Math.min(100, Math.round((usedKB / totalKB) * 100)))
+    const cachedPercent = Math.max(
+      0,
+      Math.min(100 - usedPercent, Math.round((effectiveCachedKB / totalKB) * 100))
+    )
+    return {
+      percent: usedPercent,
+      totalMB: Math.round(totalKB / 1024),
+      usedMB: Math.round(usedKB / 1024),
+      cachedMB: Math.round(effectiveCachedKB / 1024),
+      freeMB: Math.round(effectiveFreeKB / 1024),
+      usedPercent,
+      cachedPercent
+    }
   }
 
-  // macOS fallback: first numeric line is hw.memsize bytes, followed by vm_stat output
-  const lines = text.split('\n').map((l) => l.trim()).filter(Boolean)
+  // macOS fallback
+  const lines = text
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean)
   const totalBytes = Number(lines[0])
   if (Number.isFinite(totalBytes) && totalBytes > 0) {
     const pageSizeMatch = text.match(/page size of (\d+) bytes/i)
@@ -111,19 +176,90 @@ function parseMemoryPercent(text: string | undefined): number {
     const active = readPages('Pages active')
     const wired = readPages('Pages wired down')
     const compressed = readPages('Pages occupied by compressor')
+    const inactive = readPages('Pages inactive')
     const usedBytes = (active + wired + compressed) * pageSize
-    if (usedBytes > 0) {
-      return Math.max(0, Math.min(100, Math.round((usedBytes / totalBytes) * 100)))
+    const cachedBytes = Math.min(Math.max(0, totalBytes - usedBytes), inactive * pageSize)
+    const freeBytes = Math.max(0, totalBytes - usedBytes - cachedBytes)
+    const usedPercent = Math.max(0, Math.min(100, Math.round((usedBytes / totalBytes) * 100)))
+    const cachedPercent = Math.max(
+      0,
+      Math.min(100 - usedPercent, Math.round((cachedBytes / totalBytes) * 100))
+    )
+    return {
+      percent: usedPercent,
+      totalMB: Math.round(totalBytes / 1_048_576),
+      usedMB: Math.round(usedBytes / 1_048_576),
+      cachedMB: Math.round(cachedBytes / 1_048_576),
+      freeMB: Math.round(freeBytes / 1_048_576),
+      usedPercent,
+      cachedPercent
     }
   }
-  return 0
+  return { percent: 0 }
 }
 
-function parseDiskPercent(text: string | undefined): number {
-  if (!text) return 0
-  const match = text.match(/(\d+)%/)
-  if (!match) return 0
-  return Math.max(0, Math.min(100, Number(match[1])))
+const IGNORED_FS_PREFIXES = [
+  'tmpfs',
+  'devtmpfs',
+  'udev',
+  'overlay',
+  'squashfs',
+  'efivarfs',
+  'none',
+  'shm',
+  'cgmfs',
+  'devfs',
+  'map '
+]
+const IGNORED_MOUNT_PREFIXES = ['/dev', '/run', '/sys', '/proc', '/snap', '/var/lib/docker', '/System/Volumes']
+
+function parseDiskPartitions(
+  text: string | undefined
+): { rootPercent: number; partitions: HostDiskPartition[] } {
+  if (!text) return { rootPercent: 0, partitions: [] }
+  const partitions: HostDiskPartition[] = []
+  const seenMounts = new Set<string>()
+  const seenDevices = new Set<string>()
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim()
+    if (!line || line.startsWith('Filesystem')) continue
+    const cols = line.split(/\s+/)
+    if (cols.length < 6) continue
+    const device = cols[0]!
+    const totalKB = Number(cols[1])
+    const usedKB = Number(cols[2])
+    const pctMatch = cols[4]!.match(/^(\d+)%$/)
+    const mount = cols.slice(5).join(' ')
+    if (!pctMatch || !Number.isFinite(totalKB) || totalKB <= 0 || !Number.isFinite(usedKB)) continue
+    if (IGNORED_FS_PREFIXES.some((prefix) => device.startsWith(prefix))) continue
+    if (mount !== '/' && IGNORED_MOUNT_PREFIXES.some((prefix) => mount.startsWith(prefix))) continue
+    if (seenMounts.has(mount)) continue
+    if (device.startsWith('/dev/') && seenDevices.has(device) && mount !== '/') continue
+    seenMounts.add(mount)
+    if (device.startsWith('/dev/')) seenDevices.add(device)
+
+    const percent = Math.max(0, Math.min(100, Number(pctMatch[1])))
+    partitions.push({
+      mount,
+      device,
+      usedGB: Math.round((usedKB / 1_048_576) * 10) / 10,
+      totalGB: Math.round((totalKB / 1_048_576) * 10) / 10,
+      percent
+    })
+  }
+
+  partitions.sort((a, b) => {
+    if (a.mount === '/') return -1
+    if (b.mount === '/') return 1
+    return b.totalGB - a.totalGB
+  })
+
+  const root = partitions.find((p) => p.mount === '/') ?? partitions[0]
+  return {
+    rootPercent: root?.percent ?? 0,
+    partitions: partitions.slice(0, 6)
+  }
 }
 
 function parseNetBytes(text: string | undefined): { rx: number; tx: number } | null {
@@ -223,28 +359,148 @@ function parseUptime(text: string | undefined, nowMs: number): string | undefine
   return undefined
 }
 
-function parseGpuStats(
-  text: string | undefined
-): { gpuPercent: number; gpuMemoryPercent?: number; gpuTempC?: number } | undefined {
+function parseSysInfo(text: string | undefined): {
+  osName?: string
+  kernel?: string
+  arch?: string
+  timezone?: string
+} {
+  if (!text) return {}
+  const lines = text.split('\n').map((l) => l.trim())
+  const unameOs = lines[0] || undefined
+  const kernel = lines[1] || undefined
+  const arch = lines[2] || undefined
+  const timezone = lines[3] || undefined
+  const prettyLine = lines.find((l) => l.startsWith('PRETTY_NAME='))
+  const osName = prettyLine
+    ? prettyLine.slice('PRETTY_NAME='.length).replace(/^["']|["']$/g, '').trim()
+    : unameOs
+  return {
+    ...(osName ? { osName } : {}),
+    ...(kernel ? { kernel } : {}),
+    ...(arch ? { arch } : {}),
+    ...(timezone ? { timezone } : {})
+  }
+}
+
+function parseNetworkInterfaces(text: string | undefined): {
+  interfaces?: HostNetworkInterface[]
+  ipAddresses?: string[]
+} {
+  if (!text) return {}
+  const byIface = new Map<string, string[]>()
+  const fallbackIps: string[] = []
+
+  for (const rawLine of text.split('\n')) {
+    const line = rawLine.trim()
+    if (!line) continue
+    const cols = line.split(/\s+/)
+    // Structured format from `ip -o addr show scope global`: "<iface> inet|inet6 <addr/prefix>"
+    if (cols.length >= 3 && (cols[1] === 'inet' || cols[1] === 'inet6')) {
+      const iface = cols[0]!.replace(/@.*$/, '')
+      const addr = cols[2]!.split('/')[0] ?? ''
+      if (
+        !iface ||
+        iface === 'lo' ||
+        iface.startsWith('veth') ||
+        !addr ||
+        addr === '127.0.0.1' ||
+        addr === '::1' ||
+        addr.startsWith('fe80:')
+      ) {
+        continue
+      }
+      const list = byIface.get(iface) ?? []
+      if (!list.includes(addr)) list.push(addr)
+      byIface.set(iface, list)
+      continue
+    }
+    // Plain fallback from `hostname -I`
+    for (const token of cols) {
+      const addr = token.split('/')[0] ?? ''
+      if (addr && addr !== '127.0.0.1' && addr !== '::1' && !addr.startsWith('fe80:')) {
+        if (!fallbackIps.includes(addr)) fallbackIps.push(addr)
+      }
+    }
+  }
+
+  if (byIface.size > 0) {
+    const interfaces: HostNetworkInterface[] = Array.from(byIface.entries())
+      .map(([name, addresses]) => ({ name, addresses }))
+      .slice(0, 6)
+    const ipAddresses = Array.from(new Set(interfaces.flatMap((i) => i.addresses))).slice(0, 6)
+    return { interfaces, ipAddresses }
+  }
+
+  if (fallbackIps.length > 0) {
+    return {
+      interfaces: [{ name: 'default', addresses: fallbackIps.slice(0, 4) }],
+      ipAddresses: fallbackIps.slice(0, 4)
+    }
+  }
+
+  return {}
+}
+
+function parseGpuStats(text: string | undefined): {
+  gpuName?: string
+  gpuPercent: number
+  gpuMemoryPercent?: number
+  gpuMemoryUsedMB?: number
+  gpuMemoryTotalMB?: number
+  gpuTempC?: number
+  gpuPowerW?: number
+} | undefined {
   if (!text) return undefined
   const rows = text
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-    .map((line) => line.split(',').map((part) => Number(part.trim())))
-    .filter((parts) => parts.length >= 4 && parts.every((n) => Number.isFinite(n)))
+    .map((line) => line.split(',').map((part) => part.trim()))
+    .filter((parts) => parts.length >= 5)
+
   if (rows.length === 0) return undefined
 
-  const avgUtil = Math.round(rows.reduce((sum, r) => sum + r[0]!, 0) / rows.length)
-  const totalUsed = rows.reduce((sum, r) => sum + r[1]!, 0)
-  const totalMem = rows.reduce((sum, r) => sum + r[2]!, 0)
-  const maxTemp = Math.round(Math.max(...rows.map((r) => r[3]!)))
+  const parsedRows = rows
+    .map((parts) => {
+      // Support both 6-col (name, util, used, total, temp, power) and 4-col fallback
+      const hasName = Number.isNaN(Number(parts[0]))
+      const offset = hasName ? 1 : 0
+      const name = hasName ? parts[0] : undefined
+      const util = Number(parts[offset])
+      const used = Number(parts[offset + 1])
+      const total = Number(parts[offset + 2])
+      const temp = Number(parts[offset + 3])
+      const power = parts[offset + 4] !== undefined ? Number(parts[offset + 4]) : NaN
+      if (![util, used, total, temp].every((n) => Number.isFinite(n))) return null
+      return { name, util, used, total, temp, power: Number.isFinite(power) ? power : undefined }
+    })
+    .filter((item): item is NonNullable<typeof item> => item !== null)
+
+  if (parsedRows.length === 0) return undefined
+
+  const avgUtil = Math.round(parsedRows.reduce((sum, r) => sum + r.util, 0) / parsedRows.length)
+  const totalUsed = Math.round(parsedRows.reduce((sum, r) => sum + r.used, 0))
+  const totalMem = Math.round(parsedRows.reduce((sum, r) => sum + r.total, 0))
+  const maxTemp = Math.round(Math.max(...parsedRows.map((r) => r.temp)))
+  const powers = parsedRows.map((r) => r.power).filter((p): p is number => p !== undefined)
+  const totalPower = powers.length > 0 ? Math.round(powers.reduce((a, b) => a + b, 0)) : undefined
+  const firstName = parsedRows[0]?.name
+  const gpuName =
+    firstName && parsedRows.length > 1 ? `${firstName} ×${parsedRows.length}` : firstName
+
   return {
+    ...(gpuName ? { gpuName } : {}),
     gpuPercent: Math.max(0, Math.min(100, avgUtil)),
     ...(totalMem > 0
-      ? { gpuMemoryPercent: Math.max(0, Math.min(100, Math.round((totalUsed / totalMem) * 100))) }
+      ? {
+          gpuMemoryPercent: Math.max(0, Math.min(100, Math.round((totalUsed / totalMem) * 100))),
+          gpuMemoryUsedMB: totalUsed,
+          gpuMemoryTotalMB: totalMem
+        }
       : {}),
-    ...(Number.isFinite(maxTemp) ? { gpuTempC: maxTemp } : {})
+    ...(Number.isFinite(maxTemp) ? { gpuTempC: maxTemp } : {}),
+    ...(totalPower !== undefined ? { gpuPowerW: totalPower } : {})
   }
 }
 
@@ -269,8 +525,8 @@ export function parseHostMetricsOutput(
   nowMs = Date.now()
 ): { snapshot: HostMetricSnapshot; nextCounters: PreviousHostCounters } {
   const sections = splitSections(rawOutput)
-  const cpuNow = parseCpuLine(sections.STAT)
-  const cpuColdPrev = parseCpuLine(sections.STAT1)
+  const cpuNow = parseCpuStats(sections.STAT)
+  const cpuColdPrev = parseCpuStats(sections.STAT1)
   const netNow = parseNetBytes(sections.NET)
   const netColdPrev = parseNetBytes(sections.NET1)
   const diskNow = parseDiskSectors(sections.DISK)
@@ -282,23 +538,29 @@ export function parseHostMetricsOutput(
     nowMs - previous.sampledAtMs <= COUNTER_FRESH_WINDOW_MS
 
   const baseCpu =
-    cpuColdPrev ??
+    cpuColdPrev.aggregate ??
     (hasFreshPrev && previous.cpuTotal !== undefined && previous.cpuIdle !== undefined
       ? { total: previous.cpuTotal, idle: previous.cpuIdle }
       : null)
 
-  let cpuPercent = 0
-  if (cpuNow && baseCpu) {
-    const deltaTotal = cpuNow.total - baseCpu.total
-    const deltaIdle = cpuNow.idle - baseCpu.idle
-    if (deltaTotal > 0) {
-      cpuPercent = Math.max(0, Math.min(100, Math.round(((deltaTotal - deltaIdle) / deltaTotal) * 100)))
-    }
-  } else if (previous?.lastSnapshot) {
-    cpuPercent = previous.lastSnapshot.cpuPercent
-  }
+  const computedCpu = computeCpuPercent(cpuNow.aggregate, baseCpu)
+  const cpuPercent = computedCpu ?? previous?.lastSnapshot?.cpuPercent ?? 0
 
-  const elapsedSec = cpuColdPrev
+  const baseCores =
+    cpuColdPrev.cores.length > 0
+      ? cpuColdPrev.cores
+      : hasFreshPrev && previous.cpuCoreCounters?.length
+        ? previous.cpuCoreCounters
+        : []
+
+  const cpuCores =
+    cpuNow.cores.length > 0 && baseCores.length === cpuNow.cores.length
+      ? cpuNow.cores.map((core, idx) => computeCpuPercent(core, baseCores[idx] ?? null) ?? 0)
+      : previous?.lastSnapshot?.cpuCores
+
+  const cpuCoreCount = cpuNow.cores.length > 0 ? cpuNow.cores.length : previous?.lastSnapshot?.cpuCoreCount
+
+  const elapsedSec = cpuColdPrev.aggregate
     ? COLD_START_DELAY_SEC
     : hasFreshPrev
       ? (nowMs - previous.sampledAtMs) / 1000
@@ -334,14 +596,22 @@ export function parseHostMetricsOutput(
     )
   }
 
-  const memoryPercent = parseMemoryPercent(sections.MEM)
-  const diskPercent = parseDiskPercent(sections.DF)
+  const memory = parseMemory(sections.MEM)
+  const disk = parseDiskPartitions(sections.DF)
   const loadAverage = parseLoadAverage(sections.LOAD)
   const uptime = parseUptime(sections.UPTIME, nowMs)
   const gpu = parseGpuStats(sections.GPU)
+  const sysInfo = parseSysInfo(sections.SYS)
+  const { interfaces: networkInterfaces, ipAddresses } = parseNetworkInterfaces(sections.IP)
 
   const cpuSeries = [...(previous?.cpuSeries ?? []), cpuPercent].slice(-MAX_SERIES_POINTS)
-  const memorySeries = [...(previous?.memorySeries ?? []), memoryPercent].slice(-MAX_SERIES_POINTS)
+  const memorySeries = [...(previous?.memorySeries ?? []), memory.percent].slice(-MAX_SERIES_POINTS)
+  const networkRxSeries = [...(previous?.networkRxSeries ?? []), networkRxMBps].slice(
+    -MAX_NET_SERIES_POINTS
+  )
+  const networkTxSeries = [...(previous?.networkTxSeries ?? []), networkTxMBps].slice(
+    -MAX_NET_SERIES_POINTS
+  )
 
   const snapshot: HostMetricSnapshot = {
     hostId: host.id,
@@ -349,8 +619,17 @@ export function parseHostMetricsOutput(
     hostname: host.hostname,
     updatedAt: formatSampleClock(nowMs),
     cpuPercent,
-    memoryPercent,
-    diskPercent,
+    ...(cpuCoreCount ? { cpuCoreCount } : {}),
+    ...(cpuCores && cpuCores.length > 0 ? { cpuCores } : {}),
+    memoryPercent: memory.percent,
+    ...(memory.totalMB !== undefined ? { memoryTotalMB: memory.totalMB } : {}),
+    ...(memory.usedMB !== undefined ? { memoryUsedMB: memory.usedMB } : {}),
+    ...(memory.cachedMB !== undefined ? { memoryCachedMB: memory.cachedMB } : {}),
+    ...(memory.freeMB !== undefined ? { memoryFreeMB: memory.freeMB } : {}),
+    ...(memory.usedPercent !== undefined ? { memoryUsedPercent: memory.usedPercent } : {}),
+    ...(memory.cachedPercent !== undefined ? { memoryCachedPercent: memory.cachedPercent } : {}),
+    diskPercent: disk.rootPercent,
+    ...(disk.partitions.length > 0 ? { diskPartitions: disk.partitions } : {}),
     networkMBps: roundRate(networkRxMBps + networkTxMBps),
     networkRxMBps,
     networkTxMBps,
@@ -359,19 +638,27 @@ export function parseHostMetricsOutput(
     ...(gpu ? gpu : {}),
     ...(loadAverage ? { loadAverage } : {}),
     ...(uptime ? { uptime } : {}),
+    ...(networkInterfaces ? { networkInterfaces } : {}),
+    ...(ipAddresses ? { ipAddresses } : {}),
+    ...sysInfo,
     cpuSeries,
-    memorySeries
+    memorySeries,
+    networkRxSeries,
+    networkTxSeries
   }
 
   return {
     snapshot,
     nextCounters: {
       sampledAtMs: nowMs,
-      ...(cpuNow ? { cpuTotal: cpuNow.total, cpuIdle: cpuNow.idle } : {}),
+      ...(cpuNow.aggregate ? { cpuTotal: cpuNow.aggregate.total, cpuIdle: cpuNow.aggregate.idle } : {}),
+      ...(cpuNow.cores.length > 0 ? { cpuCoreCounters: cpuNow.cores } : {}),
       ...(netNow ? { netRxBytes: netNow.rx, netTxBytes: netNow.tx } : {}),
       ...(diskNow ? { diskReadSectors: diskNow.read, diskWriteSectors: diskNow.write } : {}),
       cpuSeries,
       memorySeries,
+      networkRxSeries,
+      networkTxSeries,
       lastSnapshot: snapshot
     }
   }

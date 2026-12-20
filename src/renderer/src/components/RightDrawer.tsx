@@ -183,24 +183,258 @@ const TAB_MIN_WIDTH = 96
 const TAB_GAP = 2
 const TAB_CLOSE_ANIMATION_MS = 180
 
-function buildSparkPath(values: number[], width: number, height: number): string {
-  if (values.length === 0) return ''
-  const padY = 6
+const NET_CHART_SLOTS = 120
+
+function buildSparkPoints(
+  values: number[],
+  width: number,
+  height: number,
+  maxValue = 100,
+  totalSlots?: number
+): Array<{ x: number; y: number }> {
+  if (values.length === 0) return []
+  const padY = 4
   const usableHeight = height - padY * 2
+  const scaleMax = Math.max(0.0001, maxValue)
   const toY = (v: number) => {
-    const clamped = Math.max(0, Math.min(100, v))
-    return height - padY - (clamped / 100) * usableHeight
+    const clamped = Math.max(0, Math.min(scaleMax, v))
+    return height - padY - (clamped / scaleMax) * usableHeight
+  }
+  if (totalSlots && totalSlots > 1) {
+    const visible = values.slice(-totalSlots)
+    const offset = totalSlots - visible.length
+    if (visible.length === 1) {
+      const y = toY(visible[0]!)
+      return [
+        { x: Math.max(0, width - width / (totalSlots - 1)), y },
+        { x: width, y }
+      ]
+    }
+    return visible.map((v, i) => ({
+      x: ((offset + i) / (totalSlots - 1)) * width,
+      y: toY(v)
+    }))
   }
   if (values.length === 1) {
-    const y = toY(values[0]!).toFixed(1)
-    return `M0,${y} L${width},${y}`
+    const y = toY(values[0]!)
+    return [
+      { x: 0, y },
+      { x: width, y }
+    ]
   }
-  return values
-    .map((v, i) => {
-      const x = (i / (values.length - 1)) * width
-      return `${i === 0 ? 'M' : 'L'}${x.toFixed(1)},${toY(v).toFixed(1)}`
-    })
+  return values.map((v, i) => ({
+    x: (i / (values.length - 1)) * width,
+    y: toY(v)
+  }))
+}
+
+function buildSparkPath(
+  values: number[],
+  width: number,
+  height: number,
+  maxValue = 100,
+  totalSlots?: number
+): string {
+  const pts = buildSparkPoints(values, width, height, maxValue, totalSlots)
+  if (pts.length === 0) return ''
+  return pts
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
     .join(' ')
+}
+
+function buildSparkAreaPath(
+  values: number[],
+  width: number,
+  height: number,
+  maxValue = 100,
+  totalSlots?: number
+): string {
+  const pts = buildSparkPoints(values, width, height, maxValue, totalSlots)
+  if (pts.length === 0) return ''
+  const line = pts
+    .map((pt, i) => `${i === 0 ? 'M' : 'L'}${pt.x.toFixed(1)},${pt.y.toFixed(1)}`)
+    .join(' ')
+  const firstX = pts[0]!.x.toFixed(1)
+  const lastX = pts[pts.length - 1]!.x.toFixed(1)
+  return `${line} L${lastX},${height} L${firstX},${height} Z`
+}
+
+function formatThroughput(mbps?: number): string {
+  if (mbps === undefined || !Number.isFinite(mbps)) return '--'
+  if (mbps <= 0) return '0 B/s'
+  if (mbps < 1) {
+    const kbps = mbps * 1024
+    return `${kbps >= 100 ? Math.round(kbps) : kbps.toFixed(kbps >= 10 ? 0 : 1)} KB/s`
+  }
+  return `${mbps >= 100 ? Math.round(mbps) : mbps.toFixed(2).replace(/\.?0+$/, '')} MB/s`
+}
+
+const METRIC_GREEN = '#10b981'
+const METRIC_RED = '#f43f5e'
+const METRIC_BLUE = '#3b82f6'
+const METRIC_AMBER = '#f59e0b'
+const METRIC_VIOLET = '#8b5cf6'
+
+function formatMemSize(mb?: number): string {
+  if (mb === undefined || !Number.isFinite(mb)) return '--'
+  if (mb >= 1024) {
+    const gb = mb / 1024
+    return `${gb >= 100 ? Math.round(gb) : gb.toFixed(1).replace(/\.0$/, '')}G`
+  }
+  return `${Math.round(mb)}M`
+}
+
+function formatDiskGB(gb: number): string {
+  if (!Number.isFinite(gb)) return '--'
+  if (gb >= 1024) return `${(gb / 1024).toFixed(1).replace(/\.0$/, '')}T`
+  return `${gb >= 100 ? Math.round(gb) : gb.toFixed(1).replace(/\.0$/, '')}G`
+}
+
+function getRingColor(percent: number, baseColor: string): string {
+  if (percent >= 92) return '#ef4444'
+  if (percent >= 80 && baseColor !== METRIC_RED) return METRIC_AMBER
+  return baseColor
+}
+
+function MetricRingGauge({
+  label,
+  percent,
+  color,
+  segments,
+  headerMeta,
+  legend,
+  className = '',
+  title
+}: {
+  label: string
+  percent: number
+  color: string
+  segments?: Array<{ percent: number; color: string }>
+  headerMeta?: string
+  legend: Array<{ label: string; value: string; color: string }>
+  className?: string
+  title?: string
+}) {
+  const clamped = Math.max(0, Math.min(100, Math.round(percent)))
+  const radius = 16.5
+  const strokeWidth = 4.5
+  const circumference = 2 * Math.PI * radius
+  const activeSegments = (
+    segments && segments.length > 0
+      ? segments
+      : [{ percent: clamped, color: getRingColor(clamped, color) }]
+  ).filter((seg) => seg.percent > 0)
+
+  const usedTotal = activeSegments.reduce((sum, seg) => sum + seg.percent, 0)
+  const remainingPct = Math.max(0, 100 - usedTotal)
+  const allSegments =
+    remainingPct > 0
+      ? [...activeSegments, { percent: remainingPct, color: 'var(--border-hairline)' }]
+      : activeSegments
+
+  const isMulti = allSegments.length > 1
+  const visualGap = 2.5
+  const minSlot = strokeWidth + visualGap
+
+  // Allocate exact slot lengths summing to circumference, guaranteeing >= minSlot per segment
+  // so round linecaps have an identical `visualGap` on both sides even for tiny percentages (e.g. 1%-5%).
+  const rawSlots = allSegments.map((seg) => (seg.percent / 100) * circumference)
+  const slotLengths = [...rawSlots]
+  if (isMulti) {
+    let deficit = 0
+    for (let i = 0; i < slotLengths.length; i += 1) {
+      if (slotLengths[i]! < minSlot) {
+        deficit += minSlot - slotLengths[i]!
+        slotLengths[i] = minSlot
+      }
+    }
+    if (deficit > 0) {
+      const totalSlack = slotLengths.reduce((sum, len) => sum + Math.max(0, len - minSlot), 0)
+      if (totalSlack > 0) {
+        for (let i = 0; i < slotLengths.length; i += 1) {
+          const slack = Math.max(0, slotLengths[i]! - minSlot)
+          if (slack > 0) {
+            slotLengths[i] = slotLengths[i]! - (deficit * slack) / totalSlack
+          }
+        }
+      }
+    }
+  }
+
+  let cursorLen = 0
+  const placedSegments = allSegments.map((seg, idx) => {
+    const slotLen = slotLengths[idx] ?? 0
+    const startLen = cursorLen
+    cursorLen += slotLen
+    return { startLen, slotLen, color: seg.color }
+  })
+
+  return (
+    <div
+      title={title}
+      className={`flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)]/55 px-2 py-1.5 ${className}`}
+    >
+      <div className="relative h-[42px] w-[42px] shrink-0">
+        <svg viewBox="0 0 44 44" className="h-full w-full -rotate-90" aria-hidden="true">
+          {placedSegments.map((seg, idx) => {
+            if (seg.slotLen <= 0) return null
+            const dashLength = isMulti ? Math.max(0.01, seg.slotLen - minSlot) : seg.slotLen
+            const dashOffset = isMulti ? -(seg.startLen + minSlot / 2) : 0
+            return (
+              <circle
+                key={idx}
+                cx="22"
+                cy="22"
+                r={radius}
+                fill="none"
+                stroke={seg.color}
+                strokeWidth={strokeWidth}
+                strokeLinecap="round"
+                strokeDasharray={`${dashLength} ${circumference}`}
+                strokeDashoffset={dashOffset}
+                className="transition-[stroke-dasharray,stroke-dashoffset,stroke] duration-500 ease-out"
+              />
+            )
+          })}
+        </svg>
+        <div className="absolute inset-0 flex items-center justify-center font-mono text-[10.5px] font-semibold tabular-nums text-[var(--ink-primary)]">
+          {clamped}%
+        </div>
+      </div>
+      <div className="min-w-0 max-w-[116px] flex-1">
+        <div className="flex items-baseline justify-between gap-1">
+          <span className="text-[11px] font-medium leading-tight text-[var(--ink-primary)]">
+            {label}
+          </span>
+          {headerMeta && (
+            <span className="truncate font-mono text-[9.5px] leading-tight tabular-nums text-[var(--ink-secondary)]">
+              {headerMeta}
+            </span>
+          )}
+        </div>
+        <div className="mt-1 space-y-0.5">
+          {legend.map((item) => (
+            <div
+              key={item.label}
+              className="flex items-center justify-between gap-1 text-[9.5px] leading-tight"
+            >
+              <span className="inline-flex min-w-0 items-center gap-1 text-[var(--ink-secondary)]">
+                <span
+                  aria-hidden="true"
+                  className="h-1.5 w-1.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: item.color }}
+                />
+                <span className="truncate">{item.label}</span>
+              </span>
+              <span className="shrink-0 font-mono tabular-nums text-[var(--ink-primary)]">
+                {item.value}
+              </span>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  )
 }
 
 export function RightDrawer({
@@ -1494,7 +1728,7 @@ export function RightDrawer({
         )}
 
         {activeTab?.kind === 'metrics' && (
-          <div className="p-3">
+          <div className="p-2.5">
             {metricHosts.length === 0 ? (
               <div className="py-10 text-center">
                 <p className="text-[13.5px] text-[var(--ink-secondary)]">
@@ -1512,14 +1746,22 @@ export function RightDrawer({
                 )}
               </div>
             ) : (
-              <div className="space-y-3">
-                <div className="flex items-center justify-between gap-2 px-0.5 text-[12px] text-[var(--ink-secondary)]">
-                  <span>{metricsPaused ? '自动采样已暂停' : '每 5 秒自动采样'}</span>
-                  <div className="flex items-center gap-1.5">
+              <div className="mx-auto max-w-[420px] space-y-2">
+                <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-[var(--ink-secondary)]">
+                  <span className="inline-flex items-center gap-1.5">
+                    <span
+                      aria-hidden="true"
+                      className={`h-1.5 w-1.5 rounded-full ${
+                        metricsPaused ? 'bg-[var(--ink-secondary)]/40' : 'bg-[var(--status-ok-dot)]'
+                      }`}
+                    />
+                    <span>{metricsPaused ? '采样已暂停' : '实时采样 · 5s'}</span>
+                  </span>
+                  <div className="flex items-center gap-1">
                     <button
                       type="button"
                       onClick={() => setMetricsPaused((prev) => !prev)}
-                      className="rounded-md px-2 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                      className="rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                     >
                       {metricsPaused ? '继续' : '暂停'}
                     </button>
@@ -1530,7 +1772,7 @@ export function RightDrawer({
                           void sampleHostMetric(host.id)
                         }
                       }}
-                      className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                      className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                     >
                       <RefreshIcon size={11} />
                       <span>刷新</span>
@@ -1551,26 +1793,63 @@ export function RightDrawer({
                   ]
                     .filter(Boolean)
                     .join(' · ')
-                  const networkRx = snapshot?.networkRxMBps ?? snapshot?.networkMBps ?? 0
-                  const networkTx = snapshot?.networkTxMBps ?? 0
+                  const networkRx = snapshot?.networkRxMBps ?? snapshot?.networkMBps
+                  const networkTx = snapshot?.networkTxMBps
+                  const netRxSeries = snapshot?.networkRxSeries ?? (networkRx !== undefined ? [networkRx] : [])
+                  const netTxSeries = snapshot?.networkTxSeries ?? (networkTx !== undefined ? [networkTx] : [])
+                  const netPeakMBps = Math.max(0, ...netRxSeries, ...netTxSeries)
+                  const netScaleMax = Math.max(0.05, netPeakMBps * 1.15)
+                  const hasGpu = snapshot?.gpuPercent !== undefined
+                  const safeHostKey = host.id.replace(/[^a-zA-Z0-9_-]/g, '')
+                  const netRxGradientId = `net-rx-area-${safeHostKey}`
+                  const netTxGradientId = `net-tx-area-${safeHostKey}`
+                  const rootPart =
+                    snapshot?.diskPartitions?.find((p) => p.mount === '/') ??
+                    snapshot?.diskPartitions?.[0]
+                  const memUsedPct = snapshot?.memoryUsedPercent ?? snapshot?.memoryPercent ?? 0
+                  const memCachedPct = snapshot?.memoryCachedPercent ?? 0
+                  const memSegments =
+                    snapshot?.memoryCachedPercent !== undefined
+                      ? [
+                          { percent: memUsedPct, color: METRIC_RED },
+                          { percent: memCachedPct, color: METRIC_AMBER }
+                        ]
+                      : undefined
+                  const sysInfoRows = snapshot
+                    ? [
+                        snapshot.osName
+                          ? {
+                              label: '系统',
+                              value: snapshot.arch
+                                ? `${snapshot.osName} (${snapshot.arch})`
+                                : snapshot.osName
+                            }
+                          : null,
+                        snapshot.kernel ? { label: '内核', value: snapshot.kernel } : null,
+                        snapshot.timezone ? { label: '时区', value: snapshot.timezone } : null,
+                        snapshot.uptime ? { label: '开机', value: snapshot.uptime } : null
+                      ].filter((item): item is { label: string; value: string } => Boolean(item))
+                    : []
+                  const coreGridCols =
+                    (snapshot?.cpuCores?.length ?? 0) > 12
+                      ? 'grid-cols-6'
+                      : (snapshot?.cpuCores?.length ?? 0) > 8
+                        ? 'grid-cols-5'
+                        : 'grid-cols-4'
                   return (
                     <section
                       key={host.id}
-                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3"
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2"
                     >
-                      <div className="flex items-start justify-between gap-2">
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5 font-mono text-[14px] font-semibold text-[var(--ink-primary)]">
-                            <HostNodeIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-                            <span className="truncate">{host.alias}</span>
-                          </div>
-                          <div className="mt-0.5 truncate font-mono text-[12px] text-[var(--ink-secondary)]">
-                            {host.username}@{host.hostname}:{host.port}
-                            {extraMeta ? ` · ${extraMeta}` : ''}
-                          </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <HostNodeIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+                          <span className="truncate font-mono text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                            {host.alias}
+                          </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          <span className="whitespace-nowrap font-mono text-[11.5px] tabular-nums text-[var(--ink-secondary)]">
+                          <span className="whitespace-nowrap font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
                             {snapshot ? snapshot.updatedAt : isSampling ? '采样中...' : '未采样'}
                           </span>
                           <button
@@ -1579,18 +1858,41 @@ export function RightDrawer({
                             onClick={() => void sampleHostMetric(host.id)}
                             aria-label={`刷新 ${host.alias} 性能指标`}
                             title="立即采样"
-                            className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                           >
                             <RefreshIcon
-                              size={12}
+                              size={11}
                               className={isSampling ? 'activity-ring' : undefined}
                             />
                           </button>
                         </div>
                       </div>
+                      <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                        {host.username}@{host.hostname}:{host.port}
+                        {extraMeta ? ` · ${extraMeta}` : ''}
+                      </div>
+
+                      {sysInfoRows.length > 0 && (
+                        <div className="mt-1.5 grid grid-cols-2 gap-x-2.5 gap-y-0.5 rounded-lg bg-[var(--bg-subtle)]/45 px-2 py-1.5 text-[10.5px] leading-snug">
+                          {sysInfoRows.map((row) => (
+                            <div
+                              key={row.label}
+                              className="flex min-w-0 items-baseline gap-1.5"
+                              title={`${row.label}: ${row.value}`}
+                            >
+                              <span className="w-7 shrink-0 text-[var(--ink-secondary)]">
+                                {row.label}
+                              </span>
+                              <span className="min-w-0 truncate font-mono tabular-nums text-[var(--ink-primary)]">
+                                {row.value}
+                              </span>
+                            </div>
+                          ))}
+                        </div>
+                      )}
 
                       {metricError && (
-                        <div className="mt-2 flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-1.5 text-[12px] text-[var(--status-err-ink)]">
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-2 py-1 text-[11px] text-[var(--status-err-ink)]">
                           <span className="min-w-0 truncate" title={metricError}>
                             {metricError}
                           </span>
@@ -1606,199 +1908,393 @@ export function RightDrawer({
                       )}
 
                       {!snapshot ? (
-                        <div className="mt-2.5 flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2 text-[12.5px] text-[var(--ink-secondary)]">
+                        <div className="mt-1.5 flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
                           {isSampling && <ActivityRingIcon size={12} />}
                           <span>{isSampling ? '正在连接主机并采样指标...' : '暂无采样'}</span>
                         </div>
                       ) : (
                         <>
-                          <div className="mt-2 flex items-center gap-3 text-[12px] text-[var(--ink-secondary)]">
-                            <span className="inline-flex items-center gap-1">
-                              <span
-                                aria-hidden="true"
-                                className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
-                              />
-                              <span>CPU</span>
-                            </span>
-                            <span className="inline-flex items-center gap-1">
-                              <span
-                                aria-hidden="true"
-                                className="h-1.5 w-1.5 rounded-full bg-[var(--chart-secondary)]"
-                              />
-                              <span>内存</span>
-                            </span>
-                          </div>
-
-                          <svg
-                            viewBox="0 0 280 68"
-                            className="mt-1 h-[68px] w-full"
-                            role="img"
-                            aria-label={`${host.alias} CPU 与内存趋势图`}
-                          >
-                            <line
-                              x1="0"
-                              y1="18"
-                              x2="280"
-                              y2="18"
-                              stroke="var(--border-hairline)"
-                              strokeWidth="1"
-                            />
-                            <line
-                              x1="0"
-                              y1="38"
-                              x2="280"
-                              y2="38"
-                              stroke="var(--border-hairline)"
-                              strokeWidth="1"
-                            />
-                            <line
-                              x1="0"
-                              y1="58"
-                              x2="280"
-                              y2="58"
-                              stroke="var(--border-hairline)"
-                              strokeWidth="1"
-                            />
-                            <path
-                              d={buildSparkPath(snapshot.memorySeries, 280, 68)}
-                              fill="none"
-                              stroke="var(--chart-secondary)"
-                              strokeWidth="1.5"
-                            />
-                            <path
-                              d={buildSparkPath(snapshot.cpuSeries, 280, 68)}
-                              fill="none"
-                              stroke="var(--accent)"
-                              strokeWidth="1.75"
-                            />
-                          </svg>
-
-                          <div className="mt-2.5 space-y-1.5">
-                            {(
-                              [
+                          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
+                            <MetricRingGauge
+                              label="CPU"
+                              percent={snapshot.cpuPercent}
+                              color={METRIC_GREEN}
+                              headerMeta={
+                                snapshot.cpuCoreCount ? `${snapshot.cpuCoreCount} 核` : undefined
+                              }
+                              legend={[
                                 {
-                                  label: 'CPU',
-                                  valueText: `${snapshot.cpuPercent}%`,
-                                  percent: snapshot.cpuPercent,
-                                  color: 'var(--accent)'
+                                  label: '已用',
+                                  value: `${snapshot.cpuPercent}%`,
+                                  color: getRingColor(snapshot.cpuPercent, METRIC_GREEN)
                                 },
                                 {
-                                  label: '内存',
-                                  valueText: `${snapshot.memoryPercent}%`,
-                                  percent: snapshot.memoryPercent,
-                                  color: 'var(--chart-secondary)'
-                                },
-                                {
-                                  label: '磁盘',
-                                  valueText: `${snapshot.diskPercent}%`,
-                                  percent: snapshot.diskPercent,
-                                  color: 'var(--chart-secondary)'
-                                },
-                                {
-                                  label: 'GPU',
-                                  valueText:
-                                    snapshot.gpuPercent !== undefined
-                                      ? `${snapshot.gpuPercent}%`
-                                      : '未检测',
-                                  percent: snapshot.gpuPercent ?? 0,
-                                  color: 'var(--accent)'
+                                  label: '空闲',
+                                  value: `${Math.max(0, 100 - snapshot.cpuPercent)}%`,
+                                  color: 'var(--border-control)'
                                 }
-                              ] as const
-                            ).map((row) => (
-                              <div key={row.label} className="flex items-center gap-2 text-[12.5px]">
-                                <span className="w-8 shrink-0 text-[var(--ink-secondary)]">
-                                  {row.label}
+                              ]}
+                            />
+                            <MetricRingGauge
+                              label="内存"
+                              percent={snapshot.memoryPercent}
+                              color={METRIC_RED}
+                              segments={memSegments}
+                              headerMeta={
+                                snapshot.memoryTotalMB !== undefined
+                                  ? formatMemSize(snapshot.memoryTotalMB)
+                                  : undefined
+                              }
+                              legend={
+                                snapshot.memoryTotalMB !== undefined
+                                  ? [
+                                      {
+                                        label: '已用',
+                                        value: formatMemSize(snapshot.memoryUsedMB),
+                                        color: METRIC_RED
+                                      },
+                                      {
+                                        label: '缓存',
+                                        value: formatMemSize(snapshot.memoryCachedMB),
+                                        color: METRIC_AMBER
+                                      },
+                                      {
+                                        label: '空闲',
+                                        value: formatMemSize(snapshot.memoryFreeMB),
+                                        color: 'var(--border-control)'
+                                      }
+                                    ]
+                                  : [
+                                      {
+                                        label: '已用',
+                                        value: `${snapshot.memoryPercent}%`,
+                                        color: METRIC_RED
+                                      },
+                                      {
+                                        label: '空闲',
+                                        value: `${Math.max(0, 100 - snapshot.memoryPercent)}%`,
+                                        color: 'var(--border-control)'
+                                      }
+                                    ]
+                              }
+                            />
+                            <MetricRingGauge
+                              label="磁盘"
+                              percent={snapshot.diskPercent}
+                              color={METRIC_BLUE}
+                              headerMeta={
+                                rootPart ? formatDiskGB(rootPart.totalGB) : undefined
+                              }
+                              legend={
+                                rootPart
+                                  ? [
+                                      {
+                                        label: '已用',
+                                        value: formatDiskGB(rootPart.usedGB),
+                                        color: getRingColor(snapshot.diskPercent, METRIC_BLUE)
+                                      },
+                                      {
+                                        label: '可用',
+                                        value: formatDiskGB(
+                                          Math.max(0, rootPart.totalGB - rootPart.usedGB)
+                                        ),
+                                        color: 'var(--border-control)'
+                                      }
+                                    ]
+                                  : [
+                                      {
+                                        label: '已用',
+                                        value: `${snapshot.diskPercent}%`,
+                                        color: getRingColor(snapshot.diskPercent, METRIC_BLUE)
+                                      },
+                                      {
+                                        label: '可用',
+                                        value: `${Math.max(0, 100 - snapshot.diskPercent)}%`,
+                                        color: 'var(--border-control)'
+                                      }
+                                    ]
+                              }
+                            />
+                            {hasGpu && (
+                              <MetricRingGauge
+                                label="GPU"
+                                percent={snapshot.gpuPercent!}
+                                color={METRIC_VIOLET}
+                                headerMeta={
+                                  snapshot.gpuTempC !== undefined
+                                    ? `${snapshot.gpuTempC}°C`
+                                    : undefined
+                                }
+                                title={snapshot.gpuName}
+                                legend={[
+                                  {
+                                    label: '算力',
+                                    value: `${snapshot.gpuPercent}%`,
+                                    color: METRIC_VIOLET
+                                  },
+                                  {
+                                    label: '显存',
+                                    value:
+                                      snapshot.gpuMemoryPercent !== undefined
+                                        ? `${snapshot.gpuMemoryPercent}%`
+                                        : '--',
+                                    color: 'var(--border-control)'
+                                  }
+                                ]}
+                              />
+                            )}
+                          </div>
+
+                          {snapshot.cpuCores && snapshot.cpuCores.length > 0 && (
+                            <div className="mt-1.5 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
+                              <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--ink-secondary)]">
+                                <span>CPU 核心 ({snapshot.cpuCores.length})</span>
+                                <span className="font-mono tabular-nums">
+                                  峰值 {Math.max(...snapshot.cpuCores)}%
                                 </span>
-                                <div className="h-1.5 flex-1 overflow-hidden rounded-full bg-[var(--bg-subtle)]">
+                              </div>
+                              <div className={`grid gap-1 ${coreGridCols}`}>
+                                {snapshot.cpuCores.map((pct, idx) => (
                                   <div
-                                    className="h-full rounded-full"
-                                    style={{ width: `${row.percent}%`, backgroundColor: row.color }}
+                                    key={idx}
+                                    title={`Core ${idx}: ${pct}%`}
+                                    className="rounded bg-[var(--bg-elevated)]/80 px-1.5 py-0.5"
+                                  >
+                                    <div className="flex items-center justify-between font-mono text-[9.5px] leading-tight tabular-nums">
+                                      <span className="text-[var(--ink-secondary)]">C{idx}</span>
+                                      <span className="text-[var(--ink-primary)]">{pct}%</span>
+                                    </div>
+                                    <div className="mt-0.5 h-[3px] overflow-hidden rounded-full bg-[var(--border-hairline)]">
+                                      <div
+                                        className="h-full rounded-full transition-[width] duration-300"
+                                        style={{
+                                          width: `${Math.max(pct > 0 ? 6 : 0, pct)}%`,
+                                          backgroundColor: getRingColor(pct, METRIC_GREEN)
+                                        }}
+                                      />
+                                    </div>
+                                  </div>
+                                ))}
+                              </div>
+                            </div>
+                          )}
+
+                          <div className="mt-1.5 overflow-hidden rounded-lg border border-[var(--border-hairline)]/70 bg-[var(--bg-subtle)]/45 px-2 pb-1 pt-1">
+                            <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--ink-secondary)]">
+                              <div className="flex items-center gap-2.5">
+                                <span className="inline-flex items-center gap-1">
+                                  <ArrowUpIcon
+                                    size={9}
+                                    className="rotate-180"
+                                    style={{ color: METRIC_GREEN }}
                                   />
-                                </div>
-                                <span className="w-14 shrink-0 text-right font-mono tabular-nums text-[var(--ink-primary)]">
-                                  {row.valueText}
+                                  <span>下行</span>
+                                  <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                                    {formatThroughput(networkRx)}
+                                  </span>
+                                </span>
+                                <span className="inline-flex items-center gap-1">
+                                  <ArrowUpIcon size={9} style={{ color: METRIC_RED }} />
+                                  <span>上行</span>
+                                  <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                                    {formatThroughput(networkTx)}
+                                  </span>
                                 </span>
                               </div>
-                            ))}
+                              <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
+                                10m · 峰值 {formatThroughput(netPeakMBps)}
+                              </span>
+                            </div>
+
+                            <svg
+                              viewBox="0 0 280 40"
+                              preserveAspectRatio="none"
+                              className="mt-0.5 block h-[40px] w-full"
+                              role="img"
+                              aria-label={`${host.alias} 网络上下行速率趋势图`}
+                            >
+                              <defs>
+                                <linearGradient id={netRxGradientId} x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="0%" stopColor={METRIC_GREEN} stopOpacity="0.22" />
+                                  <stop offset="100%" stopColor={METRIC_GREEN} stopOpacity="0" />
+                                </linearGradient>
+                                <linearGradient id={netTxGradientId} x1="0" y1="0" x2="0" y2="1">
+                                  <stop offset="0%" stopColor={METRIC_RED} stopOpacity="0.16" />
+                                  <stop offset="100%" stopColor={METRIC_RED} stopOpacity="0" />
+                                </linearGradient>
+                              </defs>
+                              {[10, 20, 30].map((y) => (
+                                <line
+                                  key={y}
+                                  x1="0"
+                                  y1={y}
+                                  x2="280"
+                                  y2={y}
+                                  stroke="var(--border-hairline)"
+                                  strokeWidth="1"
+                                  strokeDasharray="2 3"
+                                  vectorEffect="non-scaling-stroke"
+                                />
+                              ))}
+                              <path
+                                d={buildSparkAreaPath(
+                                  netTxSeries,
+                                  280,
+                                  40,
+                                  netScaleMax,
+                                  NET_CHART_SLOTS
+                                )}
+                                fill={`url(#${netTxGradientId})`}
+                              />
+                              <path
+                                d={buildSparkAreaPath(
+                                  netRxSeries,
+                                  280,
+                                  40,
+                                  netScaleMax,
+                                  NET_CHART_SLOTS
+                                )}
+                                fill={`url(#${netRxGradientId})`}
+                              />
+                              <path
+                                d={buildSparkPath(
+                                  netTxSeries,
+                                  280,
+                                  40,
+                                  netScaleMax,
+                                  NET_CHART_SLOTS
+                                )}
+                                fill="none"
+                                stroke={METRIC_RED}
+                                strokeWidth="1.45"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                vectorEffect="non-scaling-stroke"
+                              />
+                              <path
+                                d={buildSparkPath(
+                                  netRxSeries,
+                                  280,
+                                  40,
+                                  netScaleMax,
+                                  NET_CHART_SLOTS
+                                )}
+                                fill="none"
+                                stroke={METRIC_GREEN}
+                                strokeWidth="1.65"
+                                strokeLinecap="round"
+                                strokeLinejoin="round"
+                                vectorEffect="non-scaling-stroke"
+                              />
+                            </svg>
                           </div>
 
-                          <div className="mt-2.5 grid grid-cols-2 gap-1.5">
-                            <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
-                              <div className="flex items-center gap-1 text-[11.5px] text-[var(--ink-secondary)]">
-                                <ArrowUpIcon size={10} className="rotate-180" />
-                                <span>网络下行</span>
+                          {snapshot.networkInterfaces && snapshot.networkInterfaces.length > 0 && (
+                            <div className="mt-1.5 space-y-0.5 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
+                              <div className="text-[10px] text-[var(--ink-secondary)]">
+                                网卡与 IP ({snapshot.networkInterfaces.length})
                               </div>
-                              <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
-                                {networkRx} MB/s
-                              </div>
-                            </div>
-                            <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
-                              <div className="flex items-center gap-1 text-[11.5px] text-[var(--ink-secondary)]">
-                                <ArrowUpIcon size={10} />
-                                <span>网络上行</span>
-                              </div>
-                              <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
-                                {networkTx} MB/s
-                              </div>
-                            </div>
-                            <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
-                              <div className="text-[11.5px] text-[var(--ink-secondary)]">
-                                磁盘读
-                              </div>
-                              <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
-                                {snapshot.diskReadMBps !== undefined
-                                  ? `${snapshot.diskReadMBps} MB/s`
-                                  : '--'}
-                              </div>
-                            </div>
-                            <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
-                              <div className="text-[11.5px] text-[var(--ink-secondary)]">
-                                磁盘写
-                              </div>
-                              <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
-                                {snapshot.diskWriteMBps !== undefined
-                                  ? `${snapshot.diskWriteMBps} MB/s`
-                                  : '--'}
-                              </div>
-                            </div>
-                            {snapshot.gpuMemoryPercent !== undefined && (
-                              <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
-                                <div className="text-[11.5px] text-[var(--ink-secondary)]">
-                                  GPU 显存
+                              {snapshot.networkInterfaces.map((nic) => (
+                                <div
+                                  key={nic.name}
+                                  title={`${nic.name}: ${nic.addresses.join(', ')}`}
+                                  className="flex items-baseline justify-between gap-2 font-mono text-[10.5px] leading-snug tabular-nums"
+                                >
+                                  <span className="w-16 shrink-0 truncate text-[var(--ink-secondary)]">
+                                    {nic.name}
+                                  </span>
+                                  <span className="min-w-0 flex-1 truncate text-right text-[var(--ink-primary)]">
+                                    {nic.addresses.join(' · ')}
+                                  </span>
                                 </div>
-                                <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
-                                  {snapshot.gpuMemoryPercent}%
-                                </div>
-                              </div>
-                            )}
-                            {snapshot.gpuTempC !== undefined && (
-                              <div className="rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2">
-                                <div className="text-[11.5px] text-[var(--ink-secondary)]">
-                                  GPU 温度
-                                </div>
-                                <div className="mt-1 font-mono text-[13px] font-medium tabular-nums text-[var(--ink-primary)]">
-                                  {snapshot.gpuTempC}°C
-                                </div>
-                              </div>
-                            )}
-                          </div>
+                              ))}
+                            </div>
+                          )}
 
-                          <div className="mt-2.5 flex items-start justify-between gap-3 border-t border-[var(--border-hairline)] pt-2.5 text-[12px]">
-                            <div className="min-w-0">
-                              <div className="text-[var(--ink-secondary)]">系统负载</div>
-                              <div className="mt-0.5 truncate font-mono tabular-nums text-[var(--ink-primary)]">
-                                {snapshot.loadAverage
-                                  ? snapshot.loadAverage.map((n) => n.toFixed(2)).join(' / ')
-                                  : '--'}
+                          {hasGpu && (
+                            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-lg bg-[var(--bg-subtle)]/55 px-2 py-1 text-[10.5px]">
+                              <span
+                                className="min-w-0 truncate font-medium text-[var(--ink-primary)]"
+                                title={snapshot.gpuName}
+                              >
+                                {snapshot.gpuName ?? 'GPU'}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums text-[var(--ink-secondary)]">
+                                {snapshot.gpuMemoryUsedMB !== undefined &&
+                                  snapshot.gpuMemoryTotalMB !== undefined && (
+                                    <span>
+                                      显存{' '}
+                                      <span className="text-[var(--ink-primary)]">
+                                        {formatMemSize(snapshot.gpuMemoryUsedMB)}/
+                                        {formatMemSize(snapshot.gpuMemoryTotalMB)}
+                                      </span>
+                                    </span>
+                                  )}
+                                {snapshot.gpuTempC !== undefined && (
+                                  <span className="text-[var(--ink-primary)]">
+                                    {snapshot.gpuTempC}°C
+                                  </span>
+                                )}
+                                {snapshot.gpuPowerW !== undefined && (
+                                  <span>{snapshot.gpuPowerW}W</span>
+                                )}
                               </div>
                             </div>
-                            <div className="min-w-0 text-right">
-                              <div className="text-[var(--ink-secondary)]">运行时长</div>
-                              <div className="mt-0.5 truncate font-mono tabular-nums text-[var(--ink-primary)]">
-                                {snapshot.uptime ?? '--'}
+                          )}
+
+                          {(snapshot.diskReadMBps !== undefined ||
+                            snapshot.diskWriteMBps !== undefined ||
+                            (snapshot.diskPartitions && snapshot.diskPartitions.length > 0)) && (
+                            <div className="mt-1.5 space-y-1 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
+                                <span>
+                                  磁盘分区
+                                  {snapshot.diskPartitions?.length
+                                    ? ` (${snapshot.diskPartitions.length})`
+                                    : ''}
+                                </span>
+                                {(snapshot.diskReadMBps !== undefined ||
+                                  snapshot.diskWriteMBps !== undefined) && (
+                                  <span className="flex items-center gap-2 font-mono tabular-nums text-[var(--ink-primary)]">
+                                    <span>
+                                      <span style={{ color: METRIC_GREEN }}>读 </span>
+                                      {formatThroughput(snapshot.diskReadMBps)}
+                                    </span>
+                                    <span>
+                                      <span style={{ color: METRIC_RED }}>写 </span>
+                                      {formatThroughput(snapshot.diskWriteMBps)}
+                                    </span>
+                                  </span>
+                                )}
                               </div>
+                              {snapshot.diskPartitions?.map((part) => (
+                                <div
+                                  key={`${part.device ?? ''}:${part.mount}`}
+                                  title={`${part.device ?? ''} → ${part.mount} (${part.usedGB}/${part.totalGB} GB)`}
+                                  className="flex items-center gap-1.5 font-mono text-[10.5px] leading-tight tabular-nums"
+                                >
+                                  <span className="w-16 shrink-0 truncate text-[var(--ink-primary)]">
+                                    {part.mount}
+                                  </span>
+                                  <div className="h-[4px] flex-1 overflow-hidden rounded-full bg-[var(--border-hairline)]">
+                                    <div
+                                      className="h-full rounded-full"
+                                      style={{
+                                        width: `${Math.max(part.percent > 0 ? 4 : 0, part.percent)}%`,
+                                        backgroundColor: getRingColor(part.percent, METRIC_BLUE)
+                                      }}
+                                    />
+                                  </div>
+                                  <span className="shrink-0 text-[10px] text-[var(--ink-secondary)]">
+                                    {formatDiskGB(part.usedGB)}/{formatDiskGB(part.totalGB)}
+                                  </span>
+                                  <span className="w-7 shrink-0 text-right text-[var(--ink-primary)]">
+                                    {part.percent}%
+                                  </span>
+                                </div>
+                              ))}
                             </div>
-                          </div>
+                          )}
                         </>
                       )}
                     </section>
