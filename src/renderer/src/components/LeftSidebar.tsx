@@ -202,6 +202,7 @@ export function LeftSidebar({
     left: number
     top: number
   } | null>(null)
+  const [hoveredRowKey, setHoveredRowKey] = useState<string | null>(null)
 
   const sidebarRef = useRef<HTMLElement>(null)
   const listContainerRef = useRef<HTMLDivElement>(null)
@@ -216,6 +217,7 @@ export function LeftSidebar({
     id: string
     rowEl: HTMLElement
   } | null>(null)
+  const hoveredRowKeyRef = useRef<string | null>(null)
   const flipSnapshotRef = useRef<{
     rects: Map<string, DOMRect>
     flyingKey: string
@@ -240,6 +242,8 @@ export function LeftSidebar({
 
   const clearThreadInfoCard = () => {
     hoverCardTargetRef.current = null
+    hoveredRowKeyRef.current = null
+    setHoveredRowKey(null)
     if (hoverCardTimerRef.current !== null) {
       window.clearTimeout(hoverCardTimerRef.current)
       hoverCardTimerRef.current = null
@@ -257,6 +261,17 @@ export function LeftSidebar({
       window.clearTimeout(hoverCardDismissTimerRef.current)
       hoverCardDismissTimerRef.current = null
     }
+  }
+
+  const markRowHovered = (rowKey: string) => {
+    hoveredRowKeyRef.current = rowKey
+    setHoveredRowKey((current) => (current === rowKey ? current : rowKey))
+  }
+
+  const clearRowHovered = (rowKey: string) => {
+    if (hoveredRowKeyRef.current !== rowKey) return
+    hoveredRowKeyRef.current = null
+    setHoveredRowKey((current) => (current === rowKey ? null : current))
   }
 
   const scheduleHoverCardDismiss = (kind: 'thread' | 'project', id: string) => {
@@ -866,6 +881,7 @@ export function LeftSidebar({
     const isLeaving = leavingIds.has(thread.id)
     const flipId = keyPrefix === 'recent' ? `recent-thread:${thread.id}` : `thread:${thread.id}`
     const rowKey = `${keyPrefix}:${thread.id}`
+    const isHovered = hoveredRowKey === rowKey
 
     return (
       <Collapse
@@ -881,9 +897,16 @@ export function LeftSidebar({
           data-thread-row-key={rowKey}
           data-selected={isSelected ? 'true' : undefined}
           data-row-hover-host="true"
+          data-row-hovered={isHovered ? 'true' : undefined}
           draggable
-          onMouseEnter={(event) => scheduleThreadInfoCard(thread, event.currentTarget)}
-          onMouseLeave={() => scheduleHoverCardDismiss('thread', thread.id)}
+          onMouseEnter={(event) => {
+            markRowHovered(rowKey)
+            scheduleThreadInfoCard(thread, event.currentTarget)
+          }}
+          onMouseLeave={() => {
+            clearRowHovered(rowKey)
+            scheduleHoverCardDismiss('thread', thread.id)
+          }}
           onDragStart={(e) => {
             clearThreadInfoCard()
             e.dataTransfer.setData('text/ggterm-thread-id', thread.id)
@@ -897,7 +920,7 @@ export function LeftSidebar({
           className={`group relative flex min-w-0 cursor-grab items-center rounded-lg transition-colors active:cursor-grabbing ${
             isSelected || isActive
               ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
-              : isContextTarget
+              : isContextTarget || isHovered
                 ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
                 : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
           }`}
@@ -998,6 +1021,8 @@ export function LeftSidebar({
 
     const isLeaving = leavingIds.has(project.id)
     const isDragOver = dragOverProjectId === project.id
+    const projectRowKey = `project:${project.id}`
+    const isHovered = hoveredRowKey === projectRowKey
 
     return (
       <Collapse
@@ -1012,8 +1037,15 @@ export function LeftSidebar({
             data-project-menu="true"
             data-menu-open={isMenuOpen ? 'true' : undefined}
             data-row-hover-host="true"
-            onMouseEnter={(event) => scheduleProjectInfoCard(project, event.currentTarget)}
-            onMouseLeave={() => scheduleHoverCardDismiss('project', project.id)}
+            data-row-hovered={isHovered ? 'true' : undefined}
+            onMouseEnter={(event) => {
+              markRowHovered(projectRowKey)
+              scheduleProjectInfoCard(project, event.currentTarget)
+            }}
+            onMouseLeave={() => {
+              clearRowHovered(projectRowKey)
+              scheduleHoverCardDismiss('project', project.id)
+            }}
             onDragOver={(e) => {
               if (!e.dataTransfer.types.includes('text/ggterm-thread-id')) return
               e.preventDefault()
@@ -1041,7 +1073,7 @@ export function LeftSidebar({
             className={`group relative flex min-w-0 items-center rounded-lg text-[var(--ink-primary)] transition-colors ${
               isDragOver
                 ? 'bg-[var(--accent-soft-bg)] ring-1 ring-[var(--accent)]'
-                : isMenuOpen
+                : isMenuOpen || isHovered
                   ? 'bg-[var(--bg-hover)]'
                   : 'hover:bg-[var(--bg-hover)]'
             }`}

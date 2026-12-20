@@ -498,6 +498,7 @@
 
 [data-row-hover-host]:hover > .sidebar-row-action-layer,
 [data-row-hover-host]:focus-within > .sidebar-row-action-layer,
+[data-row-hovered='true'] > .sidebar-row-action-layer,
 [data-row-hover-host][data-menu-open='true'] > .sidebar-row-action-layer {
   visibility: visible;
   pointer-events: auto;
@@ -512,6 +513,7 @@
 
 [data-row-hover-host]:hover > .sidebar-row-status,
 [data-row-hover-host]:focus-within > .sidebar-row-status,
+[data-row-hovered='true'] > .sidebar-row-status,
 [data-row-hover-host][data-menu-open='true'] > .sidebar-row-status {
   opacity: 0;
 }
