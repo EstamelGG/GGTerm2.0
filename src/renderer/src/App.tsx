@@ -494,6 +494,8 @@ export function App() {
   activeProjectIdRef.current = activeProjectId
   const activeNavRef = useRef(activeNav)
   activeNavRef.current = activeNav
+  const settingsOpenRef = useRef(settingsOpen)
+  settingsOpenRef.current = settingsOpen
   const navigateRef = useRef(navigate)
   navigateRef.current = navigate
   const sessionKeyRef = useRef(sessionKey)
@@ -827,11 +829,11 @@ export function App() {
         if (nextList === list) return prev
         return { ...prev, [event.threadId]: nextList }
       })
-      const focused =
+      const isViewingThread =
+        !settingsOpenRef.current &&
         activeNavRef.current === 'chat' &&
-        activeThreadIdRef.current === event.threadId &&
-        document.hasFocus()
-      if (!focused) {
+        activeThreadIdRef.current === event.threadId
+      if (!isViewingThread) {
         const target = threadsRef.current.find((thread) => thread.id === event.threadId)
         if (target && !target.isUnread) {
           setThreads((prev) =>
