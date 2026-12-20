@@ -764,6 +764,12 @@ export function App() {
       setSubAgents(data.subAgents)
       setAuditLogs(data.auditLogs)
       setResourceAuthorizations(data.resourceAuthorizations)
+      const nextScheduledTasks = data.settings.scheduledTasks ?? []
+      setSettings((prev) =>
+        JSON.stringify(prev.scheduledTasks) === JSON.stringify(nextScheduledTasks)
+          ? prev
+          : { ...prev, scheduledTasks: nextScheduledTasks }
+      )
     } catch {
       // Keep the current workspace visible when a background refresh fails.
     }

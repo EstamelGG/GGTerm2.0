@@ -97,18 +97,18 @@ export function WorkspaceLayout({
           )}
 
           {/* Allow chat popovers to extend over the sidebar. Only a full-width drawer needs clipping. */}
-          <div className={`flex min-w-0 flex-1 bg-[var(--bg-canvas)] ${
+          <div className={`flex min-h-0 min-w-0 flex-1 bg-[var(--bg-canvas)] ${
             integratedTitleBar ? 'mac-workspace' : ''
           } ${drawerFullscreen || drawerSnapAnimating ? 'overflow-clip' : ''}`}>
             <div
               className={
                 drawerFullscreen || drawerSnapAnimating
-                  ? 'min-w-0 flex-1 overflow-hidden'
-                  : 'flex min-w-0 flex-1 flex-col'
+                  ? 'min-h-0 min-w-0 flex-1 overflow-hidden'
+                  : 'flex min-h-0 min-w-0 flex-1 flex-col'
               }
             >
               <div
-                className="flex h-full min-w-0 flex-1 flex-col"
+                className="flex h-full min-h-0 min-w-0 flex-1 flex-col"
                 style={
                   drawerFullscreen || drawerSnapAnimating
                     ? {

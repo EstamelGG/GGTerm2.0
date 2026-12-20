@@ -1320,7 +1320,7 @@ export function SecondaryViews({
     : searchFilter.matchedFolders.size > 0 || searchFilter.matchedHosts.size > 0
 
   return (
-    <main className="@container flex min-w-0 flex-1 flex-col">
+    <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       <header className={`app-drag-region flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-3.5 ${
         integratedTitleBar ? 'mac-pane-title h-10' : 'h-11'
       }`}>

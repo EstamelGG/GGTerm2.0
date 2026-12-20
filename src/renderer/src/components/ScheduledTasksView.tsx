@@ -1,4 +1,5 @@
 import { useMemo, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type {
   ApprovalPolicy,
   HostRecord,
@@ -10,7 +11,18 @@ import type {
   ScheduledTaskSchedule
 } from '@shared/types'
 import { formatScheduledRunAt, getLocalTimezone, getNextScheduledRunAt } from '@shared/scheduled-tasks'
-import { ActivityRingIcon, CheckIcon, ClockTaskIcon, CloseIcon, PlusIcon, TrashIcon } from './Icons'
+import { useDismissable } from '../hooks/useDismissable'
+import { ConfirmDialog } from './ConfirmDialog'
+import {
+  ActivityRingIcon,
+  CheckIcon,
+  ClockTaskIcon,
+  CloseIcon,
+  EditPencilIcon,
+  PlayIcon,
+  PlusIcon,
+  TrashIcon
+} from './Icons'
 import { Select, type SelectOption } from './Select'
 
 interface ScheduledTasksViewProps {
@@ -46,6 +58,16 @@ type Draft = {
   modelId: string
   reasoningEffort: ReasoningEffort
 }
+
+type PendingConfirmation =
+  | { kind: 'delete'; taskId: string; taskName: string }
+  | {
+      kind: 'toggle'
+      taskId: string
+      taskName: string
+      currentlyEnabled: boolean
+      scheduleLabel: string
+    }
 
 const WEEKDAY_OPTIONS = [[1, '一'], [2, '二'], [3, '三'], [4, '四'], [5, '五'], [6, '六'], [7, '日']] as const
 const TIMEZONE_OPTIONS = ['Asia/Shanghai', 'UTC', 'America/Los_Angeles', 'America/New_York', 'Europe/London', 'Asia/Tokyo']
@@ -152,7 +174,7 @@ function Toggle({ checked, onChange, label }: { checked: boolean; onChange: () =
   return (
     <button type="button" role="switch" aria-checked={checked} onClick={onChange} className="flex h-10 w-full items-center justify-between rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-left text-[13px] transition-colors hover:bg-[var(--bg-hover)]">
       <span>{label}</span>
-      <span className={`relative h-5 w-9 rounded-full transition-colors ${checked ? 'bg-[var(--accent)]' : 'bg-[var(--bg-subtle)]'}`}><span className={`absolute top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${checked ? 'translate-x-4' : 'translate-x-0.5'}`} /></span>
+      <span className={`relative h-5 w-9 rounded-full transition-colors ${checked ? 'bg-[var(--accent)]' : 'bg-[var(--bg-subtle)]'}`}><span className={`absolute left-0 top-0.5 h-4 w-4 rounded-full bg-white shadow-sm transition-transform ${checked ? 'translate-x-4' : 'translate-x-0.5'}`} /></span>
     </button>
   )
 }
@@ -164,9 +186,23 @@ export function ScheduledTasksView({
   const [draft, setDraft] = useState<Draft | null>(null)
   const [saving, setSaving] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
-  const [filter, setFilter] = useState<'all' | 'enabled'>('enabled')
+  const [filter, setFilter] = useState<'all' | 'enabled' | 'running'>('all')
   const [advancedOpen, setAdvancedOpen] = useState(true)
-  const visibleTasks = useMemo(() => tasks.filter((task) => filter === 'all' || task.enabled), [filter, tasks])
+  const [pendingConfirm, setPendingConfirm] = useState<PendingConfirmation | null>(null)
+  const visibleTasks = useMemo(() => {
+    if (filter === 'enabled') return tasks.filter((task) => task.enabled)
+    if (filter === 'running') return tasks.filter((task) => task.lastRunStatus === 'running')
+    return tasks
+  }, [filter, tasks])
+
+  useDismissable({
+    open: draft !== null,
+    onDismiss: () => {
+      if (!saving) setDraft(null)
+    },
+    closeOnOutsideClick: false,
+    restoreFocus: true
+  })
 
   const saveDraft = async () => {
     if (!draft || !draft.name.trim() || !draft.prompt.trim()) return
@@ -202,6 +238,41 @@ export function ScheduledTasksView({
     await onSave(tasks.map((item) => item.id === task.id ? { ...item, enabled, nextRunAt: enabled ? getNextScheduledRunAt(item.schedule) : null, updatedAt: Date.now() } : item))
   }
   const removeTask = async (taskId: string) => onSave(tasks.filter((task) => task.id !== taskId))
+  const requestDeleteDraft = () => {
+    if (!draft?.id || saving) return
+    setPendingConfirm({
+      kind: 'delete',
+      taskId: draft.id,
+      taskName: draft.name.trim() || '该计划任务'
+    })
+  }
+  const requestToggleTask = (task: ScheduledTask) => {
+    setPendingConfirm({
+      kind: 'toggle',
+      taskId: task.id,
+      taskName: task.name,
+      currentlyEnabled: task.enabled,
+      scheduleLabel: scheduleLabel(task.schedule)
+    })
+  }
+  const confirmPendingAction = async () => {
+    const pending = pendingConfirm
+    if (!pending) return
+    setPendingConfirm(null)
+    if (pending.kind === 'delete') {
+      setSaving(true)
+      setRunError(null)
+      try {
+        await removeTask(pending.taskId)
+        setDraft((current) => (current?.id === pending.taskId ? null : current))
+      } finally {
+        setSaving(false)
+      }
+      return
+    }
+    const target = tasks.find((task) => task.id === pending.taskId)
+    if (target) await toggleTask(target)
+  }
   const runTask = async (task: ScheduledTask) => {
     setRunError(null)
     const result = await onRun(task.id)
@@ -211,20 +282,111 @@ export function ScheduledTasksView({
 
   const activeCount = tasks.filter((task) => task.enabled).length
   const runningCount = tasks.filter((task) => task.lastRunStatus === 'running').length
+  const summaryCards = [
+    { key: 'all' as const, label: '全部计划', value: tasks.length },
+    { key: 'enabled' as const, label: '已启用', value: activeCount },
+    { key: 'running' as const, label: '正在执行', value: runningCount }
+  ]
+  const emptyMessage =
+    filter === 'enabled'
+      ? '没有已启用的计划任务'
+      : filter === 'running'
+        ? '当前没有正在执行的任务'
+        : '还没有计划任务'
+  const confirmation = (() => {
+    if (!pendingConfirm) return null
+    if (pendingConfirm.kind === 'delete') {
+      return {
+        title: '删除计划任务？',
+        description: `确定删除「${pendingConfirm.taskName}」吗？删除后无法恢复。`,
+        confirmLabel: '删除',
+        tone: 'danger' as const
+      }
+    }
+    return {
+      title: pendingConfirm.currentlyEnabled ? '停用计划任务？' : '启用计划任务？',
+      description: pendingConfirm.currentlyEnabled
+        ? `确定停用「${pendingConfirm.taskName}」吗？停用后不会再按计划自动执行。`
+        : `确定启用「${pendingConfirm.taskName}」吗？启用后将按 ${pendingConfirm.scheduleLabel} 自动执行。`,
+      confirmLabel: pendingConfirm.currentlyEnabled ? '停用' : '启用',
+      tone: 'primary' as const
+    }
+  })()
   const modelOptions: SelectOption[] = models.map((model) => ({ value: model.id, label: model.label, sublabel: model.providerName }))
   const timezoneOptions: SelectOption[] = Array.from(new Set([getLocalTimezone(), ...(draft ? [draft.timezone] : []), ...TIMEZONE_OPTIONS])).map((value) => ({ value, label: value }))
   const projectOptions: SelectOption[] = [{ value: '', label: '不归入项目' }, ...projects.map((project) => ({ value: project.id, label: project.name }))]
 
   return (
-    <div className="flex-1 overflow-y-auto px-5 py-5"><div className="mx-auto max-w-[820px] space-y-4">
+    <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5"><div className="mx-auto max-w-[820px] space-y-4">
       <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-[20px] font-semibold text-[var(--ink-primary)]">计划任务</h2><p className="mt-1 text-[13px] text-[var(--ink-secondary)]">按指定时间自动创建会话并执行 Agent 任务</p></div><button type="button" onClick={() => { setRunError(null); setDraft(emptyDraft(defaultModelId, defaultReasoningEffort)) }} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"><PlusIcon size={13} /> 新建计划</button></div>
-      <div className="grid grid-cols-3 gap-2">{[["已启用", activeCount], ["正在执行", runningCount], ["全部计划", tasks.length]].map(([label, value]) => <div key={String(label)} className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5"><div className="text-[11.5px] text-[var(--ink-secondary)]">{label}</div><div className="mt-1 text-[18px] font-semibold">{value}</div></div>)}</div>
+      <div className="grid grid-cols-3 gap-2">
+        {summaryCards.map((card) => {
+          const selected = filter === card.key
+          return (
+            <button
+              key={card.key}
+              type="button"
+              aria-pressed={selected}
+              onClick={() => setFilter(card.key)}
+              className={`rounded-xl border px-3 py-2.5 text-left transition-colors ${
+                selected
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--border-control)] hover:bg-[var(--bg-hover)]'
+              }`}
+            >
+              <div className="text-[11.5px] text-[var(--ink-secondary)]">{card.label}</div>
+              <div className="mt-1 text-[18px] font-semibold text-[var(--ink-primary)]">
+                {card.value}
+              </div>
+            </button>
+          )
+        })}
+      </div>
       {runError && <div className="rounded-lg bg-[var(--status-err-bg)] px-3 py-2 text-[12.5px] text-[var(--status-err-ink)]">{runError}</div>}
-      {draft && <div className="rounded-2xl border border-[var(--border-control)] bg-[var(--bg-elevated)] p-4" style={{ boxShadow: 'var(--shadow-popover)' }}>
-        <div className="mb-3 flex items-center justify-between"><h3 className="font-medium">{draft.id ? '编辑计划任务' : '新建计划任务'}</h3><button type="button" onClick={() => setDraft(null)} aria-label="关闭计划任务表单" className="text-[var(--ink-secondary)]"><CloseIcon size={14} /></button></div>
-        <div className="grid gap-3">
+      {draft && createPortal(
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1px]"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget && !saving) setDraft(null)
+          }}
+        >
+          <form
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="scheduled-task-dialog-title"
+            onSubmit={(event) => {
+              event.preventDefault()
+              void saveDraft()
+            }}
+            className="flex max-h-[min(820px,88dvh)] w-full max-w-[860px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+            style={{ boxShadow: 'var(--shadow-popover)' }}
+          >
+            <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-5 py-3.5">
+              <div className="min-w-0">
+                <h2
+                  id="scheduled-task-dialog-title"
+                  className="truncate text-[17px] font-semibold text-[var(--ink-primary)]"
+                >
+                  {draft.id ? '编辑计划任务' : '新建计划任务'}
+                </h2>
+                <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
+                  配置执行内容、触发周期与运行范围
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setDraft(null)}
+                disabled={saving}
+                aria-label="关闭计划任务表单"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
+              >
+                <CloseIcon size={14} />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              <div className="grid gap-3">
           <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="任务名称，例如：每日检查 WireGuard" className="h-9 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[13px]" />
-          <textarea value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} rows={3} placeholder="让 Agent 定期执行什么任务？" className="resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px]" />
+          <textarea value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} rows={8} placeholder="让 Agent 定期执行什么任务？" className="min-h-[190px] resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] leading-relaxed" />
           <div className="grid gap-2.5 sm:grid-cols-3">
             <div className="flex flex-col gap-1">
               <span className="text-[12px] text-[var(--ink-secondary)]">重复规则</span>
@@ -362,11 +524,157 @@ export function ScheduledTasksView({
               />
             </div>
           )}
-          <div className="flex justify-end gap-2"><button type="button" onClick={() => setDraft(null)} className="h-8 rounded-lg px-3 text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]">取消</button><button type="button" disabled={saving || !draft.name.trim() || !draft.prompt.trim()} onClick={() => void saveDraft()} className="h-8 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[13px] font-medium text-[var(--btn-solid-ink)] disabled:opacity-50">{saving ? '保存中…' : '保存计划'}</button></div>
+              </div>
+            </div>
+            <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-panel)] px-5 py-3">
+              <div>
+                {draft.id && (
+                  <button
+                    type="button"
+                    onClick={requestDeleteDraft}
+                    disabled={saving}
+                    aria-label="删除计划任务"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--status-err-bg)] px-3.5 text-[13px] font-medium text-[var(--status-err-ink)] transition-opacity hover:opacity-90 disabled:opacity-40"
+                  >
+                    <TrashIcon size={13} />
+                    删除计划
+                  </button>
+                )}
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setDraft(null)}
+                  disabled={saving}
+                  className="h-9 rounded-xl px-3.5 text-[14px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
+                >
+                  取消
+                </button>
+                <button
+                  type="submit"
+                  disabled={saving || !draft.name.trim() || !draft.prompt.trim()}
+                  className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
+                >
+                  {saving ? '保存中…' : '保存计划'}
+                </button>
+              </div>
+            </div>
+          </form>
+        </div>,
+        document.body
+      )}
+      {visibleTasks.length === 0 ? (
+        <div className="rounded-2xl border border-dashed border-[var(--border-hairline)] px-5 py-12 text-center text-[13.5px] text-[var(--ink-secondary)]">
+          <ClockTaskIcon size={22} className="mx-auto mb-2 opacity-60" />
+          {emptyMessage}
         </div>
-      </div>}
-      <div className="flex items-center gap-1 rounded-lg bg-[var(--bg-subtle)] p-1 text-[12.5px]"><button type="button" onClick={() => setFilter('enabled')} className={`rounded-md px-2.5 py-1 ${filter === 'enabled' ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm' : 'text-[var(--ink-secondary)]'}`}>已启用</button><button type="button" onClick={() => setFilter('all')} className={`rounded-md px-2.5 py-1 ${filter === 'all' ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm' : 'text-[var(--ink-secondary)]'}`}>全部</button></div>
-      {visibleTasks.length === 0 ? <div className="rounded-2xl border border-dashed border-[var(--border-hairline)] px-5 py-12 text-center text-[13.5px] text-[var(--ink-secondary)]"><ClockTaskIcon size={22} className="mx-auto mb-2 opacity-60" />还没有计划任务</div> : <div className="space-y-2">{visibleTasks.map((task) => <div key={task.id} className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4"><div className="flex items-start justify-between gap-3"><div className="min-w-0"><div className="flex items-center gap-2"><h3 className="truncate text-[14px] font-semibold">{task.name}</h3><span className={`rounded-full px-2 py-0.5 text-[11px] ${task.enabled ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]' : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'}`}>{task.enabled ? '已启用' : '已停用'}</span></div><p className="mt-1 line-clamp-2 text-[13px] text-[var(--ink-secondary)]">{task.prompt}</p></div><div className="flex shrink-0 gap-1"><button type="button" onClick={() => void runTask(task)} className="h-7 rounded-lg bg-[var(--bg-subtle)] px-2.5 text-[12px] hover:bg-[var(--bg-hover)]">立即运行</button><button type="button" onClick={() => setDraft(draftFromTask(task))} className="h-7 rounded-lg px-2 text-[12px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]">编辑</button><button type="button" onClick={() => void removeTask(task.id)} aria-label="删除计划任务" className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] hover:bg-[var(--status-err-bg)]"><TrashIcon size={13} /></button></div></div><div className="mt-3 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[var(--ink-secondary)]"><span>{scheduleLabel(task.schedule)}</span><span>下次执行：{formatScheduledRunAt(task.nextRunAt, task.schedule.timezone)}</span><span>{task.hostIds.length ? `主机 ${task.hostIds.length} 台` : '未绑定主机'}</span><button type="button" onClick={() => void toggleTask(task)} className="ml-auto text-[var(--accent-link)]">{task.enabled ? '停用' : '启用'}</button></div>{task.lastRunThreadId && <button type="button" onClick={() => onOpenThread(task.lastRunThreadId!)} className="mt-2 inline-flex items-center gap-1 text-[12px] text-[var(--accent-link)] hover:underline">{task.lastRunStatus === 'completed' ? <CheckIcon size={12} /> : <ActivityRingIcon size={12} />}查看最近一次执行</button>}</div>)}</div>}
+      ) : (
+        <div className="space-y-2">
+          {visibleTasks.map((task) => (
+            <div
+              key={task.id}
+              className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4"
+            >
+              <div className="flex items-center justify-between gap-4">
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="truncate text-[14px] font-semibold">{task.name}</h3>
+                    <span
+                      className={`shrink-0 rounded-full px-2 py-0.5 text-[11px] ${
+                        task.enabled
+                          ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
+                          : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                      }`}
+                    >
+                      {task.enabled ? '已启用' : '已停用'}
+                    </span>
+                    {task.lastRunThreadId && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenThread(task.lastRunThreadId!)}
+                        title="打开最近一次执行会话"
+                        className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-soft-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-80"
+                      >
+                        {task.lastRunStatus === 'completed' ? (
+                          <CheckIcon size={10} />
+                        ) : (
+                          <ActivityRingIcon size={10} />
+                        )}
+                        查看最近一次执行
+                      </button>
+                    )}
+                  </div>
+                  <p className="mt-1 line-clamp-2 text-[13px] text-[var(--ink-secondary)]">
+                    {task.prompt}
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[var(--ink-secondary)]">
+                    <span>{scheduleLabel(task.schedule)}</span>
+                    <span>
+                      下次执行：{formatScheduledRunAt(task.nextRunAt, task.schedule.timezone)}
+                    </span>
+                    <span>{task.hostIds.length ? `主机 ${task.hostIds.length} 台` : '未绑定主机'}</span>
+                  </div>
+                </div>
+                <span
+                  aria-hidden="true"
+                  className="w-px shrink-0 self-stretch bg-[var(--border-hairline)]"
+                />
+                <div className="flex shrink-0 flex-col items-start justify-center gap-1 self-center">
+                  <button
+                    type="button"
+                    onClick={() => void runTask(task)}
+                    className="inline-flex h-6 items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 text-[11.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    <PlayIcon size={10} />
+                    <span>立即运行</span>
+                  </button>
+                  <button
+                    type="button"
+                    role="switch"
+                    aria-checked={task.enabled}
+                    aria-label="启用计划任务"
+                    title={task.enabled ? '点击停用计划任务' : '点击启用计划任务'}
+                    onClick={() => requestToggleTask(task)}
+                    className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <span>启用</span>
+                    <span
+                      className={`relative h-[18px] w-8 rounded-full transition-colors ${
+                        task.enabled ? 'bg-[var(--accent)]' : 'bg-[var(--bg-subtle)]'
+                      }`}
+                    >
+                      <span
+                        className={`absolute left-0 top-0.5 h-3.5 w-3.5 rounded-full bg-white shadow-sm transition-transform ${
+                          task.enabled ? 'translate-x-3.5' : 'translate-x-0.5'
+                        }`}
+                      />
+                    </span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDraft(draftFromTask(task))}
+                    className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <EditPencilIcon size={10} />
+                    <span>编辑</span>
+                  </button>
+                </div>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+      {confirmation && (
+        <ConfirmDialog
+          open
+          title={confirmation.title}
+          description={confirmation.description}
+          confirmLabel={confirmation.confirmLabel}
+          tone={confirmation.tone}
+          onCancel={() => setPendingConfirm(null)}
+          onConfirm={() => void confirmPendingAction()}
+        />
+      )}
     </div></div>
   )
 }

@@ -1443,7 +1443,7 @@ export function CenterStage({
   const canOfferSaveAsProject = !activeProject
 
   return (
-    <main className="@container flex min-w-0 flex-1 flex-col">
+    <main className="@container flex min-h-0 min-w-0 flex-1 flex-col">
       <header className={`app-drag-region relative flex shrink-0 items-center justify-between px-2.5 @[440px]:px-3.5 ${
         integratedTitleBar ? 'mac-pane-title h-10 gap-2' : 'h-11'
       } ${drawerCollapsed ? '' : 'border-b border-[var(--border-panel)]'}`}>
