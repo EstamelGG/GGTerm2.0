@@ -1032,7 +1032,7 @@ export function SettingsPage({
                   aria-pressed={selected}
                   title={`${choice.label} · ${choice.description}`}
                   onClick={() => void onSave({ theme: choice.value })}
-                  className={`relative h-[46px] w-[70px] overflow-hidden rounded-xl border p-1 transition-all ${
+                  className={`relative h-[46px] w-[70px] overflow-hidden rounded-xl border p-1 transition-[border-color,box-shadow] ${
                     selected
                       ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/20'
                       : 'border-[var(--border-hairline)] hover:border-[var(--border-control)]'
@@ -1310,7 +1310,7 @@ export function SettingsPage({
               onClick={() =>
                 void onSave({ defaultApprovalPolicy: option.value as ApprovalPolicy })
               }
-              className={`flex w-full items-center justify-between gap-5 rounded-xl border px-4 py-3.5 text-left transition-all ${
+              className={`flex w-full items-center justify-between gap-5 rounded-xl border px-4 py-3.5 text-left transition-[border-color,background-color] ${
                 selected
                   ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]'
                   : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--border-control)] hover:bg-[var(--bg-hover)]'

@@ -104,9 +104,7 @@ export function TooltipLayer() {
     }
 
     const hideBubble = () => {
-      clearTimer()
-      setActive(null)
-      setPosition(null)
+      dismiss(true)
     }
 
     document.addEventListener('mouseover', onMouseOver, true)

@@ -691,6 +691,8 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  .animate-spin,
+  .animate-pulse,
   .activity-ring,
   .field-shake,
   .conversation-card-enter,
@@ -709,6 +711,8 @@
 }
 
 :root[data-reduce-motion='true'] .activity-ring,
+:root[data-reduce-motion='true'] .animate-spin,
+:root[data-reduce-motion='true'] .animate-pulse,
 :root[data-reduce-motion='true'] .field-shake,
 :root[data-reduce-motion='true'] .conversation-card-enter,
 :root[data-reduce-motion='true'] .user-message-enter,

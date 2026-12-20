@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode
 } from 'react'
+import { isReducedMotion } from '../utils/motion'
 
 interface OverflowEdges {
   left: boolean
@@ -120,7 +121,7 @@ export function HoverScrollText({
   const mask = getOverflowMask(overflowEdges)
 
   useEffect(() => {
-    if (!autoScroll) return
+    if (!autoScroll || isReducedMotion()) return
     const el = ref.current
     if (!el) return
 
