@@ -692,10 +692,17 @@ export function CenterStage({
   useEffect(() => {
     const frame = requestAnimationFrame(() => {
       if (!document.hasFocus()) return
+      if (
+        composerFocusSignal === 0 &&
+        document.activeElement &&
+        document.activeElement !== document.body
+      ) {
+        return
+      }
       textareaRef.current?.focus({ preventScroll: true })
     })
     return () => cancelAnimationFrame(frame)
-  }, [activeProjectId, activeThreadId, composerFocusSignal])
+  }, [composerFocusSignal])
 
   useDismissable({
     open: slashMenuOpen,

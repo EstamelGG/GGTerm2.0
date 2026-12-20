@@ -1684,6 +1684,7 @@ export function App() {
         void bridge.updateThread(threadId, { isUnread: false })
       }
       navigate({ nav: 'chat', projectId: target.projectId, threadId })
+      setComposerFocusSignal((value) => value + 1)
     }
   }
 
