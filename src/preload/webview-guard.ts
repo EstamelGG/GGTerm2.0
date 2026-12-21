@@ -20,7 +20,8 @@ const FOCUS_GUARD_SCRIPT = `(() => {
 
   const canAcceptProgrammaticFocus = () => {
     try {
-      return document.hasFocus();
+      if (document.hasFocus()) return true;
+      return navigator.userActivation ? navigator.userActivation.isActive === true : false;
     } catch {}
     return false;
   };

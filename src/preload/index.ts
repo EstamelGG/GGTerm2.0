@@ -1,4 +1,4 @@
-import { contextBridge, ipcRenderer } from 'electron'
+import { contextBridge, ipcRenderer, webUtils } from 'electron'
 import {
   IPC_CHANNELS,
   type AbortAgentInput,
@@ -177,6 +177,17 @@ const bridge: GGTermBridgeAPI = {
   onWindowMaximizedChange: (listener) => subscribe(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, listener),
   quitApp: () => ipcRenderer.send(IPC_CHANNELS.APP_QUIT),
   editAction: (action: EditAction) => ipcRenderer.send(IPC_CHANNELS.EDIT_ACTION, action),
+  getPathForFile: (file) => {
+    try {
+      return webUtils.getPathForFile(
+        file as Parameters<typeof webUtils.getPathForFile>[0]
+      )
+    } catch {
+      return ''
+    }
+  },
+  inspectLocalPaths: (paths: string[]) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILE_INSPECT_PATHS, paths),
   listLocalDirectory: (path, baseDir) =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_LIST_DIRECTORY, path, baseDir),
   readLocalFile: (path, baseDir) => ipcRenderer.invoke(IPC_CHANNELS.FILE_READ, path, baseDir),

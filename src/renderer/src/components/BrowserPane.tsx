@@ -16,6 +16,7 @@ import {
   type BrowserFavorite,
   type BrowserHistoryEntry
 } from '../utils/browser-library'
+import { shouldRelinquishBrowserViewFocus } from '../utils/browser-view-focus'
 import {
   ActivityRingIcon,
   ChevronLeftIcon,
@@ -222,7 +223,7 @@ export function BrowserPane({
     const syncWebviewInert = () => {
       const webview = webviewRef.current
       if (!webview) return
-      const shouldBlockFocus = !isActive || agentLocked || !document.hasFocus()
+      const shouldBlockFocus = shouldRelinquishBrowserViewFocus(isActive, agentLocked)
       webview.inert = shouldBlockFocus
       if (shouldBlockFocus) {
         try {
@@ -233,12 +234,6 @@ export function BrowserPane({
       }
     }
     syncWebviewInert()
-    window.addEventListener('focus', syncWebviewInert)
-    window.addEventListener('blur', syncWebviewInert)
-    return () => {
-      window.removeEventListener('focus', syncWebviewInert)
-      window.removeEventListener('blur', syncWebviewInert)
-    }
   }, [agentLocked, isActive])
 
   useEffect(() => {
@@ -272,7 +267,7 @@ export function BrowserPane({
     if (!initialUrl) return
 
     const shouldRelinquishFocus = () =>
-      !isActiveRef.current || agentLockedRef.current || !document.hasFocus()
+      shouldRelinquishBrowserViewFocus(isActiveRef.current, agentLockedRef.current)
     const blurIfNeeded = () => {
       const relinquish = shouldRelinquishFocus()
       webview.inert = relinquish

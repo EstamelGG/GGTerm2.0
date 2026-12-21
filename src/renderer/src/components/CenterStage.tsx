@@ -111,6 +111,7 @@ import { TaskActivity } from './TaskActivity'
 import { UserChoiceCard } from './UserChoiceCard'
 import { VirtualMessageList } from './VirtualMessageList'
 import { useDismissable } from '../hooks/useDismissable'
+import { getBridge } from '../state/bridge'
 import {
   fileToImageAttachment,
   MAX_IMAGE_ATTACHMENTS
@@ -156,6 +157,7 @@ interface CenterStageProps {
   onComposerDraftChange: (value: string) => void
   onAddLocalDir: (dirPath: string) => void
   onAddLocalFiles: (filePaths: string[]) => void
+  onAddLocalResources: (dirs: string[], files: string[]) => void
   onPickLocalDir: () => Promise<string | null>
   onPickLocalFiles: () => Promise<string[]>
   onOpenHostPicker: (onConfirmed?: (pickedAliases: string[]) => void) => void
@@ -418,6 +420,7 @@ export function CenterStage({
   onComposerDraftChange,
   onAddLocalDir,
   onAddLocalFiles,
+  onAddLocalResources,
   onPickLocalDir,
   onPickLocalFiles,
   onOpenHostPicker,
@@ -464,6 +467,7 @@ export function CenterStage({
   const [decidingToolCalls, setDecidingToolCalls] = useState<Set<string>>(() => new Set())
   const [pendingImages, setPendingImages] = useState<ImageAttachmentInput[]>([])
   const [imageError, setImageError] = useState<string | null>(null)
+  const [isFileDragActive, setIsFileDragActive] = useState(false)
   const [replyPrediction, setReplyPrediction] = useState<{
     key: string
     text: string
@@ -481,6 +485,7 @@ export function CenterStage({
   const copiedResetTimerRef = useRef<number | null>(null)
   const composerDraftRef = useRef(composerDraft)
   composerDraftRef.current = composerDraft
+  const fileDragDepthRef = useRef(0)
   const draftUrlMentionsRef = useRef(draftUrlMentions)
   draftUrlMentionsRef.current = draftUrlMentions
   const onPredictComposerRef = useRef(onPredictComposer)
@@ -1022,6 +1027,7 @@ export function CenterStage({
     const picked = await onPickLocalDir()
     if (picked) {
       onAddLocalDir(picked)
+      insertResourceLinks([picked])
     }
   }
 
@@ -1030,6 +1036,7 @@ export function CenterStage({
     const picked = await onPickLocalFiles()
     if (picked.length > 0) {
       onAddLocalFiles(picked)
+      insertResourceLinks(picked)
     }
   }
 
@@ -1042,6 +1049,35 @@ export function CenterStage({
       el.focus({ preventScroll: true })
       el.setSelectionRange(nextCaret, nextCaret)
     })
+  }
+
+  const insertResourceLinks = (paths: string[]) => {
+    if (paths.length === 0) return
+    const insertedTokens = paths.join(' ')
+    const currentDraft = composerDraftRef.current
+    const textarea = textareaRef.current
+    const focused = textarea && document.activeElement === textarea
+    const start = focused
+      ? (textarea.selectionStart ?? currentDraft.length)
+      : currentDraft.length
+    const end = focused
+      ? (textarea.selectionEnd ?? currentDraft.length)
+      : currentDraft.length
+    const before = currentDraft.slice(0, start)
+    const after = currentDraft.slice(end)
+    const leading = before && !/\s$/.test(before) ? ' ' : ''
+    const hasExistingWhitespace = after.length > 0 && /^\s/.test(after)
+    const trailing = hasExistingWhitespace ? '' : ' '
+    const inserted = `${leading}${insertedTokens}${trailing}`
+    onComposerDraftChange(`${before}${inserted}${after}`)
+    setMentionDismissed(true)
+    focusComposerAt(
+      start +
+        leading.length +
+        insertedTokens.length +
+        trailing.length +
+        (hasExistingWhitespace ? 1 : 0)
+    )
   }
 
   const insertSlashCommand = (def: SlashCommandDef) => {
@@ -1086,13 +1122,13 @@ export function CenterStage({
     if (candidate.kind === 'action') {
       const insertPicked = (items: string[]) => {
         if (!items.length) return
-        const inserted = items.map((item) => `@${item}`).join(' ')
+        const inserted = items.join(' ')
         const currentDraft = composerDraftRef.current
         if (currentDraft === draftSnapshot) {
           const { nextText, nextCaret } = applyAutocompleteInsertion(
             currentDraft,
             triggerSnapshot,
-            inserted
+            `${inserted} `
           )
           onComposerDraftChange(nextText)
           focusComposerAt(nextCaret)
@@ -1132,12 +1168,12 @@ export function CenterStage({
     focusComposerAt(nextCaret)
   }
 
+  const isImageFile = (file: File) =>
+    file.type.startsWith('image/') ||
+    /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)
+
   const addImageFiles = async (files: File[]) => {
-    const imageFiles = files.filter(
-      (file) =>
-        file.type.startsWith('image/') ||
-        /\.(png|jpe?g|webp|gif|bmp)$/i.test(file.name)
-    )
+    const imageFiles = files.filter(isImageFile)
     if (imageFiles.length === 0) return
     const available = Math.max(0, MAX_IMAGE_ATTACHMENTS - pendingImages.length)
     if (available === 0) {
@@ -1164,6 +1200,64 @@ export function CenterStage({
             : '图片添加失败'
           : null
     )
+  }
+
+  const handleDroppedFiles = async (files: File[]) => {
+    const bridge = getBridge()
+    const fileByInput = new Map<string, File>()
+    const inputPaths: string[] = []
+    for (const file of files) {
+      const path = (
+        bridge.getPathForFile(file) ||
+        (file as File & { path?: string }).path ||
+        ''
+      ).trim()
+      if (!path || fileByInput.has(path)) continue
+      fileByInput.set(path, file)
+      inputPaths.push(path)
+    }
+    if (inputPaths.length === 0) {
+      setImageError('无法读取拖入文件的本机路径，请使用桌面端')
+      return
+    }
+
+    try {
+      const inspected = await bridge.inspectLocalPaths(inputPaths)
+      if (!inspected.ok) {
+        setImageError(inspected.error ?? '无法识别拖入的本机文件或目录')
+        return
+      }
+      const dirs: string[] = []
+      const localFiles: string[] = []
+      const mentionPaths: string[] = []
+      const imageFiles: File[] = []
+      for (const entry of inspected.entries) {
+        if (entry.kind === 'directory') {
+          dirs.push(entry.path)
+          mentionPaths.push(entry.path)
+        } else if (entry.kind === 'file') {
+          localFiles.push(entry.path)
+          mentionPaths.push(entry.path)
+          const source = fileByInput.get(entry.input)
+          if (source && isImageFile(source)) imageFiles.push(source)
+        }
+      }
+      const uniqueMentions = Array.from(new Set(mentionPaths))
+      if (uniqueMentions.length === 0) {
+        setImageError('仅支持添加本机文件或目录')
+        return
+      }
+      setImageError(null)
+      onAddLocalResources(Array.from(new Set(dirs)), Array.from(new Set(localFiles)))
+      insertResourceLinks(uniqueMentions)
+      if (imageFiles.length > 0) {
+        void addImageFiles(imageFiles)
+      }
+    } catch (error) {
+      setImageError(
+        error instanceof Error ? error.message : '读取拖入资源失败'
+      )
+    }
   }
 
   const handleImageInputChange = (event: ChangeEvent<HTMLInputElement>) => {
@@ -1867,7 +1961,9 @@ export function CenterStage({
                 role="menuitem"
                 onClick={() => {
                   setPlusMenuOpen(false)
-                  onOpenHostPicker()
+                  onOpenHostPicker((pickedAliases) => {
+                    insertResourceLinks(pickedAliases)
+                  })
                 }}
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
               >
@@ -2086,26 +2182,53 @@ export function CenterStage({
           )}
 
           <div
-            className={`rounded-2xl border bg-[var(--bg-elevated)] px-3.5 pb-2.5 pt-3 ${
-              isSessionActive
-                ? 'composer-frame-running border-transparent'
-                : 'border-[var(--border-hairline)]'
+            className={`relative rounded-2xl border bg-[var(--bg-elevated)] px-3.5 pb-2.5 pt-3 ${
+              isFileDragActive
+                ? 'border-[var(--accent)] ring-2 ring-[var(--accent-soft-bg)]'
+                : isSessionActive
+                  ? 'composer-frame-running border-transparent'
+                  : 'border-[var(--border-hairline)]'
             }`}
             style={{ boxShadow: 'var(--shadow-composer)' }}
+            onDragEnter={(event) => {
+              if (!Array.from(event.dataTransfer.types).includes('Files')) return
+              event.preventDefault()
+              fileDragDepthRef.current += 1
+              setIsFileDragActive(true)
+            }}
             onDragOver={(event) => {
               if (Array.from(event.dataTransfer.types).includes('Files')) {
                 event.preventDefault()
+                event.dataTransfer.dropEffect = 'copy'
               }
             }}
+            onDragLeave={(event) => {
+              if (!Array.from(event.dataTransfer.types).includes('Files')) return
+              fileDragDepthRef.current = Math.max(0, fileDragDepthRef.current - 1)
+              if (fileDragDepthRef.current === 0) setIsFileDragActive(false)
+            }}
             onDrop={(event) => {
-              const files = Array.from(event.dataTransfer.files).filter((file) =>
-                file.type.startsWith('image/')
-              )
-              if (files.length === 0) return
+              const hasFiles = Array.from(event.dataTransfer.types).includes('Files')
+              const files = Array.from(event.dataTransfer.files)
+              if (files.length === 0) {
+                for (const item of Array.from(event.dataTransfer.items)) {
+                  if (item.kind !== 'file') continue
+                  const file = item.getAsFile()
+                  if (file) files.push(file)
+                }
+              }
+              if (!hasFiles && files.length === 0) return
               event.preventDefault()
-              void addImageFiles(files)
+              fileDragDepthRef.current = 0
+              setIsFileDragActive(false)
+              if (files.length > 0) void handleDroppedFiles(files)
             }}
           >
+            {isFileDragActive && (
+              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft-bg)]/90 px-4 text-center text-[12.5px] font-medium text-[var(--accent-soft-ink)]">
+                释放以添加本机文件或目录
+              </div>
+            )}
             {isEditingHistory && editingMessage && (
               <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-subtle)] px-2 py-1.5 text-[12px] text-[var(--ink-secondary)]">
                 <span className="flex min-w-0 items-center gap-1.5">

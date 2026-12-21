@@ -120,6 +120,7 @@ export const IPC_CHANNELS = {
   APP_QUIT: 'ggterm:app:quit',
   EDIT_ACTION: 'ggterm:edit:action',
   FILE_LIST_DIRECTORY: 'ggterm:file:list-directory',
+  FILE_INSPECT_PATHS: 'ggterm:file:inspect-paths',
   FILE_READ: 'ggterm:file:read',
   FILE_READ_REMOTE: 'ggterm:file:read-remote',
   FILE_WRITE: 'ggterm:file:write',
@@ -277,6 +278,21 @@ export interface ListLocalDirectoryResult {
   entries?: LocalFileEntry[]
   total?: number
   truncated?: boolean
+  error?: string
+}
+
+export type InspectedLocalPathKind = 'file' | 'directory' | 'missing' | 'other'
+
+export interface InspectedLocalPathEntry {
+  input: string
+  path: string
+  kind: InspectedLocalPathKind
+  error?: string
+}
+
+export interface InspectLocalPathsResult {
+  ok: boolean
+  entries: InspectedLocalPathEntry[]
   error?: string
 }
 
@@ -684,6 +700,8 @@ export interface GGTermBridgeAPI {
   onWindowMaximizedChange: (listener: (maximized: boolean) => void) => () => void
   quitApp: () => void
   editAction: (action: EditAction) => void
+  getPathForFile: (file: unknown) => string
+  inspectLocalPaths: (paths: string[]) => Promise<InspectLocalPathsResult>
   listLocalDirectory: (path: string, baseDir?: string) => Promise<ListLocalDirectoryResult>
   readLocalFile: (path: string, baseDir?: string) => Promise<ReadLocalFileResult>
   readRemoteFile: (input: ReadRemoteFileInput) => Promise<ReadRemoteFileResult>

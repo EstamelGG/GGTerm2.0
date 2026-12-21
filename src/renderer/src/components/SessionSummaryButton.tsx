@@ -16,6 +16,7 @@ import {
 } from '@shared/composer-directives'
 import { formatBrowserTabTitle } from '@shared/browser-url'
 import { useDismissable } from '../hooks/useDismissable'
+import { collectActiveSummaryHostIds } from '../utils/summary-active-hosts'
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -49,6 +50,7 @@ interface SummaryHost {
   alias: string
   address: string
   commandCount: number
+  isActive: boolean
 }
 
 interface SummaryPage {
@@ -231,6 +233,7 @@ export function SessionSummaryButton({
     }
 
     const hostsById = new Map(hosts.map((host) => [host.id, host]))
+    const activeHostIds = collectActiveSummaryHostIds(messages, subAgents, auditLogs)
     const summaryHosts: SummaryHost[] = Array.from(hostIds)
       .map((hostId): SummaryHost | null => {
         const host = hostsById.get(hostId)
@@ -243,7 +246,8 @@ export function SessionSummaryButton({
             address.port && address.port !== 22
               ? `${address.hostname}:${address.port}`
               : address.hostname,
-          commandCount: commandCountByHost.get(host.id) ?? 0
+          commandCount: commandCountByHost.get(host.id) ?? 0,
+          isActive: activeHostIds.has(host.id)
         }
       })
       .filter((host): host is SummaryHost => host !== null)
@@ -339,8 +343,13 @@ export function SessionSummaryButton({
                   >
                     <HostNodeIcon
                       size={14}
-                      className="shrink-0 text-[var(--ink-secondary)]"
+                      className={`shrink-0 transition-colors ${
+                        host.isActive
+                          ? 'summary-host-active-icon'
+                          : 'text-[var(--ink-secondary)]'
+                      }`}
                     />
+                    {host.isActive && <span className="sr-only">活跃中</span>}
                     <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-primary)]">
                       {host.alias}
                       <span className="ml-1.5 font-mono text-[11.5px] font-normal text-[var(--ink-secondary)]">

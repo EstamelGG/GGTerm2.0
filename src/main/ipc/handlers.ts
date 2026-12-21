@@ -115,6 +115,7 @@ import { getSessionTempDir, removeSessionTempDir } from '../local/default-worksp
 import type { ManagedShellSession, ShellSessionOutput } from '../shell/types'
 import { sanitizeTerminalOutput } from '../shell/session-buffer'
 import {
+  inspectLocalPaths,
   listLocalDirectory,
   openLocalPathExternal,
   readLocalFile,
@@ -1097,6 +1098,11 @@ export function registerIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.FILE_LIST_DIRECTORY,
     (_event, targetPath: string, baseDir?: string) => listLocalDirectory(targetPath, baseDir)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.FILE_INSPECT_PATHS,
+    (_event, paths: string[]) => inspectLocalPaths(Array.isArray(paths) ? paths : [])
   )
 
   ipcMain.handle(

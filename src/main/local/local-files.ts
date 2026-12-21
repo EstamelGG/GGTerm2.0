@@ -5,6 +5,8 @@ import { shell } from 'electron'
 import type {
   ListLocalDirectoryResult,
   LocalFileEntry,
+  InspectedLocalPathEntry,
+  InspectLocalPathsResult,
   OpenLocalPathResult,
   ReadLocalFileResult,
   WriteLocalFileResult
@@ -134,6 +136,43 @@ export async function listLocalDirectory(
   } catch (error) {
     return { ok: false, path: resolved || undefined, error: formatFileError(error) }
   }
+}
+
+export async function inspectLocalPaths(
+  paths: readonly string[]
+): Promise<InspectLocalPathsResult> {
+  const inputs = Array.isArray(paths) ? paths.slice(0, 100) : []
+  const entries = await Promise.all(
+    inputs.map(async (raw): Promise<InspectedLocalPathEntry> => {
+      const input = typeof raw === 'string' ? raw.trim() : ''
+      if (!input) {
+        return { input, path: '', kind: 'other', error: '路径为空' }
+      }
+      let resolved = ''
+      try {
+        resolved = resolveLocalPath(input)
+        const stats = await fs.stat(resolved)
+        return {
+          input,
+          path: resolved,
+          kind: stats.isDirectory()
+            ? 'directory'
+            : stats.isFile()
+              ? 'file'
+              : 'other'
+        }
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code
+        return {
+          input,
+          path: resolved || input,
+          kind: code === 'ENOENT' || code === 'ENOTDIR' ? 'missing' : 'other',
+          error: formatFileError(error)
+        }
+      }
+    })
+  )
+  return { ok: true, entries }
 }
 
 export async function readLocalFile(

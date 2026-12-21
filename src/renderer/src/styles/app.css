@@ -580,6 +580,21 @@
   animation: ggterm-spin 1.4s linear infinite;
 }
 
+@keyframes ggterm-host-active-blink {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.32;
+  }
+}
+
+.summary-host-active-icon {
+  color: var(--status-ok-dot);
+  animation: ggterm-host-active-blink 2.4s ease-in-out infinite;
+}
+
 @keyframes ggterm-shake {
   0%,
   100% {
@@ -825,6 +840,7 @@
   .animate-spin,
   .animate-pulse,
   .activity-ring,
+  .summary-host-active-icon,
   .field-shake,
   .conversation-card-enter,
   .user-message-enter,
@@ -844,6 +860,7 @@
 :root[data-reduce-motion='true'] .activity-ring,
 :root[data-reduce-motion='true'] .animate-spin,
 :root[data-reduce-motion='true'] .animate-pulse,
+:root[data-reduce-motion='true'] .summary-host-active-icon,
 :root[data-reduce-motion='true'] .field-shake,
 :root[data-reduce-motion='true'] .conversation-card-enter,
 :root[data-reduce-motion='true'] .user-message-enter,

@@ -1116,6 +1116,15 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       const command = action === 'select-all' ? 'selectAll' : action
       if (typeof document !== 'undefined') document.execCommand(command)
     },
+    getPathForFile: (file) => {
+      const candidate = file as { path?: unknown } | null
+      return typeof candidate?.path === 'string' ? candidate.path : ''
+    },
+    inspectLocalPaths: async () => ({
+      ok: false,
+      entries: [],
+      error: '浏览器预览模式无法读取本机拖放路径，请使用桌面端'
+    }),
     listLocalDirectory: async (path, baseDir) =>
       (await listPickedDirectory(path, baseDir)) ?? {
         ok: false,

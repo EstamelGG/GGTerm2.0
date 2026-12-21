@@ -1577,6 +1577,27 @@ export function App() {
     void syncContextToActiveSession(selectedLocalDirs, selectedHostIds, nextFiles)
   }
 
+  const handleAddLocalResources = (dirs: string[], files: string[]) => {
+    const nextDirs = Array.from(
+      new Set([...selectedLocalDirs, ...dirs.filter((dir) => dir.trim().length > 0)])
+    )
+    const nextFiles = Array.from(
+      new Set([
+        ...selectedLocalFiles,
+        ...files.filter((file) => file.trim().length > 0)
+      ])
+    )
+    if (
+      nextDirs.length === selectedLocalDirs.length &&
+      nextFiles.length === selectedLocalFiles.length
+    ) {
+      return
+    }
+    setSelectedLocalDirs(nextDirs)
+    setSelectedLocalFiles(nextFiles)
+    void syncContextToActiveSession(nextDirs, selectedHostIds, nextFiles)
+  }
+
   const handleRemoveLocalFile = (filePath: string) => {
     const nextFiles = selectedLocalFiles.filter((file) => file !== filePath)
     setSelectedLocalFiles(nextFiles)
@@ -2746,6 +2767,7 @@ export function App() {
               onComposerDraftChange={setComposerDraft}
               onAddLocalDir={handleAddLocalDir}
               onAddLocalFiles={handleAddLocalFiles}
+              onAddLocalResources={handleAddLocalResources}
               onPickLocalDir={() => bridge.pickLocalDirectory()}
               onPickLocalFiles={() => bridge.pickLocalFiles()}
               onOpenHostPicker={openSessionHostPicker}
