@@ -204,7 +204,10 @@ app.whenReady().then(async () => {
     })
   }
 
-  const browserDownloads = configureBrowserSession()
+  const browserDownloads = configureBrowserSession({
+    shouldTrustCertificateHost: (hostname) =>
+      browserController?.shouldTrustCertificateHost(hostname) ?? false
+  })
   if (process.platform === 'darwin' && app.dock) {
     const iconPath = resolveAppIconPath()
     const dockIcon = iconPath ? nativeImage.createFromPath(iconPath) : null
@@ -286,8 +289,8 @@ app.whenReady().then(async () => {
     mcpGateway
   )
   void mcpGateway.restart(db.getSettings().mcpGateway)
-  app.on('certificate-error', (event, contents, url, _error, _certificate, callback) => {
-    if (browserController?.shouldTrustCertificate(contents.id, url)) {
+  app.on('certificate-error', (event, _contents, url, _error, _certificate, callback) => {
+    if (browserController?.shouldTrustCertificate(url)) {
       event.preventDefault()
       callback(true)
     }

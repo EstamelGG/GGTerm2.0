@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
+import { isMutatingBrowserEvalExpression } from '@shared/browser-eval-policy'
 import { errorMessage } from '@shared/error-message'
 import {
   buildTestHopFromHost,
@@ -3457,9 +3458,9 @@ export function createAgentTools(
         reason: z.string().min(1)
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
-        const mutationPattern =
-          /\b(fetch|XMLHttpRequest|sendBeacon|WebSocket|EventSource|localStorage|sessionStorage|indexedDB|cookie|open|close|alert|confirm|prompt|eval|Function)\b|\.(click|submit|requestSubmit|remove|replaceWith|append|prepend|appendChild|insertBefore|insertAdjacentHTML|insertAdjacentElement|setAttribute|removeAttribute|dispatchEvent|focus|assign|replace|reload)\s*\(|\.(innerHTML|outerHTML|textContent|value|href|src)\s*=[^=]/
-        const category = mutationPattern.test(input.expression) ? 'mutation' : 'readonly'
+        const category = isMutatingBrowserEvalExpression(input.expression)
+          ? 'mutation'
+          : 'readonly'
         return executor.runGated({
           toolName: 'browser_eval',
           toolCallId,

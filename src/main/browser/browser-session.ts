@@ -96,9 +96,17 @@ export class BrowserDownloadTracker {
   }
 }
 
-export function configureBrowserSession(): BrowserDownloadTracker {
+export function configureBrowserSession(options?: {
+  shouldTrustCertificateHost?: (hostname: string) => boolean
+}): BrowserDownloadTracker {
   const tracker = new BrowserDownloadTracker()
   const browserSession = session.fromPartition(BROWSER_SESSION_PARTITION)
+  if (options?.shouldTrustCertificateHost) {
+    browserSession.setCertificateVerifyProc((request, callback) => {
+      if (options.shouldTrustCertificateHost?.(request.hostname)) callback(0)
+      else callback(-3)
+    })
+  }
   browserSession.on('will-download', (_event, item) => {
     const suggestedFilename = path.basename(item.getFilename()) || 'download'
     item.setSaveDialogOptions({

@@ -12,6 +12,7 @@ import {
 } from 'electron'
 import { errorMessage } from '@shared/error-message'
 import { isCertificateErrorMessage, normalizeBrowserUrl } from '@shared/browser-url'
+import { getCertificateTrustHost } from '@shared/certificate-trust'
 import {
   IPC_CHANNELS,
   type BrowserAgentControlState,
@@ -557,7 +558,7 @@ export class BrowserController {
   private readonly pageRuntimeByContents = new Set<number>()
   private readonly backendNodeByRefByContents = new Map<number, Map<string, number>>()
   private readonly inspectedUrlByContents = new Map<number, string>()
-  private readonly trustedCertificateOrigins = new Map<number, Set<string>>()
+  private readonly trustedCertificateHosts = new Set<string>()
   private readonly lastCursorPos = new Map<number, { x: number; y: number }>()
   private readonly agentControlByTab = new Map<string, BrowserAgentControlState>()
   private readonly agentTabByOwner = new Map<string, string>()
@@ -584,28 +585,21 @@ export class BrowserController {
   }
 
   allowCertificate(tabId: string, rawUrl: string): boolean {
-    const entry = this.views.get(tabId)
-    if (!entry) return false
-    let origin: string
-    try {
-      origin = new URL(rawUrl).origin
-    } catch {
-      return false
-    }
-    const origins = this.trustedCertificateOrigins.get(entry.webContentsId) ?? new Set<string>()
-    origins.add(origin)
-    this.trustedCertificateOrigins.set(entry.webContentsId, origins)
+    if (!this.views.has(tabId)) return false
+    const host = getCertificateTrustHost(rawUrl)
+    if (!host) return false
+    this.trustedCertificateHosts.add(host)
     return true
   }
 
-  shouldTrustCertificate(webContentsId: number, rawUrl: string): boolean {
-    const origins = this.trustedCertificateOrigins.get(webContentsId)
-    if (!origins) return false
-    try {
-      return origins.has(new URL(rawUrl).origin)
-    } catch {
-      return false
-    }
+  shouldTrustCertificate(rawUrl: string): boolean {
+    const host = getCertificateTrustHost(rawUrl)
+    return Boolean(host && this.trustedCertificateHosts.has(host))
+  }
+
+  shouldTrustCertificateHost(hostname: string): boolean {
+    const host = getCertificateTrustHost(hostname)
+    return Boolean(host && this.trustedCertificateHosts.has(host))
   }
 
   private broadcastAgentControl(tabId: string, state: BrowserAgentControlState): void {
@@ -946,7 +940,6 @@ export class BrowserController {
     const existing = this.views.get(tabId)
     if (existing) {
       this.lastCursorPos.delete(existing.webContentsId)
-      this.trustedCertificateOrigins.delete(existing.webContentsId)
       this.pageRuntimeByContents.delete(existing.webContentsId)
       this.backendNodeByRefByContents.delete(existing.webContentsId)
       this.inspectedUrlByContents.delete(existing.webContentsId)
@@ -1913,13 +1906,13 @@ export class BrowserController {
         kind: 'click',
         label: shortLabel
       })
-      await delay(170)
+      await delay(60)
 
       if (resolved.href && resolved.anchorTarget === '_blank') {
         const nextUrl = normalizeBrowserUrl(resolved.href)
         if (nextUrl) {
           await this.loadUrlOn(contents, nextUrl)
-          await delay(180)
+          await delay(80)
           return {
             ok: true,
             ...(await this.getPageInfo(contents)),
@@ -1944,7 +1937,7 @@ export class BrowserController {
         false
       )
       if (!clicked) return { ok: false, error: '页面元素无法执行点击，请重新调用 browser_inspect' }
-      await delay(clickCount > 1 ? 260 : 180)
+      await delay(clickCount > 1 ? 120 : 80)
       if (contents.isLoading()) {
         await this.waitForNavigation(contents, () => {}).catch(() => {})
       }
@@ -2011,7 +2004,7 @@ export class BrowserController {
           kind: 'type',
           label: resolved.label ? `输入 ${resolved.label.slice(0, 18)}` : '输入文本'
         })
-        await delay(140)
+        await delay(60)
       }
 
       const updated = await contents.executeJavaScript(
@@ -2027,7 +2020,7 @@ export class BrowserController {
         false
       )
       if (!updated) return { ok: false, error: '页面元素无法填写，请重新调用 browser_inspect' }
-      await delay(180)
+      await delay(80)
       if (contents.isLoading()) {
         await this.waitForNavigation(contents, () => {}).catch(() => {})
       }
@@ -2093,9 +2086,9 @@ export class BrowserController {
           false
         )
         if (!dispatched) return { ok: false, error: '页面未接受该按键' }
-        await delay(35)
+        await delay(15)
       }
-      await delay(120)
+      await delay(60)
       return {
         ok: true,
         ...(await this.getPageInfo(contents)),
@@ -2184,7 +2177,7 @@ export class BrowserController {
         kind: 'type',
         label: resolved.label ? `粘贴 ${resolved.label.slice(0, 18)}` : '粘贴内容'
       })
-      await delay(140)
+      await delay(60)
       const pastedText = input.text ?? (await readClipboardText())
       const pasted = await contents.executeJavaScript(
         String.raw`
@@ -2199,7 +2192,7 @@ export class BrowserController {
         false
       )
       if (!pasted) return { ok: false, error: '页面元素无法粘贴，请重新调用 browser_inspect' }
-      await delay(180)
+      await delay(80)
       return {
         ok: true,
         ...(await this.getPageInfo(contents)),
@@ -2243,7 +2236,7 @@ export class BrowserController {
         })()`,
         false
       )) as BrowserViewportInfo
-      await delay(120)
+      await delay(60)
       return {
         ok: true,
         ...(await this.getPageInfo(contents)),
@@ -2270,11 +2263,11 @@ export class BrowserController {
       const timeout = Math.max(100, Math.min(30_000, input.timeoutMs ?? 5000))
       const started = Date.now()
       if (!input.text && !input.selector) {
-        await delay(Math.min(timeout, 2000))
+        await delay(Math.min(timeout, 1000))
         return {
           ok: true,
           ...(await this.getPageInfo(contents)),
-          summary: `已等待 ${Math.min(timeout, 2000)}ms`
+          summary: `已等待 ${Math.min(timeout, 1000)}ms`
         }
       }
       const payload = JSON.stringify({
@@ -2312,7 +2305,7 @@ export class BrowserController {
             summary: `等待条件已满足（${Date.now() - started}ms）`
           }
         }
-        await delay(220)
+        await delay(120)
       }
       return {
         ok: false,
