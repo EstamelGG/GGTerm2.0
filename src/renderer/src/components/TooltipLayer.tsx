@@ -10,6 +10,16 @@ const SHOW_DELAY_MS = 280
 const GAP_PX = 6
 const VIEWPORT_MARGIN_PX = 6
 
+function normalizeTooltipText(text: string): string {
+  return text.replace(/\s+/g, ' ').trim()
+}
+
+function isRedundantVisibleTitle(el: HTMLElement, title: string): boolean {
+  const visibleText = normalizeTooltipText(el.innerText || el.textContent || '')
+  if (!visibleText || normalizeTooltipText(title) !== visibleText) return false
+  return el.scrollWidth <= el.clientWidth + 1 && el.scrollHeight <= el.clientHeight + 1
+}
+
 /**
  * Global themed tooltip layer. It replaces native browser `title` tooltips with a
  * rounded, theme-aware bubble while keeping every existing `title` attribute as the
@@ -20,7 +30,7 @@ export function TooltipLayer() {
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null)
   const bubbleRef = useRef<HTMLDivElement>(null)
   const activeElRef = useRef<HTMLElement | null>(null)
-  const originalTitleRef = useRef<string | null>(null)
+  const suppressedTitlesRef = useRef<Array<{ el: HTMLElement; title: string }>>([])
   const timerRef = useRef<number | null>(null)
 
   const clearTimer = useCallback(() => {
@@ -31,11 +41,12 @@ export function TooltipLayer() {
   }, [])
 
   const restoreTitle = useCallback(() => {
-    const el = activeElRef.current
-    const original = originalTitleRef.current
-    if (el && original !== null && !el.hasAttribute('title')) {
-      el.setAttribute('title', original)
+    for (const { el, title } of suppressedTitlesRef.current) {
+      if (el.isConnected && !el.hasAttribute('title')) {
+        el.setAttribute('title', title)
+      }
     }
+    suppressedTitlesRef.current = []
   }, [])
 
   const dismiss = useCallback(
@@ -43,7 +54,6 @@ export function TooltipLayer() {
       clearTimer()
       if (restore) restoreTitle()
       activeElRef.current = null
-      originalTitleRef.current = null
       setActive(null)
       setPosition(null)
     },
@@ -66,9 +76,19 @@ export function TooltipLayer() {
       dismiss(true)
       const title = el.getAttribute('title')
       if (!title || !title.trim()) return
+      const suppressed: Array<{ el: HTMLElement; title: string }> = []
+      let node: HTMLElement | null = el
+      while (node) {
+        const nodeTitle = node.getAttribute('title')
+        if (nodeTitle !== null) {
+          node.removeAttribute('title')
+          suppressed.push({ el: node, title: nodeTitle })
+        }
+        node = node.parentElement
+      }
+      suppressedTitlesRef.current = suppressed
       activeElRef.current = el
-      originalTitleRef.current = title
-      el.removeAttribute('title')
+      if (isRedundantVisibleTitle(el, title)) return
       scheduleShow(el, title)
     }
 

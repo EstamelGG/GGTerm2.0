@@ -369,7 +369,6 @@ function ProcessEntryRow({
         onClick={() => setExpanded((open) => !open)}
         aria-expanded={expanded}
         aria-controls={contentId}
-        title={part.summary || part.command}
         className="group flex w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left transition-colors"
       >
         <span

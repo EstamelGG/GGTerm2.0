@@ -3445,7 +3445,7 @@ export function createAgentTools(
     }),
     browser_eval: tool({
       description:
-        'Evaluate a JavaScript expression in your target embedded browser page (or the tab specified by tabId) to extract structured data (tables, lists, API docs, Shadow DOM text, or page state) in a single step instead of guessing many CSS selectors. A `helpers` argument with `querySelectorDeep(sel)` and `querySelectorAllDeep(sel)` is available. Read-only data extraction runs automatically; expressions that mutate the DOM, trigger network requests, or access storage require approval.',
+        'Evaluate a JavaScript expression in your target embedded browser page (or the tab specified by tabId) to extract structured data (tables, lists, API docs, Shadow DOM text, or page state) in a single step instead of guessing many CSS selectors. A `helpers` argument with `querySelectorDeep(sel)` and `querySelectorAllDeep(sel)` is available. Read-only data extraction runs automatically; expressions that mutate the DOM, trigger network requests, or access storage require approval. Do not use it to force-click or mutate covered/hidden elements to bypass modals, loading masks, or other UI overlays.',
       inputSchema: z.object({
         expression: z
           .string()
@@ -3524,7 +3524,7 @@ export function createAgentTools(
     }),
     browser_click: tool({
       description:
-        'Click an element in your target embedded browser page (or the tab specified by tabId). Prefer ref from browser_inspect; selector or visible text are also accepted.',
+        'Click an element in your target embedded browser page (or the tab specified by tabId). Prefer ref from browser_inspect; selector or visible text are also accepted. Check the topmost visible UI layer first: do not click elements covered by a modal, backdrop, loading mask, dropdown, or sticky overlay even if they exist in the DOM; resolve the visible overlay first.',
       inputSchema: z.object({
         ref: z.string().optional(),
         selector: z.string().optional(),
