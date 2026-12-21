@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import {
   AlertCircle,
-  CheckCircle2,
   FolderPlus,
   Pencil,
   Plus,
@@ -29,7 +29,9 @@ import {
   HostNodeIcon,
   RefreshIcon
 } from './Icons'
+import { StatusIcon, type StatusIconStatus } from './StatusIcon'
 import { SectionHeader, SettingGroup, ToggleSwitch } from './SettingsPage'
+import { useDismissable } from '../hooks/useDismissable'
 
 interface ExtensionsSettingsProps {
   settings: AppSettings
@@ -69,6 +71,11 @@ const TRANSPORT_LABELS: Record<McpTransport, string> = {
   sse: 'SSE',
   stdio: 'stdio'
 }
+
+const GATEWAY_SCOPE_OPTIONS = [
+  { value: 'local', label: '本机', host: '127.0.0.1' },
+  { value: 'lan', label: '局域网', host: '0.0.0.0' }
+] as const
 
 function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -184,11 +191,90 @@ function gatewayEndpoint(config: McpGatewayConfig): string {
   return `http://${formattedHost}:${config.port}/mcp`
 }
 
+function gatewayScopeForHost(host: string): 'local' | 'lan' {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '')
+  return normalized === '127.0.0.1' ||
+    normalized === 'localhost' ||
+    normalized === '::1'
+    ? 'local'
+    : 'lan'
+}
+
+function parseGatewayPort(raw: string): number | null {
+  const trimmed = raw.trim()
+  if (!/^\d+$/.test(trimmed)) return null
+  const port = Number(trimmed)
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : null
+}
+
 function statusTone(status: McpGatewayStatus | null): string {
   if (!status) return 'text-[var(--ink-secondary)]'
   if (status.error) return 'text-[var(--status-err-ink)]'
   if (status.running) return 'text-[var(--status-ok-ink)]'
   return 'text-[var(--ink-secondary)]'
+}
+
+function useAnimatedPrevious<T>(value: T, durationMs = 280): T | null {
+  const [previous, setPrevious] = useState<T | null>(null)
+  const currentRef = useRef(value)
+
+  useEffect(() => {
+    if (Object.is(value, currentRef.current)) return
+    setPrevious(currentRef.current)
+    currentRef.current = value
+    const timer = window.setTimeout(() => setPrevious(null), durationMs)
+    return () => window.clearTimeout(timer)
+  }, [durationMs, value])
+
+  return previous
+}
+
+function AnimatedGatewayStatusLabel({
+  label,
+  iconStatus,
+  title,
+  className
+}: {
+  label: string
+  iconStatus?: StatusIconStatus | null
+  title?: string
+  className: string
+}) {
+  const snapshot = `${iconStatus ?? 'none'}:${label}`
+  const previousSnapshot = useAnimatedPrevious(snapshot)
+  const renderSnapshot = (value: string) => {
+    const separator = value.indexOf(':')
+    const icon = value.slice(0, separator)
+    const text = value.slice(separator + 1)
+    return (
+      <>
+        {icon === 'success' && <StatusIcon status="success" size={13} />}
+        {icon === 'error' && <StatusIcon status="error" size={13} />}
+        <span>{text}</span>
+      </>
+    )
+  }
+  return (
+    <span
+      title={title ?? label}
+      className={`relative inline-flex min-w-[4em] items-center overflow-hidden ${className}`}
+    >
+      {previousSnapshot !== null && (
+        <span
+          key={`gateway-status-old-${previousSnapshot}`}
+          className="gateway-status-label-old"
+        >
+          {renderSnapshot(previousSnapshot)}
+        </span>
+      )}
+      <span
+        key={`gateway-status-new-${snapshot}`}
+        className="gateway-status-label-new"
+      >
+        {renderSnapshot(snapshot)}
+      </span>
+    </span>
+  )
 }
 
 function ResultBadge({
@@ -199,7 +285,7 @@ function ResultBadge({
   if (result.ok) {
     return (
       <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-[var(--status-ok-ink)]">
-        <CheckCircle2 size={12} />
+        <StatusIcon status="success" size={13} />
         <span>
           连接成功
           {result.tools ? ` · ${result.tools.length} 个工具` : ''}
@@ -210,7 +296,7 @@ function ResultBadge({
   }
   return (
     <div className="mt-2 flex items-start gap-1.5 text-[11.5px] text-[var(--status-err-ink)]">
-      <AlertCircle size={12} className="mt-0.5 shrink-0" />
+      <StatusIcon status="error" size={13} className="mt-0.5" />
       <span className="break-words">{result.error ?? '连接失败'}</span>
     </div>
   )
@@ -227,25 +313,31 @@ export function ExtensionsSettings({
   onGetMcpGatewayStatus,
   onPickDirectory
 }: ExtensionsSettingsProps) {
-  const gatewayNoticeTimerRef = useRef<number | null>(null)
   const copiedConfigTimerRef = useRef<number | null>(null)
+  const copiedEndpointTimerRef = useRef<number | null>(null)
 
   useEffect(() => {
     return () => {
-      if (gatewayNoticeTimerRef.current !== null) {
-        window.clearTimeout(gatewayNoticeTimerRef.current)
-      }
       if (copiedConfigTimerRef.current !== null) {
         window.clearTimeout(copiedConfigTimerRef.current)
+      }
+      if (copiedEndpointTimerRef.current !== null) {
+        window.clearTimeout(copiedEndpointTimerRef.current)
       }
     }
   }, [])
   const [gatewayDraft, setGatewayDraft] = useState<McpGatewayConfig>(settings.mcpGateway)
+  const [gatewayPortText, setGatewayPortText] = useState(() =>
+    String(settings.mcpGateway.port)
+  )
   const [gatewayStatus, setGatewayStatus] = useState<McpGatewayStatus | null>(null)
   const [gatewayBusy, setGatewayBusy] = useState(false)
-  const [gatewayError, setGatewayError] = useState<string | null>(null)
-  const [gatewayNotice, setGatewayNotice] = useState(false)
+  const [gatewayFailure, setGatewayFailure] = useState<string | null>(null)
   const [copiedConfig, setCopiedConfig] = useState(false)
+  const [copiedEndpoint, setCopiedEndpoint] = useState<string | null>(null)
+  const gatewayAppliedDraftRef = useRef(
+    `${settings.mcpGateway.port}:${settings.mcpGateway.authToken.trim()}`
+  )
 
   const [mcpEditor, setMcpEditor] = useState<McpEditorState | null>(null)
   const [mcpBusy, setMcpBusy] = useState(false)
@@ -262,17 +354,50 @@ export function ExtensionsSettings({
   const [skillEditor, setSkillEditor] = useState<SkillEditorState | null>(null)
   const [skillEditorBusy, setSkillEditorBusy] = useState(false)
   const [skillEditorError, setSkillEditorError] = useState<string | null>(null)
+  const skillEditorPanelRef = useRef<HTMLDivElement>(null)
+  const closeSkillEditor = () => {
+    if (skillEditorBusy) return
+    setSkillEditor(null)
+    setSkillEditorError(null)
+  }
+
+  useDismissable({
+    open: Boolean(skillEditor),
+    onDismiss: closeSkillEditor,
+    ignoreRefs: [skillEditorPanelRef],
+    closeOnOutsideClick: false,
+    restoreFocus: true
+  })
 
   useEffect(() => {
     setGatewayDraft(settings.mcpGateway)
+    setGatewayPortText(String(settings.mcpGateway.port))
+    gatewayAppliedDraftRef.current = `${settings.mcpGateway.port}:${settings.mcpGateway.authToken.trim()}`
   }, [settings.mcpGateway])
 
-  const refreshGatewayStatus = useCallback(async () => {
+  useEffect(() => {
+    if (!gatewayDraft.enabled) return
+    const port = parseGatewayPort(gatewayPortText)
+    if (port === null) return
+    const signature = `${port}:${gatewayDraft.authToken.trim()}`
+    if (signature === gatewayAppliedDraftRef.current) return
+    const timer = window.setTimeout(() => {
+      if (signature === gatewayAppliedDraftRef.current) return
+      void applyGateway()
+    }, 500)
+    return () => window.clearTimeout(timer)
+  }, [gatewayPortText, gatewayDraft.authToken, gatewayDraft.enabled])
+
+  const refreshGatewayStatus = useCallback(async (): Promise<McpGatewayStatus | null> => {
     try {
       const status = await onGetMcpGatewayStatus()
       setGatewayStatus(status)
+      return status
     } catch (error) {
-      setGatewayError(error instanceof Error ? error.message : '读取 MCP 服务状态失败')
+      setGatewayFailure(
+        error instanceof Error ? error.message : '读取 MCP 服务状态失败'
+      )
+      return null
     }
   }, [onGetMcpGatewayStatus])
 
@@ -294,46 +419,121 @@ export function ExtensionsSettings({
   }, [refreshGatewayStatus, refreshSkills])
 
   const applyGateway = async (override?: Partial<McpGatewayConfig>) => {
+    const next: McpGatewayConfig = {
+      ...gatewayDraft,
+      ...override
+    }
+    const host =
+      gatewayScopeForHost(next.host) === 'local' ? '127.0.0.1' : '0.0.0.0'
+    const port = parseGatewayPort(gatewayPortText)
+    const revertEnabled = () => {
+      if (override?.enabled !== undefined) {
+        setGatewayDraft((prev) => ({
+          ...prev,
+          enabled: settings.mcpGateway.enabled
+        }))
+      }
+    }
+    if (port === null || (host === '0.0.0.0' && !next.authToken.trim())) {
+      revertEnabled()
+      return
+    }
+
+    const startedAt = Date.now()
     setGatewayBusy(true)
-    setGatewayError(null)
-    setGatewayNotice(false)
+    setGatewayFailure(null)
     try {
-      const next: McpGatewayConfig = {
-        ...gatewayDraft,
-        ...override
-      }
-      const port = Number(next.port)
-      if (!Number.isInteger(port) || port < 1 || port > 65535) {
-        throw new Error('端口必须是 1 - 65535 之间的整数')
-      }
-      if (!next.host.trim()) {
-        throw new Error('请填写监听地址')
-      }
       const saved: McpGatewayConfig = {
         ...next,
-        host: next.host.trim(),
+        host,
         port,
         authToken: next.authToken.trim()
       }
+      gatewayAppliedDraftRef.current = `${saved.port}:${saved.authToken}`
+      setGatewayPortText(String(port))
       setGatewayDraft(saved)
       await onSave({ mcpGateway: saved })
-      await refreshGatewayStatus()
-      setGatewayNotice(true)
-      if (gatewayNoticeTimerRef.current !== null) {
-        window.clearTimeout(gatewayNoticeTimerRef.current)
+      const status = await refreshGatewayStatus()
+      if (saved.enabled && status && (!status.running || status.error)) {
+        const reverted: McpGatewayConfig = { ...saved, enabled: false }
+        setGatewayDraft(reverted)
+        setGatewayFailure(
+          status.error ?? 'MCP 服务启动失败，请检查端口或监听权限'
+        )
+        await onSave({ mcpGateway: reverted })
+        await refreshGatewayStatus()
+        return
       }
-      gatewayNoticeTimerRef.current = window.setTimeout(() => {
-        gatewayNoticeTimerRef.current = null
-        setGatewayNotice(false)
-      }, 1800)
+      const remainingBusyMs = 420 - (Date.now() - startedAt)
+      if (remainingBusyMs > 0) {
+        await new Promise<void>((resolve) => {
+          window.setTimeout(resolve, remainingBusyMs)
+        })
+      }
     } catch (error) {
-      setGatewayError(error instanceof Error ? error.message : '应用 MCP 服务配置失败')
+      revertEnabled()
+      setGatewayFailure(
+        error instanceof Error ? error.message : '应用 MCP 服务配置失败'
+      )
     } finally {
       setGatewayBusy(false)
     }
   }
 
-  const endpoint = gatewayStatus?.url ?? gatewayEndpoint(gatewayDraft)
+  const gatewayScope = gatewayScopeForHost(gatewayDraft.host)
+  const displayedPort = parseGatewayPort(gatewayPortText) ?? gatewayDraft.port
+  const localEndpoint = gatewayEndpoint({
+    ...gatewayDraft,
+    host: '127.0.0.1',
+    port: displayedPort
+  })
+  const lanEndpointUrls =
+    gatewayStatus?.lanAddresses && gatewayStatus.lanAddresses.length > 0
+      ? gatewayStatus.lanAddresses.map((address) =>
+          gatewayEndpoint({
+            ...gatewayDraft,
+            host: address,
+            port: displayedPort
+          })
+        )
+      : gatewayStatus?.urls &&
+          gatewayStatus.urls.length > 0 &&
+          gatewayScopeForHost(gatewayStatus.host) === 'lan'
+        ? gatewayStatus.urls
+        : [
+            gatewayEndpoint({
+              ...gatewayDraft,
+              host: '0.0.0.0',
+              port: displayedPort
+            })
+          ]
+  const endpointUrls =
+    gatewayScope === 'local' ? [localEndpoint] : lanEndpointUrls
+  const endpoint = endpointUrls[0] ?? localEndpoint
+  const gatewayPortInvalid = parseGatewayPort(gatewayPortText) === null
+  const gatewayTokenMissing =
+    gatewayScope === 'lan' && !gatewayDraft.authToken.trim()
+  const gatewayStatusLabel = gatewayBusy
+    ? '应用中'
+    : gatewayFailure || gatewayStatus?.error
+      ? '状态异常'
+      : gatewayStatus?.running
+        ? '运行中'
+        : '未启动'
+  const gatewayStatusColor = gatewayBusy
+    ? 'text-[var(--ink-secondary)]'
+    : gatewayFailure
+      ? 'text-[var(--status-err-ink)]'
+      : statusTone(gatewayStatus)
+  const gatewayStatusIcon: StatusIconStatus | null = gatewayBusy
+    ? null
+    : gatewayFailure || gatewayStatus?.error
+      ? 'error'
+      : gatewayStatus?.running
+        ? 'success'
+        : null
+  const showGatewayStatus =
+    gatewayBusy || gatewayDraft.enabled || Boolean(gatewayFailure)
   const clientConfigText = JSON.stringify(
     {
       mcpServers: {
@@ -363,6 +563,18 @@ export function ExtensionsSettings({
     copiedConfigTimerRef.current = window.setTimeout(() => {
       copiedConfigTimerRef.current = null
       setCopiedConfig(false)
+    }, 1500)
+  }
+
+  const copyGatewayEndpoint = (url: string) => {
+    void navigator.clipboard?.writeText(url)
+    setCopiedEndpoint(url)
+    if (copiedEndpointTimerRef.current !== null) {
+      window.clearTimeout(copiedEndpointTimerRef.current)
+    }
+    copiedEndpointTimerRef.current = window.setTimeout(() => {
+      copiedEndpointTimerRef.current = null
+      setCopiedEndpoint(null)
     }, 1500)
   }
 
@@ -613,146 +825,287 @@ export function ExtensionsSettings({
   return (
     <>
       <SectionHeader
-        title="插件与技能"
+        title="MCP和Skills"
         description="把 GGTerm 能力通过 MCP 提供给外部 Agent，也可接入外部 MCP 工具和本地技能目录。"
       />
 
       <SettingGroup label="对外 MCP 服务">
-        <div className="space-y-3.5 border-b border-[var(--border-hairline)] py-4">
-          <div className="flex items-start justify-between gap-4">
-            <div className="min-w-0">
-              <div className="flex items-center gap-2 text-[13.5px] font-medium text-[var(--ink-primary)]">
-                <HostNodeIcon size={14} className="text-[var(--ink-secondary)]" />
-                启用本机 MCP 网关
+        <div className="border-b border-[var(--border-hairline)] py-4">
+          <div
+            className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+            style={{ boxShadow: 'var(--shadow-composer)' }}
+          >
+            <div className="flex flex-wrap items-start justify-between gap-4 p-4">
+              <div className="flex min-w-0 flex-1 items-start gap-3">
+                <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
+                  <HostNodeIcon size={16} />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
+                      MCP 网关
+                    </h3>
+                    {showGatewayStatus && (
+                      <>
+                        <AnimatedGatewayStatusLabel
+                          label={gatewayStatusLabel}
+                          iconStatus={gatewayStatusIcon}
+                          title={
+                            gatewayFailure ??
+                            gatewayStatus?.error ??
+                            gatewayStatusLabel
+                          }
+                          className={`text-[12px] font-medium ${gatewayStatusColor}`}
+                        />
+                        {gatewayStatus?.sessions ? (
+                          <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                            · {gatewayStatus.sessions} 个会话
+                          </span>
+                        ) : null}
+                      </>
+                    )}
+                  </div>
+                  <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                    通过 Streamable HTTP 向外部 Agent 提供主机列表、SSH 执行、SFTP 和技能读取工具。
+                  </p>
+                </div>
               </div>
-              <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-                通过 Streamable HTTP 向外部 Agent 提供主机列表、SSH 执行、SFTP 和技能读取工具。
-              </p>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <div className="flex items-center gap-1.5 text-[12px] text-[var(--ink-secondary)]">
+                  <span>启用</span>
+                  <ToggleSwitch
+                    checked={gatewayDraft.enabled}
+                    disabled={gatewayBusy}
+                    onChange={(enabled) => {
+                      const generateForLan =
+                        enabled &&
+                        gatewayScope === 'lan' &&
+                        !gatewayDraft.authToken.trim()
+                      const authToken = generateForLan
+                        ? generateToken()
+                        : gatewayDraft.authToken
+                      setGatewayDraft((prev) => ({
+                        ...prev,
+                        enabled,
+                        ...(generateForLan ? { authToken } : {})
+                      }))
+                      void applyGateway({
+                        enabled,
+                        ...(generateForLan ? { authToken } : {})
+                      })
+                    }}
+                    label="启用对外 MCP 服务"
+                  />
+                </div>
+              </div>
             </div>
-            <ToggleSwitch
-              checked={gatewayDraft.enabled}
-              onChange={(enabled) => {
-                setGatewayDraft((prev) => ({ ...prev, enabled }))
-                void applyGateway({ enabled })
-              }}
-              label="启用对外 MCP 服务"
-            />
+
+            <div className="border-t border-[var(--border-hairline)] px-4 py-3.5">
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <div>
+                  <div className="text-[13px] font-medium text-[var(--ink-primary)]">
+                    监听范围
+                  </div>
+                  <div className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">
+                    本机仅当前电脑可访问；局域网允许同一网络内其他设备访问。
+                  </div>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="MCP 监听范围"
+                  className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5"
+                >
+                  {GATEWAY_SCOPE_OPTIONS.map((option) => {
+                    const selected = gatewayScope === option.value
+                    return (
+                      <button
+                        key={option.value}
+                        type="button"
+                        role="radio"
+                        aria-checked={selected}
+                        disabled={gatewayBusy}
+                        onClick={() => {
+                          if (!gatewayDraft.enabled) setGatewayFailure(null)
+                          const generateForLan =
+                            option.value === 'lan' &&
+                            !gatewayDraft.authToken.trim()
+                          const authToken = generateForLan
+                            ? generateToken()
+                            : gatewayDraft.authToken
+                          setGatewayDraft((prev) => ({
+                            ...prev,
+                            host: option.host,
+                            ...(generateForLan ? { authToken } : {})
+                          }))
+                          if (gatewayDraft.enabled) {
+                            void applyGateway({
+                              host: option.host,
+                              ...(generateForLan ? { authToken } : {})
+                            })
+                          }
+                        }}
+                        className={`inline-flex h-7 items-center rounded-md px-3 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:cursor-wait disabled:opacity-50 ${
+                          selected
+                            ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm'
+                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                        }`}
+                      >
+                        {option.label}
+                      </button>
+                    )
+                  })}
+                </div>
+              </div>
+
+              <div className="mt-3 min-w-0 rounded-lg bg-[var(--bg-subtle)]/70 px-3 py-2">
+                <div className="min-w-0 space-y-1">
+                  {endpointUrls.map((url) => {
+                    const copied = copiedEndpoint === url
+                    return (
+                      <div key={url} className="flex min-w-0 items-center gap-2">
+                        <code
+                          className="min-w-0 flex-1 truncate font-mono text-[12.5px] leading-5 text-[var(--ink-primary)]"
+                          title={url}
+                        >
+                          {url}
+                        </code>
+                        <button
+                          type="button"
+                          onClick={() => copyGatewayEndpoint(url)}
+                          aria-label={copied ? '已复制网关地址' : '复制网关地址'}
+                          title={copied ? '已复制' : '复制地址'}
+                          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          {copied ? (
+                            <CheckIcon size={12} />
+                          ) : (
+                            <CopyIcon size={12} />
+                          )}
+                        </button>
+                      </div>
+                    )
+                  })}
+                </div>
+              </div>
+            </div>
           </div>
 
-          <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_120px]">
-            <label className="block">
-              <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                监听地址
+          <p className="mt-2.5 px-1 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+            访问令牌用于校验接入客户端；切换到局域网且尚未配置时会自动生成。
+          </p>
+
+          <div className="mt-4">
+            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
+              <span className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
+                接入配置
               </span>
-              <input
-                value={gatewayDraft.host}
-                onChange={(event) =>
-                  setGatewayDraft((prev) => ({ ...prev, host: event.target.value }))
-                }
-                placeholder="127.0.0.1"
-                className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
-              />
-            </label>
-            <label className="block">
-              <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">端口</span>
-              <input
-                type="number"
-                min={1}
-                max={65535}
-                value={gatewayDraft.port}
-                onChange={(event) =>
-                  setGatewayDraft((prev) => ({
-                    ...prev,
-                    port: Number(event.target.value)
-                  }))
-                }
-                className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
-              />
-            </label>
-          </div>
+            </div>
 
-          <label className="block">
-            <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-              访问令牌（可选；监听非本机地址时必填）
-            </span>
-            <div className="flex gap-2">
-              <input
-                value={gatewayDraft.authToken}
-                onChange={(event) =>
-                  setGatewayDraft((prev) => ({ ...prev, authToken: event.target.value }))
-                }
-                placeholder="留空表示不校验令牌"
-                className="h-9 min-w-0 flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
-              />
-              <button
-                type="button"
-                onClick={() =>
-                  setGatewayDraft((prev) => ({ ...prev, authToken: generateToken() }))
-                }
-                className="inline-flex h-9 shrink-0 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-              >
-                生成
-              </button>
-            </div>
-          </label>
+            <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 p-3.5">
+                <div className="grid gap-3 sm:grid-cols-[120px_minmax(0,1fr)]">
+                  <label className="block">
+                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
+                      端口
+                      <span
+                        aria-hidden="true"
+                        className="ml-0.5 font-semibold text-[var(--status-err-dot)]"
+                      >
+                        *
+                      </span>
+                    </span>
+                    <input
+                      type="number"
+                      min={1}
+                      max={65535}
+                      value={gatewayPortText}
+                      aria-invalid={gatewayPortInvalid}
+                      onChange={(event) => {
+                        const value = event.target.value
+                        if (!gatewayDraft.enabled) setGatewayFailure(null)
+                        setGatewayPortText(value)
+                        const port = parseGatewayPort(value)
+                        if (port !== null) {
+                          setGatewayDraft((prev) => ({ ...prev, port }))
+                        }
+                      }}
+                      className={`h-9 w-full rounded-lg border px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] focus:outline-none ${
+                        gatewayPortInvalid
+                          ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)]/60 focus:border-[var(--status-err-dot)]'
+                          : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] focus:border-[var(--accent)]'
+                      }`}
+                    />
+                  </label>
+                  <label className="block">
+                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
+                      访问令牌
+                      {gatewayScope === 'lan' && (
+                        <span
+                          aria-hidden="true"
+                          className="ml-0.5 font-semibold text-[var(--status-err-dot)]"
+                        >
+                          *
+                        </span>
+                      )}
+                    </span>
+                    <div className="flex gap-2">
+                      <input
+                        value={gatewayDraft.authToken}
+                        aria-required={gatewayScope === 'lan'}
+                        onChange={(event) => {
+                          if (!gatewayDraft.enabled) setGatewayFailure(null)
+                          setGatewayDraft((prev) => ({
+                            ...prev,
+                            authToken: event.target.value
+                          }))
+                        }}
+                        placeholder={
+                          gatewayScope === 'lan'
+                            ? '输入访问令牌'
+                            : '留空表示不校验令牌'
+                        }
+                        className={`h-9 min-w-0 flex-1 rounded-lg border px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] focus:outline-none ${
+                          gatewayTokenMissing
+                            ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)]/60 focus:border-[var(--status-err-dot)]'
+                            : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] focus:border-[var(--accent)]'
+                        }`}
+                      />
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!gatewayDraft.enabled) setGatewayFailure(null)
+                          setGatewayDraft((prev) => ({
+                            ...prev,
+                            authToken: generateToken()
+                          }))
+                        }}
+                        className="inline-flex h-9 shrink-0 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                      >
+                        生成
+                      </button>
+                    </div>
+                  </label>
+                </div>
 
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div className="min-w-0 text-[12px]">
-              <span className={`font-medium ${statusTone(gatewayStatus)}`}>
-                {gatewayStatus?.error
-                  ? `状态异常：${gatewayStatus.error}`
-                  : gatewayStatus?.running
-                    ? `运行中 · ${endpoint}`
-                    : '未启动'}
-              </span>
-              {gatewayStatus?.sessions ? (
-                <span className="ml-2 text-[var(--ink-secondary)]">
-                  {gatewayStatus.sessions} 个会话
-                </span>
-              ) : null}
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/70 p-3">
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
+                      外部 Agent 接入配置
+                    </span>
+                    <button
+                      type="button"
+                      onClick={copyClientConfig}
+                      className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    >
+                      {copiedConfig ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
+                      {copiedConfig ? '已复制' : '复制配置'}
+                    </button>
+                  </div>
+                  <pre className="overflow-x-auto whitespace-pre font-mono text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                    {clientConfigText}
+                  </pre>
+                </div>
             </div>
-            <div className="flex items-center gap-2">
-              {gatewayNotice && (
-                <span className="inline-flex items-center gap-1 text-[12px] text-[var(--status-ok-ink)]">
-                  <CheckIcon size={12} />
-                  已应用
-                </span>
-              )}
-              <button
-                type="button"
-                disabled={gatewayBusy}
-                onClick={() => void applyGateway()}
-                className="inline-flex h-8 items-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
-              >
-                {gatewayBusy ? '应用中…' : '应用并重启'}
-              </button>
-            </div>
-          </div>
-
-          {gatewayError && (
-            <div className="flex items-start gap-2 rounded-lg border border-[var(--field-err-border)] bg-[var(--field-err-bg)] px-3 py-2 text-[12px] text-[var(--status-err-ink)]">
-              <AlertCircle size={13} className="mt-0.5 shrink-0" />
-              <span className="break-words">{gatewayError}</span>
-            </div>
-          )}
-
-          <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 p-3">
-            <div className="mb-2 flex items-center justify-between gap-2">
-              <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
-                外部 Agent 接入配置
-              </span>
-              <button
-                type="button"
-                onClick={copyClientConfig}
-                className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-              >
-                {copiedConfig ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                {copiedConfig ? '已复制' : '复制配置'}
-              </button>
-            </div>
-            <pre className="overflow-x-auto whitespace-pre font-mono text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-              {clientConfigText}
-            </pre>
           </div>
         </div>
       </SettingGroup>
@@ -1145,115 +1498,6 @@ export function ExtensionsSettings({
             </div>
           )}
 
-          {skillEditor && (
-            <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-subtle)]/70 p-3.5">
-              <div className="mb-3 flex items-center justify-between gap-2">
-                <div className="min-w-0">
-                  <div className="text-[13px] font-medium text-[var(--ink-primary)]">
-                    {skillEditor.mode === 'edit' ? '编辑本地技能' : '新建本地技能'}
-                  </div>
-                  {skillEditor.path && (
-                    <div
-                      className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--ink-secondary)]"
-                      title={skillEditor.path}
-                    >
-                      {skillEditor.path}
-                    </div>
-                  )}
-                </div>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setSkillEditor(null)
-                    setSkillEditorError(null)
-                  }}
-                  aria-label="关闭技能编辑"
-                  className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <CloseIcon size={11} />
-                </button>
-              </div>
-              <div className="space-y-3">
-                <div className="grid gap-3 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                      技能名称
-                    </span>
-                    <input
-                      autoFocus
-                      value={skillEditor.name}
-                      onChange={(event) =>
-                        setSkillEditor((prev) =>
-                          prev ? { ...prev, name: event.target.value } : prev
-                        )
-                      }
-                      placeholder="例如 日志排查"
-                      className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
-                    />
-                  </label>
-                  <label className="block">
-                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                      描述（用于判断何时启用）
-                    </span>
-                    <input
-                      value={skillEditor.description}
-                      onChange={(event) =>
-                        setSkillEditor((prev) =>
-                          prev ? { ...prev, description: event.target.value } : prev
-                        )
-                      }
-                      placeholder="一句话说明技能用途"
-                      className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
-                    />
-                  </label>
-                </div>
-                <label className="block">
-                  <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                    SKILL.md 内容
-                  </span>
-                  <textarea
-                    value={skillEditor.content}
-                    onChange={(event) =>
-                      setSkillEditor((prev) =>
-                        prev ? { ...prev, content: event.target.value } : prev
-                      )
-                    }
-                    rows={12}
-                    spellCheck={false}
-                    placeholder={'# 技能说明\n\n当用户需要……时，按以下步骤执行：\n\n1. ...'}
-                    className="w-full resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-[12px] leading-relaxed text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
-                  />
-                </label>
-                <div className="flex items-center justify-end gap-2">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setSkillEditor(null)
-                      setSkillEditorError(null)
-                    }}
-                    className="h-8 rounded-lg px-3 text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    取消
-                  </button>
-                  <button
-                    type="button"
-                    disabled={skillEditorBusy}
-                    onClick={() => void commitSkillEditor()}
-                    className="inline-flex h-8 items-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
-                  >
-                    {skillEditorBusy ? '保存中…' : '保存技能'}
-                  </button>
-                </div>
-                {skillEditorError && (
-                  <div className="flex items-start gap-2 rounded-lg border border-[var(--field-err-border)] bg-[var(--field-err-bg)] px-3 py-2 text-[12px] text-[var(--status-err-ink)]">
-                    <AlertCircle size={13} className="mt-0.5 shrink-0" />
-                    <span className="break-words">{skillEditorError}</span>
-                  </div>
-                )}
-              </div>
-            </div>
-          )}
-
           {skillLoading && !skillScan ? (
             <div className="flex items-center gap-2 py-4 text-[12.5px] text-[var(--ink-secondary)]">
               <RefreshCw size={13} className="animate-spin" />
@@ -1283,7 +1527,7 @@ export function ExtensionsSettings({
                           </span>
                           {skill.imported && skill.enabled && (
                             <span className="rounded bg-[var(--status-ok-bg)] px-1.5 py-0.5 text-[10.5px] text-[var(--status-ok-ink)]">
-                              已引用
+                              已启用
                             </span>
                           )}
                         </div>
@@ -1355,6 +1599,135 @@ export function ExtensionsSettings({
           )}
         </div>
       </SettingGroup>
+      {skillEditor &&
+        createPortal(
+          <div
+            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) closeSkillEditor()
+            }}
+          >
+            <div
+              ref={skillEditorPanelRef}
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="skill-editor-title"
+              className="flex max-h-[min(88vh,760px)] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+              style={{ boxShadow: 'var(--shadow-popover)' }}
+            >
+              <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-4">
+                <div className="min-w-0">
+                  <h2
+                    id="skill-editor-title"
+                    className="text-[16px] font-semibold leading-snug text-[var(--ink-primary)]"
+                  >
+                    {skillEditor.mode === 'edit' ? '编辑本地技能' : '新建本地技能'}
+                  </h2>
+                  {skillEditor.path && (
+                    <div
+                      className="mt-1 truncate font-mono text-[11px] text-[var(--ink-secondary)]"
+                      title={skillEditor.path}
+                    >
+                      {skillEditor.path}
+                    </div>
+                  )}
+                </div>
+                <button
+                  type="button"
+                  disabled={skillEditorBusy}
+                  onClick={closeSkillEditor}
+                  aria-label="关闭技能编辑器"
+                  className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                >
+                  <CloseIcon size={14} />
+                </button>
+              </div>
+
+              <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+                <div className="space-y-3.5">
+                  <div className="grid gap-3 sm:grid-cols-2">
+                    <label className="block">
+                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
+                        技能名称
+                      </span>
+                      <input
+                        autoFocus
+                        value={skillEditor.name}
+                        onChange={(event) =>
+                          setSkillEditor((prev) =>
+                            prev ? { ...prev, name: event.target.value } : prev
+                          )
+                        }
+                        placeholder="例如 日志排查"
+                        className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
+                        描述（用于判断何时启用）
+                      </span>
+                      <input
+                        value={skillEditor.description}
+                        onChange={(event) =>
+                          setSkillEditor((prev) =>
+                            prev ? { ...prev, description: event.target.value } : prev
+                          )
+                        }
+                        placeholder="一句话说明技能用途"
+                        className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
+                      />
+                    </label>
+                  </div>
+                  <label className="block">
+                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
+                      SKILL.md 内容
+                    </span>
+                    <textarea
+                      value={skillEditor.content}
+                      onChange={(event) =>
+                        setSkillEditor((prev) =>
+                          prev ? { ...prev, content: event.target.value } : prev
+                        )
+                      }
+                      rows={16}
+                      spellCheck={false}
+                      placeholder={'# 技能说明\n\n当用户需要……时，按以下步骤执行：\n\n1. ...'}
+                      className="min-h-[320px] w-full resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-[12px] leading-relaxed text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
+                    />
+                  </label>
+                </div>
+              </div>
+
+              <div className="flex shrink-0 flex-col gap-2.5 border-t border-[var(--border-hairline)] px-5 py-3.5">
+                {skillEditorError && (
+                  <div className="flex items-start gap-2 rounded-lg border border-[var(--field-err-border)] bg-[var(--field-err-bg)] px-3 py-2 text-[12px] text-[var(--status-err-ink)]">
+                    <AlertCircle size={13} className="mt-0.5 shrink-0" />
+                    <span className="break-words">{skillEditorError}</span>
+                  </div>
+                )}
+                <div className="flex items-center justify-end gap-2">
+                  <button
+                    type="button"
+                    disabled={skillEditorBusy}
+                    onClick={closeSkillEditor}
+                    className="h-8 rounded-lg px-3 text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                  >
+                    取消
+                  </button>
+                  <button
+                    type="button"
+                    disabled={skillEditorBusy}
+                    onClick={() => void commitSkillEditor()}
+                    className="inline-flex h-8 items-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
+                  >
+                    {skillEditorBusy ? '保存中…' : '保存技能'}
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </>
   )
 }

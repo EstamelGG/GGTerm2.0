@@ -48,7 +48,7 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
     slug: 'skill-loading',
     name: '技能加载规范',
     description:
-      '不确定有哪些技能、需要选择技能或读取 SKILL.md 及技能内参考文件时使用；按需调用 skill_list 与 skill_read。',
+      '不确定有哪些技能、需要选择技能或按需加载 SKILL.md 及技能内参考文件时使用；先看元数据，再用 skill_read 与 file 渐进加载。',
     content: `# 技能加载规范
 
 ## 目标
@@ -64,12 +64,12 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
 ## 加载步骤
 
 1. 先检查运行上下文里的“已启用技能”列表，按 description 判断是否匹配当前任务。
-2. 列表不清晰时调用 skill_list 获取技能名称、描述和路径。
-3. 按任务目标匹配最相关的技能；存在同名技能时使用完整路径。
-4. 调用 skill_read 读取匹配技能的 SKILL.md，不要只凭名称猜测内容。
-5. 需要技能内资料时再次调用 skill_read，并通过 file 参数传入技能目录内的相对路径。
+2. 列表不清晰时调用 skill_list 获取技能的 skillId、名称和描述。
+3. 按任务目标匹配最相关的技能；存在同名技能时使用列表返回的唯一 skillId。
+4. 调用 skill_read 并传入 skillId，加载匹配技能的完整 SKILL.md，不要只凭名称猜测内容。
+5. 需要技能内资料时再次调用 skill_read，传入同一 skillId，并通过 file 参数传入技能目录内的相对路径。
 6. 按已读取的技能说明执行，同时遵守用户最新要求和更高优先级的安全规则。
-7. 技能未启用时，告诉用户技能路径，让用户在“设置 → 插件与技能”中启用。
+7. 技能未启用时，告诉用户技能路径，让用户在“设置 → MCP和Skills”中启用。
 
 ## 注意事项
 
@@ -149,6 +149,6 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
 - 仅支持 HTTPS Git 仓库，不处理未知来源的本地压缩包或可执行安装脚本。
 - 不要求用户手动克隆仓库或复制文件，导入、保存和启用由工具一次完成。
 - 不在对话中伪造安装成功；必须依据 skill_install 的真实返回结果。
-- 导入后技能会出现在“设置 → 插件与技能”，来源为 GGTerm，可继续本地编辑。`
+- 导入后技能会出现在“设置 → MCP和Skills”，来源为 GGTerm，可继续本地编辑。`
   }
 ]

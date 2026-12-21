@@ -52,6 +52,7 @@ import {
   createManagedSkill,
   getEnabledSkills,
   installSkillFromRepository,
+  normalizeSkillReferencesForStorage,
   readSkillContent,
   updateManagedSkill
 } from '../plugins/skills'
@@ -4083,20 +4084,21 @@ export function createAgentTools(
         }
       : {}
 
-  const registerSkill = (path: string): boolean => {
-    const skills = executor.deps.db.getSettings().skills ?? []
-    const existing = skills.find((item) => item.path === path)
-    if (!existing) {
-      executor.deps.db.saveSettings({ skills: [...skills, { path, enabled: true }] })
-    }
+  const registerSkill = async (path: string): Promise<boolean> => {
+    const settings = executor.deps.db.getSettings()
+    const skills = await normalizeSkillReferencesForStorage({
+      ...settings,
+      skills: [...(settings.skills ?? []), { path, enabled: true }]
+    })
+    executor.deps.db.saveSettings({ skills })
     executor.notifyDataChanged('all')
-    return existing?.enabled ?? true
+    return true
   }
 
   const skillTools: ToolSet = {
     skill_list: tool({
       description:
-        'List skills enabled in the current workspace. Use skill_read to load a matching skill before following its instructions.',
+        'List metadata for skills enabled in the current workspace (skillId, name, description, source). Match by name/description, then call skill_read with the exact skillId to load the full SKILL.md before following its instructions. Path is included only for managed-skill editing.',
       inputSchema: z.object({}),
       execute: async (_input, { toolCallId, abortSignal }) => {
         return executor.runGated({
@@ -4113,6 +4115,7 @@ export function createAgentTools(
             return {
               ok: true,
               skills: skills.map((skill) => ({
+                skillId: skill.id,
                 name: skill.name,
                 description: skill.description,
                 path: skill.path,
@@ -4130,23 +4133,32 @@ export function createAgentTools(
     }),
     skill_read: tool({
       description:
-        'Read an enabled skill by name (or absolute skill directory path). Optionally pass a relative file path inside the skill directory to load references, scripts, or assets.',
+        'Load the full SKILL.md for an enabled skill using the exact skillId from the runtime context or skill_list. Use progressive disclosure: load the main SKILL.md first, then pass a relative file path inside the skill directory only when its references, scripts, or assets are needed.',
       inputSchema: z.object({
-        name: z.string().min(1),
-        file: z.string().optional()
+        skillId: z
+          .string()
+          .trim()
+          .min(1)
+          .describe('Exact skillId shown in runtime context or returned by skill_list'),
+        file: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe('Optional relative path inside the skill directory for bundled resources')
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
         return executor.runGated({
           toolName: 'skill_read',
           toolCallId,
           abortSignal,
-          action: `读取技能 ${input.name}${input.file ? ` / ${input.file}` : ''}`,
+          action: `读取技能 ${input.skillId}${input.file ? ` / ${input.file}` : ''}`,
           reason: '按需加载技能说明或技能目录内的参考文件',
           category: 'readonly',
           hostAlias: '技能',
           audit: false,
           execute: async () =>
-            readSkillContent(executor.deps.db.getSettings(), input.name, input.file),
+            readSkillContent(executor.deps.db.getSettings(), input.skillId, input.file),
           summarize: (value) =>
             value.ok && 'name' in value
               ? `已读取技能 ${String(value.name ?? '')}`
@@ -4231,7 +4243,7 @@ export function createAgentTools(
                 error: result.error ?? (updating ? '更新技能失败' : '创建技能失败')
               }
             }
-            const enabled = registerSkill(result.path)
+            const enabled = await registerSkill(result.path)
             return {
               ok: true,
               path: result.path,
@@ -4292,7 +4304,7 @@ export function createAgentTools(
             if (!result.ok || !result.installed || !result.path) {
               return result
             }
-            const enabled = registerSkill(result.path)
+            const enabled = await registerSkill(result.path)
             return {
               ...result,
               enabled

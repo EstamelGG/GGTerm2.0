@@ -1,5 +1,6 @@
 import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
+import os from 'node:os'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
@@ -62,12 +63,43 @@ function isLoopbackHost(host: string): boolean {
   )
 }
 
-function gatewayUrl(config: McpGatewayConfig): string {
-  const host = config.host.trim() || '127.0.0.1'
-  const displayHost =
-    host === '0.0.0.0' || host === '::' ? '127.0.0.1' : host
-  const formattedHost = displayHost.includes(':') ? `[${displayHost}]` : displayHost
-  return `http://${formattedHost}:${config.port}${GATEWAY_PATH}`
+function networkInterfacePriority(name: string): number {
+  if (/^(en\d+|eth\d+|wlan\d+|wi-?fi|以太网)/i.test(name)) return 0
+  if (/^(utun|tun|tap|bridge|docker|veth|vmnet|vbox|tailscale|zt)/i.test(name)) return 2
+  return 1
+}
+
+function listLanAddresses(): string[] {
+  const addresses: Array<{ name: string; address: string }> = []
+  for (const [name, entries] of Object.entries(os.networkInterfaces())) {
+    for (const entry of entries ?? []) {
+      if (entry.family === 'IPv4' && !entry.internal && entry.address) {
+        addresses.push({ name, address: entry.address })
+      }
+    }
+  }
+  addresses.sort(
+    (left, right) =>
+      networkInterfacePriority(left.name) - networkInterfacePriority(right.name) ||
+      left.name.localeCompare(right.name)
+  )
+  return Array.from(new Set(addresses.map((item) => item.address)))
+}
+
+function gatewayUrls(config: McpGatewayConfig): string[] {
+  const rawHost = config.host.trim() || '127.0.0.1'
+  const host = rawHost.replace(/^\[|\]$/g, '')
+  const format = (target: string): string => {
+    const formattedHost = target.includes(':') ? `[${target}]` : target
+    return `http://${formattedHost}:${config.port}${GATEWAY_PATH}`
+  }
+  if (host === '0.0.0.0' || host === '::') {
+    const addresses = listLanAddresses()
+    return addresses.length > 0
+      ? addresses.map(format)
+      : [format('127.0.0.1')]
+  }
+  return [format(host)]
 }
 
 function normalizeConfig(config: McpGatewayConfig): McpGatewayConfig {
@@ -108,7 +140,8 @@ export class McpGatewayServer {
   getStatus(): McpGatewayStatus {
     return {
       ...this.status,
-      sessions: this.sessions.size
+      sessions: this.sessions.size,
+      lanAddresses: listLanAddresses()
     }
   }
 
@@ -118,10 +151,13 @@ export class McpGatewayServer {
       .catch(() => {})
       .then(() => this.applyConfig(normalized))
       .catch((error) => {
+        const urls = gatewayUrls(normalized)
         this.status = {
           running: false,
           host: normalized.host,
           port: normalized.port,
+          url: urls[0],
+          urls,
           error: `MCP 服务启动失败：${nonEmptyErrorMessage(error)}`
         }
       })
@@ -151,18 +187,24 @@ export class McpGatewayServer {
     await this.stopListening()
     this.config = config
     if (!config.enabled) {
-      this.status = {
-        running: false,
-        host: config.host,
-        port: config.port
-      }
-      return
-    }
-    if (!isLoopbackHost(config.host) && !config.authToken) {
+      const urls = gatewayUrls(config)
       this.status = {
         running: false,
         host: config.host,
         port: config.port,
+        url: urls[0],
+        urls
+      }
+      return
+    }
+    if (!isLoopbackHost(config.host) && !config.authToken) {
+      const urls = gatewayUrls(config)
+      this.status = {
+        running: false,
+        host: config.host,
+        port: config.port,
+        url: urls[0],
+        urls,
         error: '监听非本机地址时必须设置访问令牌'
       }
       return
@@ -189,12 +231,14 @@ export class McpGatewayServer {
         finish()
       })
       server.listen(config.port, config.host, () => {
+        const urls = gatewayUrls(config)
         this.httpServer = server
         this.status = {
           running: true,
           host: config.host,
           port: config.port,
-          url: gatewayUrl(config)
+          url: urls[0],
+          urls
         }
         finish()
       })

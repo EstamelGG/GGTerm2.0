@@ -1,8 +1,10 @@
+import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { execFile } from 'node:child_process'
 import os from 'node:os'
 import path from 'node:path'
 import { promisify } from 'node:util'
+import { parse as parseYaml } from 'yaml'
 import { app } from 'electron'
 import { errorMessage } from '@shared/error-message'
 import type {
@@ -11,6 +13,7 @@ import type {
   SkillDescriptor,
   SkillEditResult,
   SkillMutationResult,
+  SkillReference,
   SkillScanResult,
   SkillScanRoot,
   SkillSourceKind,
@@ -53,8 +56,10 @@ const SOURCE_LABELS: Record<SkillSourceKind, string> = {
 
 export interface SkillReadResult {
   ok: boolean
+  skillId?: string
   name?: string
   path?: string
+  directory?: string
   content?: string
   error?: string
 }
@@ -80,15 +85,34 @@ interface ParsedSkillFile {
   description: string
 }
 
-function normalizePathKey(input: string): string {
-  const resolved = path.resolve(input.trim())
-  return process.platform === 'win32' ? resolved.toLowerCase() : resolved
+interface InspectedSkillFile {
+  identity: string
+  id: string
+  dir: string
+  realDir: string
+  filePath: string
+  realFilePath: string
+  parsed: ParsedSkillFile
 }
 
-function isWithinDirectory(targetPath: string, directoryPath: string): boolean {
-  const target = normalizePathKey(targetPath)
-  const root = normalizePathKey(directoryPath)
-  return target === root || target.startsWith(`${root}${path.sep}`)
+interface LocatedSkill extends InspectedSkillFile {
+  root: SkillRootDefinition
+}
+
+function isPathInside(baseDir: string, targetPath: string): boolean {
+  const relative = path.relative(baseDir, targetPath)
+  return relative === '' || (!relative.startsWith('..') && !path.isAbsolute(relative))
+}
+
+function createFileIdentity(
+  stats: { dev: number; ino: number },
+  realFilePath: string
+): string {
+  return stats.ino ? `${stats.dev}:${stats.ino}` : `path:${realFilePath}`
+}
+
+function createSkillId(identity: string): string {
+  return `skill-${createHash('sha256').update(identity).digest('hex').slice(0, 16)}`
 }
 
 function normalizeDescription(value: string): string {
@@ -134,69 +158,43 @@ async function materializeBuiltinSkills(): Promise<void> {
   return builtinSkillsReady
 }
 
-function parseFrontmatter(raw: string): {
-  meta: Record<string, string>
-  body: string
-} {
+function parseSkillDocument(
+  raw: string
+): { meta: Record<string, unknown>; body: string } | null {
   const normalized = raw.replace(/\r\n?/g, '\n')
   if (!normalized.startsWith('---\n')) {
     return { meta: {}, body: normalized }
   }
-  const endIndex = normalized.indexOf('\n---', 4)
-  if (endIndex < 0) {
+  const lines = normalized.split('\n')
+  let closingIndex = -1
+  for (let index = 1; index < lines.length; index += 1) {
+    if (lines[index]?.trim() === '---') {
+      closingIndex = index
+      break
+    }
+  }
+  if (closingIndex < 0) {
     return { meta: {}, body: normalized }
   }
-  const header = normalized.slice(4, endIndex)
-  const body = normalized.slice(endIndex + 4).replace(/^\n/, '')
-  const lines = header.split('\n')
-  const meta: Record<string, string> = {}
-
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index] ?? ''
-    const match = line.match(/^([A-Za-z0-9_-]+):(?:\s*(.*))?$/)
-    if (!match) continue
-    const key = (match[1] ?? '').toLowerCase()
-    const rawValue = (match[2] ?? '').trim()
-    if (!rawValue) continue
-
-    if (rawValue === '>' || rawValue === '|' || rawValue === '>-' || rawValue === '|-') {
-      const blockLines: string[] = []
-      while (index + 1 < lines.length) {
-        const nextLine = lines[index + 1] ?? ''
-        if (!nextLine.trim()) {
-          blockLines.push('')
-          index += 1
-          continue
-        }
-        if (!/^\s+/.test(nextLine)) break
-        blockLines.push(nextLine.replace(/^\s+/, ''))
-        index += 1
-      }
-      const separator = rawValue.startsWith('|') ? '\n' : ' '
-      meta[key] = blockLines.join(separator).trim()
-      continue
+  const body = lines.slice(closingIndex + 1).join('\n')
+  const header = lines.slice(1, closingIndex).join('\n')
+  if (!header.trim()) return { meta: {}, body }
+  try {
+    const parsed = parseYaml(header) as unknown
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return null
     }
-
-    let value = rawValue
-    if (
-      (value.startsWith('"') && value.endsWith('"')) ||
-      (value.startsWith("'") && value.endsWith("'"))
-    ) {
-      const quote = value[0]
-      value = value.slice(1, -1)
-      if (quote === '"') {
-        value = value
-          .replace(/\\n/g, '\n')
-          .replace(/\\"/g, '"')
-          .replace(/\\\\/g, '\\')
-      } else {
-        value = value.replace(/''/g, "'")
-      }
-    }
-    meta[key] = value.trim()
+    return { meta: parsed as Record<string, unknown>, body }
+  } catch {
+    return null
   }
+}
 
-  return { meta, body }
+function readMetaString(meta: Record<string, unknown>, key: string): string {
+  const value = meta[key]
+  if (typeof value === 'string') return normalizeDescription(value)
+  if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+  return ''
 }
 
 function extractDescriptionFromBody(body: string): string {
@@ -218,10 +216,14 @@ async function parseSkillFile(
 ): Promise<ParsedSkillFile | null> {
   try {
     const raw = await fs.readFile(filePath, 'utf8')
-    const { meta, body } = parseFrontmatter(raw)
-    const name = normalizeDescription(meta.name ?? '') || path.basename(skillDir)
+    const document = parseSkillDocument(raw)
+    if (!document) return null
+    const name =
+      readMetaString(document.meta, 'name') ||
+      normalizeDescription(path.basename(skillDir))
     const description =
-      normalizeDescription(meta.description ?? '') || extractDescriptionFromBody(body)
+      readMetaString(document.meta, 'description') ||
+      extractDescriptionFromBody(document.body)
     return { name, description }
   } catch {
     return null
@@ -236,11 +238,47 @@ async function directoryExists(targetPath: string): Promise<boolean> {
   }
 }
 
-async function discoverSkillDirs(rootPath: string): Promise<Array<{ dir: string; filePath: string }>> {
+interface SkillDirectoryEntry {
+  name: string
+  isFile(): boolean
+  isSymbolicLink(): boolean
+}
+
+function findSkillFileName(entries: readonly SkillDirectoryEntry[]): string | null {
+  const exact = entries.find(
+    (entry) =>
+      (entry.isFile() || entry.isSymbolicLink()) && entry.name === 'SKILL.md'
+  )
+  if (exact) return exact.name
+  const compatible = entries.find(
+    (entry) =>
+      (entry.isFile() || entry.isSymbolicLink()) &&
+      entry.name.toLowerCase() === 'skill.md'
+  )
+  return compatible?.name ?? null
+}
+
+async function discoverSkillDirs(
+  rootPath: string
+): Promise<Array<{ dir: string; filePath: string }>> {
   const found: Array<{ dir: string; filePath: string }> = []
+  const visitedDirs = new Set<string>()
 
   const walk = async (currentDir: string, depth: number): Promise<void> => {
     if (found.length >= MAX_SCANNED_SKILLS) return
+    let realDir: string
+    let dirStats: Awaited<ReturnType<typeof fs.stat>>
+    try {
+      realDir = await fs.realpath(currentDir)
+      dirStats = await fs.stat(realDir)
+      if (!dirStats.isDirectory()) return
+    } catch {
+      return
+    }
+    const dirIdentity = createFileIdentity(dirStats, realDir)
+    if (visitedDirs.has(dirIdentity)) return
+    visitedDirs.add(dirIdentity)
+
     let entries
     try {
       entries = await fs.readdir(currentDir, { withFileTypes: true })
@@ -248,31 +286,105 @@ async function discoverSkillDirs(rootPath: string): Promise<Array<{ dir: string;
       return
     }
 
-    const skillFile = entries.find(
-      (entry) => entry.isFile() && entry.name.toLowerCase() === 'skill.md'
-    )
-    if (skillFile) {
-      found.push({ dir: currentDir, filePath: path.join(currentDir, skillFile.name) })
+    const skillFileName = findSkillFileName(entries)
+    if (skillFileName) {
+      found.push({
+        dir: path.resolve(currentDir),
+        filePath: path.join(currentDir, skillFileName)
+      })
       return
     }
     if (depth >= MAX_SCAN_DEPTH) return
 
-    const childDirs = entries
-      .filter((entry) => entry.isDirectory() && !SKIPPED_DIRECTORIES.has(entry.name))
-      .sort((left, right) => left.name.localeCompare(right.name, 'zh-CN'))
-    for (const entry of childDirs) {
-      await walk(path.join(currentDir, entry.name), depth + 1)
+    const childDirs: string[] = []
+    for (const entry of entries) {
+      if (SKIPPED_DIRECTORIES.has(entry.name)) continue
+      let isDirectory = entry.isDirectory()
+      if (!isDirectory && entry.isSymbolicLink()) {
+        try {
+          isDirectory = (
+            await fs.stat(path.join(currentDir, entry.name))
+          ).isDirectory()
+        } catch {
+          isDirectory = false
+        }
+      }
+      if (isDirectory) childDirs.push(entry.name)
+    }
+    childDirs.sort((left, right) => left.localeCompare(right, 'zh-CN'))
+    for (const childDir of childDirs) {
+      await walk(path.join(currentDir, childDir), depth + 1)
       if (found.length >= MAX_SCANNED_SKILLS) return
     }
   }
 
-  await walk(rootPath, 0)
+  await walk(path.resolve(rootPath), 0)
   return found
 }
 
-function getRootDefinitions(settings: AppSettings): SkillRootDefinition[] {
+async function inspectSkillCandidate(
+  dirPath: string,
+  filePath: string
+): Promise<InspectedSkillFile | null> {
+  const resolvedDir = path.resolve(dirPath)
+  try {
+    const realFilePath = await fs.realpath(filePath)
+    const stats = await fs.stat(realFilePath)
+    if (!stats.isFile()) return null
+    const parsed = await parseSkillFile(resolvedDir, realFilePath)
+    if (!parsed) return null
+    const realDir = await fs.realpath(resolvedDir)
+    const identity = createFileIdentity(stats, realFilePath)
+    return {
+      identity,
+      id: createSkillId(identity),
+      dir: resolvedDir,
+      realDir,
+      filePath: path.join(resolvedDir, path.basename(filePath)),
+      realFilePath,
+      parsed
+    }
+  } catch {
+    return null
+  }
+}
+
+async function resolveSkillFromDirectory(
+  dirPath: string
+): Promise<InspectedSkillFile | null> {
+  try {
+    const resolved = path.resolve(dirPath)
+    const stats = await fs.stat(resolved)
+    if (!stats.isDirectory()) return null
+    const entries = await fs.readdir(resolved, { withFileTypes: true })
+    const skillFileName = findSkillFileName(entries)
+    if (!skillFileName) return null
+    return inspectSkillCandidate(resolved, path.join(resolved, skillFileName))
+  } catch {
+    return null
+  }
+}
+
+async function resolveReferenceSkill(
+  rawPath: string
+): Promise<InspectedSkillFile | null> {
+  try {
+    const resolved = path.resolve(rawPath)
+    const stats = await fs.stat(resolved)
+    if (stats.isFile()) {
+      if (path.basename(resolved).toLowerCase() !== 'skill.md') return null
+      return inspectSkillCandidate(path.dirname(resolved), resolved)
+    }
+    if (stats.isDirectory()) return resolveSkillFromDirectory(resolved)
+    return null
+  } catch {
+    return null
+  }
+}
+
+function getBaseRootDefinitions(settings: AppSettings): SkillRootDefinition[] {
   const home = os.homedir()
-  const definitions: SkillRootDefinition[] = [
+  return [
     { path: getBuiltinSkillsRoot(), label: SOURCE_LABELS.builtin, source: 'builtin' },
     { path: getManagedSkillsRoot(), label: SOURCE_LABELS.ggterm, source: 'ggterm' },
     { path: path.join(home, '.codex', 'skills'), label: 'Codex', source: 'codex' },
@@ -290,99 +402,126 @@ function getRootDefinitions(settings: AppSettings): SkillRootDefinition[] {
       source: 'custom' as const
     }))
   ]
-
-  for (const reference of settings.skills ?? []) {
-    const resolved = path.resolve(reference.path)
-    const covered = definitions.some((definition) =>
-      isWithinDirectory(resolved, definition.path)
-    )
-    if (!covered) {
-      definitions.push({
-        path: resolved,
-        label: SOURCE_LABELS.imported,
-        source: 'imported'
-      })
-    }
-  }
-
-  const seen = new Set<string>()
-  return definitions.filter((definition) => {
-    const key = normalizePathKey(definition.path)
-    if (seen.has(key)) return false
-    seen.add(key)
-    return true
-  })
 }
 
-function buildSkillDescriptor(
-  skillDir: string,
-  filePath: string,
-  parsed: ParsedSkillFile,
-  root: SkillRootDefinition,
-  reference: { enabled: boolean } | undefined
-): SkillDescriptor {
-  const normalizedDir = path.resolve(skillDir)
-  return {
-    id: normalizedDir,
-    name: parsed.name,
-    description: parsed.description,
-    path: normalizedDir,
-    filePath,
-    rootPath: root.path,
-    source: root.source,
-    sourceLabel: root.label,
-    imported: Boolean(reference),
-    enabled: Boolean(reference?.enabled),
-    managed: root.source === 'ggterm'
-  }
+interface ResolvedSkillCatalog {
+  skills: SkillDescriptor[]
+  roots: SkillScanRoot[]
+  references: SkillReference[]
 }
 
-export async function scanSkills(settings: AppSettings): Promise<SkillScanResult> {
-  try {
-    await materializeBuiltinSkills()
-    const rootsDefinitions = getRootDefinitions(settings)
-    const referenceMap = new Map(
-      (settings.skills ?? []).map((reference) => [
-        normalizePathKey(reference.path),
-        { enabled: reference.enabled }
-      ])
-    )
-    const roots: SkillScanRoot[] = []
-    const skillsByPath = new Map<string, SkillDescriptor>()
+async function resolveSkillCatalog(
+  settings: AppSettings
+): Promise<ResolvedSkillCatalog> {
+  await materializeBuiltinSkills()
+  const skillsByIdentity = new Map<string, LocatedSkill>()
+  const roots: SkillScanRoot[] = []
+  const importedRoots: SkillScanRoot[] = []
+  const seenRootDirs = new Set<string>()
 
-    for (const root of rootsDefinitions) {
-      const exists = await directoryExists(root.path)
-      const discovered = exists ? await discoverSkillDirs(root.path) : []
-      roots.push({
-        path: root.path,
-        label: root.label,
-        source: root.source,
-        exists,
-        skillCount: discovered.length
-      })
-
-      for (const item of discovered) {
-        const key = normalizePathKey(item.dir)
-        if (skillsByPath.has(key)) continue
-        const parsed = await parseSkillFile(item.dir, item.filePath)
-        if (!parsed) continue
-        const reference = referenceMap.get(key)
-        skillsByPath.set(
-          key,
-          buildSkillDescriptor(item.dir, item.filePath, parsed, root, reference)
-        )
+  for (const root of getBaseRootDefinitions(settings)) {
+    let exists = await directoryExists(root.path)
+    let rootIdentity: string | null = null
+    if (exists) {
+      try {
+        const realRoot = await fs.realpath(root.path)
+        const rootStats = await fs.stat(realRoot)
+        rootIdentity = createFileIdentity(rootStats, realRoot)
+      } catch {
+        exists = false
       }
     }
+    if (rootIdentity) {
+      if (seenRootDirs.has(rootIdentity)) continue
+      seenRootDirs.add(rootIdentity)
+    }
 
-    const skills = Array.from(skillsByPath.values()).sort((left, right) => {
+    const discovered = exists ? await discoverSkillDirs(root.path) : []
+    const seenInRoot = new Set<string>()
+    let skillCount = 0
+    for (const item of discovered) {
+      const inspected = await inspectSkillCandidate(item.dir, item.filePath)
+      if (!inspected || seenInRoot.has(inspected.identity)) continue
+      seenInRoot.add(inspected.identity)
+      skillCount += 1
+      if (!skillsByIdentity.has(inspected.identity)) {
+        skillsByIdentity.set(inspected.identity, { ...inspected, root })
+      }
+    }
+    roots.push({
+      path: root.path,
+      label: root.label,
+      source: root.source,
+      exists,
+      skillCount
+    })
+  }
+
+  const referenceStates = new Map<string, boolean>()
+  for (const reference of settings.skills ?? []) {
+    if (!reference || typeof reference.path !== 'string') continue
+    const inspected = await resolveReferenceSkill(reference.path)
+    if (!inspected) continue
+    let skill = skillsByIdentity.get(inspected.identity)
+    if (!skill) {
+      const importedRoot: SkillRootDefinition = {
+        path: inspected.dir,
+        label: SOURCE_LABELS.imported,
+        source: 'imported'
+      }
+      skill = { ...inspected, root: importedRoot }
+      skillsByIdentity.set(inspected.identity, skill)
+      importedRoots.push({
+        path: importedRoot.path,
+        label: importedRoot.label,
+        source: importedRoot.source,
+        exists: true,
+        skillCount: 1
+      })
+    }
+    referenceStates.set(skill.identity, Boolean(reference.enabled))
+  }
+
+  const skills: SkillDescriptor[] = Array.from(skillsByIdentity.values()).map(
+    (skill) => {
+      const imported = referenceStates.has(skill.identity)
+      return {
+        id: skill.id,
+        name: skill.parsed.name,
+        description: skill.parsed.description,
+        path: skill.dir,
+        filePath: skill.filePath,
+        rootPath: skill.root.path,
+        source: skill.root.source,
+        sourceLabel: skill.root.label,
+        imported,
+        enabled: imported && referenceStates.get(skill.identity) === true,
+        managed: skill.root.source === 'ggterm'
+      }
+    }
+  )
+  skills.sort((left, right) => {
       if (left.imported !== right.imported) return left.imported ? -1 : 1
       return left.name.localeCompare(right.name, 'zh-CN', {
         numeric: true,
         sensitivity: 'base'
       })
-    })
+  })
 
-    return { ok: true, skills, roots }
+  const references = Array.from(skillsByIdentity.values())
+    .filter((skill) => referenceStates.has(skill.identity))
+    .map((skill) => ({
+      path: skill.dir,
+      enabled: referenceStates.get(skill.identity) === true
+    }))
+
+  return { skills, roots: [...roots, ...importedRoots], references }
+}
+
+export async function scanSkills(settings: AppSettings): Promise<SkillScanResult> {
+  try {
+    const catalog = await resolveSkillCatalog(settings)
+    return { ok: true, skills: catalog.skills, roots: catalog.roots }
   } catch (error) {
     return {
       ok: false,
@@ -394,41 +533,15 @@ export async function scanSkills(settings: AppSettings): Promise<SkillScanResult
 }
 
 export async function getEnabledSkills(settings: AppSettings): Promise<SkillDescriptor[]> {
-  await materializeBuiltinSkills()
-  const skills: SkillDescriptor[] = []
-  const seen = new Set<string>()
-  for (const reference of settings.skills ?? []) {
-    if (!reference.enabled) continue
-    const skillDir = path.resolve(reference.path)
-    const key = normalizePathKey(skillDir)
-    if (seen.has(key)) continue
-    const filePath = path.join(skillDir, 'SKILL.md')
-    const parsed = await parseSkillFile(skillDir, filePath)
-    if (!parsed) continue
-    const builtin = isWithinDirectory(skillDir, getBuiltinSkillsRoot())
-    const managed = !builtin && isWithinDirectory(skillDir, getManagedSkillsRoot())
-    seen.add(key)
-    skills.push({
-      id: skillDir,
-      name: parsed.name,
-      description: parsed.description,
-      path: skillDir,
-      filePath,
-      rootPath: path.dirname(skillDir),
-      source: builtin ? 'builtin' : managed ? 'ggterm' : 'imported',
-      sourceLabel: builtin
-        ? SOURCE_LABELS.builtin
-        : managed
-          ? SOURCE_LABELS.ggterm
-          : SOURCE_LABELS.imported,
-      imported: true,
-      enabled: true,
-      managed
-    })
-  }
-  return skills.sort((left, right) =>
-    left.name.localeCompare(right.name, 'zh-CN', { sensitivity: 'base' })
-  )
+  const catalog = await resolveSkillCatalog(settings)
+  return catalog.skills.filter((skill) => skill.imported && skill.enabled)
+}
+
+export async function normalizeSkillReferencesForStorage(
+  settings: AppSettings
+): Promise<SkillReference[]> {
+  const catalog = await resolveSkillCatalog(settings)
+  return catalog.references
 }
 
 export async function seedBuiltinSkills(store: {
@@ -438,18 +551,22 @@ export async function seedBuiltinSkills(store: {
   await materializeBuiltinSkills()
   const settings = store.getSettings()
   const currentVersion = settings.builtinSkillsVersion ?? 0
-  if (currentVersion >= BUILTIN_SKILLS_VERSION) return
   const root = path.resolve(getBuiltinSkillsRoot())
-  const existing = settings.skills ?? []
-  const existingKeys = new Set(existing.map((item) => normalizePathKey(item.path)))
-  const next = [...existing]
+  const candidateReferences: SkillReference[] = [...(settings.skills ?? [])]
   for (const skill of BUILTIN_SKILLS) {
     if ((skill.sinceVersion ?? 1) <= currentVersion) continue
-    const skillDir = path.join(root, skill.slug)
-    if (existingKeys.has(normalizePathKey(skillDir))) continue
-    existingKeys.add(normalizePathKey(skillDir))
-    next.push({ path: skillDir, enabled: true })
+    candidateReferences.push({
+      path: path.join(root, skill.slug),
+      enabled: true
+    })
   }
+  const catalog = await resolveSkillCatalog({
+    ...settings,
+    skills: candidateReferences
+  })
+  const next = catalog.references
+  const changed = JSON.stringify(settings.skills ?? []) !== JSON.stringify(next)
+  if (currentVersion >= BUILTIN_SKILLS_VERSION && !changed) return
   store.saveSettings({
     skills: next,
     builtinSkillsVersion: BUILTIN_SKILLS_VERSION
@@ -459,10 +576,10 @@ export async function seedBuiltinSkills(store: {
 export function formatEnabledSkillLines(skills: readonly SkillDescriptor[]): string[] {
   if (skills.length === 0) return ['- 已启用技能：无']
   return [
-    '- 已启用技能（任务匹配描述时先调用 skill_read 读取其完整 SKILL.md；可用 file 参数读取技能目录内 references/scripts 等相对文件）：',
+    '- 已启用技能（按 description 判断是否匹配；匹配后调用 skill_read，并传入方括号中的 skillId 加载完整 SKILL.md；需要技能内 references/scripts/assets 时再传 file 相对路径）：',
     ...skills.slice(0, 40).map((skill) => {
       const description = normalizeDescription(skill.description) || '（无描述）'
-      return `  - ${skill.name}: ${description}（路径：${skill.path}）`
+      return `  - [${skill.id}] ${skill.name}: ${description}`
     })
   ]
 }
@@ -539,12 +656,16 @@ async function resolveManagedSkillDir(
 ): Promise<{ ok: true; dir: string } | { ok: false; error: string }> {
   const root = path.resolve(getManagedSkillsRoot())
   const dir = path.resolve(rawPath)
-  if (path.dirname(dir) !== root) {
-    return { ok: false, error: '只能编辑应用内创建的本地技能' }
-  }
   try {
     const [realRoot, realDir] = await Promise.all([fs.realpath(root), fs.realpath(dir)])
-    if (path.dirname(realDir) !== realRoot) {
+    const [rootStats, parentStats] = await Promise.all([
+      fs.stat(realRoot),
+      fs.stat(path.dirname(realDir))
+    ])
+    if (
+      createFileIdentity(rootStats, realRoot) !==
+      createFileIdentity(parentStats, path.dirname(realDir))
+    ) {
       return { ok: false, error: '技能目录必须位于应用技能目录内部' }
     }
     return { ok: true, dir: realDir }
@@ -559,14 +680,18 @@ export async function readManagedSkill(rawPath: string): Promise<SkillEditResult
   try {
     const filePath = path.join(resolved.dir, 'SKILL.md')
     const raw = await fs.readFile(filePath, 'utf8')
-    const { meta, body } = parseFrontmatter(raw)
+    const document = parseSkillDocument(raw)
+    if (!document) {
+      return { ok: false, error: 'SKILL.md 的 YAML frontmatter 格式无效' }
+    }
     return {
       ok: true,
       path: resolved.dir,
-      name: normalizeDescription(meta.name ?? '') || path.basename(resolved.dir),
+      name: readMetaString(document.meta, 'name') || path.basename(resolved.dir),
       description:
-        normalizeDescription(meta.description ?? '') || extractDescriptionFromBody(body),
-      content: body.replace(/\r\n?/g, '\n').trim()
+        readMetaString(document.meta, 'description') ||
+        extractDescriptionFromBody(document.body),
+      content: document.body.replace(/\r\n?/g, '\n').trim()
     }
   } catch (error) {
     return {
@@ -754,18 +879,23 @@ export async function installSkillFromRepository(input: {
 
       if (requestedPath) {
         const target = path.resolve(repoRoot, requestedPath)
-        if (!isWithinDirectory(target, repoRoot)) {
+        if (!isPathInside(repoRoot, target)) {
           return { ok: false, error: '技能目录必须位于仓库内部' }
         }
         try {
           const realTarget = await fs.realpath(target)
-          if (!isWithinDirectory(realTarget, repoRoot)) {
+          if (!isPathInside(repoRoot, realTarget)) {
             return { ok: false, error: '技能目录必须位于仓库内部' }
           }
-          const filePath = path.join(realTarget, 'SKILL.md')
-          const parsed = await parseSkillFile(realTarget, filePath)
-          if (!parsed) return { ok: false, error: '指定目录中未找到有效的 SKILL.md' }
-          candidates.push({ dir: realTarget, filePath, parsed })
+          const inspected = await resolveSkillFromDirectory(realTarget)
+          if (!inspected) {
+            return { ok: false, error: '指定目录中未找到有效的 SKILL.md' }
+          }
+          candidates.push({
+            dir: inspected.dir,
+            filePath: inspected.filePath,
+            parsed: inspected.parsed
+          })
         } catch {
           return { ok: false, error: '指定的技能目录不存在或缺少 SKILL.md' }
         }
@@ -835,13 +965,12 @@ export async function readSkillContent(
   relativeFile?: string
 ): Promise<SkillReadResult> {
   const query = identifier.trim()
-  if (!query) return { ok: false, error: '请指定技能名称或路径' }
+  if (!query) return { ok: false, error: '请指定 skillId 或技能名称' }
 
   const skills = await getEnabledSkills(settings)
-  const normalizedQuery = normalizePathKey(query)
-  const byPath = skills.find((skill) => normalizePathKey(skill.path) === normalizedQuery)
-  const matches = byPath
-    ? [byPath]
+  const byId = skills.find((skill) => skill.id === query)
+  const matches = byId
+    ? [byId]
     : skills.filter((skill) => skill.name.toLowerCase() === query.toLowerCase())
   if (matches.length === 0) {
     return { ok: false, error: `未找到已启用技能：${query}` }
@@ -849,25 +978,23 @@ export async function readSkillContent(
   if (matches.length > 1) {
     return {
       ok: false,
-      error: `存在多个同名技能「${query}」，请改用技能完整路径`
+      error: `存在多个同名技能「${query}」，请改用 skillId`
     }
   }
 
   const skill = matches[0]!
   const requestedFile = relativeFile?.trim()
-  const candidate = requestedFile
-    ? path.resolve(skill.path, requestedFile)
-    : skill.filePath
-  if (!isWithinDirectory(candidate, skill.path)) {
-    return { ok: false, error: '文件路径必须位于技能目录内部' }
-  }
 
   try {
-    const [realSkillDir, realCandidate] = await Promise.all([
-      fs.realpath(skill.path),
-      fs.realpath(candidate)
-    ])
-    if (!isWithinDirectory(realCandidate, realSkillDir)) {
+    const realSkillDir = await fs.realpath(skill.path)
+    const candidate = requestedFile
+      ? path.resolve(realSkillDir, requestedFile)
+      : await fs.realpath(skill.filePath)
+    if (!isPathInside(realSkillDir, candidate)) {
+      return { ok: false, error: '文件路径必须位于技能目录内部' }
+    }
+    const realCandidate = await fs.realpath(candidate)
+    if (!isPathInside(realSkillDir, realCandidate)) {
       return { ok: false, error: '文件路径必须位于技能目录内部' }
     }
     const stats = await fs.stat(realCandidate)
@@ -881,8 +1008,10 @@ export async function readSkillContent(
         : raw
     return {
       ok: true,
+      skillId: skill.id,
       name: skill.name,
-      path: requestedFile ? candidate : skill.filePath,
+      path: requestedFile ? realCandidate : skill.filePath,
+      directory: skill.path,
       content
     }
   } catch (error) {

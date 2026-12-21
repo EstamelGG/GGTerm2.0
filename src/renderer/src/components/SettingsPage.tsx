@@ -33,7 +33,6 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import {
   AlertCircle,
   Bot,
-  CheckCircle2,
   Eye,
   EyeOff,
   ExternalLink,
@@ -61,6 +60,7 @@ import {
 } from './Icons'
 import { Select, type SelectOption } from './Select'
 import { ExtensionsSettings } from './ExtensionsSettings'
+import { StatusIcon } from './StatusIcon'
 import { normalizeHexColor } from '../utils/color'
 import { appVersion, buildTime } from '../utils/app-metadata'
 
@@ -141,7 +141,7 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
       },
       {
         id: 'extensions',
-        label: '插件与技能',
+        label: 'MCP和Skills',
         icon: PluginGridIcon,
         keywords:
           '插件 技能 mcp model context protocol skills 目录 外部 工具 扩展 server 引用',
@@ -317,11 +317,13 @@ export function SectionHeader({ title, description }: { title: string; descripti
 export function ToggleSwitch({
   checked,
   onChange,
-  label
+  label,
+  disabled = false
 }: {
   checked: boolean
   onChange: (next: boolean) => void
   label: string
+  disabled?: boolean
 }) {
   return (
     <button
@@ -329,8 +331,9 @@ export function ToggleSwitch({
       role="switch"
       aria-checked={checked}
       aria-label={label}
+      disabled={disabled}
       onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full border transition-colors ${
+      className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full border transition-colors disabled:cursor-wait disabled:opacity-50 ${
         checked
           ? 'border-[var(--accent)] bg-[var(--accent)]'
           : 'border-[var(--border-control)] bg-[var(--border-control)]'
@@ -1463,9 +1466,9 @@ export function SettingsPage({
               <span className="inline-flex items-center gap-1.5">
                 API Key
                 {showApiKeyConfirmed && (
-                  <CheckCircle2
+                  <StatusIcon
+                    status="success"
                     size={14}
-                    className="text-[var(--status-ok-dot)]"
                     aria-label="API Key 已确认有效"
                   />
                 )}
@@ -1620,12 +1623,12 @@ export function SettingsPage({
               </>
             ) : savedFlash ? (
               <>
-                <CheckCircle2 size={13} className="shrink-0 text-[var(--status-ok-dot)]" />
+                <StatusIcon status="success" size={13} />
                 <span className="text-[var(--status-ok-ink)]">已自动保存</span>
               </>
             ) : connectionReady ? (
               <>
-                <CheckCircle2 size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+                <StatusIcon status="success" muted size={13} />
                 <span>设置会自动保存并作用于默认会话；当前会话可在输入框单独调整模型与思维强度</span>
               </>
             ) : null}

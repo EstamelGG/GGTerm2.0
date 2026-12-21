@@ -203,43 +203,32 @@ function RollingNumber({ value }: { value: number }) {
 }
 
 function ProcessSegmentLabel({ segment }: { segment: ProcessSegment }) {
-  const running = segment.running > 0
-  const count = running ? segment.running : segment.count
+  const count = segment.count
   switch (segment.category) {
     case 'read':
-      return running ? (
-        <>正在读取 <RollingNumber value={count} /> 个文件</>
-      ) : (
+      return (
         <>已读取 <RollingNumber value={count} /> 个文件</>
       )
     case 'search':
-      return running ? (
-        <>正在搜索 <RollingNumber value={count} /> 次文件</>
-      ) : (
+      return (
         <>已搜索 <RollingNumber value={count} /> 次文件</>
       )
     case 'write':
-      return running ? (
-        <>正在修改 <RollingNumber value={count} /> 个文件</>
-      ) : (
+      return (
         <>已修改 <RollingNumber value={count} /> 个文件</>
       )
     case 'command':
       return (
         <>
-          {running ? '正在执行' : '执行了'} <RollingNumber value={count} /> 条命令
+          执行了 <RollingNumber value={count} /> 条命令
         </>
       )
     case 'browser':
-      return running ? (
-        <>正在操作浏览器 <RollingNumber value={count} /> 次</>
-      ) : (
+      return (
         <>已操作浏览器 <RollingNumber value={count} /> 次</>
       )
     case 'other':
-      return running ? (
-        <>正在处理任务</>
-      ) : (
+      return (
         <>执行了 <RollingNumber value={count} /> 次其他操作</>
       )
   }

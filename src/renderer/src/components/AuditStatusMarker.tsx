@@ -1,6 +1,7 @@
-import { CheckCircle2, CircleAlert, CircleDot, CircleEllipsis, XCircle } from 'lucide-react'
+import { CircleAlert, CircleDot, CircleEllipsis } from 'lucide-react'
 import type { AuditLogEntry } from '@shared/types'
 import { ActivityRingIcon } from './Icons'
+import { StatusIcon } from './StatusIcon'
 
 export type AuditStatusKind =
   | 'background'
@@ -64,10 +65,10 @@ export function AuditStatusIcon({
   const { kind } = getAuditStatusMeta(entry)
   if (kind === 'success') {
     return (
-      <CheckCircle2
+      <StatusIcon
+        status="success"
         size={size}
-        strokeWidth={1.9}
-        className={`shrink-0 text-[var(--status-ok-dot)] ${className}`}
+        className={className}
       />
     )
   }
@@ -82,10 +83,10 @@ export function AuditStatusIcon({
   }
   if (kind === 'error') {
     return (
-      <XCircle
+      <StatusIcon
+        status="error"
         size={size}
-        strokeWidth={1.9}
-        className={`shrink-0 text-[var(--status-err-dot)] ${className}`}
+        className={className}
       />
     )
   }
@@ -112,10 +113,12 @@ export function AuditStatusIcon({
   }
   if (kind === 'readonly') {
     return (
-      <CheckCircle2
+      <StatusIcon
+        status="success"
+        muted
         size={size}
         strokeWidth={1.75}
-        className={`shrink-0 text-[var(--ink-secondary)] ${className}`}
+        className={className}
       />
     )
   }

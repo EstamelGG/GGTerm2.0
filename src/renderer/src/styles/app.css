@@ -963,6 +963,54 @@
   }
 }
 
+.gateway-status-label-new,
+.gateway-status-label-old {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.375rem;
+  will-change: transform, opacity;
+}
+
+.gateway-status-label-old {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  animation: ggterm-button-label-out 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.gateway-status-label-new,
+.gateway-status-label-old {
+  justify-content: flex-start;
+  gap: 0.375rem;
+}
+
+.gateway-status-label-new {
+  animation: ggterm-button-label-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes ggterm-button-label-in {
+  from {
+    opacity: 0;
+    transform: translateY(105%);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes ggterm-button-label-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(-105%);
+  }
+}
+
 @keyframes ggterm-reasoning-label-switch {
   0% {
     opacity: 0;
@@ -1477,12 +1525,16 @@
 
 @media (prefers-reduced-motion: reduce) {
   .rolling-digit-new,
-  .rolling-digit-old {
+  .rolling-digit-old,
+  .gateway-status-label-new,
+  .gateway-status-label-old {
     animation: none;
   }
 }
 
 :root[data-reduce-motion='true'] .rolling-digit-new,
-:root[data-reduce-motion='true'] .rolling-digit-old {
+:root[data-reduce-motion='true'] .rolling-digit-old,
+:root[data-reduce-motion='true'] .gateway-status-label-new,
+:root[data-reduce-motion='true'] .gateway-status-label-old {
   animation: none !important;
 }

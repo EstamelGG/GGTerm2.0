@@ -6,7 +6,6 @@ import {
   ActivityRingIcon,
   CheckIcon,
   ChevronRightIcon,
-  CloseIcon,
   CopyIcon,
   EditPencilIcon,
   FileTextIcon,
@@ -15,6 +14,7 @@ import {
   SearchIcon,
   TerminalPromptIcon
 } from './Icons'
+import { StatusIcon } from './StatusIcon'
 
 type ExecutionBadgePart = Extract<MessagePart, { type: 'execution-badge' }>
 type ApprovalRequestPart = Extract<MessagePart, { type: 'approval-request' }>
@@ -528,19 +528,12 @@ function ProcessEntryRow({
                     ) : hasNonZeroExit ? (
                       <CircleAlert size={11} className="text-[var(--status-warn-dot)]" />
                     ) : (
-                      <CheckIcon size={11} className="text-[var(--status-ok-dot)]" />
+                      <StatusIcon status="success" size={12} />
                     )
                   ) : status === 'cancelled' ? (
                     <CircleAlert size={11} className="text-[var(--ink-secondary)]" />
                   ) : (
-                    <CloseIcon
-                      size={11}
-                      className={
-                        status === 'failed'
-                          ? 'text-[var(--status-err-dot)]'
-                          : 'text-[var(--ink-secondary)]'
-                      }
-                    />
+                    <StatusIcon status="error" size={12} />
                   )}
                   <span>{statusText}</span>
                 </button>

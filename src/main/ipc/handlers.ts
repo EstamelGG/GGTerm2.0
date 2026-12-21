@@ -126,6 +126,7 @@ import { testMcpServerConnection, type McpClientManager } from '../plugins/mcp-c
 import type { McpGatewayServer } from '../plugins/mcp-gateway'
 import {
   createManagedSkill,
+  normalizeSkillReferencesForStorage,
   readManagedSkill,
   scanSkills,
   updateManagedSkill
@@ -919,6 +920,12 @@ export function registerIpcHandlers(
           : {}),
         apiKeyConfigured:
           apiKey !== undefined ? normalizedKey.length > 0 : Boolean(readStoredApiKey())
+      }
+      if (rest.skills !== undefined) {
+        nextPatch.skills = await normalizeSkillReferencesForStorage({
+          ...currentSettings,
+          skills: rest.skills
+        })
       }
       if (rest.theme) {
         nativeTheme.themeSource = rest.theme

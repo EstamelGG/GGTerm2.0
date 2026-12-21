@@ -29,7 +29,6 @@ import type {
 import { getBridge } from '../state/bridge'
 import {
   ActivityRingIcon,
-  CheckIcon,
   ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -41,6 +40,7 @@ import {
   TrashIcon
 } from './Icons'
 import { Select, type SelectOption } from './Select'
+import { StatusIcon } from './StatusIcon'
 import { useDismissable } from '../hooks/useDismissable'
 
 interface HostEditorModalProps {
@@ -92,12 +92,12 @@ function StepOutcome({ step }: { step?: TestConnectionStepResult }) {
     >
       {step.ok ? (
         <>
-          <CheckIcon size={11} />
+          <StatusIcon status="success" size={12} />
           <span>{step.latencyMs}ms</span>
         </>
       ) : (
         <>
-          <CloseIcon size={9} />
+          <StatusIcon status="error" size={12} />
           <span>{step.error ?? '失败'}</span>
         </>
       )}
@@ -868,9 +868,9 @@ export function HostEditorModal({
         {isTesting ? (
           <ActivityRingIcon size={11} />
         ) : isOk ? (
-          <CheckIcon size={11} />
+          <StatusIcon status="success" size={12} />
         ) : isFail ? (
-          <CloseIcon size={9} />
+          <StatusIcon status="error" size={12} />
         ) : null}
         <span>{state ? state.label : '测试'}</span>
       </button>

@@ -488,6 +488,8 @@ export interface McpGatewayStatus {
   host: string
   port: number
   url?: string
+  urls?: string[]
+  lanAddresses?: string[]
   error?: string
   sessions?: number
 }

@@ -60,6 +60,7 @@ import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
 import { ScheduledTasksView } from './ScheduledTasksView'
 import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
+import { StatusIcon } from './StatusIcon'
 import {
   AUDIT_GROUP_OPTIONS,
   groupAuditLogs,
@@ -1115,9 +1116,9 @@ export function SecondaryViews({
                 {hostTestStatus[host.id]!.status === 'testing' ? (
                   <ActivityRingIcon size={10} />
                 ) : hostTestStatus[host.id]!.status === 'ok' ? (
-                  <CheckIcon size={10} />
+                  <StatusIcon status="success" size={11} />
                 ) : (
-                  <CloseIcon size={8} />
+                  <StatusIcon status="error" size={11} />
                 )}
                 <span>{hostTestStatus[host.id]!.label}</span>
               </span>

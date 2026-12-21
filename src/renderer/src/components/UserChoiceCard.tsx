@@ -152,7 +152,6 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
                         </span>
                         {option.description && (
                           <span
-                            title={option.description}
                             className="min-w-0 flex-1 truncate text-[11.5px] leading-5 text-[var(--ink-secondary)]"
                           >
                             {option.description}

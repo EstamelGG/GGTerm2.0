@@ -5,11 +5,11 @@ import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
 import {
   ActivityRingIcon,
   ArrowUpIcon,
-  CheckIcon,
   ChevronRightIcon
 } from './Icons'
 import { Collapse } from './Collapse'
 import { MarkdownBlocks } from './MarkdownBlocks'
+import { StatusIcon } from './StatusIcon'
 
 interface SubAgentChatProps {
   runs: SubAgentRun[]
@@ -24,7 +24,7 @@ interface SubAgentChatProps {
 
 function SubAgentStepIcon({ status }: { status: SubAgentRun['steps'][number]['status'] }) {
   if (status === 'done') {
-    return <CheckIcon size={12} className="text-[var(--status-ok-dot)]" />
+    return <StatusIcon status="success" size={12} />
   }
   if (status === 'running') {
     return <ActivityRingIcon size={12} />
