@@ -215,6 +215,7 @@ export function LeftSidebar({
   const listContainerRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
+  const rangeAnchorRef = useRef<HTMLElement | null>(null)
   const animTimersRef = useRef<number[]>([])
   const hoverCardTimerRef = useRef<number | null>(null)
   const hoverCardDismissTimerRef = useRef<number | null>(null)
@@ -596,6 +597,7 @@ export function LeftSidebar({
       ) {
         return
       }
+      rangeAnchorRef.current = null
       setSelection(new Set())
     }
     const onPointerDown = (event: MouseEvent) => {
@@ -603,6 +605,7 @@ export function LeftSidebar({
       if (!target) return
       if (target.closest('[data-sidebar-selectable="true"]')) return
       if (target.closest('[role="menu"]')) return
+      rangeAnchorRef.current = null
       setSelection(new Set())
     }
     window.addEventListener('keydown', onKeyDown)
@@ -689,17 +692,78 @@ export function LeftSidebar({
   const hasPinnedItems = pinnedProjects.length > 0 || pinnedThreads.length > 0
 
   const clearSelection = () => {
+    rangeAnchorRef.current = null
     setSelection((prev) => (prev.size > 0 ? new Set() : prev))
+  }
+
+  const getVisibleSelectableRows = (): HTMLElement[] => {
+    const container = listContainerRef.current
+    if (!container) return []
+    const rows: HTMLElement[] = []
+    for (const node of container.querySelectorAll<HTMLElement>(
+      '[data-sidebar-selectable="true"]'
+    )) {
+      if (!node.dataset.selectKey) continue
+      if (node.closest('[aria-hidden="true"]')) continue
+      const rect = node.getBoundingClientRect()
+      if (rect.width <= 0 || rect.height <= 0) continue
+      rows.push(node)
+    }
+    return rows
+  }
+
+  const selectRangeTo = (target: HTMLElement | null, key: string, additive: boolean) => {
+    const applySingle = () => {
+      setSelection((prev) => {
+        if (!additive) return new Set([key])
+        const next = new Set(prev)
+        next.add(key)
+        return next
+      })
+    }
+    if (!target) {
+      applySingle()
+      return
+    }
+    const rows = getVisibleSelectableRows()
+    const anchorEl =
+      rangeAnchorRef.current && rangeAnchorRef.current.isConnected
+        ? rangeAnchorRef.current
+        : null
+    const anchorIndex = anchorEl ? rows.indexOf(anchorEl) : -1
+    const targetIndex = rows.indexOf(target)
+    if (anchorIndex < 0 || targetIndex < 0) {
+      rangeAnchorRef.current = target
+      applySingle()
+      return
+    }
+    const start = Math.min(anchorIndex, targetIndex)
+    const end = Math.max(anchorIndex, targetIndex)
+    const rangeKeys = rows
+      .slice(start, end + 1)
+      .map((row) => row.dataset.selectKey)
+      .filter((item): item is string => Boolean(item))
+    setSelection((prev) => {
+      const next = additive ? new Set(prev) : new Set<string>()
+      for (const rangeKey of rangeKeys) next.add(rangeKey)
+      return next
+    })
   }
 
   const handleThreadRowClick = (
     event: ReactMouseEvent<HTMLButtonElement>,
-    thread: ThreadRecord
+    thread: ThreadRecord,
+    row: HTMLElement | null
   ) => {
     const additive = event.metaKey || event.ctrlKey
+    const key = threadSelectionKey(thread.id)
+    if (event.shiftKey) {
+      event.preventDefault()
+      selectRangeTo(row, key, additive)
+      return
+    }
     if (additive) {
       event.preventDefault()
-      const key = threadSelectionKey(thread.id)
       setSelection((prev) => {
         const next = new Set(prev)
         if (next.has(key)) {
@@ -718,10 +782,12 @@ export function LeftSidebar({
         next.add(key)
         return next
       })
+      rangeAnchorRef.current = row
       return
     }
 
     if (selection.size > 0) clearSelection()
+    rangeAnchorRef.current = row
     onSelectThread(thread.id)
   }
 
@@ -731,6 +797,7 @@ export function LeftSidebar({
   ) => {
     event.preventDefault()
     setProjectMenu(null)
+    rangeAnchorRef.current = event.currentTarget
     const wasSelected = selection.has(threadSelectionKey(thread.id))
     const selectedTargets = wasSelected
       ? threads.filter((item) => selection.has(threadSelectionKey(item.id)))
@@ -750,21 +817,29 @@ export function LeftSidebar({
 
   const handleProjectRowClick = (
     event: ReactMouseEvent<HTMLButtonElement>,
-    project: ProjectRecord
+    project: ProjectRecord,
+    row: HTMLElement | null
   ) => {
     const additive = event.metaKey || event.ctrlKey
+    const key = projectSelectionKey(project.id)
+    if (event.shiftKey) {
+      event.preventDefault()
+      selectRangeTo(row, key, additive)
+      return
+    }
     if (additive) {
       event.preventDefault()
-      const key = projectSelectionKey(project.id)
       setSelection((prev) => {
         const next = new Set(prev)
         if (next.has(key)) next.delete(key)
         else next.add(key)
         return next
       })
+      rangeAnchorRef.current = row
       return
     }
     if (selection.size > 0) clearSelection()
+    rangeAnchorRef.current = row
     toggleProjectExpand(project.id)
   }
 
@@ -772,10 +847,12 @@ export function LeftSidebar({
     project: ProjectRecord,
     x: number,
     y: number,
-    useSelection = false
+    useSelection = false,
+    sourceEl: HTMLElement | null = null
   ) => {
     clearThreadInfoCard()
     setContextMenu(null)
+    rangeAnchorRef.current = sourceEl
     const key = projectSelectionKey(project.id)
     const keepMulti = useSelection && selection.has(key)
     const targets = keepMulti
@@ -921,6 +998,7 @@ export function LeftSidebar({
         <div
           data-flip-id={flipId}
           data-sidebar-selectable="true"
+          data-select-key={threadSelectionKey(thread.id)}
           data-selected={isSelected ? 'true' : undefined}
           data-row-hover-host="true"
           data-row-hovered={isHovered ? 'true' : undefined}
@@ -957,7 +1035,11 @@ export function LeftSidebar({
             type="button"
             onClick={(event) => {
               clearThreadInfoCard()
-              handleThreadRowClick(event, thread)
+              handleThreadRowClick(
+                event,
+                thread,
+                event.currentTarget.closest<HTMLElement>('[data-sidebar-selectable="true"]')
+              )
             }}
             aria-current={isActive ? 'page' : undefined}
             className={`relative z-[1] flex w-full min-w-0 items-center py-1.5 pl-2 text-left text-[13.5px] ${
@@ -1075,6 +1157,7 @@ export function LeftSidebar({
           <div
             data-project-menu="true"
             data-sidebar-selectable="true"
+            data-select-key={projectSelectionKey(project.id)}
             data-selected={isSelected ? 'true' : undefined}
             data-menu-open={isMenuOpen ? 'true' : undefined}
             data-row-hover-host="true"
@@ -1109,7 +1192,7 @@ export function LeftSidebar({
             onContextMenu={(event) => {
               clearThreadInfoCard()
               event.preventDefault()
-              openProjectMenuAt(project, event.clientX, event.clientY, true)
+              openProjectMenuAt(project, event.clientX, event.clientY, true, event.currentTarget)
             }}
             className={`sidebar-row-hit group relative flex min-w-0 items-center rounded-lg text-[var(--ink-primary)] ${
               isDragOver
@@ -1124,7 +1207,13 @@ export function LeftSidebar({
           <button
             type="button"
             aria-expanded={isExpanded}
-            onClick={(event) => handleProjectRowClick(event, project)}
+            onClick={(event) =>
+              handleProjectRowClick(
+                event,
+                project,
+                event.currentTarget.closest<HTMLElement>('[data-sidebar-selectable="true"]')
+              )
+            }
             style={
               !isExpanded && hasPendingApproval
                 ? ({ '--row-pending-hover-pr': '134px' } as React.CSSProperties)
@@ -1171,15 +1260,16 @@ export function LeftSidebar({
               onClick={(event) => {
                 clearThreadInfoCard()
                 const triggerRect = event.currentTarget.getBoundingClientRect()
-                const rowRect = event.currentTarget
-                  .closest<HTMLElement>('[data-project-menu="true"]')
-                  ?.getBoundingClientRect()
+                const rowEl = event.currentTarget.closest<HTMLElement>(
+                  '[data-project-menu="true"]'
+                )
+                const rowRect = rowEl?.getBoundingClientRect()
                 const anchorRight = rowRect?.right ?? triggerRect.right
                 const anchorBottom = rowRect?.bottom ?? triggerRect.bottom
                 if (projectMenu?.project.id === project.id) {
                   setProjectMenu(null)
                 } else {
-                  openProjectMenuAt(project, anchorRight - 176, anchorBottom + 4)
+                  openProjectMenuAt(project, anchorRight - 176, anchorBottom + 4, false, rowEl)
                 }
               }}
               aria-label={`项目 ${project.name} 更多操作`}
