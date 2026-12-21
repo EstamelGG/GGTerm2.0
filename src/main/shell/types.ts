@@ -18,8 +18,23 @@ export interface ManagedShellSession {
   isClosed(): boolean
 }
 
+export type ExecState =
+  | 'running'
+  | 'exited'
+  | 'start_failed'
+  | 'terminated'
+  | 'failed'
+  | 'unknown'
+
+export type ExecErrorKind = 'start' | 'transport' | 'write' | 'aborted' | 'unknown'
+
 export interface UnifiedExecResult {
+  /** Whether the exec API returned a usable result. True for running or normally exited processes, including non-zero exit codes. */
   ok: boolean
+  /** Lifecycle state of the underlying process. */
+  state: ExecState
+  /** Deterministic process outcome: true only when exited with code 0; false for non-zero exit or execution failures; null while running/unknown. */
+  succeeded: boolean | null
   /** Returned when the process is still alive after yieldMs; pass to write_stdin or close_exec_session. */
   sessionId?: string
   running: boolean
@@ -31,6 +46,7 @@ export interface UnifiedExecResult {
   hostId?: string
   hostAlias: string
   error?: string
+  errorKind?: ExecErrorKind
 }
 
 export interface UnifiedExecSessionSummary {
@@ -42,6 +58,8 @@ export interface UnifiedExecSessionSummary {
   cwd?: string
   tty: boolean
   running: boolean
+  state: ExecState
+  succeeded: boolean | null
   createdAt: number
   lastActivityAt: number
   ownerThreadId?: string

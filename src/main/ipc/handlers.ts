@@ -9,6 +9,8 @@ import {
   type AgentAbortResult,
   type ApprovalDecisionInput,
   type ApprovalDecisionResult,
+  type AuditLogListQuery,
+  type AuditLogListResult,
   type AuditLogOutputResult,
   type AuditLogOutputSearchInput,
   type AuditLogOutputSearchResult,
@@ -44,7 +46,9 @@ import {
   type SubAgentUserMessageResult,
   type TestHostConnectionInput,
   type UpdateAgentApprovalPolicyInput,
-  type UpdateThreadPatch
+  type UpdateThreadPatch,
+  type UserChoiceResponseInput,
+  type UserChoiceResponseResult
 } from '@shared/ipc'
 import {
   buildTurnDirectiveLines,
@@ -665,6 +669,17 @@ export function registerIpcHandlers(
             }
           }
           if (
+            part.type === 'user-choice-request' &&
+            part.status === 'pending' &&
+            !runtime.userChoiceGate.isActive(part.toolCallId)
+          ) {
+            changed = true
+            return {
+              ...part,
+              status: 'cancelled' as const
+            }
+          }
+          if (
             part.type === 'execution-badge' &&
             part.status === 'running' &&
             (!part.toolCallId || !runtime.approvalGate.isActive(part.toolCallId))
@@ -686,7 +701,10 @@ export function registerIpcHandlers(
             (part.type === 'execution-badge' &&
               part.status === 'running' &&
               Boolean(part.toolCallId) &&
-              runtime.approvalGate.isActive(part.toolCallId!))
+              runtime.approvalGate.isActive(part.toolCallId!)) ||
+            (part.type === 'user-choice-request' &&
+              part.status === 'pending' &&
+              runtime.userChoiceGate.isActive(part.toolCallId))
         )
         const nextIsStreaming = hasLivePending ? Boolean(msg.isStreaming) : false
         const nextCompletedAt =
@@ -713,7 +731,15 @@ export function registerIpcHandlers(
     }
 
     const auditLogs = db.listAuditLogs().map((entry) => {
+      const hasLiveExecSession =
+        entry.status === 'running' &&
+        Boolean(
+          entry.sessionId &&
+            (sshManager.getExecSession(entry.sessionId) ??
+              localShellManager.getExecSession(entry.sessionId))
+        )
       if (
+        !hasLiveExecSession &&
         (entry.status === 'pending' || entry.status === 'running') &&
         (!entry.toolCallId || !runtime.approvalGate.isActive(entry.toolCallId))
       ) {
@@ -818,6 +844,23 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(
+    IPC_CHANNELS.AUDIT_LOGS_LIST,
+    (_event, query: AuditLogListQuery = {}): AuditLogListResult => {
+      try {
+        const page = db.listAuditLogsPage(query)
+        return { ok: true, entries: page.entries, total: page.total }
+      } catch (error) {
+        return {
+          ok: false,
+          entries: [],
+          total: 0,
+          error: errorMessage(error) || '读取操作审计失败'
+        }
+      }
+    }
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET,
     (_event, entryId: string, maxChars?: number): AuditLogOutputResult => {
       if (typeof entryId !== 'string' || !entryId) {
@@ -847,15 +890,13 @@ export function registerIpcHandlers(
         Array.isArray(input.entryIds) && input.entryIds.length > 0
           ? new Set(input.entryIds.filter((id): id is string => typeof id === 'string'))
           : null
-      const ids: string[] = []
-      for (const entry of db.listAuditLogs()) {
-        if (scopeIds && !scopeIds.has(entry.id)) continue
-        if (entry.status === 'pending' || entry.status === 'running') continue
-        const output = db.getAuditLogOutput(entry.id)
-        if (output && output.toLowerCase().includes(query)) {
-          ids.push(entry.id)
-        }
-      }
+      const ids = db
+        .searchAuditLogOutputs(query, {
+          hostId: typeof input.hostId === 'string' ? input.hostId : undefined,
+          threadId: typeof input.threadId === 'string' ? input.threadId : undefined,
+          category: input.category
+        })
+        .filter((id) => !scopeIds || scopeIds.has(id))
       return { ok: true, ids }
     }
   )
@@ -1506,6 +1547,7 @@ export function registerIpcHandlers(
       sshManager.closeShellSessionsForThread(threadId)
       localShellManager.closeShellSessionsForThread(threadId)
       runtime.approvalGate.clearThread(threadId)
+      runtime.userChoiceGate.clearThread(threadId)
       removeSessionTempDir(threadId)
       sendDataChanged('threads')
     }
@@ -2175,6 +2217,73 @@ export function registerIpcHandlers(
         status: decision,
         summary: decision === 'approved' ? '已批准，正在后台执行' : rejectionSummary(input.rejectionReason)
       }
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.USER_CHOICE_RESPOND,
+    (_event, input: UserChoiceResponseInput): UserChoiceResponseResult => {
+      const result = runtime.userChoiceGate.respond(input)
+      if (result.accepted || runtime.userChoiceGate.isActive(input.toolCallId)) {
+        return result
+      }
+
+      const targetMessage = db
+        .listMessagesByThread(input.threadId)
+        .find((message) => message.id === input.messageId)
+      if (!targetMessage) return result
+      const stalePart = targetMessage.parts.find(
+        (part) =>
+          part.type === 'user-choice-request' &&
+          part.toolCallId === input.toolCallId &&
+          part.status === 'pending'
+      )
+      if (!stalePart || stalePart.type !== 'user-choice-request') return result
+
+      const settledPart: MessagePart = {
+        ...stalePart,
+        status: 'cancelled'
+      }
+      const nextParts = targetMessage.parts.map((part) =>
+        part.id === settledPart.id ? settledPart : part
+      )
+      const hasLivePending = nextParts.some(
+        (part) =>
+          (part.type === 'approval-request' &&
+            (part.status === 'pending' || part.status === 'approved') &&
+            runtime.approvalGate.isActive(part.toolCallId)) ||
+          (part.type === 'execution-badge' &&
+            part.status === 'running' &&
+            Boolean(part.toolCallId) &&
+            runtime.approvalGate.isActive(part.toolCallId!)) ||
+          (part.type === 'user-choice-request' &&
+            part.status === 'pending' &&
+            runtime.userChoiceGate.isActive(part.toolCallId))
+      )
+      const nextIsStreaming = Boolean(targetMessage.isStreaming && hasLivePending)
+      const completedAt =
+        !nextIsStreaming && targetMessage.completedAt === undefined
+          ? Date.now()
+          : targetMessage.completedAt
+      db.upsertMessage({
+        ...targetMessage,
+        parts: nextParts,
+        isStreaming: nextIsStreaming,
+        ...(completedAt !== undefined ? { completedAt } : {})
+      })
+      sendPartUpdate({
+        threadId: input.threadId,
+        messageId: input.messageId,
+        part: settledPart
+      })
+      if (!nextIsStreaming) {
+        sendStreamDone({
+          threadId: input.threadId,
+          messageId: input.messageId,
+          completedAt
+        })
+      }
+      return result
     }
   )
 

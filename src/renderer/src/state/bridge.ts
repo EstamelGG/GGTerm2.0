@@ -1,6 +1,7 @@
 import { rejectionSummary } from '@shared/approval-policy'
 import type {
   ApprovalDecisionInput,
+  AuditLogListQuery,
   BrowserOpenRequestEvent,
   BrowserRevealRequestEvent,
   BrowserRegisterViewInput,
@@ -22,7 +23,9 @@ import type {
   ShellWriteInput,
   TestHostConnectionInput,
   TestHostConnectionResult,
-  UpdateThreadPatch
+  UpdateThreadPatch,
+  UserChoiceResponseInput,
+  UserChoiceResponseResult
 } from '@shared/ipc'
 import { formatFallbackUrlTitle, parseStandaloneUrl } from '@shared/composer-directives'
 import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
@@ -849,6 +852,92 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         summary
       }
     },
+    respondUserChoice: async (
+      input: UserChoiceResponseInput
+    ): Promise<UserChoiceResponseResult> => {
+      const list = state.messagesByThread[input.threadId] ?? []
+      const message = list.find((item) => item.id === input.messageId)
+      const part = message?.parts.find(
+        (item) =>
+          item.type === 'user-choice-request' &&
+          item.toolCallId === input.toolCallId
+      )
+      if (!message || !part || part.type !== 'user-choice-request') {
+        return { accepted: false, error: '该选择已失效。' }
+      }
+      if (part.status !== 'pending') {
+        if (part.status === 'answered' && part.answer) {
+          return {
+            accepted: true,
+            status: 'answered',
+            answer: part.answer,
+            isCustom: Boolean(part.isCustom),
+            ...(part.selectedOptionId
+              ? { selectedOptionId: part.selectedOptionId }
+              : {})
+          }
+        }
+        return { accepted: false, error: '该选择已失效。' }
+      }
+
+      const selectedOptionId = input.selectedOptionId?.trim() ?? ''
+      const customText = input.customText?.trim() ?? ''
+      if (selectedOptionId && customText) {
+        return { accepted: false, error: '请选择一个选项，或输入其他答案，不要同时提交。' }
+      }
+      let answer = ''
+      let isCustom = false
+      if (customText) {
+        if (!part.allowOther) {
+          return { accepted: false, error: '当前问题不支持自由输入。' }
+        }
+        answer = customText
+        isCustom = true
+      } else if (selectedOptionId) {
+        const option = part.options.find((item) => item.id === selectedOptionId)
+        if (!option) return { accepted: false, error: '所选选项不存在或已失效。' }
+        answer = option.label
+      } else {
+        return { accepted: false, error: '请先选择一个选项或输入自定义答案。' }
+      }
+
+      const updatedPart: MessagePart = {
+        ...part,
+        status: 'answered',
+        answer,
+        isCustom,
+        answeredAt: Date.now(),
+        ...(isCustom ? {} : { selectedOptionId })
+      }
+      state = {
+        ...state,
+        messagesByThread: {
+          ...state.messagesByThread,
+          [input.threadId]: list.map((item) =>
+            item.id !== input.messageId
+              ? item
+              : {
+                  ...item,
+                  parts: item.parts.map((entry) =>
+                    entry.id === updatedPart.id ? updatedPart : entry
+                  )
+                }
+          )
+        }
+      }
+      emitPartUpdate({
+        threadId: input.threadId,
+        messageId: input.messageId,
+        part: updatedPart
+      })
+      return {
+        accepted: true,
+        status: 'answered',
+        answer,
+        isCustom,
+        ...(isCustom ? {} : { selectedOptionId })
+      }
+    },
     updateApprovalPolicy: async () => ({ ok: true }),
     toggleSubAgentPause: async (runId: string) => {
       let updated: SubAgentRun | null = null
@@ -910,6 +999,33 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       auditLogListeners.add(listener)
       return () => auditLogListeners.delete(listener)
     },
+    listAuditLogs: async (query: AuditLogListQuery = {}) => {
+      const limit =
+        typeof query.limit === 'number' && Number.isFinite(query.limit)
+          ? Math.min(200, Math.max(1, Math.trunc(query.limit)))
+          : 50
+      const offset =
+        typeof query.offset === 'number' && Number.isFinite(query.offset)
+          ? Math.max(0, Math.trunc(query.offset))
+          : 0
+      const needle = query.query?.trim().toLowerCase() ?? ''
+      const matched = state.auditLogs.filter((entry) => {
+        if (query.hostId && entry.hostId !== query.hostId) return false
+        if (query.threadId && entry.threadId !== query.threadId) return false
+        if (query.category && entry.category !== query.category) return false
+        if (!needle) return true
+        return [entry.hostAlias, entry.command, entry.summary, entry.output ?? entry.outputPreview ?? '']
+          .some((value) => value.toLowerCase().includes(needle))
+      })
+      return {
+        ok: true,
+        total: matched.length,
+        entries: matched.slice(offset, offset + limit).map((entry) => {
+          const { output: _output, outputCompressed: _outputCompressed, ...rest } = entry
+          return rest
+        })
+      }
+    },
     getAuditLogOutput: async (entryId: string, maxChars?: number) => {
       const entry = state.auditLogs.find((item) => item.id === entryId)
       if (!entry) return { ok: false, error: 'Agent 命令记录不存在' }
@@ -928,6 +1044,9 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         ids: state.auditLogs
           .filter(
             (entry) =>
+              (!input.hostId || entry.hostId === input.hostId) &&
+              (!input.threadId || entry.threadId === input.threadId) &&
+              (!input.category || entry.category === input.category) &&
               (!scope || scope.has(entry.id)) &&
               (entry.output ?? entry.outputPreview ?? '').toLowerCase().includes(query)
           )

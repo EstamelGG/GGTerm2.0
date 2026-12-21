@@ -1,4 +1,4 @@
-import { useId, useLayoutEffect, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CheckIcon, ChevronDownIcon, CopyIcon, PolicyOctagonIcon } from './Icons'
 import { RejectionForm } from './RejectionForm'
 import { Collapse } from './Collapse'
@@ -28,6 +28,67 @@ interface PendingApprovalPanelProps {
 }
 
 const EXIT_MS = 240
+const APPROVAL_COMMAND_MAX_LINES = 10
+
+function ApprovalCommandBlock({
+  command,
+  copied,
+  onCopy
+}: {
+  command: string
+  copied: boolean
+  onCopy: () => void
+}) {
+  const codeRef = useRef<HTMLPreElement>(null)
+  const [overflowing, setOverflowing] = useState(false)
+
+  useEffect(() => {
+    const node = codeRef.current
+    if (!node) return
+    const sync = () => {
+      setOverflowing(node.scrollHeight > node.clientHeight + 1)
+    }
+    sync()
+    const observer = new ResizeObserver(sync)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [command])
+
+  return (
+    <div className="relative mt-1.5 overflow-hidden rounded-lg bg-[var(--bg-subtle)]">
+      <pre
+        ref={codeRef}
+        className="no-scrollbar overflow-y-auto whitespace-pre-wrap break-words py-2 pl-3 pr-10 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-primary)]"
+        style={{
+          maxHeight: `calc(${APPROVAL_COMMAND_MAX_LINES} * 1.65em + 16px)`
+        }}
+      >
+        <code>{command}</code>
+      </pre>
+      {overflowing && (
+        <>
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 top-0 h-4 bg-gradient-to-b from-[var(--bg-subtle)] to-transparent"
+          />
+          <div
+            aria-hidden="true"
+            className="pointer-events-none absolute inset-x-0 bottom-0 h-4 bg-gradient-to-t from-[var(--bg-subtle)] to-transparent"
+          />
+        </>
+      )}
+      <button
+        type="button"
+        onClick={onCopy}
+        aria-label={copied ? '已复制待确认命令' : '复制待确认命令'}
+        title={copied ? '已复制' : '复制命令'}
+        className="absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+      >
+        {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+      </button>
+    </div>
+  )
+}
 
 export function PendingApprovalPanel({
   approvals,
@@ -130,10 +191,10 @@ export function PendingApprovalPanel({
     <Collapse open={visible} durationMs={EXIT_MS} collapseDown className="shrink-0">
       <div className="px-3 pb-2 @[480px]:px-6">
         <div
-          className="conversation-card-enter mx-auto w-full max-w-[700px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3"
+          className="conversation-card-enter mx-auto flex max-h-[min(72dvh,620px)] w-full max-w-[700px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3"
           style={{ boxShadow: 'var(--shadow-popover)' }}
         >
-          <div className="flex min-h-7 flex-wrap items-center justify-between gap-2">
+          <div className="flex min-h-7 shrink-0 flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2">
               <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--warning-bg)] text-[var(--warning-ink)]">
                 <PolicyOctagonIcon size={13} />
@@ -149,19 +210,17 @@ export function PendingApprovalPanel({
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              {!multiple && !collapsed && (
-                <span className="text-[11.5px] text-[var(--ink-secondary)]">确认后将执行该操作</span>
-              )}
               {(collapsed || (multiple && !rejecting.length)) && buttons(headerItems)}
               {collapseButton}
             </div>
           </div>
-          <Collapse open={!collapsed} durationMs={220}>
-            {rejectionForm(batchReject)}
-            <div
-              id={contentId}
-              className={rows.length > 1 ? 'max-h-[min(38vh,360px)] overflow-y-auto pr-1' : ''}
-            >
+          <Collapse open={!collapsed} durationMs={220} className="min-h-0 flex-1">
+            <div className="flex h-full min-h-0 flex-col">
+              {rejectionForm(batchReject)}
+              <div
+                id={contentId}
+                className="min-h-0 flex-1 overflow-y-auto pr-1"
+              >
               {rows.map(approval => {
                 const rejectingRow = !batchReject && rejecting[0]?.partId === approval.partId
                 return (
@@ -172,7 +231,7 @@ export function PendingApprovalPanel({
                     collapseDown
                   >
                     <div className="pt-2">
-                      <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 p-3">
+                      <div className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 p-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
                             <span
@@ -206,41 +265,39 @@ export function PendingApprovalPanel({
                           </div>
                         )}
 
-                        <div
-                          className={`${approval.summary ? 'mt-1.5' : 'mt-2'} flex items-start justify-between gap-2 rounded-lg bg-[var(--bg-subtle)] px-3 py-2`}
-                        >
-                          <code className="min-w-0 flex-1 overflow-x-auto whitespace-pre-wrap break-words font-mono text-[13px] leading-relaxed text-[var(--ink-primary)]">
-                            {approval.command}
-                          </code>
-                          <button
-                            type="button"
-                            onClick={() => onCopyCommand(approval.partId, approval.command)}
-                            aria-label="复制待确认命令"
-                            className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                          >
-                            {copiedId === approval.partId ? (
-                              <CheckIcon size={13} />
-                            ) : (
-                              <CopyIcon size={13} />
-                            )}
-                          </button>
-                        </div>
+                        <ApprovalCommandBlock
+                          command={approval.command}
+                          copied={copiedId === approval.partId}
+                          onCopy={() => onCopyCommand(approval.partId, approval.command)}
+                        />
 
                         {approval.reason && (
-                          <p className="mt-2 text-[12px] leading-snug text-[var(--ink-secondary)]">
+                          <p className="mt-2 max-h-[4.2em] overflow-y-auto whitespace-pre-wrap break-words pr-1 text-[12px] leading-snug text-[var(--ink-secondary)]">
                             {approval.reason}
                           </p>
                         )}
 
-                        {rejectionForm(rejectingRow)}
-                        {!rejectingRow && !batchReject && (
-                          <div className="mt-2.5 flex items-center gap-2">{buttons([approval])}</div>
+                        {multiple && rejectionForm(rejectingRow)}
+                        {multiple && !rejectingRow && !batchReject && (
+                          <div className="sticky bottom-0 z-10 -mx-3 -mb-3 mt-2.5 flex shrink-0 items-center gap-2 rounded-b-xl border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
+                            {buttons([approval])}
+                          </div>
                         )}
                       </div>
                     </div>
                   </Collapse>
                 )
               })}
+              </div>
+              {!multiple && visible && first && !batchReject && (
+                <div className="mt-2 shrink-0 border-t border-[var(--border-hairline)] pt-2">
+                  {rejecting.length === 1 && rejecting[0]?.partId === first.partId ? (
+                    rejectionForm(true)
+                  ) : (
+                    <div className="flex items-center gap-2">{buttons([first])}</div>
+                  )}
+                </div>
+              )}
             </div>
           </Collapse>
         </div>

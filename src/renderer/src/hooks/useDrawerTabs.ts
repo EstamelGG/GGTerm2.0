@@ -13,7 +13,6 @@ const TAB_TITLES: Record<DrawerTabKind, string> = {
   'local-shell': '本地 Shell',
   files: '资源目录',
   audit: 'Agent 命令记录',
-  subagents: '子 Agent',
   metrics: '性能卡片'
 }
 
@@ -247,11 +246,7 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
       }
     ) => {
       const stack = activeNav === 'hosts' ? 'asset' : 'session'
-      const resolvedOptions =
-        stack === 'asset' && kind === 'subagents' && !options?.title
-          ? { ...options, title: 'Agent 会话' }
-          : options
-      openTabInStack(stack, kind, resolvedOptions)
+      openTabInStack(stack, kind, options)
     },
     [activeNav, openTabInStack]
   )

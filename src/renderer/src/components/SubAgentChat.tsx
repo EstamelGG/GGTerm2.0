@@ -1,15 +1,12 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { isSubAgentActive, SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
+import { isSubAgentActive } from '@shared/subagent-status'
 import type { SubAgentMessage, SubAgentRun } from '@shared/types'
 import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
 import {
   ActivityRingIcon,
   ArrowUpIcon,
   CheckIcon,
-  ChevronRightIcon,
-  CloseIcon,
-  SubAgentGlyph,
-  TerminalPromptIcon
+  ChevronRightIcon
 } from './Icons'
 import { Collapse } from './Collapse'
 import { MarkdownBlocks } from './MarkdownBlocks'
@@ -47,9 +44,6 @@ export function SubAgentChat({
   onSendMessage,
   onPredictComposer
 }: SubAgentChatProps) {
-  const initialRunId =
-    focusRunId && runs.some((run) => run.id === focusRunId) ? focusRunId : runs[0]?.id ?? ''
-  const [selectedRunId, setSelectedRunId] = useState(initialRunId)
   const [stepsOpen, setStepsOpen] = useState(false)
   const [draft, setDraft] = useState('')
   const [sending, setSending] = useState(false)
@@ -63,34 +57,12 @@ export function SubAgentChat({
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const stickBottomRef = useRef(true)
-  const lastFocusRunIdRef = useRef(focusRunId)
   const lastRunIdRef = useRef<string | null>(null)
   const onPredictComposerRef = useRef(onPredictComposer)
   onPredictComposerRef.current = onPredictComposer
 
-  useEffect(() => {
-    if (focusRunId && focusRunId !== lastFocusRunIdRef.current && runs.some((run) => run.id === focusRunId)) {
-      setSelectedRunId(focusRunId)
-    }
-    lastFocusRunIdRef.current = focusRunId
-  }, [focusRunId, runs])
-
-  useEffect(() => {
-    if (runs.length === 0) {
-      setSelectedRunId('')
-      return
-    }
-    if (!runs.some((run) => run.id === selectedRunId)) {
-      setSelectedRunId(
-        focusRunId && runs.some((run) => run.id === focusRunId)
-          ? focusRunId
-          : runs[0]!.id
-      )
-    }
-  }, [runs, selectedRunId, focusRunId])
-
-  const selectedRun = runs.find((run) => run.id === selectedRunId) ?? runs[0] ?? null
-  const selectedIndex = selectedRun ? runs.findIndex((run) => run.id === selectedRun.id) : -1
+  const selectedRun =
+    (focusRunId ? runs.find((run) => run.id === focusRunId) : undefined) ?? runs[0] ?? null
   const messages = selectedRun?.messages ?? []
   const lastMessage = messages[messages.length - 1]
 
@@ -281,63 +253,6 @@ export function SubAgentChat({
 
   return (
     <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
-      {runs.length > 1 && (
-        <div className="flex shrink-0 gap-1 overflow-x-auto border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45 px-2 py-1.5">
-          {runs.map((run, idx) => {
-            const active = run.id === selectedRun.id
-            return (
-              <button
-                key={run.id}
-                type="button"
-                aria-pressed={active}
-                title={run.title}
-                onClick={() => setSelectedRunId(run.id)}
-                className={`flex min-w-0 max-w-[190px] shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-[12px] transition-colors ${
-                  active
-                    ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
-                    : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
-                }`}
-              >
-                {isSubAgentActive(run) ? (
-                  <ActivityRingIcon size={10} className="shrink-0" />
-                ) : (
-                  <SubAgentGlyph variant={idx} size={12} />
-                )}
-                <span className="truncate">{run.title}</span>
-              </button>
-            )
-          })}
-        </div>
-      )}
-
-      <div className="flex shrink-0 items-start justify-between gap-2 border-b border-[var(--border-hairline)] px-3.5 py-2.5">
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-center gap-1.5">
-            <SubAgentGlyph variant={Math.max(0, selectedIndex)} size={14} />
-            <span className="truncate text-[13.5px] font-medium text-[var(--ink-primary)]">
-              {selectedRun.title}
-            </span>
-            {(selectedRun.modelLabel || selectedRun.modelId) && (
-              <span className="shrink-0 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                {selectedRun.modelLabel || selectedRun.modelId}
-              </span>
-            )}
-          </div>
-        </div>
-        <span className="inline-flex shrink-0 items-center gap-1.5 pt-0.5 text-[12px] text-[var(--ink-secondary)]">
-          {isRunActive && (
-            <ActivityRingIcon size={11} />
-          )}
-          {selectedRun.status === 'completed' && (
-            <CheckIcon size={11} className="text-[var(--status-ok-dot)]" />
-          )}
-          {selectedRun.status === 'failed' && (
-            <CloseIcon size={10} className="text-[var(--status-err-dot)]" />
-          )}
-          <span>{SUB_AGENT_STATUS_LABELS[selectedRun.status]}</span>
-        </span>
-      </div>
-
       <div
         ref={scrollRef}
         onWheel={(event) => {
@@ -349,47 +264,39 @@ export function SubAgentChat({
         }}
         className="min-h-0 flex-1 overflow-y-auto px-3.5 py-4 @[480px]:px-6"
       >
-        <div className="mx-auto w-full max-w-[700px]">
+        <div className="mx-auto w-full max-w-[700px] space-y-4">
           {selectedRun.steps.length > 0 && (
-            <div className="mb-3">
+            <div className="task-activity min-w-0">
               <button
                 type="button"
                 aria-expanded={stepsOpen}
                 onClick={() => setStepsOpen((open) => !open)}
-                className="inline-flex items-center gap-2 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
               >
-                <span className="relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
-                  {selectedRun.status === 'running' ? (
-                    <ActivityRingIcon size={11} />
-                  ) : (
-                    <TerminalPromptIcon size={11} strokeWidth={1.8} />
-                  )}
-                </span>
-                <span>已执行 {selectedRun.steps.length} 步</span>
+                <span className="tabular-nums">已执行 {selectedRun.steps.length} 步</span>
                 <ChevronRightIcon
                   size={12}
+                  strokeWidth={1.9}
                   className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                     stepsOpen ? 'rotate-90' : ''
                   }`}
                 />
               </button>
-              <Collapse open={stepsOpen}>
-                <div className="ml-7 pt-2">
-                  <ul className="space-y-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
-                    {selectedRun.steps.map((step) => (
-                      <li
-                        key={step.id}
-                        className="flex items-start gap-2 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]"
-                      >
-                        <span className="mt-0.5 shrink-0">
-                          <SubAgentStepIcon status={step.status} />
-                        </span>
-                        <span className="min-w-0 break-words text-[var(--ink-primary)]">
-                          {step.label}
-                        </span>
-                      </li>
-                    ))}
-                  </ul>
+              <Collapse open={stepsOpen} lightweight unmountWhenClosed>
+                <div className="space-y-1.5 pt-2">
+                  {selectedRun.steps.map((step) => (
+                    <div
+                      key={step.id}
+                      className="flex items-start gap-2 text-[13px] leading-relaxed text-[var(--ink-secondary)]"
+                    >
+                      <span className="mt-0.5 shrink-0">
+                        <SubAgentStepIcon status={step.status} />
+                      </span>
+                      <span className="min-w-0 break-words text-[var(--ink-primary)]">
+                        {step.label}
+                      </span>
+                    </div>
+                  ))}
                 </div>
               </Collapse>
             </div>
@@ -459,13 +366,16 @@ export function SubAgentChat({
                 className="relative z-10 block max-h-40 min-h-[26px] w-full min-w-0 resize-none bg-transparent text-[14px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:outline-none"
               />
             </div>
-            <div className="mt-2 flex items-center justify-end">
+            <div className="mt-2 flex items-center justify-between gap-1.5">
+              <span className="min-w-0 truncate px-1 text-[11.5px] text-[var(--ink-secondary)] opacity-75">
+                {selectedRun.modelLabel || selectedRun.modelId || selectedRun.hostAlias}
+              </span>
               <button
                 type="submit"
                 disabled={!draft.trim() || sending}
                 aria-label="发送给子代理"
                 title="发送"
-                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-40"
+                className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-hover)] disabled:text-[var(--ink-secondary)]"
               >
                 {sending ? <ActivityRingIcon size={13} /> : <ArrowUpIcon size={14} />}
               </button>

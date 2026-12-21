@@ -303,16 +303,23 @@ function normalizeAccountScope(
 function summarizeUnifiedExecResult(result: UnifiedExecResult): string {
   const combined = result.output.trim() || result.stderr?.trim() || ''
   if (result.error) return truncateText(result.error, 800)
-  if (result.running) {
+  if (result.state === 'running' || result.running) {
     const prefix = result.sessionId
       ? `仍在运行（sessionId: ${result.sessionId}，${result.durationMs}ms）`
       : `仍在运行（${result.durationMs}ms）`
     return combined ? truncateText(`${prefix}\n${combined}`, 800) : prefix
   }
-  if (result.ok) {
+  if (result.state === 'terminated') {
+    return combined ? truncateText(`命令已终止\n${combined}`, 800) : '命令已终止'
+  }
+  if (result.state === 'exited' && result.succeeded === true) {
     return combined
       ? truncateText(combined, 800)
-      : `执行完成（exit ${result.exitCode ?? 0}，${result.durationMs}ms）`
+      : `执行完成（exit 0，${result.durationMs}ms）`
+  }
+  if (result.state === 'exited') {
+    const prefix = `命令已结束（exit ${result.exitCode ?? 'unknown'}，${result.durationMs}ms）`
+    return combined ? truncateText(`${prefix}\n${combined}`, 800) : prefix
   }
   return truncateText(
     result.stderr?.trim() ||
@@ -539,6 +546,7 @@ function remoteOptions(executor: AgentToolExecutor, input: {
 
 export interface CreateAgentToolsOptions {
   allowSubAgents?: boolean
+  allowUserChoice?: boolean
 }
 
 const conciseSkillLine = (value: string) => value.replace(/\s+/g, ' ').trim()
@@ -576,6 +584,126 @@ export function createAgentTools(
   options: CreateAgentToolsOptions = {}
 ): ToolSet {
   const { sshManager, localShellManager, browserController, subAgentManager } = executor.deps
+  const allowUserChoice = options.allowUserChoice !== false
+
+  const userChoiceTools: ToolSet = allowUserChoice
+    ? {
+        ask_user_choice: tool({
+          description:
+            'Ask the user to choose from 2-8 concrete options and pause until they click one or enter a custom answer. Renders an interactive choice card in the conversation, with an optional free-input "Other" option enabled by default. Use this when a user decision is needed to continue, such as choosing a target host or scope; do not use it in place of approval cards for risky operations. The selected label or custom text is returned as the tool result.',
+          inputSchema: z.object({
+            title: z
+              .string()
+              .trim()
+              .min(1)
+              .max(80)
+              .optional()
+              .describe('Short heading shown above the question'),
+            question: z
+              .string()
+              .trim()
+              .min(1)
+              .max(400)
+              .describe('Clear, concise question for the user'),
+            options: z
+              .array(
+                z.object({
+                  label: z.string().trim().min(1).max(80),
+                  description: z.string().trim().min(1).max(240).optional(),
+                  recommended: z.boolean().optional()
+                })
+              )
+              .min(2)
+              .max(8)
+              .describe('Distinct choices presented as clickable options'),
+            allowOther: z
+              .boolean()
+              .optional()
+              .describe('Show a free-text "Other" option (defaults to true)'),
+            otherLabel: z
+              .string()
+              .trim()
+              .min(1)
+              .max(40)
+              .optional()
+              .describe('Label for the free-text option, defaults to 其他')
+          }),
+          execute: async (input, { toolCallId, abortSignal }) => {
+            const gate = executor.deps.userChoiceGate
+            if (!gate) {
+              return {
+                ok: false,
+                error: '当前执行环境不支持交互式选择。'
+              } satisfies ToolFailure
+            }
+            const options = input.options.map((option, index) => ({
+              id: `option-${index + 1}`,
+              label: option.label.trim(),
+              ...(option.description?.trim()
+                ? { description: option.description.trim() }
+                : {}),
+              ...(option.recommended ? { recommended: true } : {})
+            }))
+            const allowOther = input.allowOther !== false
+            const otherLabel =
+              allowOther && input.otherLabel?.trim()
+                ? input.otherLabel.trim()
+                : undefined
+            const part = {
+              id: `part-choice-${randomUUID().slice(0, 8)}`,
+              type: 'user-choice-request' as const,
+              toolCallId,
+              ...(input.title?.trim() ? { title: input.title.trim() } : {}),
+              question: input.question.trim(),
+              options,
+              allowOther,
+              ...(otherLabel ? { otherLabel } : {}),
+              status: 'pending' as const
+            }
+            executor.deps.upsertPart(part)
+            const outcome = await gate.waitForResponse(
+              {
+                threadId: executor.deps.threadId,
+                messageId: executor.deps.messageId,
+                toolCallId,
+                question: part.question,
+                options,
+                allowOther
+              },
+              abortSignal
+            )
+            if (outcome.outcome === 'answered') {
+              executor.deps.upsertPart({
+                ...part,
+                status: 'answered',
+                answer: outcome.answer,
+                isCustom: outcome.isCustom,
+                answeredAt: Date.now(),
+                ...(outcome.selectedOptionId
+                  ? { selectedOptionId: outcome.selectedOptionId }
+                  : {})
+              })
+              return {
+                ok: true,
+                answer: outcome.answer,
+                isCustom: outcome.isCustom,
+                ...(outcome.selectedOptionId
+                  ? { selectedOptionId: outcome.selectedOptionId }
+                  : {})
+              }
+            }
+            executor.deps.upsertPart({
+              ...part,
+              status: 'cancelled'
+            })
+            return {
+              ok: false,
+              error: '用户未作选择，当前操作已取消。'
+            } satisfies ToolFailure
+          }
+        })
+      }
+    : {}
 
   const hostTools: ToolSet = {
     list_hosts: tool({
@@ -2066,7 +2194,7 @@ export function createAgentTools(
 
   const execTools: ToolSet = {
     exec_command: tool({
-      description: `Execute a command on an authorized remote SSH host or on the local machine inside an authorized local directory. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" for local execution, or an authorized remote host ID for SSH; never omit hostId. Do not default to local execution when no target host was specified: ask the user to confirm the target host or local execution first. Local and remote execution follow the same active approval policy. Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Use tty: true for terminal UIs and sudo. For persistent Python use python3 -i with tty: false and write_stdin mode="code". Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.`,
+      description: `Execute a command on an authorized remote SSH host or on the local machine inside an authorized local directory. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" for local execution, or an authorized remote host ID for SSH; never omit hostId. Do not default to local execution when no target host was specified: ask the user to confirm the target host or local execution first. Local and remote execution follow the same active approval policy. Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Result semantics: ok only means the exec API returned a usable result; state is the process lifecycle, succeeded is true only for a normal exit with code 0 (false for non-zero exits or execution failures, null while running/unknown), and exitCode is the process status. Non-zero exit codes can be expected probe results; do not rewrite commands with "|| true" just to force exitCode 0—interpret output, exitCode and succeeded. Use tty: true for terminal UIs and sudo. For persistent Python use python3 -i with tty: false and write_stdin mode="code". Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.`,
       inputSchema: z.object({
         command: z.string().min(1),
         summary: z
@@ -2248,6 +2376,7 @@ export function createAgentTools(
           reason: shellReview?.reason ?? reason,
           category: isPollOnly ? 'readonly' : 'mutation',
           execSessionId: input.sessionId,
+          auditSessionId: input.sessionId,
           ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
           hostAlias: session.hostAlias,
           audit: !isPollOnly,
@@ -4184,6 +4313,7 @@ export function createAgentTools(
   }
 
   return {
+    ...userChoiceTools,
     ...hostTools,
     ...scheduledTaskTools,
     ...projectTools,

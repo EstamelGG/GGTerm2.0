@@ -20,7 +20,12 @@ import type {
   SubAgentStep,
   ThreadRecord
 } from '@shared/types'
-import type { CreateHostInput, CreateProjectInput, UpdateThreadPatch } from '@shared/ipc'
+import type {
+  AuditLogListQuery,
+  CreateHostInput,
+  CreateProjectInput,
+  UpdateThreadPatch
+} from '@shared/ipc'
 import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { normalizeAuthMethod } from '@shared/host-utils'
@@ -74,6 +79,12 @@ export class GGTermDatabase {
       .all() as Array<{ name?: string }>
     if (!projectColumns.some((col) => col.name === 'prompt')) {
       this.db.exec("ALTER TABLE projects ADD COLUMN prompt TEXT NOT NULL DEFAULT ''")
+    }
+    const auditColumns = this.db
+      .prepare('PRAGMA table_info(audit_logs)')
+      .all() as Array<{ name?: string }>
+    if (!auditColumns.some((col) => col.name === 'exit_code')) {
+      this.db.exec('ALTER TABLE audit_logs ADD COLUMN exit_code INTEGER')
     }
   }
 
@@ -951,17 +962,8 @@ export class GGTermDatabase {
       )
   }
 
-  listAuditLogs(limit = 100): AuditLogEntry[] {
-    const rows = this.db
-      .prepare(
-        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_size, duration_ms
-         FROM audit_logs
-         ORDER BY created_at DESC
-         LIMIT ?`
-      )
-      .all(limit) as Array<Record<string, unknown>>
-
-    return rows.map((row) => ({
+  private mapAuditLogRow(row: Record<string, unknown>): AuditLogEntry {
+    return {
       id: String(row.id),
       threadId: row.thread_id ? String(row.thread_id) : null,
       messageId: row.message_id ? String(row.message_id) : undefined,
@@ -982,15 +984,14 @@ export class GGTermDatabase {
       durationMs:
         row.duration_ms !== null && row.duration_ms !== undefined
           ? Number(row.duration_ms)
-          : undefined
-    }))
+          : undefined,
+      ...(row.exit_code !== null && row.exit_code !== undefined
+        ? { exitCode: Number(row.exit_code) }
+        : {})
+    }
   }
 
-  getAuditLogOutput(entryId: string): string | null {
-    const row = this.db
-      .prepare('SELECT output_gzip, output_preview FROM audit_logs WHERE id = ?')
-      .get(entryId) as Record<string, unknown> | undefined
-    if (!row) return null
+  private decodeAuditOutput(row: Record<string, unknown>): string | null {
     if (row.output_gzip instanceof Uint8Array) {
       try {
         return gunzipSync(Buffer.from(row.output_gzip)).toString('utf8')
@@ -999,6 +1000,159 @@ export class GGTermDatabase {
       }
     }
     return row.output_preview ? String(row.output_preview) : null
+  }
+
+  private buildAuditLogWhere(
+    options: Pick<AuditLogListQuery, 'hostId' | 'threadId' | 'category'>
+  ): { sql: string; params: string[] } {
+    const conditions: string[] = []
+    const params: string[] = []
+    if (options.hostId) {
+      conditions.push('host_id = ?')
+      params.push(options.hostId)
+    }
+    if (options.threadId) {
+      conditions.push('thread_id = ?')
+      params.push(options.threadId)
+    }
+    if (options.category) {
+      conditions.push('category = ?')
+      params.push(options.category)
+    }
+    return {
+      sql: conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '',
+      params
+    }
+  }
+
+  listAuditLogs(limit = 100): AuditLogEntry[] {
+    return this.listAuditLogsPage({ limit }).entries
+  }
+
+  listAuditLogsPage(options: AuditLogListQuery = {}): { entries: AuditLogEntry[]; total: number } {
+    const rawLimit = options.limit
+    const rawOffset = options.offset
+    const limit =
+      typeof rawLimit === 'number' && Number.isFinite(rawLimit)
+        ? Math.min(200, Math.max(1, Math.trunc(rawLimit)))
+        : 50
+    const offset =
+      typeof rawOffset === 'number' && Number.isFinite(rawOffset)
+        ? Math.max(0, Math.trunc(rawOffset))
+        : 0
+    const { sql: whereSql, params: whereParams } = this.buildAuditLogWhere(options)
+    const query = typeof options.query === 'string' ? options.query.trim().toLowerCase() : ''
+
+    if (!query) {
+      const countRow = this.db
+        .prepare(`SELECT COUNT(*) AS count FROM audit_logs ${whereSql}`)
+        .get(...whereParams) as { count?: number | bigint } | undefined
+      const total = Number(countRow?.count ?? 0)
+      const rows = this.db
+        .prepare(
+          `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_size, duration_ms, exit_code
+           FROM audit_logs
+           ${whereSql}
+           ORDER BY created_at DESC, rowid DESC
+           LIMIT ? OFFSET ?`
+        )
+        .all(...whereParams, limit, offset) as Array<Record<string, unknown>>
+      return {
+        entries: rows.map((row) => this.mapAuditLogRow(row)),
+        total
+      }
+    }
+
+    const rows = this.db
+      .prepare(
+        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_gzip, output_size, duration_ms, exit_code
+         FROM audit_logs
+         ${whereSql}
+         ORDER BY created_at DESC, rowid DESC`
+      )
+      .all(...whereParams) as Array<Record<string, unknown>>
+    const matchedRows = rows.filter((row) => {
+      const metadata = [row.host_alias, row.command, row.summary]
+        .map((value) => (value === null || value === undefined ? '' : String(value).toLowerCase()))
+        .join('\n')
+      if (metadata.includes(query)) return true
+      const output = this.decodeAuditOutput(row)
+      return output ? output.toLowerCase().includes(query) : false
+    })
+    return {
+      entries: matchedRows.slice(offset, offset + limit).map((row) => this.mapAuditLogRow(row)),
+      total: matchedRows.length
+    }
+  }
+
+  searchAuditLogOutputs(
+    query: string,
+    options: Pick<AuditLogListQuery, 'hostId' | 'threadId' | 'category'> = {}
+  ): string[] {
+    const needle = query.trim().toLowerCase()
+    if (!needle) return []
+    const { sql: whereSql, params: whereParams } = this.buildAuditLogWhere(options)
+    const rows = this.db
+      .prepare(
+        `SELECT id, output_preview, output_gzip
+         FROM audit_logs
+         ${whereSql}
+         ORDER BY created_at DESC, rowid DESC`
+      )
+      .all(...whereParams) as Array<Record<string, unknown>>
+    const ids: string[] = []
+    for (const row of rows) {
+      const output = this.decodeAuditOutput(row)
+      if (output && output.toLowerCase().includes(needle)) {
+        ids.push(String(row.id))
+      }
+    }
+    return ids
+  }
+
+  getAuditLogOutput(entryId: string): string | null {
+    const row = this.db
+      .prepare('SELECT output_gzip, output_preview FROM audit_logs WHERE id = ?')
+      .get(entryId) as Record<string, unknown> | undefined
+    if (!row) return null
+    return this.decodeAuditOutput(row)
+  }
+
+  getAuditLogBySessionId(sessionId: string): AuditLogEntry | null {
+    if (!sessionId) return null
+    const row = this.db
+      .prepare(
+        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_size, duration_ms, exit_code
+         FROM audit_logs
+         WHERE session_id = ?
+         ORDER BY created_at DESC, rowid DESC
+         LIMIT 1`
+      )
+      .get(sessionId) as Record<string, unknown> | undefined
+    return row ? this.mapAuditLogRow(row) : null
+  }
+
+  completeAuditLogForExecSession(
+    sessionId: string,
+    outcome: {
+      status: AuditLogEntry['status']
+      exitCode?: number | null
+      outputPreview?: string
+    }
+  ): AuditLogEntry | null {
+    const existing = this.getAuditLogBySessionId(sessionId)
+    if (!existing || existing.status !== 'running') return null
+    const updated: AuditLogEntry = {
+      ...existing,
+      timestamp: new Date().toTimeString().slice(0, 5),
+      status: outcome.status,
+      ...(outcome.exitCode !== undefined ? { exitCode: outcome.exitCode } : {}),
+      ...(outcome.outputPreview !== undefined
+        ? { outputPreview: outcome.outputPreview }
+        : {})
+    }
+    this.insertAuditLog(updated)
+    return updated
   }
 
   insertAuditLog(entry: AuditLogEntry, createdAt = Date.now()): void {
@@ -1014,8 +1168,8 @@ export class GGTermDatabase {
 
     this.db
       .prepare(
-        `INSERT INTO audit_logs (id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_gzip, output_size, duration_ms, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO audit_logs (id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_gzip, output_size, duration_ms, exit_code, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            thread_id = excluded.thread_id,
            message_id = excluded.message_id,
@@ -1031,7 +1185,8 @@ export class GGTermDatabase {
            output_preview = excluded.output_preview,
            output_gzip = COALESCE(excluded.output_gzip, audit_logs.output_gzip),
            output_size = COALESCE(excluded.output_size, audit_logs.output_size),
-           duration_ms = excluded.duration_ms`
+           duration_ms = excluded.duration_ms,
+           exit_code = COALESCE(excluded.exit_code, audit_logs.exit_code)`
       )
       .run(
         entry.id,
@@ -1050,6 +1205,7 @@ export class GGTermDatabase {
         compressedOutput,
         outputSize ?? null,
         entry.durationMs ?? null,
+        entry.exitCode ?? null,
         createdAt
       )
   }

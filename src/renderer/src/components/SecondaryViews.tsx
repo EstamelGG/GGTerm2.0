@@ -1,4 +1,12 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type UIEvent
+} from 'react'
 import { createPortal } from 'react-dom'
 import {
   buildFolderPath,
@@ -32,7 +40,6 @@ import {
   ComposeIcon,
   CopyIcon,
   EditPencilIcon,
-  EyeIcon,
   FolderIcon,
   FolderOpenIcon,
   HostNodeIcon,
@@ -52,6 +59,7 @@ import { RejectionForm } from './RejectionForm'
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
 import { ScheduledTasksView } from './ScheduledTasksView'
+import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
 import {
   AUDIT_GROUP_OPTIONS,
   groupAuditLogs,
@@ -59,7 +67,18 @@ import {
 } from '../utils/audit-groups'
 import { formatCommandDuration } from '../utils/format-duration'
 
-const AUDIT_PAGE_SIZE = 20
+const AUDIT_RENDER_STEP = 20
+const AUDIT_FETCH_PAGE_SIZE = 50
+
+function auditEntryMatchesQuery(entry: AuditLogEntry, query: string): boolean {
+  if (!query) return true
+  return (
+    entry.hostAlias.toLowerCase().includes(query) ||
+    entry.command.toLowerCase().includes(query) ||
+    entry.summary.toLowerCase().includes(query) ||
+    Boolean(entry.outputPreview?.toLowerCase().includes(query))
+  )
+}
 
 interface SecondaryViewsProps {
   integratedTitleBar?: boolean
@@ -369,44 +388,7 @@ function AuditLogEntryRow({
       setDeciding(false)
     }
   }
-  const statusLabel =
-    entry.sessionId
-      ? '已转后台'
-      : entry.status === 'pending'
-      ? '待确认'
-      : entry.status === 'running'
-        ? '执行中'
-        : entry.status === 'rejected'
-          ? '已拒绝'
-          : entry.status === 'failed'
-            ? '失败'
-            : entry.status === 'completed' && entry.category === 'mutation'
-              ? '已完成'
-              : entry.status === 'completed'
-                ? '只读'
-                : '已中断'
-  const statusColor =
-    entry.sessionId
-      ? 'var(--accent-link)'
-      : entry.status === 'pending'
-      ? 'var(--status-warn-text)'
-      : entry.status === 'running'
-        ? 'var(--accent-link)'
-        : entry.status === 'rejected' || entry.status === 'failed'
-          ? 'var(--status-err-ink)'
-          : entry.status === 'completed' && entry.category === 'mutation'
-            ? 'var(--status-ok-dot)'
-            : 'var(--ink-secondary)'
-  const statusBackground =
-    entry.status === 'pending'
-      ? 'var(--status-warn-bg)'
-      : entry.status === 'running'
-        ? 'var(--accent-soft-bg)'
-        : entry.status === 'rejected' || entry.status === 'failed'
-          ? 'var(--status-err-bg)'
-          : entry.status === 'completed' && entry.category === 'mutation'
-            ? 'var(--status-ok-bg)'
-            : 'var(--bg-subtle)'
+  const statusMeta = getAuditStatusMeta(entry)
 
   return (
     <div className="group/audit px-4 py-3 transition-colors hover:bg-[var(--bg-subtle)]">
@@ -443,24 +425,11 @@ function AuditLogEntryRow({
         </div>
         <span
           role="img"
-          aria-label={statusLabel}
-          title={statusLabel}
-          className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-full"
-          style={{ color: statusColor, backgroundColor: statusBackground }}
+          aria-label={statusMeta.label}
+          title={statusMeta.label}
+          className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full transition-transform duration-200 group-hover/audit:scale-110"
         >
-          {entry.status === 'pending' ? (
-            <span aria-hidden="true" className="h-1.5 w-1.5 rounded-full bg-current" />
-          ) : entry.status === 'running' ? (
-            <ActivityRingIcon size={11} />
-          ) : entry.status === 'completed' && entry.category === 'mutation' ? (
-            <CheckIcon size={11} />
-          ) : entry.status === 'completed' ? (
-            <EyeIcon size={11} />
-          ) : entry.status === 'rejected' || entry.status === 'failed' ? (
-            <CloseIcon size={9} />
-          ) : (
-            <CloseIcon size={9} />
-          )}
+          <AuditStatusIcon entry={entry} size={18} />
         </span>
       </div>
       <div className="mt-1.5 flex min-w-0 items-center gap-1.5">
@@ -597,9 +566,18 @@ export function SecondaryViews({
   const [auditGroupMode, setAuditGroupMode] = useState<AuditGroupMode>('none')
   const [expandedAuditGroupKeys, setExpandedAuditGroupKeys] = useState<Record<string, boolean>>({})
   const [auditVisibleCounts, setAuditVisibleCounts] = useState<Record<string, number>>({})
-  const [auditOutputMatchIds, setAuditOutputMatchIds] = useState<Set<string> | null>(null)
-  const [auditOutputSearching, setAuditOutputSearching] = useState(false)
+  const [auditEntries, setAuditEntries] = useState<AuditLogEntry[]>([])
+  const [auditTotal, setAuditTotal] = useState(0)
+  const [auditLoading, setAuditLoading] = useState(false)
+  const [auditLoadingMore, setAuditLoadingMore] = useState(false)
+  const [auditHasMore, setAuditHasMore] = useState(false)
+  const [auditLoadError, setAuditLoadError] = useState<string | null>(null)
+  const [auditReloadNonce, setAuditReloadNonce] = useState(0)
   const normalizedAuditQuery = auditQuery.trim().toLowerCase()
+  const auditScrollRef = useRef<HTMLDivElement>(null)
+  const auditRequestSeqRef = useRef(0)
+  const auditLoadedOffsetRef = useRef(0)
+  const seenAuditPropIdsRef = useRef<Set<string> | null>(null)
 
   useEffect(() => {
     setExpandedAuditGroupKeys({})
@@ -611,53 +589,120 @@ export function SecondaryViews({
   }, [normalizedAuditQuery])
 
   useEffect(() => {
-    if (!normalizedAuditQuery) {
-      setAuditOutputMatchIds(null)
-      setAuditOutputSearching(false)
-      return
-    }
+    if (loadState !== 'ready' || activeNav !== 'audit') return
+    const seq = ++auditRequestSeqRef.current
     let cancelled = false
-    setAuditOutputMatchIds(null)
-    setAuditOutputSearching(true)
-    const timer = window.setTimeout(() => {
-      void getBridge()
-        .searchAuditLogOutputs({
-          query: normalizedAuditQuery,
-          entryIds: auditLogs.map((entry) => entry.id)
-        })
-        .then((result) => {
-          if (cancelled) return
-          setAuditOutputMatchIds(new Set(result.ok ? result.ids : []))
-        })
-        .catch(() => {
-          if (!cancelled) setAuditOutputMatchIds(new Set())
-        })
-        .finally(() => {
-          if (!cancelled) setAuditOutputSearching(false)
-        })
-    }, 160)
+    const timer = window.setTimeout(
+      () => {
+        setAuditLoading(true)
+        setAuditLoadingMore(false)
+        setAuditLoadError(null)
+        setAuditEntries([])
+        setAuditTotal(0)
+        setAuditHasMore(false)
+        auditLoadedOffsetRef.current = 0
+        void getBridge()
+          .listAuditLogs({
+            limit: AUDIT_FETCH_PAGE_SIZE,
+            offset: 0,
+            ...(normalizedAuditQuery ? { query: normalizedAuditQuery } : {})
+          })
+          .then((result) => {
+            if (cancelled || seq !== auditRequestSeqRef.current) return
+            if (!result.ok) throw new Error(result.error || '读取操作审计失败')
+            auditLoadedOffsetRef.current = result.entries.length
+            setAuditEntries(result.entries)
+            setAuditTotal(result.total)
+            setAuditHasMore(result.entries.length < result.total)
+          })
+          .catch((error) => {
+            if (cancelled || seq !== auditRequestSeqRef.current) return
+            setAuditLoadError(error instanceof Error ? error.message : '读取操作审计失败')
+          })
+          .finally(() => {
+            if (!cancelled && seq === auditRequestSeqRef.current) setAuditLoading(false)
+          })
+      },
+      normalizedAuditQuery ? 160 : 0
+    )
     return () => {
       cancelled = true
       window.clearTimeout(timer)
     }
-  }, [normalizedAuditQuery, auditLogs])
+  }, [activeNav, loadState, normalizedAuditQuery, auditReloadNonce])
 
-  const filteredAuditLogs = useMemo(
-    () =>
-      auditLogs.filter((item) => {
-        if (!normalizedAuditQuery) return true
-        return (
-          item.hostAlias.toLowerCase().includes(normalizedAuditQuery) ||
-          item.command.toLowerCase().includes(normalizedAuditQuery) ||
-          item.summary.toLowerCase().includes(normalizedAuditQuery) ||
-          auditOutputMatchIds?.has(item.id) === true
+  useEffect(() => {
+    const propIds = new Set(auditLogs.map((entry) => entry.id))
+    const previousPropIds = seenAuditPropIdsRef.current
+    seenAuditPropIdsRef.current = propIds
+    if (!previousPropIds || activeNav !== 'audit' || loadState !== 'ready') return
+    const newEntries = auditLogs.filter((entry) => !previousPropIds.has(entry.id))
+    const propById = new Map(auditLogs.map((entry) => [entry.id, entry]))
+    setAuditEntries((current) => {
+      let changed = false
+      let next = current.map((entry) => {
+        const updated = propById.get(entry.id)
+        if (updated && updated !== entry) {
+          changed = true
+          return updated
+        }
+        return entry
+      })
+      if (newEntries.length > 0) {
+        const existingIds = new Set(next.map((entry) => entry.id))
+        const additions = newEntries.filter(
+          (entry) =>
+            !existingIds.has(entry.id) &&
+            auditEntryMatchesQuery(entry, normalizedAuditQuery)
         )
-      }),
-    [auditLogs, normalizedAuditQuery, auditOutputMatchIds]
-  )
+        if (additions.length > 0) {
+          next = [...additions, ...next]
+          changed = true
+        }
+      }
+      return changed ? next : current
+    })
+  }, [auditLogs, activeNav, loadState, normalizedAuditQuery])
+
+  const loadMoreAuditLogs = useCallback(async () => {
+    if (auditLoading || auditLoadingMore || !auditHasMore) return
+    const seq = auditRequestSeqRef.current
+    setAuditLoadingMore(true)
+    try {
+      const result = await getBridge().listAuditLogs({
+        limit: AUDIT_FETCH_PAGE_SIZE,
+        offset: auditLoadedOffsetRef.current,
+        ...(normalizedAuditQuery ? { query: normalizedAuditQuery } : {})
+      })
+      if (seq !== auditRequestSeqRef.current) return
+      if (!result.ok) throw new Error(result.error || '读取操作审计失败')
+      auditLoadedOffsetRef.current += result.entries.length
+      setAuditEntries((current) => {
+        const existingIds = new Set(current.map((entry) => entry.id))
+        const additions = result.entries.filter((entry) => !existingIds.has(entry.id))
+        return [...current, ...additions]
+      })
+      setAuditTotal(result.total)
+      setAuditHasMore(auditLoadedOffsetRef.current < result.total)
+    } catch (error) {
+      if (seq === auditRequestSeqRef.current) {
+        setAuditLoadError(error instanceof Error ? error.message : '读取操作审计失败')
+      }
+    } finally {
+      if (seq === auditRequestSeqRef.current) setAuditLoadingMore(false)
+    }
+  }, [auditHasMore, auditLoading, auditLoadingMore, normalizedAuditQuery])
+
+  const handleAuditScroll = (event: UIEvent<HTMLDivElement>) => {
+    const element = event.currentTarget
+    if (element.scrollHeight - element.scrollTop - element.clientHeight < 240) {
+      void loadMoreAuditLogs()
+    }
+  }
+
   const auditGroups = useMemo(
-    () => groupAuditLogs(filteredAuditLogs, auditGroupMode, threads, projects),
-    [filteredAuditLogs, auditGroupMode, threads, projects]
+    () => groupAuditLogs(auditEntries, auditGroupMode, threads, projects),
+    [auditEntries, auditGroupMode, threads, projects]
   )
   const auditHostsById = useMemo(
     () => new Map(hosts.map((host) => [host.id, host])),
@@ -693,7 +738,7 @@ export function SecondaryViews({
         onClick={() =>
           setAuditVisibleCounts((prev) => ({
             ...prev,
-            [groupKey]: Math.min(total, (prev[groupKey] ?? AUDIT_PAGE_SIZE) + AUDIT_PAGE_SIZE)
+            [groupKey]: Math.min(total, (prev[groupKey] ?? AUDIT_RENDER_STEP) + AUDIT_RENDER_STEP)
           }))
         }
         className="flex h-10 w-full items-center justify-center gap-1.5 bg-[var(--bg-subtle)]/35 px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
@@ -1532,7 +1577,11 @@ export function SecondaryViews({
       )}
 
       {loadState === 'ready' && activeNav === 'audit' && (
-        <div className="flex-1 overflow-y-auto px-5 py-5 [overflow-anchor:none] [scrollbar-gutter:stable]">
+        <div
+          ref={auditScrollRef}
+          onScroll={handleAuditScroll}
+          className="flex-1 overflow-y-auto px-5 py-5 [overflow-anchor:none] [scrollbar-gutter:stable]"
+        >
           <div className="mx-auto max-w-[780px] space-y-3">
             <div className="flex flex-wrap items-center gap-2.5">
               <label htmlFor="full-audit-search" className="sr-only">
@@ -1546,13 +1595,18 @@ export function SecondaryViews({
                 placeholder="搜索主机、命令或输出"
                 className="h-8 min-w-[180px] flex-1 max-w-xs rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
               />
-              {normalizedAuditQuery && auditOutputSearching && (
+              {auditLoading && (
                 <span
                   role="status"
                   className="inline-flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--ink-secondary)]"
                 >
                   <ActivityRingIcon size={9} />
-                  <span>正在搜索输出…</span>
+                  <span>{normalizedAuditQuery ? '正在搜索…' : '正在加载…'}</span>
+                </span>
+              )}
+              {!auditLoading && auditTotal > 0 && (
+                <span className="shrink-0 text-[12px] tabular-nums text-[var(--ink-secondary)]">
+                  已加载 {auditEntries.length} / 共 {auditTotal} 条
                 </span>
               )}
               <div className="ml-auto flex shrink-0 items-center gap-2">
@@ -1584,16 +1638,38 @@ export function SecondaryViews({
               </div>
             </div>
 
-            {auditGroups.length === 0 ? (
+            {auditLoadError && (
+              <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--status-err-dot)]/25 bg-[var(--status-err-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--status-err-ink)]">
+                <span>读取审计记录失败：{auditLoadError}</span>
+                <button
+                  type="button"
+                  onClick={() => setAuditReloadNonce((value) => value + 1)}
+                  className="shrink-0 rounded-md px-2 py-1 font-medium transition-colors hover:bg-[var(--status-err-bg)]/70"
+                >
+                  重试
+                </button>
+              </div>
+            )}
+
+            {auditLoading && auditEntries.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 rounded-xl border border-[var(--border-hairline)] px-4 py-10 text-[13.5px] text-[var(--ink-secondary)]">
+                <ActivityRingIcon size={12} />
+                <span>{normalizedAuditQuery ? '正在搜索审计记录…' : '正在加载操作审计…'}</span>
+              </div>
+            ) : auditGroups.length === 0 ? (
               <div className="rounded-xl border border-[var(--border-hairline)] px-4 py-10 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                {normalizedAuditQuery ? '未找到匹配的审计记录' : '暂无操作审计记录'}
+                {auditLoadError
+                  ? '暂时无法读取操作审计记录'
+                  : normalizedAuditQuery
+                    ? '未找到匹配的审计记录'
+                    : '暂无操作审计记录'}
               </div>
             ) : auditGroupMode === 'none' ? (
               (() => {
                 const group = auditGroups[0]!
                 const shown = Math.min(
                   group.entries.length,
-                  auditVisibleCounts[group.key] ?? AUDIT_PAGE_SIZE
+                  auditVisibleCounts[group.key] ?? AUDIT_RENDER_STEP
                 )
                 return (
                   <div className="divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)]">
@@ -1621,7 +1697,7 @@ export function SecondaryViews({
                   const isExpanded = Boolean(expandedAuditGroupKeys[group.key])
                   const shown = Math.min(
                     group.entries.length,
-                    auditVisibleCounts[group.key] ?? AUDIT_PAGE_SIZE
+                    auditVisibleCounts[group.key] ?? AUDIT_RENDER_STEP
                   )
                   const groupHost =
                     auditGroupMode === 'host' && group.entries[0]?.hostId
@@ -1721,6 +1797,23 @@ export function SecondaryViews({
                     </section>
                   )
                 })}
+              </div>
+            )}
+            {auditHasMore && (
+              <div className="flex justify-center pt-1">
+                <button
+                  type="button"
+                  onClick={() => void loadMoreAuditLogs()}
+                  disabled={auditLoadingMore}
+                  className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {auditLoadingMore && <ActivityRingIcon size={9} />}
+                  <span>
+                    {auditLoadingMore
+                      ? '正在加载…'
+                      : `加载更多（已加载 ${auditEntries.length} / 共 ${auditTotal} 条）`}
+                  </span>
+                </button>
               </div>
             )}
           </div>

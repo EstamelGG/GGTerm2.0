@@ -3,6 +3,8 @@ import {
   IPC_CHANNELS,
   type AbortAgentInput,
   type ApprovalDecisionInput,
+  type AuditLogListQuery,
+  type AuditLogListResult,
   type AuditLogOutputResult,
   type AuditLogOutputSearchInput,
   type AuditLogOutputSearchResult,
@@ -25,7 +27,8 @@ import {
   type SubAgentUserMessageInput,
   type TestHostConnectionInput,
   type UpdateAgentApprovalPolicyInput,
-  type UpdateThreadPatch
+  type UpdateThreadPatch,
+  type UserChoiceResponseInput
 } from '@shared/ipc'
 import type {
   AppSettings,
@@ -108,6 +111,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SCHEDULED_TASK_RUN, taskId),
   decideApproval: (input: ApprovalDecisionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.APPROVAL_DECIDE, input),
+  respondUserChoice: (input: UserChoiceResponseInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.USER_CHOICE_RESPOND, input),
   updateApprovalPolicy: (input: UpdateAgentApprovalPolicyInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_APPROVAL_POLICY_UPDATE, input),
   toggleSubAgentPause: (runId: string) =>
@@ -120,6 +125,8 @@ const bridge: GGTermBridgeAPI = {
   onStreamPartUpdate: (listener) => subscribe(IPC_CHANNELS.STREAM_PART_UPDATE, listener),
   onStreamDone: (listener) => subscribe(IPC_CHANNELS.STREAM_DONE, listener),
   onAuditLogUpdate: (listener) => subscribe(IPC_CHANNELS.AUDIT_LOG_UPDATE, listener),
+  listAuditLogs: (query: AuditLogListQuery = {}): Promise<AuditLogListResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AUDIT_LOGS_LIST, query),
   getAuditLogOutput: (entryId: string, maxChars?: number): Promise<AuditLogOutputResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET, entryId, maxChars),
   searchAuditLogOutputs: (

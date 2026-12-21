@@ -1,4 +1,14 @@
-import { Suspense, lazy, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type UIEvent
+} from 'react'
 import { Minimize2 } from 'lucide-react'
 import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import { getHostAccounts, getHostAddresses, getHostJumpChains } from '@shared/host-utils'
@@ -22,6 +32,7 @@ import {
   ActivityRingIcon,
   ArrowUpIcon,
   CheckIcon,
+  ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
   CommandTraceIcon,
@@ -36,7 +47,6 @@ import {
   RefreshIcon,
   SearchIcon,
   SubAgentGlyph,
-  SubAgentTreeIcon,
   TerminalPromptIcon,
   VirtualCursorIcon
 } from './Icons'
@@ -57,6 +67,7 @@ import { closeShellPane } from '../state/shell-sessions'
 import { getBridge } from '../state/bridge'
 import { useNow } from '../hooks/useNow'
 import { SubAgentChat } from './SubAgentChat'
+import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
 import { collectExecShellSessions } from '../utils/exec-sessions'
 import { formatCommandDuration } from '../utils/format-duration'
 
@@ -120,7 +131,14 @@ interface RightDrawerProps {
   metricsByHost: Record<string, HostMetricSnapshot>
   onSampleHostMetrics?: (hostId: string) => Promise<{ ok: boolean; error?: string }>
   subAgents: SubAgentRun[]
+  focusedSubAgentId?: string | null
+  onOpenSubAgentConversation?: (subAgentId: string) => void
+  onCloseSubAgentConversation?: () => void
   auditLogs: AuditLogEntry[]
+  auditScope?: {
+    hostId?: string | null
+    threadId?: string | null
+  }
   messages: ChatMessage[]
   auditRecordsRequestNonce?: number
   resourceAuthorizations: SessionResourceAuthorization[]
@@ -465,7 +483,11 @@ export function RightDrawer({
   metricsByHost,
   onSampleHostMetrics,
   subAgents,
+  focusedSubAgentId,
+  onOpenSubAgentConversation,
+  onCloseSubAgentConversation,
   auditLogs,
+  auditScope,
   messages,
   auditRecordsRequestNonce = 0,
   resourceAuthorizations,
@@ -514,9 +536,32 @@ export function RightDrawer({
   const closeTimersRef = useRef<number[]>([])
   const copiedAuditResetTimerRef = useRef<number | null>(null)
   const loadingAuditOutputIdsRef = useRef<Set<string>>(new Set())
+  const [drawerAuditEntries, setDrawerAuditEntries] = useState<AuditLogEntry[]>([])
+  const [drawerAuditTotal, setDrawerAuditTotal] = useState(0)
+  const [drawerAuditLoading, setDrawerAuditLoading] = useState(false)
+  const [drawerAuditLoadingMore, setDrawerAuditLoadingMore] = useState(false)
+  const [drawerAuditHasMore, setDrawerAuditHasMore] = useState(false)
+  const [drawerAuditError, setDrawerAuditError] = useState<string | null>(null)
+  const [drawerAuditReloadNonce, setDrawerAuditReloadNonce] = useState(0)
+  const drawerAuditRequestSeqRef = useRef(0)
+  const drawerAuditLoadedOffsetRef = useRef(0)
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
+  const focusedSubAgent = focusedSubAgentId
+    ? subAgents.find((run) => run.id === focusedSubAgentId) ?? null
+    : null
   const shellPaneKeyForTab = (tab: DrawerTab) => getShellPaneKey(contextMode, tab)
+  const drawerAuditHostId =
+    contextMode === 'asset'
+      ? selectedAssetHost?.id ?? null
+      : auditHostFilter !== 'all'
+        ? auditHostFilter
+        : null
+  const drawerAuditThreadId = contextMode === 'session' ? auditScope?.threadId ?? null : null
+  const drawerAuditCategory =
+    auditCategoryFilter === 'all' ? undefined : auditCategoryFilter
+  const drawerAuditScopeValid =
+    contextMode === 'asset' ? Boolean(drawerAuditHostId) : Boolean(drawerAuditThreadId)
 
   useEffect(() => {
     setSearchQuery('')
@@ -526,11 +571,114 @@ export function RightDrawer({
     setExpandedAuditIds({})
     setAuditOutputs({})
     loadingAuditOutputIdsRef.current.clear()
+    setDrawerAuditEntries([])
+    setDrawerAuditTotal(0)
+    setDrawerAuditHasMore(false)
+    setDrawerAuditError(null)
     setTabContextMenu(null)
     for (const timer of closeTimersRef.current) window.clearTimeout(timer)
     closeTimersRef.current = []
     setClosingTabIds(new Set())
   }, [sessionKey, contextMode])
+
+  useEffect(() => {
+    if (!isOpen || activeTab?.kind !== 'audit' || auditViewMode !== 'records') return
+    if (!drawerAuditScopeValid) {
+      setDrawerAuditEntries([])
+      setDrawerAuditTotal(0)
+      setDrawerAuditHasMore(false)
+      setDrawerAuditLoading(false)
+      return
+    }
+    const seq = ++drawerAuditRequestSeqRef.current
+    let cancelled = false
+    setDrawerAuditLoading(true)
+    setDrawerAuditLoadingMore(false)
+    setDrawerAuditError(null)
+    setDrawerAuditEntries([])
+    drawerAuditLoadedOffsetRef.current = 0
+    void getBridge()
+      .listAuditLogs({
+        limit: 50,
+        offset: 0,
+        ...(drawerAuditHostId ? { hostId: drawerAuditHostId } : {}),
+        ...(drawerAuditThreadId ? { threadId: drawerAuditThreadId } : {}),
+        ...(drawerAuditCategory ? { category: drawerAuditCategory } : {})
+      })
+      .then((result) => {
+        if (cancelled || seq !== drawerAuditRequestSeqRef.current) return
+        if (!result.ok) throw new Error(result.error || '读取 Agent 命令记录失败')
+        drawerAuditLoadedOffsetRef.current = result.entries.length
+        setDrawerAuditEntries(result.entries)
+        setDrawerAuditTotal(result.total)
+        setDrawerAuditHasMore(result.entries.length < result.total)
+      })
+      .catch((error) => {
+        if (cancelled || seq !== drawerAuditRequestSeqRef.current) return
+        setDrawerAuditError(error instanceof Error ? error.message : '读取 Agent 命令记录失败')
+      })
+      .finally(() => {
+        if (!cancelled && seq === drawerAuditRequestSeqRef.current) setDrawerAuditLoading(false)
+      })
+    return () => {
+      cancelled = true
+    }
+  }, [
+    isOpen,
+    activeTab?.kind,
+    auditViewMode,
+    contextMode,
+    drawerAuditHostId,
+    drawerAuditThreadId,
+    drawerAuditCategory,
+    drawerAuditScopeValid,
+    auditRecordsRequestNonce,
+    drawerAuditReloadNonce
+  ])
+
+  const loadMoreDrawerAuditLogs = useCallback(async () => {
+    if (drawerAuditLoading || drawerAuditLoadingMore || !drawerAuditHasMore) return
+    const seq = drawerAuditRequestSeqRef.current
+    setDrawerAuditLoadingMore(true)
+    try {
+      const result = await getBridge().listAuditLogs({
+        limit: 50,
+        offset: drawerAuditLoadedOffsetRef.current,
+        ...(drawerAuditHostId ? { hostId: drawerAuditHostId } : {}),
+        ...(drawerAuditThreadId ? { threadId: drawerAuditThreadId } : {}),
+        ...(drawerAuditCategory ? { category: drawerAuditCategory } : {})
+      })
+      if (seq !== drawerAuditRequestSeqRef.current) return
+      if (!result.ok) throw new Error(result.error || '读取 Agent 命令记录失败')
+      drawerAuditLoadedOffsetRef.current += result.entries.length
+      setDrawerAuditEntries((current) => {
+        const existingIds = new Set(current.map((entry) => entry.id))
+        return [...current, ...result.entries.filter((entry) => !existingIds.has(entry.id))]
+      })
+      setDrawerAuditTotal(result.total)
+      setDrawerAuditHasMore(drawerAuditLoadedOffsetRef.current < result.total)
+    } catch (error) {
+      if (seq === drawerAuditRequestSeqRef.current) {
+        setDrawerAuditError(error instanceof Error ? error.message : '读取 Agent 命令记录失败')
+      }
+    } finally {
+      if (seq === drawerAuditRequestSeqRef.current) setDrawerAuditLoadingMore(false)
+    }
+  }, [
+    drawerAuditCategory,
+    drawerAuditHasMore,
+    drawerAuditHostId,
+    drawerAuditLoading,
+    drawerAuditLoadingMore,
+    drawerAuditThreadId
+  ])
+
+  const handleDrawerAuditScroll = (event: UIEvent<HTMLDivElement>) => {
+    const element = event.currentTarget
+    if (element.scrollHeight - element.scrollTop - element.clientHeight < 240) {
+      void loadMoreDrawerAuditLogs()
+    }
+  }
 
   useEffect(() => {
     return () => {
@@ -703,26 +851,45 @@ export function RightDrawer({
     [contextMode, activeResourceAuthorizations, sessionLocalFiles]
   )
 
+  const mergedDrawerAuditLogs = useMemo(() => {
+    const byId = new Map<string, AuditLogEntry>()
+    for (const entry of drawerAuditEntries) byId.set(entry.id, entry)
+    for (const entry of auditLogs) byId.set(entry.id, entry)
+    const ordered: AuditLogEntry[] = []
+    const seen = new Set<string>()
+    for (const entry of auditLogs) {
+      if (seen.has(entry.id)) continue
+      ordered.push(byId.get(entry.id) ?? entry)
+      seen.add(entry.id)
+    }
+    for (const entry of drawerAuditEntries) {
+      if (seen.has(entry.id)) continue
+      ordered.push(byId.get(entry.id) ?? entry)
+      seen.add(entry.id)
+    }
+    return ordered
+  }, [auditLogs, drawerAuditEntries])
+
   const auditHostOptions = useMemo(() => {
     const map = new Map<string, string>()
     for (const host of scopedHosts) {
       map.set(host.id, host.alias)
     }
-    for (const entry of auditLogs) {
+    for (const entry of mergedDrawerAuditLogs) {
       if (!map.has(entry.hostId)) {
         map.set(entry.hostId, entry.hostAlias)
       }
     }
     return Array.from(map.entries()).map(([id, alias]) => ({ id, alias }))
-  }, [scopedHosts, auditLogs])
+  }, [scopedHosts, mergedDrawerAuditLogs])
 
   const filteredAudits = useMemo(() => {
-    return auditLogs.filter((entry) => {
+    return mergedDrawerAuditLogs.filter((entry) => {
       if (auditHostFilter !== 'all' && entry.hostId !== auditHostFilter) return false
       if (auditCategoryFilter !== 'all' && entry.category !== auditCategoryFilter) return false
       return true
     })
-  }, [auditLogs, auditHostFilter, auditCategoryFilter])
+  }, [mergedDrawerAuditLogs, auditHostFilter, auditCategoryFilter])
 
   const shellSessions = useMemo(
     () => collectExecShellSessions(messages.map((message) => message.parts)),
@@ -810,7 +977,7 @@ export function RightDrawer({
 
   useEffect(() => {
     if (!auditFocusRequest || activeTab?.kind !== 'audit') return
-    const entry = auditLogs.find((item) => item.id === auditFocusRequest.entryId)
+    const entry = mergedDrawerAuditLogs.find((item) => item.id === auditFocusRequest.entryId)
     if (!entry) {
       onAuditFocusRequestHandled?.(auditFocusRequest.nonce)
       return
@@ -835,7 +1002,7 @@ export function RightDrawer({
       cancelAnimationFrame(firstFrame)
       cancelAnimationFrame(secondFrame)
     }
-  }, [auditFocusRequest, activeTab?.kind, auditLogs])
+  }, [auditFocusRequest, activeTab?.kind, mergedDrawerAuditLogs])
 
   const searchResults = useMemo(() => {
     const q = searchQuery.trim().toLowerCase()
@@ -849,7 +1016,7 @@ export function RightDrawer({
       subAgents: subAgents.filter(
         (s) => s.title.toLowerCase().includes(q) || s.hostAlias.toLowerCase().includes(q)
       ),
-      audits: auditLogs.filter(
+      audits: mergedDrawerAuditLogs.filter(
         (a) =>
           a.command.toLowerCase().includes(q) ||
           a.summary.toLowerCase().includes(q) ||
@@ -863,31 +1030,20 @@ export function RightDrawer({
     resourceFiles,
     resourceHosts,
     subAgents,
-    auditLogs
+    mergedDrawerAuditLogs
   ])
 
-  const launcherTiles =
-    contextMode === 'asset'
-      ? subAgents.length > 0
-        ? [
-            ...ASSET_TILES,
-            { kind: 'subagents' as const, title: 'Agent 会话', Icon: SubAgentTreeIcon }
-          ]
-        : ASSET_TILES
-      : subAgents.length > 0
-        ? [
-            ...SESSION_TILES,
-            { kind: 'subagents' as const, title: '子 Agent', Icon: SubAgentTreeIcon }
-          ]
-        : SESSION_TILES
+  const launcherTiles = contextMode === 'asset' ? ASSET_TILES : SESSION_TILES
 
   const tileCounts: Partial<Record<Exclude<DrawerTabKind, 'new-tab'>, number>> = {
     files:
       contextMode === 'session'
         ? activeResourceAuthorizations.length
         : sessionLocalDirs.length + sessionLocalFiles.length,
-    audit: contextMode === 'session' ? shellSessions.length : auditLogs.length,
-    subagents: subAgents.length,
+    audit:
+      contextMode === 'session'
+        ? shellSessions.length
+        : Math.max(drawerAuditTotal, filteredAudits.length),
     metrics: metricHosts.length
   }
 
@@ -960,6 +1116,32 @@ export function RightDrawer({
       <header className={`app-drag-region flex shrink-0 items-center justify-between gap-1 border-b border-[var(--border-panel)] px-2 ${
         integratedTitleBar ? 'h-10' : 'h-11'
       } ${integratedTitleBar && isFullscreen ? 'mac-pane-title' : ''}`}>
+        {focusedSubAgent ? (
+          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => onCloseSubAgentConversation?.()}
+              aria-label="返回之前的标签页"
+              title="返回"
+              className="app-no-drag inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <ChevronLeftIcon size={13} />
+            </button>
+            <SubAgentGlyph
+              variant={Math.max(0, subAgents.findIndex((run) => run.id === focusedSubAgent.id))}
+              size={14}
+            />
+            <span
+              title={focusedSubAgent.title}
+              className="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-[var(--ink-primary)]"
+            >
+              {focusedSubAgent.title}
+            </span>
+            <span className="shrink-0 text-[11.5px] text-[var(--ink-secondary)]">
+              {SUB_AGENT_STATUS_LABELS[focusedSubAgent.status]}
+            </span>
+          </div>
+        ) : (
         <div className="flex min-w-0 flex-1 items-center gap-0.5">
           <HoverAutoScroll
             scrollRef={tabsScrollRef}
@@ -1050,6 +1232,7 @@ export function RightDrawer({
             <PlusIcon size={13} />
           </button>
         </div>
+        )}
 
         <div className="app-no-drag flex shrink-0 items-center gap-0.5">
           {isFullscreen ? (
@@ -1088,11 +1271,23 @@ export function RightDrawer({
         </div>
       </header>
       <div className="relative min-h-0 flex-1 overflow-hidden">
-        {allBrowserTabs.length > 0 && (
+        {focusedSubAgent && (
+          <div className="relative z-20 h-full min-h-0 bg-[var(--bg-canvas)]">
+            <SubAgentChat
+              runs={[focusedSubAgent]}
+              focusRunId={focusedSubAgent.id}
+              contextMode={contextMode}
+              onSendMessage={onSendSubAgentMessage}
+              onPredictComposer={onPredictComposer}
+            />
+          </div>
+        )}
+        {!focusedSubAgent && allBrowserTabs.length > 0 && (
           <Suspense fallback={<div className="h-full bg-[var(--bg-canvas)]" />}>
             {allBrowserTabs.map((entry) => {
               const isVisibleBrowser =
                 isOpen &&
+                !focusedSubAgent &&
                 contextMode === 'session' &&
                 entry.sessionKey === sessionKey &&
                 activeTab?.kind === 'browser' &&
@@ -1136,11 +1331,11 @@ export function RightDrawer({
           </Suspense>
         )}
 
-        {activeTab?.kind !== 'browser' && (
+        {!focusedSubAgent && activeTab?.kind !== 'browser' && (
           <div
             ref={drawerScrollRef}
             className={`relative z-10 h-full min-h-0 bg-[var(--bg-canvas)] ${
-              activeTab?.kind === 'subagents' || activeTab?.kind === 'audit'
+              activeTab?.kind === 'audit'
                 ? 'overflow-hidden'
                 : 'overflow-y-auto'
             }`}
@@ -1230,14 +1425,14 @@ export function RightDrawer({
                       <button
                         key={run.id}
                         type="button"
-                        onClick={() => onOpenToolInTab('subagents', { subAgentId: run.id })}
-                        className="flex w-full items-center justify-between py-2 text-left text-[13.5px]"
+                        onClick={() => onOpenSubAgentConversation?.(run.id)}
+                        className="flex w-full min-w-0 items-center justify-between gap-2 overflow-hidden py-2 text-left text-[13.5px]"
                       >
-                        <span className="inline-flex items-center gap-2 text-[var(--ink-primary)]">
+                        <span className="inline-flex min-w-0 flex-1 items-center gap-2 text-[var(--ink-primary)]">
                           <SubAgentGlyph variant={idx} size={13} />
-                          <span>{run.title}</span>
+                          <span className="truncate">{run.title}</span>
                         </span>
-                        <span className="text-[var(--ink-secondary)]">
+                        <span className="shrink-0 text-[var(--ink-secondary)]">
                           {SUB_AGENT_STATUS_LABELS[run.status]}
                         </span>
                       </button>
@@ -1399,16 +1594,6 @@ export function RightDrawer({
           />
         )}
 
-        {activeTab?.kind === 'subagents' && (
-          <SubAgentChat
-            runs={subAgents}
-            focusRunId={activeTab.subAgentId}
-            contextMode={contextMode}
-            onSendMessage={onSendSubAgentMessage}
-            onPredictComposer={onPredictComposer}
-          />
-        )}
-
         {activeTab?.kind === 'audit' && (
           <div className="flex h-full min-h-0 flex-col">
             {contextMode === 'session' && auditViewMode === 'terminal' ? (
@@ -1479,7 +1664,10 @@ export function RightDrawer({
                       ariaLabel="按主机筛选"
                       value={auditHostFilter}
                       options={[
-                        { value: 'all', label: `全部 (${auditLogs.length})` },
+                        {
+                          value: 'all',
+                          label: `全部 (${Math.max(drawerAuditTotal, filteredAudits.length)})`
+                        },
                         ...auditHostOptions.map((host) => ({
                           value: host.id,
                           label: host.alias
@@ -1538,10 +1726,30 @@ export function RightDrawer({
                   </div>
                 </div>
 
-                <div className="min-h-0 flex-1 overflow-y-auto">
-            {filteredAudits.length === 0 ? (
+                <div
+                  onScroll={handleDrawerAuditScroll}
+                  className="min-h-0 flex-1 overflow-y-auto"
+                >
+            {drawerAuditError && (
+              <div className="mx-3 mt-3 flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-2 text-[12px] text-[var(--status-err-ink)]">
+                <span>读取命令记录失败：{drawerAuditError}</span>
+                <button
+                  type="button"
+                  onClick={() => setDrawerAuditReloadNonce((value) => value + 1)}
+                  className="shrink-0 font-medium"
+                >
+                  重试
+                </button>
+              </div>
+            )}
+            {drawerAuditLoading && filteredAudits.length === 0 ? (
+              <div className="flex items-center justify-center gap-2 p-8 text-[13px] text-[var(--ink-secondary)]">
+                <ActivityRingIcon size={11} />
+                <span>正在加载 Agent 命令记录…</span>
+              </div>
+            ) : filteredAudits.length === 0 ? (
               <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                暂无 Agent 命令记录
+                {drawerAuditError ? '暂时无法读取 Agent 命令记录' : '暂无 Agent 命令记录'}
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)]">
@@ -1571,20 +1779,7 @@ export function RightDrawer({
                     fullOutput !== undefined ? fullOutput || entry.outputPreview : entry.outputPreview
                   const backgroundSessionId = entry.sessionId
                   const isBackgroundSession = backgroundSessionId !== undefined
-                  const statusText =
-                    isBackgroundSession
-                      ? '已转后台'
-                      : entry.status === 'completed' && entry.category === 'mutation'
-                      ? '已完成'
-                      : isPending
-                        ? '待确认'
-                        : isRunning
-                          ? '执行中'
-                        : entry.status === 'rejected'
-                          ? '已拒绝'
-                          : entry.status === 'failed'
-                            ? '失败'
-                            : '只读'
+                  const statusMeta = getAuditStatusMeta(entry)
 
                   return (
                     <div
@@ -1631,23 +1826,12 @@ export function RightDrawer({
                         </div>
                         <div className="flex shrink-0 flex-col items-end gap-1">
                           <span
-                            className="whitespace-nowrap text-[12.5px]"
-                            style={{
-                              color: isPending
-                                ? 'var(--status-warn-text)'
-                                : isRunning
-                                  ? 'var(--accent-link)'
-                                  : isBackgroundSession
-                                    ? 'var(--accent-link)'
-                                  : entry.status === 'rejected' || entry.status === 'failed'
-                                    ? 'var(--status-err-ink)'
-                                    : entry.category === 'mutation' &&
-                                        entry.status === 'completed'
-                                      ? 'var(--status-ok-ink)'
-                                      : 'var(--ink-secondary)'
-                            }}
+                            className="inline-flex items-center gap-1 whitespace-nowrap text-[12.5px]"
+                            style={{ color: statusMeta.color }}
+                            title={statusMeta.label}
                           >
-                            {statusText}
+                            <AuditStatusIcon entry={entry} size={15} />
+                            <span>{statusMeta.label}</span>
                           </span>
                           {entry.durationMs !== undefined && entry.durationMs > 0 && (
                             <span className="whitespace-nowrap text-[12.5px] tabular-nums text-[var(--ink-secondary)]">
@@ -1719,6 +1903,26 @@ export function RightDrawer({
                     </div>
                   )
                 })}
+              </div>
+            )}
+            {drawerAuditHasMore && (
+              <div className="flex justify-center px-3 py-3">
+                <button
+                  type="button"
+                  onClick={() => void loadMoreDrawerAuditLogs()}
+                  disabled={drawerAuditLoadingMore}
+                  className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-60"
+                >
+                  {drawerAuditLoadingMore && <ActivityRingIcon size={9} />}
+                  <span>
+                    {drawerAuditLoadingMore
+                      ? '正在加载…'
+                      : `加载更多（已加载 ${filteredAudits.length} / 共 ${Math.max(
+                          drawerAuditTotal,
+                          filteredAudits.length
+                        )} 条）`}
+                  </span>
+                </button>
               </div>
             )}
                 </div>

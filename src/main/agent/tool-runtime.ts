@@ -29,6 +29,7 @@ import type {
   SubAgentModelDefaults,
   SubAgentParentContext
 } from './subagent-manager'
+import type { UserChoiceGate } from './user-choice-gate'
 
 const MAX_SUMMARY_CHARS = 800
 const MAX_LIVE_OUTPUT_CHARS = 12_000
@@ -55,6 +56,7 @@ export interface AgentToolRuntimeDeps {
   browserController: BrowserController | null
   browserOwnerKey: string
   approvalGate: ApprovalGate
+  userChoiceGate?: UserChoiceGate
   model: LanguageModel
   approvalPolicy: ApprovalPolicy
   getApprovalPolicy?: () => ApprovalPolicy
@@ -89,6 +91,8 @@ export interface GatedActionOptions<T extends { ok: boolean }> {
   browserTargetTabId?: string
   deferBrowserLock?: boolean
   execSessionId?: string
+  /** Update the existing audit row for this exec session instead of creating a duplicate. */
+  auditSessionId?: string
   /** Sanitized model context only. Never persist the terminal snapshot in approval parts. */
   shellReview?: ShellReview
   execute: (onOutput: CommandOutputListener) => Promise<T>
@@ -159,6 +163,46 @@ function summarizeValue(value: unknown): string {
   } catch {
     return '操作已完成'
   }
+}
+
+interface ResultOutcome {
+  status: 'running' | 'completed' | 'failed' | 'cancelled'
+  running: boolean
+  exitCode?: number | null
+}
+
+function resolveResultOutcome(value: unknown): ResultOutcome {
+  const record =
+    value && typeof value === 'object' ? (value as Record<string, unknown>) : {}
+  const exitCode =
+    typeof record.exitCode === 'number' || record.exitCode === null
+      ? (record.exitCode as number | null)
+      : undefined
+  const state = typeof record.state === 'string' ? record.state : undefined
+
+  if (state === 'running' || (state === undefined && record.running === true)) {
+    return { status: 'running', running: true, exitCode: exitCode ?? null }
+  }
+  if (state === 'terminated') {
+    return { status: 'cancelled', running: false, exitCode: exitCode ?? null }
+  }
+  if (state === 'start_failed' || state === 'failed' || state === 'unknown') {
+    return { status: 'failed', running: false, exitCode: exitCode ?? null }
+  }
+  if (state === 'exited') {
+    return { status: 'completed', running: false, exitCode: exitCode ?? null }
+  }
+  if (record.running === false || (record.running === undefined && exitCode !== undefined)) {
+    if (typeof exitCode === 'number') {
+      return { status: 'completed', running: false, exitCode }
+    }
+    return {
+      status: record.ok === false ? 'failed' : 'completed',
+      running: false,
+      exitCode: exitCode ?? null
+    }
+  }
+  return { status: record.ok ? 'completed' : 'failed', running: false }
 }
 
 function parseJudgeResponse(
@@ -530,7 +574,8 @@ export class AgentToolExecutor {
     status: AuditLogEntry['status'],
     outputDetails?: AuditOutputDetails,
     durationMs?: number,
-    sessionId?: string
+    sessionId?: string,
+    exitCode?: number | null
   ): AuditLogEntry {
     const actionSummary = normalizeSummaryText(options.summary)
     return {
@@ -554,7 +599,32 @@ export class AgentToolExecutor {
         ? { outputCompressed: outputDetails.compressed }
         : {}),
       ...(outputDetails?.size !== undefined ? { outputSize: outputDetails.size } : {}),
-      ...(durationMs !== undefined ? { durationMs } : {})
+      ...(durationMs !== undefined ? { durationMs } : {}),
+      ...(exitCode !== undefined ? { exitCode } : {})
+    }
+  }
+
+  private getClosedExecOutcome(sessionId?: string): ResultOutcome | null {
+    if (!sessionId) return null
+    const localView =
+      typeof this.deps.localShellManager?.getExecSessionView === 'function'
+        ? this.deps.localShellManager.getExecSessionView(sessionId)
+        : null
+    const remoteView =
+      typeof this.deps.sshManager?.getExecSessionView === 'function'
+        ? this.deps.sshManager.getExecSessionView(sessionId)
+        : null
+    const view = localView ?? remoteView
+    if (!view || view.running) return null
+    return {
+      status:
+        view.state === 'exited'
+          ? 'completed'
+          : view.state === 'terminated'
+            ? 'cancelled'
+            : 'failed',
+      running: false,
+      exitCode: view.exitCode
     }
   }
 
@@ -579,6 +649,10 @@ export class AgentToolExecutor {
     const cached = this.deps.approvalGate.getCachedDecision(options.toolCallId)
     const auditId = randomUUID().slice(0, 8)
     const shouldAudit = options.audit ?? true
+    const existingSessionAudit = options.auditSessionId
+      ? this.deps.db?.getAuditLogBySessionId(options.auditSessionId) ?? null
+      : null
+    const shouldAuditAction = shouldAudit && !existingSessionAudit
     let policyLabel = getApprovalPolicyLabel(
       this.deps.getApprovalPolicy?.() ?? this.deps.approvalPolicy
     )
@@ -632,7 +706,7 @@ export class AgentToolExecutor {
         status: 'pending'
       }
       this.deps.upsertPart(approvalPart)
-      if (shouldAudit) {
+      if (shouldAuditAction) {
         this.deps.onAuditUpdate?.(
           this.buildAuditEntry(options, auditId, 'pending', {
             preview: '等待人工确认后执行'
@@ -659,7 +733,7 @@ export class AgentToolExecutor {
       if (outcome.decision === 'rejected') {
         const resultSummary = rejectionSummary(outcome.rejectionReason)
         this.deps.upsertPart({ ...approvalPart, status: 'rejected', resultSummary })
-        if (shouldAudit) {
+        if (shouldAuditAction) {
           this.deps.onAuditUpdate?.(
             this.buildAuditEntry(options, auditId, 'rejected', { preview: resultSummary })
           )
@@ -716,7 +790,7 @@ export class AgentToolExecutor {
       }
       activePart = approvalPart
       this.deps.upsertPart(approvalPart)
-      if (shouldAudit) {
+      if (shouldAuditAction) {
         this.deps.onAuditUpdate?.(
           this.buildAuditEntry(options, auditId, 'running', { preview: '已批准，正在执行' })
         )
@@ -738,7 +812,7 @@ export class AgentToolExecutor {
       }
       activePart = executionPart
       this.deps.upsertPart(executionPart)
-      if (shouldAudit) {
+      if (shouldAuditAction) {
         this.deps.onAuditUpdate?.(
           this.buildAuditEntry(options, auditId, 'running', { preview: '正在执行' })
         )
@@ -783,7 +857,8 @@ export class AgentToolExecutor {
     stopLiveOutput()
     const collectedOutput = fullOutputRef.current ? await fullOutputRef.current.finish() : null
     const durationMs = Date.now() - startedAt
-    const success = Boolean(result.ok)
+    const toolOk = Boolean(result.ok)
+    const outcome = resolveResultOutcome(result)
     const resultSessionId =
       result &&
       typeof result === 'object' &&
@@ -792,19 +867,32 @@ export class AgentToolExecutor {
         ? (result as { sessionId: string }).sessionId
         : undefined
     const finalExecSessionId = resultSessionId ?? options.execSessionId
-    const resultExitCode =
-      result &&
-      typeof result === 'object' &&
-      'exitCode' in result &&
-      (typeof result.exitCode === 'number' || result.exitCode === null)
-        ? (result.exitCode as number | null)
-        : undefined
-    const summary = options.summarize
-      ? success
-        ? options.summarize(result as T)
-        : summarizeValue(result)
-      : summarizeValue(result)
-    const rawSummary = summary || (success ? '操作完成' : '执行失败')
+    const effectiveOutcome =
+      outcome.status === 'running'
+        ? this.getClosedExecOutcome(resultSessionId) ?? outcome
+        : outcome
+    const resultExitCode = effectiveOutcome.exitCode
+    const summary =
+      effectiveOutcome !== outcome
+        ? effectiveOutcome.status === 'completed'
+          ? `命令已结束（exit ${effectiveOutcome.exitCode ?? 'unknown'}）`
+          : effectiveOutcome.status === 'cancelled'
+            ? '命令已终止'
+            : '执行失败'
+        : options.summarize
+          ? toolOk
+            ? options.summarize(result as T)
+            : summarizeValue(result)
+          : summarizeValue(result)
+    const rawSummary =
+      summary ||
+      (effectiveOutcome.status === 'running'
+        ? '仍在运行'
+        : effectiveOutcome.status === 'cancelled'
+          ? '已停止'
+          : effectiveOutcome.status === 'completed'
+            ? '操作完成'
+            : '执行失败')
     const summaryForUi = truncateText(rawSummary, MAX_SUMMARY_CHARS)
     const auditOutput: AuditOutputDetails = collectedOutput
       ? {
@@ -817,15 +905,37 @@ export class AgentToolExecutor {
           output: rawSummary
         }
 
-    if (shouldAudit) {
+    if (existingSessionAudit) {
+      const preview = truncateText(rawSummary, MAX_AUDIT_PREVIEW_CHARS)
+      const shouldUpdateSessionAudit =
+        existingSessionAudit.status !== effectiveOutcome.status ||
+        (effectiveOutcome.status !== 'running' &&
+          (existingSessionAudit.exitCode !== (effectiveOutcome.exitCode ?? null) ||
+            existingSessionAudit.outputPreview !== preview))
+      if (shouldUpdateSessionAudit) {
+        this.deps.onAuditUpdate?.({
+          ...existingSessionAudit,
+          timestamp: new Date().toTimeString().slice(0, 5),
+          status: effectiveOutcome.status,
+          ...(effectiveOutcome.exitCode !== undefined
+            ? { exitCode: effectiveOutcome.exitCode }
+            : {}),
+          outputPreview: preview,
+          ...(durationMs !== undefined ? { durationMs } : {})
+        })
+      }
+    } else if (shouldAuditAction) {
       this.deps.onAuditUpdate?.(
         this.buildAuditEntry(
           options,
           auditId,
-          success ? 'completed' : 'failed',
+          effectiveOutcome.status,
           auditOutput,
           durationMs,
-          options.toolName === 'exec_command' ? resultSessionId : undefined
+          options.toolName === 'exec_command' || options.toolName === 'write_stdin'
+            ? finalExecSessionId
+            : undefined,
+          resultExitCode
         )
       )
     }
@@ -833,19 +943,25 @@ export class AgentToolExecutor {
     if (approvalPart) {
       this.deps.upsertPart({
         ...approvalPart,
-        status: success ? 'executed' : 'failed',
+        status:
+          effectiveOutcome.status === 'running' || effectiveOutcome.status === 'completed'
+            ? 'executed'
+            : 'failed',
         resultSummary: summaryForUi,
         ...(finalExecSessionId ? { execSessionId: finalExecSessionId } : {}),
-        ...(liveOutput ? { liveOutput } : {})
+        ...(liveOutput ? { liveOutput } : {}),
+        ...(resultExitCode !== undefined ? { exitCode: resultExitCode } : {}),
+        ...(effectiveOutcome.status === 'running' ? { background: true } : {})
       })
     } else if (executionPart) {
       this.deps.upsertPart({
         ...executionPart,
-        status: success ? 'completed' : 'failed',
+        status: effectiveOutcome.status === 'running' ? 'completed' : effectiveOutcome.status,
         resultSummary: summaryForUi,
         ...(finalExecSessionId ? { execSessionId: finalExecSessionId } : {}),
         ...(resultExitCode !== undefined ? { exitCode: resultExitCode } : {}),
-        ...(liveOutput ? { liveOutput } : {})
+        ...(liveOutput ? { liveOutput } : {}),
+        ...(effectiveOutcome.status === 'running' ? { background: true } : {})
       })
     }
 

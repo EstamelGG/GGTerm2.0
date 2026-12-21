@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react'
+import { CircleAlert } from 'lucide-react'
 import type { MessagePart } from '@shared/types'
 import { Collapse } from './Collapse'
 import {
@@ -126,9 +127,10 @@ interface ProcessTraceProps {
 
 function entryStatus(
   entry: ProcessTraceEntry
-): 'running' | 'completed' | 'failed' | 'rejected' {
+): 'running' | 'completed' | 'failed' | 'rejected' | 'cancelled' {
   if (entry.kind === 'execution') {
     if (entry.part.status === 'running') return 'running'
+    if (entry.part.status === 'cancelled') return 'cancelled'
     return entry.part.status === 'completed' ? 'completed' : 'failed'
   }
   if (entry.part.status === 'approved') return 'running'
@@ -188,6 +190,9 @@ function getStatusVerb(
         return '已拒绝命令'
     }
   }
+  if (status === 'cancelled') {
+    return category === 'command' ? '已停止命令' : '已停止'
+  }
   switch (category) {
     case 'read':
       return '已读取'
@@ -234,7 +239,6 @@ function getSectionLabel(toolName?: string): string {
 }
 
 function getExitCode(entry: ProcessTraceEntry): number | undefined {
-  if (entry.kind !== 'execution') return undefined
   if (typeof entry.part.exitCode === 'number') return entry.part.exitCode
   const match = entry.part.resultSummary?.match(/(?:exit|退出码)\s*(\d+)/i)
   return match ? Number(match[1]) : undefined
@@ -268,9 +272,18 @@ function ProcessEntryRow({
     status === 'running' ? rawLiveOutput : rawLiveOutput.trim() ? rawLiveOutput : output
   const statusVerb = getStatusVerb(category, status)
   const itemLabel = (part.summary?.trim() || part.command).replace(/\s+/g, ' ')
+  const isBackgroundSession = part.background === true && status === 'completed'
+  const hasNonZeroExit =
+    status === 'completed' && typeof exitCode === 'number' && exitCode !== 0
   const statusText =
     status === 'completed'
-      ? '成功'
+      ? isBackgroundSession
+        ? '后台运行中'
+        : hasNonZeroExit
+          ? `已结束 · exit ${exitCode}`
+          : '成功'
+      : status === 'cancelled'
+        ? '已停止'
       : status === 'rejected'
         ? '已拒绝'
         : status === 'running'
@@ -278,6 +291,12 @@ function ProcessEntryRow({
           : typeof exitCode === 'number'
             ? `失败 · exit ${exitCode}`
             : '失败'
+  const displayVerb =
+    isBackgroundSession
+      ? '命令已转后台'
+      : hasNonZeroExit
+        ? '命令已结束'
+        : statusVerb
   const startedAt = part.startedAt
   const elapsedLabel =
     status === 'running' && startedAt
@@ -372,7 +391,7 @@ function ProcessEntryRow({
                 : 'text-[var(--ink-secondary)]'
             }`}
           >
-            {statusVerb}
+            {displayVerb}
             {elapsedLabel && (
               <span className="text-[12px] text-[var(--ink-secondary)]">{elapsedLabel}</span>
             )}
@@ -504,7 +523,15 @@ function ProcessEntryRow({
                   className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   {status === 'completed' ? (
-                    <CheckIcon size={11} className="text-[var(--status-ok-dot)]" />
+                    isBackgroundSession ? (
+                      <ActivityRingIcon size={11} className="text-[var(--accent-link)]" />
+                    ) : hasNonZeroExit ? (
+                      <CircleAlert size={11} className="text-[var(--status-warn-dot)]" />
+                    ) : (
+                      <CheckIcon size={11} className="text-[var(--status-ok-dot)]" />
+                    )
+                  ) : status === 'cancelled' ? (
+                    <CircleAlert size={11} className="text-[var(--ink-secondary)]" />
                   ) : (
                     <CloseIcon
                       size={11}
@@ -540,7 +567,6 @@ function ProcessEntryRow({
 
 export function ProcessTrace({
   entries,
-  category = 'command',
   onOpenAuditDrawer,
   onOpenExecSessionView
 }: ProcessTraceProps) {
@@ -550,7 +576,7 @@ export function ProcessTrace({
         <ProcessEntryRow
           key={entry.part.id}
           entry={entry}
-          category={category}
+          category={getProcessCategory(entry)}
           onOpenAuditDrawer={onOpenAuditDrawer}
           onOpenExecSessionView={onOpenExecSessionView}
         />

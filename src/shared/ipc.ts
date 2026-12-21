@@ -78,6 +78,7 @@ export const IPC_CHANNELS = {
   SCHEDULED_TASKS_UPDATE: 'ggterm:scheduled-tasks:update',
   SCHEDULED_TASK_RUN: 'ggterm:scheduled-task:run',
   APPROVAL_DECIDE: 'ggterm:approval:decide',
+  USER_CHOICE_RESPOND: 'ggterm:user-choice:respond',
   AGENT_APPROVAL_POLICY_UPDATE: 'ggterm:agent:approval-policy-update',
   SUBAGENT_TOGGLE_PAUSE: 'ggterm:subagent:toggle-pause',
   SUBAGENT_SEND_MESSAGE: 'ggterm:subagent:send-message',
@@ -85,6 +86,7 @@ export const IPC_CHANNELS = {
   STREAM_DELTA: 'ggterm:stream:delta',
   STREAM_PART_UPDATE: 'ggterm:stream:part-update',
   STREAM_DONE: 'ggterm:stream:done',
+  AUDIT_LOGS_LIST: 'ggterm:audit:logs-list',
   AUDIT_LOG_UPDATE: 'ggterm:audit:log-update',
   AUDIT_LOG_OUTPUT_GET: 'ggterm:audit:output-get',
   AUDIT_LOG_OUTPUT_SEARCH: 'ggterm:audit:output-search',
@@ -480,6 +482,26 @@ export interface ApprovalDecisionResult {
   summary: string
 }
 
+export interface UserChoiceResponsePayload {
+  selectedOptionId?: string
+  customText?: string
+}
+
+export interface UserChoiceResponseInput extends UserChoiceResponsePayload {
+  threadId: string
+  messageId: string
+  toolCallId: string
+}
+
+export interface UserChoiceResponseResult {
+  accepted: boolean
+  status?: 'answered'
+  answer?: string
+  selectedOptionId?: string
+  isCustom?: boolean
+  error?: string
+}
+
 export interface UpdateAgentApprovalPolicyInput {
   approvalPolicy: ApprovalPolicy
 }
@@ -510,9 +532,28 @@ export interface AuditLogOutputResult {
   truncated?: boolean
 }
 
+export interface AuditLogListQuery {
+  limit?: number
+  offset?: number
+  hostId?: string
+  threadId?: string
+  category?: AuditLogEntry['category']
+  query?: string
+}
+
+export interface AuditLogListResult {
+  ok: boolean
+  entries: AuditLogEntry[]
+  total: number
+  error?: string
+}
+
 export interface AuditLogOutputSearchInput {
   query: string
   entryIds?: string[]
+  hostId?: string
+  threadId?: string
+  category?: AuditLogEntry['category']
 }
 
 export interface AuditLogOutputSearchResult {
@@ -598,6 +639,9 @@ export interface GGTermBridgeAPI {
   updateScheduledTasks: (tasks: ScheduledTask[]) => Promise<AppSettings>
   runScheduledTask: (taskId: string) => Promise<{ ok: boolean; error?: string; threadId?: string }>
   decideApproval: (input: ApprovalDecisionInput) => Promise<ApprovalDecisionResult>
+  respondUserChoice: (
+    input: UserChoiceResponseInput
+  ) => Promise<UserChoiceResponseResult>
   updateApprovalPolicy: (
     input: UpdateAgentApprovalPolicyInput
   ) => Promise<{ ok: boolean }>
@@ -608,6 +652,7 @@ export interface GGTermBridgeAPI {
   onStreamPartUpdate: (listener: (event: StreamPartUpdate) => void) => () => void
   onStreamDone: (listener: (event: StreamDoneEvent) => void) => () => void
   onAuditLogUpdate: (listener: (entry: AuditLogEntry) => void) => () => void
+  listAuditLogs: (query?: AuditLogListQuery) => Promise<AuditLogListResult>
   getAuditLogOutput: (entryId: string, maxChars?: number) => Promise<AuditLogOutputResult>
   searchAuditLogOutputs: (
     input: AuditLogOutputSearchInput

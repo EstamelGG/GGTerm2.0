@@ -411,12 +411,12 @@ export class SshManager extends ShellSessionManager {
       : command
 
     if (options.abortSignal?.aborted) {
-      return execStartFailure('命令已中止', started, tty, host)
+      return execStartFailure('命令已中止', started, tty, host, 'terminated')
     }
 
     const acquired = await this.acquirePooledChain(host, options, connectTimeout)
     if (!acquired.ok) {
-      return execStartFailure(acquired.error, started, tty, host)
+      return execStartFailure(acquired.error, started, tty, host, 'start_failed')
     }
 
     const { lease } = acquired
@@ -444,7 +444,7 @@ export class SshManager extends ShellSessionManager {
 
     if (!streamResult.ok) {
       lease.invalidate()
-      return execStartFailure(streamResult.error, started, tty, host)
+      return execStartFailure(streamResult.error, started, tty, host, 'failed', 'transport')
     }
 
     const stream = streamResult.stream
@@ -479,8 +479,21 @@ export class SshManager extends ShellSessionManager {
 
     stream.setEncoding('utf8').on('data', session.stdout)
     stream.stderr.setEncoding('utf8').on('data', session.stderr)
-    stream.on('close', (code: number | null) => session.finish(code))
-    stream.on('error', () => session.finish(null))
+    stream.on('close', (code: number | null, signal?: string) => {
+      if (typeof code === 'number') {
+        session.finish(code)
+      } else {
+        session.finish(
+          null,
+          undefined,
+          signal ? 'terminated' : 'unknown',
+          signal ? 'aborted' : 'unknown'
+        )
+      }
+    })
+    stream.on('error', (error: Error) =>
+      session.finish(null, errorMessage(error), 'failed', 'transport')
+    )
     return session.waitForResult(started)
   }
 

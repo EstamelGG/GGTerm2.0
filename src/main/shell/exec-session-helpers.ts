@@ -4,6 +4,8 @@ import type { ShellInput } from './shell-input'
 import type { ExecTranscript } from './exec-transcript'
 import {
   truncateHeadTail,
+  type ExecErrorKind,
+  type ExecState,
   type UnifiedExecResult,
   type UnifiedExecSessionSummary,
   type UnifiedExecSessionView
@@ -29,7 +31,10 @@ export interface BaseExecSession {
   stderrChunk: string
   readonly transcript: ExecTranscript
   closed: boolean
+  state: ExecState
   exitCode: number | null
+  error?: string
+  errorKind?: ExecErrorKind
   readonly closeWaiters: Set<() => void>
   liveOutputListener: CommandOutputListener | null
   readonly input: ShellInput
@@ -107,15 +112,22 @@ export function buildUnifiedExecResult(
     hostAlias: session.hostAlias
   }
   if (session.closed) {
+    const succeeded = session.state === 'exited' ? session.exitCode === 0 : false
     return {
-      ok: session.exitCode === 0,
+      ok: session.state === 'exited',
+      state: session.state,
+      succeeded,
       running: false,
       exitCode: session.exitCode,
+      ...(session.error ? { error: session.error } : {}),
+      ...(session.errorKind ? { errorKind: session.errorKind } : {}),
       ...base
     }
   }
   return {
     ok: true,
+    state: 'running',
+    succeeded: null,
     sessionId: session.id,
     running: true,
     exitCode: null,
@@ -133,6 +145,13 @@ export function toExecSummary(session: BaseExecSession): UnifiedExecSessionSumma
     cwd: session.cwd,
     tty: session.tty,
     running: !session.closed,
+    state: session.closed ? session.state : 'running',
+    succeeded:
+      !session.closed || session.state === 'running'
+        ? null
+        : session.state === 'exited'
+          ? session.exitCode === 0
+          : false,
     createdAt: session.createdAt,
     lastActivityAt: session.lastActivityAt,
     ownerThreadId: session.ownerThreadId

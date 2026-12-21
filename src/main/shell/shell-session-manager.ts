@@ -16,6 +16,8 @@ import type { ShellInput, ShellInputMode } from './shell-input'
 import { ExecTranscript } from './exec-transcript'
 import { ShellSessionBuffer } from './session-buffer'
 import type {
+  ExecErrorKind,
+  ExecState,
   ManagedShellSession,
   UnifiedExecResult,
   UnifiedExecSessionSummary,
@@ -53,10 +55,14 @@ export function execStartFailure(
   error: string,
   started: number,
   tty: boolean,
-  host?: { id: string; alias: string }
+  host?: { id: string; alias: string },
+  state: Extract<ExecState, 'start_failed' | 'terminated' | 'failed'> = 'start_failed',
+  errorKind: ExecErrorKind = state === 'terminated' ? 'aborted' : 'start'
 ): UnifiedExecResult {
   return {
     ok: false,
+    state,
+    succeeded: false,
     running: false,
     output: '',
     stderr: error,
@@ -65,7 +71,8 @@ export function execStartFailure(
     tty,
     ...(host ? { hostId: host.id } : {}),
     hostAlias: host?.alias ?? '本机',
-    error
+    error,
+    errorKind
   }
 }
 
@@ -108,6 +115,7 @@ export abstract class ShellSessionManager {
       stderrChunk: '',
       transcript: new ExecTranscript(process.command, process.tty),
       closed: false,
+      state: 'running',
       exitCode: null,
       liveOutputListener: options.onOutput ?? null,
       closeWaiters: new Set(),
@@ -115,19 +123,29 @@ export abstract class ShellSessionManager {
       close: () => {
         if (session.closed) return
         process.terminate()
-        finish(session.exitCode)
+        finish(null, undefined, 'terminated', 'aborted')
       }
     }
 
-    const finish = (code: number | null, error?: string) => {
+    const finish = (
+      code: number | null,
+      error?: string,
+      state?: ExecState,
+      errorKind?: ExecErrorKind
+    ) => {
       if (session.closed) return
       abortSignal?.removeEventListener('abort', session.close)
       if (error) {
         session.transcript.append(error)
         session.stderrChunk = appendCapped(session.stderrChunk, error)
+        session.error = error
+        session.errorKind = errorKind ?? 'unknown'
       }
       session.closed = true
       session.input.close()
+      session.state =
+        state ??
+        (typeof code === 'number' ? 'exited' : error ? 'failed' : 'unknown')
       session.exitCode = typeof code === 'number' ? code : null
       session.lastActivityAt = Date.now()
       session.liveOutputListener = null
@@ -182,13 +200,16 @@ export abstract class ShellSessionManager {
     if (!session) {
       return {
         ok: false,
+        state: 'failed',
+        succeeded: false,
         running: false,
         output: '',
         exitCode: null,
         durationMs: 0,
         tty: false,
         hostAlias: this.kind === 'local' ? '本机' : '远程主机',
-        error: `${this.kind === 'local' ? '本地' : '远程'}执行会话不存在或已结束：${sessionId}`
+        error: `${this.kind === 'local' ? '本地' : '远程'}执行会话不存在或已结束：${sessionId}`,
+        errorKind: 'start'
       }
     }
 
@@ -213,8 +234,12 @@ export abstract class ShellSessionManager {
         })
       } catch (error) {
         session.liveOutputListener = null
+        const closedSucceeded =
+          session.closed && session.state === 'exited' ? session.exitCode === 0 : null
         return {
           ok: false,
+          state: session.closed ? session.state : 'running',
+          succeeded: closedSucceeded,
           sessionId: session.closed ? undefined : session.id,
           running: !session.closed,
           output: '',
@@ -223,7 +248,8 @@ export abstract class ShellSessionManager {
           tty: session.tty,
           ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
           hostAlias: session.hostAlias,
-          error: errorMessage(error)
+          error: errorMessage(error),
+          errorKind: 'write'
         }
       } finally {
         options.abortSignal?.removeEventListener('abort', cancelWrite)

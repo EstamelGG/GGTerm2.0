@@ -60,7 +60,6 @@ export type DrawerTabKind =
   | 'local-shell'
   | 'files'
   | 'audit'
-  | 'subagents'
   | 'metrics'
 
 export type ViewLoadState = 'ready' | 'loading' | 'error'
@@ -192,6 +191,13 @@ export interface ImageAttachmentInput {
   name?: string
 }
 
+export interface UserChoiceOption {
+  id: string
+  label: string
+  description?: string
+  recommended?: boolean
+}
+
 export interface PendingMessage {
   id: string
   mode: 'steer' | 'queue' | 'paused'
@@ -247,6 +253,23 @@ export type MessagePart =
       startedAt?: number
       liveOutput?: string
       execSessionId?: string
+      exitCode?: number | null
+      background?: boolean
+    }
+  | {
+      id: string
+      type: 'user-choice-request'
+      toolCallId: string
+      title?: string
+      question: string
+      options: UserChoiceOption[]
+      allowOther: boolean
+      otherLabel?: string
+      status: 'pending' | 'answered' | 'cancelled'
+      selectedOptionId?: string
+      answer?: string
+      isCustom?: boolean
+      answeredAt?: number
     }
   | {
       id: string
@@ -257,12 +280,13 @@ export type MessagePart =
       hostAlias: string
       command: string
       summary?: string
-      status: 'running' | 'completed' | 'failed'
+      status: 'running' | 'completed' | 'failed' | 'cancelled'
       resultSummary?: string
       startedAt?: number
       liveOutput?: string
       execSessionId?: string
       exitCode?: number | null
+      background?: boolean
     }
   | {
       id: string
@@ -329,7 +353,7 @@ export interface AuditLogEntry {
   command: string
   summary: string
   category: 'readonly' | 'mutation'
-  status: 'completed' | 'pending' | 'running' | 'rejected' | 'failed'
+  status: 'completed' | 'pending' | 'running' | 'rejected' | 'failed' | 'cancelled'
   /** Structured ID for a background exec session, when one was created. */
   sessionId?: string
   outputPreview?: string
@@ -340,6 +364,8 @@ export interface AuditLogEntry {
   /** Uncompressed character count of the full output. */
   outputSize?: number
   durationMs?: number
+  /** Process exit code once a command has finished; null while running or unknown. */
+  exitCode?: number | null
 }
 
 export interface HostDiskPartition {

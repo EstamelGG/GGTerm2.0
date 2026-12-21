@@ -174,7 +174,9 @@ export class LocalShellManager extends ShellSessionManager {
     } catch (error) {
       return execStartFailure(errorMessage(error), started, tty)
     }
-    if (options.abortSignal?.aborted) return execStartFailure('命令已中止', started, tty)
+    if (options.abortSignal?.aborted) {
+      return execStartFailure('命令已中止', started, tty, undefined, 'terminated')
+    }
 
     const built = buildOneShotCommand(command, options.shell ?? 'auto')
     const id = `local-exec-${randomUUID().slice(0, 8)}`
@@ -225,11 +227,26 @@ export class LocalShellManager extends ShellSessionManager {
       ptyProcess.onData(session.stdout)
       ptyProcess.onExit(({ exitCode }) => session.finish(exitCode))
     } else if (childProcess) {
-      childProcess.stdin?.on('error', (error) => session.finish(null, error.message))
+      childProcess.stdin?.on('error', (error) =>
+        session.finish(null, error.message, 'failed', 'write')
+      )
       childProcess.stdout?.setEncoding('utf8').on('data', session.stdout)
       childProcess.stderr?.setEncoding('utf8').on('data', session.stderr)
-      childProcess.on('error', (error) => session.finish(null, error.message))
-      childProcess.on('close', (code) => session.finish(code))
+      childProcess.on('error', (error) =>
+        session.finish(null, error.message, 'start_failed', 'start')
+      )
+      childProcess.on('close', (code, signal) => {
+        if (typeof code === 'number') {
+          session.finish(code)
+        } else {
+          session.finish(
+            null,
+            undefined,
+            signal ? 'terminated' : 'unknown',
+            signal ? 'aborted' : 'unknown'
+          )
+        }
+      })
     }
     return session.waitForResult(started)
   }

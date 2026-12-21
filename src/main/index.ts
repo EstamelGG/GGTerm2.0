@@ -232,6 +232,30 @@ app.whenReady().then(async () => {
   db = new GGTermDatabase(dbPath)
   const persistExecSession = (view: UnifiedExecSessionView, threadId?: string) => {
     db?.saveExecSessionSnapshot({ ...view, threadId })
+    if (!view.running) {
+      const status =
+        view.state === 'exited'
+          ? 'completed'
+          : view.state === 'terminated'
+            ? 'cancelled'
+            : 'failed'
+      const transcriptTail = view.transcript.trim().slice(-240)
+      const updated = db?.completeAuditLogForExecSession(view.sessionId, {
+        status,
+        ...(view.exitCode !== null ? { exitCode: view.exitCode } : {}),
+        outputPreview:
+          transcriptTail ||
+          (view.state === 'exited'
+            ? `命令已结束（exit ${view.exitCode ?? 'unknown'}）`
+            : view.state === 'terminated'
+              ? '命令已终止'
+              : '命令执行失败')
+      })
+      if (updated && mainWindow && !mainWindow.isDestroyed()) {
+        const { output: _output, outputCompressed: _outputCompressed, ...uiEntry } = updated
+        mainWindow.webContents.send(IPC_CHANNELS.AUDIT_LOG_UPDATE, uiEntry)
+      }
+    }
   }
   sshManager.setExecSessionObserver(persistExecSession)
   localShellManager.setExecSessionObserver(persistExecSession)

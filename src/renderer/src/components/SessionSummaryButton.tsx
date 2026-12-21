@@ -1,4 +1,5 @@
 import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import type {
   AuditLogEntry,
   ChatMessage,
@@ -16,6 +17,7 @@ import {
 import { formatBrowserTabTitle } from '@shared/browser-url'
 import { useDismissable } from '../hooks/useDismissable'
 import {
+  ChevronDownIcon,
   ChevronRightIcon,
   CommandTraceIcon,
   FileTextIcon,
@@ -23,7 +25,7 @@ import {
   GlobeIcon,
   HostNodeIcon,
   ListStatusIcon,
-  SubAgentTreeIcon
+  SubAgentGlyph
 } from './Icons'
 
 interface SessionSummaryButtonProps {
@@ -56,6 +58,7 @@ interface SummaryPage {
 }
 
 const MAX_SUMMARY_COMMANDS = 5
+const MAX_VISIBLE_SUB_AGENTS = 5
 
 function normalizeSummaryUrl(rawUrl: string): string | null {
   const normalized = parseStandaloneUrl(rawUrl)
@@ -69,10 +72,12 @@ function normalizeSummaryUrl(rawUrl: string): string | null {
   }
 }
 
-function getAuditStatusColor(status: AuditLogEntry['status']): string {
-  if (status === 'failed' || status === 'rejected') return 'var(--status-err-dot)'
-  if (status === 'pending') return 'var(--warning)'
-  if (status === 'running') return 'var(--accent)'
+function getAuditStatusColor(entry: AuditLogEntry): string {
+  if (entry.status === 'failed' || entry.status === 'rejected') return 'var(--status-err-dot)'
+  if (entry.status === 'cancelled') return 'var(--ink-secondary)'
+  if (entry.status === 'pending') return 'var(--warning)'
+  if (entry.status === 'running') return 'var(--accent)'
+  if (typeof entry.exitCode === 'number' && entry.exitCode !== 0) return 'var(--status-warn-dot)'
   return 'var(--status-ok-dot)'
 }
 
@@ -86,9 +91,9 @@ function SummarySection({
   children: ReactNode
 }) {
   return (
-    <section>
+    <section className="py-3 first:pt-0 last:pb-0">
       <div className="flex items-center justify-between px-1.5 pb-1">
-        <h3 className="text-[12px] font-medium text-[var(--ink-secondary)]">{title}</h3>
+        <h3 className="text-[13.5px] font-semibold text-[var(--ink-secondary)]">{title}</h3>
         <span className="font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
           {count}
         </span>
@@ -114,6 +119,7 @@ export function SessionSummaryButton({
   onOpenSubAgents
 }: SessionSummaryButtonProps) {
   const [open, setOpen] = useState(false)
+  const [visibleSubAgentCount, setVisibleSubAgentCount] = useState(MAX_VISIBLE_SUB_AGENTS)
   const rootRef = useRef<HTMLDivElement>(null)
   const panelId = useId()
 
@@ -250,12 +256,16 @@ export function SessionSummaryButton({
       host: formatBrowserTabTitle(page.url)
     }))
 
+    const recentSubAgents = [...subAgents].sort(
+      (a, b) => b.updatedAt - a.updatedAt || b.startedAt - a.startedAt
+    )
+
     return {
       hosts: summaryHosts,
       pages: summaryPages,
       localDirs: Array.from(localDirSet),
       localFiles: Array.from(localFileSet),
-      subAgents,
+      subAgents: recentSubAgents,
       commandCount: auditLogs.length,
       recentCommands: auditLogs.slice(0, MAX_SUMMARY_COMMANDS)
     }
@@ -270,14 +280,14 @@ export function SessionSummaryButton({
     auditLogs
   ])
 
-  const hasActivity = summary.commandCount > 0 || summary.subAgents.length > 0
-  const dynamicRowCount =
-    summary.recentCommands.length + (summary.subAgents.length > 0 ? 1 : 0)
+  const hasActivity = summary.commandCount > 0
+  const dynamicRowCount = summary.recentCommands.length
   const itemCount =
     summary.hosts.length +
     summary.pages.length +
     summary.localDirs.length +
     summary.localFiles.length +
+    summary.subAgents.length +
     dynamicRowCount
 
   return (
@@ -306,15 +316,6 @@ export function SessionSummaryButton({
         inert={!open}
         className="session-summary-panel absolute right-0 top-[calc(100%+8px)] z-50 w-[min(344px,calc(100vw-24px))] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 shadow-[var(--shadow-popover)]"
       >
-        <div className="flex items-center justify-between px-1.5 pb-1.5">
-          <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
-            会话摘要
-          </span>
-          <span className="font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
-            {itemCount} 项
-          </span>
-        </div>
-
         {itemCount === 0 ? (
           <div className="flex flex-col items-center gap-1.5 px-4 py-7 text-center">
             <ListStatusIcon size={18} className="text-[var(--ink-secondary)]" />
@@ -323,7 +324,7 @@ export function SessionSummaryButton({
             </div>
           </div>
         ) : (
-          <div className="max-h-[min(420px,calc(100dvh-120px))] space-y-3 overflow-y-auto pr-0.5">
+          <div className="max-h-[min(420px,calc(100dvh-120px))] divide-y divide-[var(--border-hairline)] overflow-y-auto pr-0.5">
             {summary.hosts.length > 0 && (
               <SummarySection title="主机" count={summary.hosts.length}>
                 {summary.hosts.map((host) => (
@@ -433,6 +434,45 @@ export function SessionSummaryButton({
               </SummarySection>
             )}
 
+            {summary.subAgents.length > 0 && (
+              <SummarySection title="子代理" count={summary.subAgents.length}>
+                {summary.subAgents
+                  .slice(0, visibleSubAgentCount)
+                  .map((run, index) => (
+                    <button
+                      key={run.id}
+                      type="button"
+                      title={run.title}
+                      onClick={() => {
+                        setOpen(false)
+                        onOpenSubAgents(run.id)
+                      }}
+                      className="flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                    >
+                      <SubAgentGlyph variant={index} size={14} />
+                      <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]">
+                        {run.title}
+                      </span>
+                      <span className="shrink-0 text-[11.5px] text-[var(--ink-secondary)]">
+                        {SUB_AGENT_STATUS_LABELS[run.status]}
+                      </span>
+                    </button>
+                  ))}
+                {summary.subAgents.length > visibleSubAgentCount && (
+                  <button
+                    type="button"
+                    onClick={() => setVisibleSubAgentCount(summary.subAgents.length)}
+                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <span className="inline-flex h-4 w-4 items-center justify-center" aria-hidden="true">
+                      <ChevronDownIcon size={11} />
+                    </span>
+                    <span>显示另外{summary.subAgents.length - visibleSubAgentCount}条</span>
+                  </button>
+                )}
+              </SummarySection>
+            )}
+
             {hasActivity && (
               <SummarySection title="动态" count={dynamicRowCount}>
                 {summary.recentCommands.map((entry) => (
@@ -449,7 +489,7 @@ export function SessionSummaryButton({
                     <CommandTraceIcon
                       size={13}
                       className="shrink-0 text-[var(--ink-secondary)]"
-                      style={{ color: getAuditStatusColor(entry.status) }}
+                      style={{ color: getAuditStatusColor(entry) }}
                     />
                     <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-primary)]">
                       {entry.summary || entry.command}
@@ -469,32 +509,11 @@ export function SessionSummaryButton({
                     }}
                     className="ml-5 flex w-[calc(100%-1.25rem)] items-center justify-between rounded-lg py-1.5 pl-2 pr-2 text-left text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
-                    <span>显示更多</span>
+                    <span>显示另外{summary.commandCount - summary.recentCommands.length}条</span>
                     <ChevronRightIcon size={11} className="shrink-0" />
                   </button>
                 )}
 
-                {summary.subAgents.length > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false)
-                      onOpenSubAgents()
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                  >
-                    <SubAgentTreeIcon
-                      size={14}
-                      className="shrink-0 text-[var(--ink-secondary)]"
-                    />
-                    <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]">
-                      子 Agent
-                    </span>
-                    <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
-                      {summary.subAgents.length}
-                    </span>
-                  </button>
-                )}
               </SummarySection>
             )}
           </div>

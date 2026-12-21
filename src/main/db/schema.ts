@@ -118,6 +118,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   output_gzip BLOB,
   output_size INTEGER,
   duration_ms INTEGER,
+  exit_code INTEGER,
   created_at INTEGER NOT NULL
 );
 

@@ -5,7 +5,9 @@ import type {
   ContextUsageProfile,
   CreateFolderInput,
   CreateHostInput,
-  CreateProjectInput
+  CreateProjectInput,
+  UserChoiceResponsePayload,
+  UserChoiceResponseResult
 } from '@shared/ipc'
 import {
   deriveThreadTitleFromPrompt,
@@ -126,6 +128,7 @@ export function App() {
   const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>({})
   const [enteringMessageId, setEnteringMessageId] = useState<string | null>(null)
   const [subAgents, setSubAgents] = useState<SubAgentRun[]>([])
+  const [focusedSubAgentId, setFocusedSubAgentId] = useState<string | null>(null)
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [auditFocusRequest, setAuditFocusRequest] = useState<AuditFocusRequest | null>(null)
   const [auditRecordsRequestNonce, setAuditRecordsRequestNonce] = useState(0)
@@ -530,6 +533,24 @@ export function App() {
     setAuditRecordsRequestNonce((value) => value + 1)
     openDrawerTab('audit')
   }, [openDrawerTab])
+  const handleOpenSubAgentConversation = useCallback(
+    (subAgentId?: string) => {
+      const scoped = activeThreadId
+        ? subAgents.filter((run) => run.threadId === activeThreadId)
+        : subAgents
+      const targetId =
+        subAgentId && scoped.some((run) => run.id === subAgentId)
+          ? subAgentId
+          : scoped[0]?.id
+      if (!targetId) return
+      setFocusedSubAgentId(targetId)
+      setDrawerOpen(true)
+    },
+    [activeThreadId, subAgents, setDrawerOpen]
+  )
+  useEffect(() => {
+    setFocusedSubAgentId(null)
+  }, [activeThreadId, activeNav])
   const activeThreadIdRef = useRef<string | null>(activeThreadId)
   activeThreadIdRef.current = activeThreadId
   const activeProjectIdRef = useRef<string | null>(activeProjectId)
@@ -1884,6 +1905,12 @@ export function App() {
         .map((p) => {
           if (p.type === 'text') return p.text
           if (p.type === 'approval-request') return `$ ${p.command}`
+          if (p.type === 'user-choice-request') {
+            if (p.status === 'answered' && p.answer) {
+              return `${p.question}\n→ ${p.isCustom ? `${p.otherLabel || '其他'}：` : ''}${p.answer}`
+            }
+            return p.question
+          }
           if (p.type === 'subagent-summary') return p.label
           return ''
         })
@@ -2202,6 +2229,22 @@ export function App() {
         handleDecideApproval(item.messageId, item.toolCallId, decision, rejectionReason, activeThreadId)
       )
     )
+  }
+
+  const handleRespondUserChoice = async (
+    messageId: string,
+    toolCallId: string,
+    payload: UserChoiceResponsePayload
+  ): Promise<UserChoiceResponseResult> => {
+    if (!activeThreadId) {
+      return { accepted: false, error: '当前没有活动会话。' }
+    }
+    return bridge.respondUserChoice({
+      threadId: activeThreadId,
+      messageId,
+      toolCallId,
+      ...payload
+    })
   }
 
   const handleDecideAuditApproval = async (
@@ -2633,7 +2676,15 @@ export function App() {
               metricsByHost={metricsByHost}
               onSampleHostMetrics={handleSampleHostMetrics}
               subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
+              focusedSubAgentId={isHostsView ? null : focusedSubAgentId}
+              onOpenSubAgentConversation={handleOpenSubAgentConversation}
+              onCloseSubAgentConversation={() => setFocusedSubAgentId(null)}
               auditLogs={isHostsView ? assetHostAuditLogs : scopedAuditLogs}
+              auditScope={
+                isHostsView
+                  ? { hostId: selectedAssetHost?.id ?? null }
+                  : { threadId: activeThreadId }
+              }
               messages={isHostsView ? [] : activeMessages}
               auditRecordsRequestNonce={isHostsView ? 0 : auditRecordsRequestNonce}
               resourceAuthorizations={isHostsView ? [] : scopedResourceAuthorizations}
@@ -2733,12 +2784,13 @@ export function App() {
                 if (activeThreadId) void bridge.pendingAction(activeThreadId, id, action)
               }}
               onSendMessage={handleSendMessage}
-              onOpenSubAgentsDrawer={(subAgentId) => openDrawerTab('subagents', { subAgentId })}
+              onOpenSubAgentsDrawer={(subAgentId) => handleOpenSubAgentConversation(subAgentId)}
               onOpenAuditDrawer={openAuditRecordsTab}
               onOpenAuditEntry={handleOpenAuditEntry}
               onOpenSettings={() => openSettings('models')}
               onOpenExecSessionView={setExecSessionViewerId}
               onDecideApprovals={handleDecideApprovals}
+              onRespondUserChoice={handleRespondUserChoice}
               onPredictComposer={(input) => bridge.predictComposer(input)}
             />
           ) : (

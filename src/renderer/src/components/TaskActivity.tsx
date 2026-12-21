@@ -1,4 +1,4 @@
-import { useId, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SlashCommandDef } from '@shared/composer-directives'
 import type { ChatMessage, MessagePart } from '@shared/types'
 import { collectExecShellSessions } from '../utils/exec-sessions'
@@ -9,7 +9,6 @@ import { MarkdownBlocks } from './MarkdownBlocks'
 import {
   getProcessCategory,
   getProcessCategoryIcon,
-  getProcessCategoryLabel,
   ProcessTrace,
   type ProcessCategory,
   type ProcessTraceEntry
@@ -17,22 +16,36 @@ import {
 
 type TextPart = Extract<MessagePart, { type: 'text' }>
 type SubAgentPart = Extract<MessagePart, { type: 'subagent-summary' }>
+type UserChoicePart = Extract<MessagePart, { type: 'user-choice-request' }>
+interface ProcessSegment {
+  category: ProcessCategory
+  count: number
+  running: number
+}
 interface ProcessGroup {
   type: 'process'
   id: string
   category: ProcessCategory
   entries: ProcessTraceEntry[]
   running: number
+  segments: ProcessSegment[]
 }
 type SteeringPart = Extract<MessagePart, { type: 'steering' }>
-type Step = TextPart | SteeringPart | SubAgentPart | Extract<MessagePart, { type: 'context-compaction' }> | ProcessGroup
+type Step =
+  | TextPart
+  | SteeringPart
+  | SubAgentPart
+  | UserChoicePart
+  | Extract<MessagePart, { type: 'context-compaction' }>
+  | ProcessGroup
 
 /** Group only adjacent operations. A public update always starts a new section. */
 export function getTaskActivityLayout(parts: readonly MessagePart[]) {
   const steps: Step[] = []
   let answer: TextPart[] = []
   let failedCount = 0
-  let pending = false
+  let pendingApproval = false
+  let pendingChoice = false
   let busy = false
   let thinking = true
   for (const part of parts) {
@@ -66,8 +79,16 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
       busy ||= part.type === 'subagent-summary' ? part.runningCount > 0 : part.status === 'running'
       continue
     }
+    if (part.type === 'user-choice-request') {
+      steps.push(part)
+      if (part.status === 'pending') {
+        pendingChoice = true
+        busy = true
+      }
+      continue
+    }
     if (part.status === 'pending') {
-      pending = true
+      pendingApproval = true
       continue
     }
     const entry: ProcessTraceEntry = part.type === 'execution-badge'
@@ -78,15 +99,34 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
     busy ||= running
     if (part.status === 'failed' || part.status === 'rejected') failedCount++
     const previous = steps.at(-1)
-    if (previous?.type === 'process' && previous.category === category) {
+    if (previous?.type === 'process') {
       previous.entries.push(entry)
       if (running) previous.running++
+      const segment = previous.segments.find((item) => item.category === category)
+      if (segment) {
+        segment.count += 1
+        if (running) segment.running += 1
+      } else {
+        previous.segments.push({
+          category,
+          count: 1,
+          running: Number(running)
+        })
+      }
     } else {
-      steps.push({ type: 'process', id: part.id, category, entries: [entry], running: Number(running) })
+      steps.push({
+        type: 'process',
+        id: part.id,
+        category,
+        entries: [entry],
+        running: Number(running),
+        segments: [{ category, count: 1, running: Number(running) }]
+      })
     }
   }
   let status: string | null = null
-  if (pending) status = '等待确认'
+  if (pendingChoice) status = '等待你的选择'
+  else if (pendingApproval) status = '等待确认'
   // Keep the thinking indicator mounted while a tool is running as well. Tool
   // calls are part of the model's current turn, and removing this row between
   // two parts makes the conversation jump vertically.
@@ -115,8 +155,108 @@ interface TaskActivityProps {
   onSelectCommand: (command: SlashCommandDef) => void
   renderSteering: (part: SteeringPart) => ReactNode
   renderSubAgents: (part: SubAgentPart) => ReactNode
+  renderUserChoice: (part: UserChoicePart) => ReactNode
   onOpenAuditDrawer: (hostId?: string) => void
   onOpenExecSessionView: (sessionId: string) => void
+}
+
+function RollingDigit({ digit }: { digit: string }) {
+  const [previousDigit, setPreviousDigit] = useState<string | null>(null)
+  const currentRef = useRef(digit)
+
+  useEffect(() => {
+    if (digit === currentRef.current) return
+    setPreviousDigit(currentRef.current)
+    currentRef.current = digit
+    const timer = window.setTimeout(() => setPreviousDigit(null), 300)
+    return () => window.clearTimeout(timer)
+  }, [digit])
+
+  return (
+    <span className="rolling-digit" aria-hidden="true">
+      {previousDigit !== null && (
+        <span
+          key={`old-${previousDigit}-${digit}`}
+          className="rolling-digit-old"
+        >
+          {previousDigit}
+        </span>
+      )}
+      <span key={`new-${digit}`} className="rolling-digit-new">
+        {digit}
+      </span>
+    </span>
+  )
+}
+
+function RollingNumber({ value }: { value: number }) {
+  const safeValue = Math.max(0, Math.trunc(value))
+  const digits = String(safeValue).split('')
+  return (
+    <span className="inline-flex items-center align-baseline tabular-nums">
+      <span className="sr-only">{safeValue}</span>
+      {digits.map((digit, index) => (
+        <RollingDigit key={`${digits.length}-${index}`} digit={digit} />
+      ))}
+    </span>
+  )
+}
+
+function ProcessSegmentLabel({ segment }: { segment: ProcessSegment }) {
+  const running = segment.running > 0
+  const count = running ? segment.running : segment.count
+  switch (segment.category) {
+    case 'read':
+      return running ? (
+        <>正在读取 <RollingNumber value={count} /> 个文件</>
+      ) : (
+        <>已读取 <RollingNumber value={count} /> 个文件</>
+      )
+    case 'search':
+      return running ? (
+        <>正在搜索 <RollingNumber value={count} /> 次文件</>
+      ) : (
+        <>已搜索 <RollingNumber value={count} /> 次文件</>
+      )
+    case 'write':
+      return running ? (
+        <>正在修改 <RollingNumber value={count} /> 个文件</>
+      ) : (
+        <>已修改 <RollingNumber value={count} /> 个文件</>
+      )
+    case 'command':
+      return (
+        <>
+          {running ? '正在执行' : '执行了'} <RollingNumber value={count} /> 条命令
+        </>
+      )
+    case 'browser':
+      return running ? (
+        <>正在操作浏览器 <RollingNumber value={count} /> 次</>
+      ) : (
+        <>已操作浏览器 <RollingNumber value={count} /> 次</>
+      )
+    case 'other':
+      return running ? (
+        <>正在处理任务</>
+      ) : (
+        <>执行了 <RollingNumber value={count} /> 次其他操作</>
+      )
+  }
+}
+
+function getPrimaryProcessCategory(segments: readonly ProcessSegment[]): ProcessCategory {
+  const priority: ProcessCategory[] = [
+    'command',
+    'write',
+    'browser',
+    'read',
+    'search',
+    'other'
+  ]
+  return priority.find((category) =>
+    segments.some((segment) => segment.category === category)
+  ) ?? segments[0]?.category ?? 'other'
 }
 
 function ProcessGroupRow({
@@ -125,7 +265,7 @@ function ProcessGroupRow({
   onOpenExecSessionView
 }: { group: ProcessGroup } & Pick<TaskActivityProps, 'onOpenAuditDrawer' | 'onOpenExecSessionView'>) {
   const [open, setOpen] = useState(false)
-  const Icon = getProcessCategoryIcon(group.category)
+  const Icon = getProcessCategoryIcon(getPrimaryProcessCategory(group.segments))
   return (
     <div>
       <button
@@ -136,7 +276,12 @@ function ProcessGroupRow({
       >
         <Icon size={14} strokeWidth={1.75} className="shrink-0" />
         <span className="tabular-nums">
-          {getProcessCategoryLabel(group.category, group.running || group.entries.length, group.running > 0)}
+          {group.segments.map((segment, index) => (
+            <span key={`${group.id}-${segment.category}`}>
+              {index > 0 && '，'}
+              <ProcessSegmentLabel segment={segment} />
+            </span>
+          ))}
         </span>
         <ChevronRightIcon
           size={12}
@@ -147,7 +292,6 @@ function ProcessGroupRow({
         <div className="pt-1 pl-5">
           <ProcessTrace
             entries={group.entries}
-            category={group.category}
             onOpenAuditDrawer={onOpenAuditDrawer}
             onOpenExecSessionView={onOpenExecSessionView}
           />
@@ -162,6 +306,7 @@ export function TaskActivity({
   onSelectCommand,
   renderSteering,
   renderSubAgents,
+  renderUserChoice,
   onOpenAuditDrawer,
   onOpenExecSessionView
 }: TaskActivityProps) {
@@ -213,6 +358,8 @@ export function TaskActivity({
                     return renderSteering(step)
                   case 'subagent-summary':
                     return renderSubAgents(step)
+                  case 'user-choice-request':
+                    return renderUserChoice(step)
                   case 'context-compaction':
                     return <ContextCompactionNotice key={step.id} part={step} />
                   case 'process':

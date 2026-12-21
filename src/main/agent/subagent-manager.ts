@@ -704,7 +704,7 @@ export class SubAgentManager {
           }))
         : { tools: [] as McpToolBinding[], errors: [] }
       const baseTools = {
-        ...createAgentTools(subExecutor, { allowSubAgents: false }),
+        ...createAgentTools(subExecutor, { allowSubAgents: false, allowUserChoice: false }),
         ...createExternalMcpTools(subExecutor, mcpResult.tools)
       }
       const reportToParentTool = tool({

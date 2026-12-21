@@ -46,7 +46,9 @@ import { AUTO_COMPACTION_WARNING_RATIO } from '@shared/context-window'
 import type {
   ComposerPredictInput,
   ComposerPredictResult,
-  ContextUsageProfile
+  ContextUsageProfile,
+  UserChoiceResponsePayload,
+  UserChoiceResponseResult
 } from '@shared/ipc'
 import {
   getReasoningEffortColor,
@@ -106,6 +108,7 @@ import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprova
 import { ReasoningSlider } from './ReasoningSlider'
 import { SessionSummaryButton } from './SessionSummaryButton'
 import { TaskActivity } from './TaskActivity'
+import { UserChoiceCard } from './UserChoiceCard'
 import { VirtualMessageList } from './VirtualMessageList'
 import { useDismissable } from '../hooks/useDismissable'
 import {
@@ -181,6 +184,11 @@ interface CenterStageProps {
     decision: 'approve' | 'reject',
     rejectionReason?: string
   ) => Promise<void> | void
+  onRespondUserChoice: (
+    messageId: string,
+    toolCallId: string,
+    payload: UserChoiceResponsePayload
+  ) => Promise<UserChoiceResponseResult>
   onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
   execSessionViewerId?: string | null
 }
@@ -428,6 +436,7 @@ export function CenterStage({
   onOpenExecSessionView,
   onOpenSettings,
   onDecideApprovals,
+  onRespondUserChoice,
   onPredictComposer
 }: CenterStageProps) {
   const [policyPopoverOpen, setPolicyPopoverOpen] = useState(false)
@@ -872,6 +881,17 @@ export function CenterStage({
               .filter(Boolean)
               .join('\n')
           )
+        } else if (part.type === 'user-choice-request') {
+          const section = [
+            `[用户选择：${part.status}] ${part.question}`,
+            ...part.options.map((option) => `- ${option.label}`),
+            part.status === 'answered' && part.answer
+              ? `回答：${part.isCustom ? `${part.otherLabel || '其他'}：` : ''}${part.answer}`
+              : ''
+          ]
+            .filter(Boolean)
+            .join('\n')
+          buckets.tools += estimateTextTokens(section)
         } else if (part.type === 'subagent-summary') {
           buckets.subagents += estimateTextTokens(`[子任务摘要] ${part.label}`)
         }
@@ -1711,10 +1731,10 @@ export function CenterStage({
                                 key={run.id}
                                 type="button"
                                 onClick={() => onOpenSubAgentsDrawer(run.id)}
-                                className="flex max-w-full items-center gap-2 rounded-md py-0.5 text-left transition-colors hover:text-[var(--ink-primary)]"
+                                className="flex w-full min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-md py-0.5 text-left transition-colors hover:text-[var(--ink-primary)]"
                               >
                                 <SubAgentGlyph variant={idx} size={13} />
-                                <span className="truncate">
+                                <span className="min-w-0 flex-1 truncate">
                                   {run.title}
                                   {run.modelLabel || run.modelId ? (
                                     <span className="ml-1.5 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--ink-secondary)]">
@@ -1731,6 +1751,15 @@ export function CenterStage({
                         </div>
                       )
                     }}
+                    renderUserChoice={(part) => (
+                      <UserChoiceCard
+                        key={part.id}
+                        part={part}
+                        onRespond={(payload) =>
+                          onRespondUserChoice(msg.id, part.toolCallId, payload)
+                        }
+                      />
+                    )}
                   />
                   {!msg.isStreaming &&
                     !hasAssistantContinuation &&
