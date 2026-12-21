@@ -297,6 +297,29 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
           return next
         })
       }
+      if (
+        target &&
+        (patch.localDirs !== undefined ||
+          patch.localFiles !== undefined ||
+          patch.hostIds !== undefined ||
+          patch.hostAccountScope !== undefined)
+      ) {
+        const updatedProject = target as ProjectRecord
+        state = {
+          ...state,
+          threads: state.threads.map((thread) =>
+            thread.projectId === projectId
+              ? {
+                  ...thread,
+                  localDirs: updatedProject.localDirs,
+                  localFiles: updatedProject.localFiles,
+                  hostIds: updatedProject.hostIds,
+                  hostAccountScope: updatedProject.hostAccountScope
+                }
+              : thread
+          )
+        }
+      }
       return target
     },
     deleteProject: async (projectId: string) => {

@@ -71,6 +71,7 @@ export class GGTermDatabase {
     this.db = new DatabaseSync(dbPath)
     this.db.exec(SCHEMA_SQL)
     this.ensureSchemaMigrations()
+    this.reconcileProjectThreadScopes()
   }
 
   private ensureSchemaMigrations(): void {
@@ -148,7 +149,35 @@ export class GGTermDatabase {
     return prompt !== undefined ? { ...project, prompt } : { ...project, prompt: undefined }
   }
 
-  updateProject(projectId: string, patch: Partial<CreateProjectInput>): ProjectRecord | null {
+  private reconcileProjectThreadScopes(): void {
+    const projects = this.listProjects()
+    if (projects.length === 0) return
+    const projectsById = new Map(projects.map((project) => [project.id, project]))
+    const updateThreadScope = this.db.prepare(
+      `UPDATE threads
+       SET local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?
+       WHERE id = ?`
+    )
+    for (const thread of this.listThreads()) {
+      if (!thread.projectId) continue
+      const project = projectsById.get(thread.projectId)
+      if (!project) continue
+      const merged = mergeResourceScopes(project, [thread])
+      if (resourceScopesEqual(thread, merged)) continue
+      updateThreadScope.run(
+        JSON.stringify(merged.localDirs),
+        JSON.stringify(merged.localFiles),
+        JSON.stringify(merged.hostIds),
+        JSON.stringify(merged.hostAccountScope ?? {}),
+        thread.id
+      )
+    }
+  }
+
+  private writeProject(
+    projectId: string,
+    patch: Partial<CreateProjectInput>
+  ): ProjectRecord | null {
     const existing = this.listProjects().find((p) => p.id === projectId)
     if (!existing) return null
     const rawScope =
@@ -184,8 +213,34 @@ export class GGTermDatabase {
     return updated
   }
 
+  updateProject(projectId: string, patch: Partial<CreateProjectInput>): ProjectRecord | null {
+    const updated = this.writeProject(projectId, patch)
+    if (!updated) return null
+    const touchesScope =
+      patch.localDirs !== undefined ||
+      patch.localFiles !== undefined ||
+      patch.hostIds !== undefined ||
+      patch.hostAccountScope !== undefined
+    if (touchesScope) {
+      this.db
+        .prepare(
+          `UPDATE threads
+           SET local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?
+           WHERE project_id = ?`
+        )
+        .run(
+          JSON.stringify(updated.localDirs),
+          JSON.stringify(updated.localFiles),
+          JSON.stringify(updated.hostIds),
+          JSON.stringify(updated.hostAccountScope ?? {}),
+          projectId
+        )
+    }
+    return updated
+  }
+
   private applyProjectScope(projectId: string, scope: ResourceScope): ProjectRecord | null {
-    return this.updateProject(projectId, {
+    return this.writeProject(projectId, {
       localDirs: scope.localDirs,
       localFiles: scope.localFiles,
       hostIds: scope.hostIds,

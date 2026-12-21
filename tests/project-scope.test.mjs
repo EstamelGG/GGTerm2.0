@@ -145,3 +145,72 @@ test('project prompt persists, migrates legacy DBs, and follows thread project m
   assert.equal(db.listProjects().find(p => p.id === projA.id)?.prompt, undefined)
   assert.equal(composeSystemPromptWithProject(basePrompt, resolveThreadProjectPrompt(db, thread.id)), basePrompt)
 })
+
+test('explicit project resource updates persist to all project threads only', async t => {
+  const load = await loadModules(t)
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const { createProjectRecord, createThreadRecord } = await load('/src/shared/records.ts')
+  const db = new GGTermDatabase(':memory:')
+  t.after(() => db.close())
+  const blank = { localDirs: [], localFiles: [], hostIds: [] }
+  const project = db.insertProject(
+    createProjectRecord('proj-a', { name: 'Office', ...blank, hostIds: ['host-a'] })
+  )
+  const otherProject = db.insertProject(
+    createProjectRecord('proj-b', { name: 'Other', ...blank })
+  )
+  const inProject = db.insertThread(
+    createThreadRecord('thread-a', { title: 'A', projectId: project.id, ...blank, hostIds: ['host-a'] }, db.getSettings())
+  )
+  const inProjectTwo = db.insertThread(
+    createThreadRecord('thread-b', { title: 'B', projectId: project.id, ...blank, hostIds: ['host-a'] }, db.getSettings())
+  )
+  const outside = db.insertThread(
+    createThreadRecord('thread-c', { title: 'C', projectId: otherProject.id, ...blank }, db.getSettings())
+  )
+
+  db.updateProject(project.id, {
+    localDirs: ['/project'],
+    localFiles: ['/project/file.txt'],
+    hostIds: ['host-a', 'host-b'],
+    hostAccountScope: { 'host-b': ['ops'] }
+  })
+
+  const threads = new Map(db.listThreads().map((thread) => [thread.id, thread]))
+  for (const id of [inProject.id, inProjectTwo.id]) {
+    const thread = threads.get(id)
+    assert.deepEqual(thread.localDirs, ['/project'])
+    assert.deepEqual(thread.localFiles, ['/project/file.txt'])
+    assert.deepEqual(thread.hostIds, ['host-a', 'host-b'])
+    assert.deepEqual(thread.hostAccountScope, { 'host-b': ['ops'] })
+  }
+  assert.deepEqual(threads.get(outside.id).hostIds, [])
+  assert.deepEqual(threads.get(outside.id).localDirs, [])
+})
+
+test('existing project threads reconcile project resources on database open', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+  const load = await loadModules(t)
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const { createProjectRecord, createThreadRecord } = await load('/src/shared/records.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'ggterm-project-scope-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const dbPath = join(dir, 'workspace.sqlite')
+  const first = new GGTermDatabase(dbPath)
+  const blank = { localDirs: [], localFiles: [], hostIds: [] }
+  const project = first.insertProject(
+    createProjectRecord('proj-a', { name: 'Office', ...blank, hostIds: ['host-a'] })
+  )
+  const thread = first.insertThread(
+    createThreadRecord('thread-a', { title: 'A', projectId: project.id, ...blank, hostIds: ['host-b'] }, first.getSettings())
+  )
+  assert.deepEqual(first.listThreads().find((item) => item.id === thread.id).hostIds, ['host-b'])
+  first.close()
+
+  const reopened = new GGTermDatabase(dbPath)
+  t.after(() => reopened.close())
+  const reconciled = reopened.listThreads().find((item) => item.id === thread.id)
+  assert.deepEqual(reconciled.hostIds, ['host-a', 'host-b'])
+})

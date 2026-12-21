@@ -32,7 +32,6 @@ import {
   ActivityRingIcon,
   ArrowUpIcon,
   CheckIcon,
-  ChevronDownIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -69,6 +68,7 @@ import { closeShellPane } from '../state/shell-sessions'
 import { getBridge } from '../state/bridge'
 import { useNow } from '../hooks/useNow'
 import { SubAgentChat } from './SubAgentChat'
+import { MetricsHostPickerModal } from './MetricsHostPickerModal'
 import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
 import { collectExecShellSessions } from '../utils/exec-sessions'
 import { formatCommandDuration } from '../utils/format-duration'
@@ -77,8 +77,7 @@ import {
   parseMetricsSelectionStore,
   resolveVisibleMetricHosts,
   serializeMetricsSelectionStore,
-  shouldChooseMetricCards,
-  toggleMetricHostSelection
+  shouldChooseMetricCards
 } from '../utils/metrics-card-selection'
 
 const BrowserPane = lazy(() =>
@@ -787,7 +786,7 @@ export function RightDrawer({
   const [metricSelectionsBySession, setMetricSelectionsBySession] = useState<
     Record<string, string[]>
   >(() => loadMetricSelectionStore())
-  const [metricChooserOpenScopeKey, setMetricChooserOpenScopeKey] = useState<string | null>(null)
+  const [metricHostPickerOpen, setMetricHostPickerOpen] = useState(false)
   const samplingHostIdsRef = useRef<Set<string>>(new Set())
 
   const requiresMetricSelection = shouldChooseMetricCards(contextMode, metricHosts.length)
@@ -799,15 +798,23 @@ export function RightDrawer({
     () => resolveVisibleMetricHosts(contextMode, metricHosts, selectedMetricHostIds),
     [contextMode, metricHosts, selectedMetricHostIds]
   )
-  const visibleMetricHostIdsKey = visibleMetricHosts.map((host) => host.id).join(',')
-  const metricSelectionScopeKey = `${contextMode}:${sessionKey}`
-  const metricChooserOpen = metricChooserOpenScopeKey === metricSelectionScopeKey
-  const metricChooserVisible =
-    requiresMetricSelection && (metricChooserOpen || visibleMetricHosts.length === 0)
+  const visibleMetricHostIds = useMemo(
+    () => visibleMetricHosts.map((host) => host.id),
+    [visibleMetricHosts]
+  )
+  const visibleMetricHostIdsKey = visibleMetricHostIds.join(',')
 
   useEffect(() => {
     persistMetricSelectionStore(metricSelectionsBySession)
   }, [metricSelectionsBySession])
+
+  useEffect(() => {
+    setMetricHostPickerOpen(false)
+  }, [sessionKey, contextMode])
+
+  useEffect(() => {
+    if (!isOpen || activeTab?.kind !== 'metrics') setMetricHostPickerOpen(false)
+  }, [activeTab?.kind, isOpen])
 
   const updateMetricSelection = useCallback(
     (updater: (current: string[]) => string[]) => {
@@ -829,34 +836,6 @@ export function RightDrawer({
     [metricHosts]
   )
 
-  const openMetricChooser = useCallback(() => {
-    setMetricChooserOpenScopeKey(metricSelectionScopeKey)
-  }, [metricSelectionScopeKey])
-
-  const toggleMetricChooser = useCallback(() => {
-    if (visibleMetricHosts.length === 0) {
-      setMetricChooserOpenScopeKey(metricSelectionScopeKey)
-      return
-    }
-    setMetricChooserOpenScopeKey((prev) =>
-      prev === metricSelectionScopeKey ? null : metricSelectionScopeKey
-    )
-  }, [metricSelectionScopeKey, visibleMetricHosts.length])
-
-  const handleToggleMetricHost = useCallback(
-    (hostId: string) => {
-      if (!requiresMetricSelection) return
-      openMetricChooser()
-      updateMetricSelection((current) =>
-        toggleMetricHostSelection(
-          current.filter((id) => availableMetricHostIdSet.has(id)),
-          hostId
-        )
-      )
-    },
-    [availableMetricHostIdSet, openMetricChooser, requiresMetricSelection, updateMetricSelection]
-  )
-
   const handleHideMetricHost = useCallback(
     (hostId: string) => {
       if (!requiresMetricSelection) return
@@ -867,17 +846,22 @@ export function RightDrawer({
     [availableMetricHostIdSet, requiresMetricSelection, updateMetricSelection]
   )
 
-  const handleSelectAllMetricHosts = useCallback(() => {
-    if (!requiresMetricSelection) return
-    openMetricChooser()
-    updateMetricSelection(() => metricHosts.map((host) => host.id))
-  }, [metricHosts, openMetricChooser, requiresMetricSelection, updateMetricSelection])
+  const handleApplyMetricHostSelection = useCallback(
+    (hostIds: string[]) => {
+      if (!requiresMetricSelection) return
+      const selectedIds = new Set(hostIds)
+      updateMetricSelection(() =>
+        metricHosts.filter((host) => selectedIds.has(host.id)).map((host) => host.id)
+      )
+      setMetricHostPickerOpen(false)
+    },
+    [metricHosts, requiresMetricSelection, updateMetricSelection]
+  )
 
-  const handleClearMetricHosts = useCallback(() => {
+  const handleOpenMetricHostPicker = useCallback(() => {
     if (!requiresMetricSelection) return
-    openMetricChooser()
-    updateMetricSelection(() => [])
-  }, [openMetricChooser, requiresMetricSelection, updateMetricSelection])
+    setMetricHostPickerOpen(true)
+  }, [requiresMetricSelection])
 
   const sampleHostMetric = useCallback(
     async (hostId: string) => {
@@ -2062,7 +2046,7 @@ export function RightDrawer({
         )}
 
         {activeTab?.kind === 'metrics' && (
-          <div className="p-2.5">
+          <div className="@container p-2.5">
             {metricHosts.length === 0 ? (
               <div className="py-10 text-center">
                 <p className="text-[13.5px] text-[var(--ink-secondary)]">
@@ -2080,7 +2064,7 @@ export function RightDrawer({
                 )}
               </div>
             ) : (
-              <div className="mx-auto max-w-[420px] space-y-2">
+              <div className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-[11.5px] text-[var(--ink-secondary)]">
                   <span className="inline-flex items-center gap-1.5">
                     <span
@@ -2105,25 +2089,15 @@ export function RightDrawer({
                     {requiresMetricSelection && (
                       <button
                         type="button"
-                        onClick={toggleMetricChooser}
-                        aria-expanded={metricChooserVisible}
+                        onClick={handleOpenMetricHostPicker}
+                        aria-haspopup="dialog"
                         aria-label="选择要展示性能卡片的主机"
-                        className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[11.5px] transition-colors ${
-                          metricChooserVisible
-                            ? 'border-[var(--accent)]/35 bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
-                            : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
-                        }`}
+                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
                       >
                         <EyeIcon size={11} />
                         <span>
-                          展示 {visibleMetricHosts.length}/{metricHosts.length}
+                          选择主机 {visibleMetricHosts.length}/{metricHosts.length}
                         </span>
-                        <ChevronDownIcon
-                          size={10}
-                          className={`shrink-0 transition-transform duration-150 ${
-                            metricChooserVisible ? 'rotate-180' : ''
-                          }`}
-                        />
                       </button>
                     )}
                     {visibleMetricHosts.length > 0 && (
@@ -2151,82 +2125,27 @@ export function RightDrawer({
                     )}
                   </div>
                 </div>
-                {metricChooserVisible && (
-                  <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5">
-                    <div className="flex items-center justify-between gap-2 px-1 pb-1">
-                      <span className="text-[11px] font-medium text-[var(--ink-secondary)]">
-                        选择要展示的主机
-                      </span>
-                      <div className="flex items-center gap-1">
-                        <button
-                          type="button"
-                          disabled={visibleMetricHosts.length === metricHosts.length}
-                          onClick={handleSelectAllMetricHosts}
-                          className="rounded px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
-                        >
-                          全选
-                        </button>
-                        <button
-                          type="button"
-                          disabled={visibleMetricHosts.length === 0}
-                          onClick={handleClearMetricHosts}
-                          className="rounded px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
-                        >
-                          清空
-                        </button>
-                      </div>
-                    </div>
-                    <div className="max-h-[210px] space-y-0.5 overflow-y-auto">
-                      {metricHosts.map((host) => {
-                        const checked = visibleMetricHosts.some((item) => item.id === host.id)
-                        return (
-                          <label
-                            key={host.id}
-                            className={`flex cursor-pointer items-center gap-2 rounded-lg px-1.5 py-1 transition-colors hover:bg-[var(--bg-hover)] ${
-                              checked ? 'bg-[var(--bg-subtle)]/55' : ''
-                            }`}
-                          >
-                            <input
-                              type="checkbox"
-                              className="peer sr-only"
-                              checked={checked}
-                              onChange={() => handleToggleMetricHost(host.id)}
-                            />
-                            <span
-                              aria-hidden="true"
-                              className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[4px] border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent)]/35 ${
-                                checked
-                                  ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]'
-                                  : 'border-[var(--border-control)] text-transparent'
-                              }`}
-                            >
-                              <CheckIcon size={9} />
-                            </span>
-                            <span className="min-w-0 flex-1">
-                              <span className="block truncate font-mono text-[12px] font-medium leading-tight text-[var(--ink-primary)]">
-                                {host.alias}
-                              </span>
-                              <span className="block truncate font-mono text-[10px] leading-tight text-[var(--ink-secondary)]">
-                                {host.username}@{host.hostname}:{host.port}
-                              </span>
-                            </span>
-                          </label>
-                        )
-                      })}
-                    </div>
-                  </div>
-                )}
                 {requiresMetricSelection && visibleMetricHosts.length === 0 ? (
-                  <div className="rounded-xl border border-dashed border-[var(--border-hairline)] px-3 py-6 text-center">
-                    <p className="text-[12.5px] text-[var(--ink-secondary)]">
-                      勾选上方主机后，仅展示所选主机的性能卡片
+                  <div className="mx-auto flex max-w-[420px] flex-col items-center rounded-xl border border-dashed border-[var(--border-hairline)] px-4 py-8 text-center">
+                    <MetricsPulseIcon size={20} className="text-[var(--ink-secondary)]" />
+                    <p className="mt-2 text-[13px] text-[var(--ink-secondary)]">
+                      还没有选择要展示的主机
                     </p>
                     <p className="mt-1 text-[11px] text-[var(--ink-secondary)]/80">
-                      未选择的主机不会采样，也不会渲染卡片
+                      仅展示并采样所选主机的性能卡片
                     </p>
+                    <button
+                      type="button"
+                      onClick={handleOpenMetricHostPicker}
+                      className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                    >
+                      <HostNodeIcon size={12} />
+                      <span>选择主机</span>
+                    </button>
                   </div>
                 ) : (
-                  visibleMetricHosts.map((host) => {
+                  <div className="grid grid-cols-1 items-start gap-2 @[540px]:grid-cols-2 @[900px]:grid-cols-3">
+                    {visibleMetricHosts.map((host) => {
                   const snapshot = metricsByHost[host.id]
                   const isSampling = samplingHostIds.has(host.id)
                   const metricError = metricErrorsByHost[host.id]
@@ -2277,16 +2196,10 @@ export function RightDrawer({
                         snapshot.uptime ? { label: '开机', value: snapshot.uptime } : null
                       ].filter((item): item is { label: string; value: string } => Boolean(item))
                     : []
-                  const coreGridCols =
-                    (snapshot?.cpuCores?.length ?? 0) > 12
-                      ? 'grid-cols-6'
-                      : (snapshot?.cpuCores?.length ?? 0) > 8
-                        ? 'grid-cols-5'
-                        : 'grid-cols-4'
                   return (
                     <section
                       key={host.id}
-                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2"
+                      className="@container rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
@@ -2511,7 +2424,7 @@ export function RightDrawer({
                                   峰值 {Math.max(...snapshot.cpuCores)}%
                                 </span>
                               </div>
-                              <div className={`grid gap-1 ${coreGridCols}`}>
+                              <div className="grid grid-cols-3 gap-1 @[250px]:grid-cols-4 @[360px]:grid-cols-5 @[480px]:grid-cols-6">
                                 {snapshot.cpuCores.map((pct, idx) => (
                                   <div
                                     key={idx}
@@ -2538,7 +2451,7 @@ export function RightDrawer({
                           )}
 
                           <div className="mt-1.5 overflow-hidden rounded-lg border border-[var(--border-hairline)]/70 bg-[var(--bg-subtle)]/45 px-2 pb-1 pt-1">
-                            <div className="flex items-center justify-between gap-2 text-[10.5px] text-[var(--ink-secondary)]">
+                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--ink-secondary)]">
                               <div className="flex items-center gap-2.5">
                                 <span className="inline-flex items-center gap-1">
                                   <ArrowUpIcon
@@ -2756,10 +2669,20 @@ export function RightDrawer({
                         </>
                       )}
                     </section>
-                  )
-                })
+                      )
+                    })}
+                  </div>
                 )}
               </div>
+            )}
+            {requiresMetricSelection && (
+              <MetricsHostPickerModal
+                open={metricHostPickerOpen}
+                hosts={metricHosts}
+                selectedHostIds={visibleMetricHostIds}
+                onClose={() => setMetricHostPickerOpen(false)}
+                onApply={handleApplyMetricHostSelection}
+              />
             )}
           </div>
         )}
