@@ -71,11 +71,10 @@ for (const storage of ['SQLite', 'web']) {
   })
 }
 
-test('project prompt persists, migrates legacy DBs, and follows thread project moves', async t => {
+test('project prompt persists and follows thread project moves', async t => {
   const { mkdtempSync, rmSync } = await import('node:fs')
   const { tmpdir } = await import('node:os')
   const { join } = await import('node:path')
-  const { DatabaseSync } = await import('node:sqlite')
   const load = await loadModules(t)
   const { GGTermDatabase } = await load('/src/main/db/database.ts')
   const { createProjectRecord, createThreadRecord } = await load('/src/shared/records.ts')
@@ -86,26 +85,7 @@ test('project prompt persists, migrates legacy DBs, and follows thread project m
 
   const dir = mkdtempSync(join(tmpdir(), 'ggterm-project-prompt-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const legacyDbPath = join(dir, 'legacy.sqlite')
-  const raw = new DatabaseSync(legacyDbPath)
-  raw.exec(`
-    CREATE TABLE projects (
-      id TEXT PRIMARY KEY,
-      name TEXT NOT NULL,
-      local_dirs_json TEXT NOT NULL DEFAULT '[]',
-      local_files_json TEXT NOT NULL DEFAULT '[]',
-      host_ids_json TEXT NOT NULL DEFAULT '[]',
-      host_account_scope_json TEXT NOT NULL DEFAULT '{}',
-      is_pinned INTEGER NOT NULL DEFAULT 0,
-      is_archived INTEGER NOT NULL DEFAULT 0,
-      created_at INTEGER NOT NULL,
-      updated_at INTEGER NOT NULL
-    );
-    INSERT INTO projects (id, name, created_at, updated_at) VALUES ('legacy-p', 'Legacy', 1, 1);
-  `)
-  raw.close()
-
-  const db = new GGTermDatabase(legacyDbPath)
+  const db = new GGTermDatabase(join(dir, 'workspace.sqlite'))
   t.after(() => db.close())
 
   const blank = { localDirs: [], localFiles: [], hostIds: [] }
@@ -115,7 +95,6 @@ test('project prompt persists, migrates legacy DBs, and follows thread project m
   const projB = db.insertProject(
     createProjectRecord('proj-b', { name: 'Staging', prompt: '测试环境允许重建容器', ...blank })
   )
-  assert.equal(db.listProjects().find(p => p.id === 'legacy-p')?.prompt, undefined)
   assert.equal(db.listProjects().find(p => p.id === projA.id)?.prompt, '## 生产规范\n- 严禁直接重启')
 
   const thread = db.insertThread(
@@ -186,31 +165,4 @@ test('explicit project resource updates persist to all project threads only', as
   }
   assert.deepEqual(threads.get(outside.id).hostIds, [])
   assert.deepEqual(threads.get(outside.id).localDirs, [])
-})
-
-test('existing project threads reconcile project resources on database open', async t => {
-  const { mkdtempSync, rmSync } = await import('node:fs')
-  const { tmpdir } = await import('node:os')
-  const { join } = await import('node:path')
-  const load = await loadModules(t)
-  const { GGTermDatabase } = await load('/src/main/db/database.ts')
-  const { createProjectRecord, createThreadRecord } = await load('/src/shared/records.ts')
-  const dir = mkdtempSync(join(tmpdir(), 'ggterm-project-scope-'))
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
-  const dbPath = join(dir, 'workspace.sqlite')
-  const first = new GGTermDatabase(dbPath)
-  const blank = { localDirs: [], localFiles: [], hostIds: [] }
-  const project = first.insertProject(
-    createProjectRecord('proj-a', { name: 'Office', ...blank, hostIds: ['host-a'] })
-  )
-  const thread = first.insertThread(
-    createThreadRecord('thread-a', { title: 'A', projectId: project.id, ...blank, hostIds: ['host-b'] }, first.getSettings())
-  )
-  assert.deepEqual(first.listThreads().find((item) => item.id === thread.id).hostIds, ['host-b'])
-  first.close()
-
-  const reopened = new GGTermDatabase(dbPath)
-  t.after(() => reopened.close())
-  const reconciled = reopened.listThreads().find((item) => item.id === thread.id)
-  assert.deepEqual(reconciled.hostIds, ['host-a', 'host-b'])
 })

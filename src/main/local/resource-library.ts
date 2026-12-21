@@ -36,11 +36,6 @@ export function getResourceSessionsRoot(): string {
   return ensureDir(path.join(getResourceLibraryRoot(), 'sessions'))
 }
 
-export function getResourceScreenshotsRoot(): string {
-  // Legacy flat screenshots directory. New screenshots live under each session.
-  return path.join(getResourceLibraryRoot(), 'screenshots')
-}
-
 export function getResourceTempRoot(): string {
   return ensureDir(path.join(getResourceLibraryRoot(), RESOURCE_TEMP_DIR_NAME))
 }

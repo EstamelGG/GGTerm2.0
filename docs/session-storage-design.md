@@ -4,7 +4,7 @@
 
 ## 1. 总体决策
 
-1. **单 SQLite 库**：所有会话共享 `ggterm2.db`，不按会话拆 DB。
+1. **单 SQLite 库**：所有会话共享 `ggterm2.v2.db`，不按会话拆 DB。
 2. **大文件与资源放文件系统**：截图、附件、大工具输出放 `resource-library/`，按 `threadId` 归属。
 3. **归档与删除分离**：归档是状态变化 + 冷存储压缩，不删历史；删除才做物理清理。
 4. **热、温、冷分层**：活跃会话明文；归档会话按条压缩；大文件外置并按需读取。
@@ -21,9 +21,9 @@
 
 ```text
 ~/Library/Application Support/GGTerm/
-├── ggterm2.db                       # 中心库：会话/消息/项目/主机/设置/审计索引
-├── ggterm2.db-wal
-├── ggterm2.db-shm
+├── ggterm2.v2.db                    # 中心库：会话/消息/项目/主机/设置/审计索引
+├── ggterm2.v2.db-wal
+├── ggterm2.v2.db-shm
 └── resource-library/
     ├── sessions/
     │   └── <threadId>/
@@ -125,7 +125,7 @@ CREATE INDEX idx_thread_artifacts_thread ON thread_artifacts(thread_id, kind);
 
 - **温数据消息 parts**：优先 **zstd**（Node 24 内置 `zstdCompressSync`），比 gzip 更快、压缩率通常更高；
 - **冷归档/导出包**：zstd 或 brotli（只追求最大压缩率）；
-- **审计输出**：已有 gzip 可保留兼容；新增大输出可改用 zstd 文件；
+- **审计输出**：小输出 gzip 内联；大输出外置为压缩文件；
 - 小于阈值的小对象不压缩；图片优先 WebP/优化 PNG，必要时按场景缩放。
 
 ### 5.2 触发条件
@@ -289,7 +289,7 @@ PRAGMA journal_size_limit = 67108864; -- 64MB
 - 审计大输出外置到 `sessions/<threadId>/artifacts/audit/*.gz`，DB 保留 `output_path`；
 - 删除会话事务删除 `threads` 级联数据、`exec_sessions`、`audit_logs`，并清理会话资源目录；
 - 启动与定时 `storageMaintenance`：孤立目录 GC、`tmp` TTL、缓存清理、归档压缩、资源统计；
-- SQLite `auto_vacuum=INCREMENTAL` 迁移、`incremental_vacuum`、WAL checkpoint。
+- SQLite `auto_vacuum=INCREMENTAL`、`incremental_vacuum`、WAL checkpoint。
 
 后续可继续补齐：
 

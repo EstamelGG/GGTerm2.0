@@ -78,58 +78,7 @@ export class GGTermDatabase {
   constructor(dbPath: string) {
     mkdirSync(dirname(dbPath), { recursive: true })
     this.db = new DatabaseSync(dbPath)
-    const autoVacuumBefore = this.readAutoVacuumMode()
-    this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
     this.db.exec(SCHEMA_SQL)
-    this.ensureSchemaMigrations()
-    if (autoVacuumBefore !== 2) this.enableAutoVacuum()
-    this.reconcileProjectThreadScopes()
-  }
-
-  private tableColumnNames(table: string): Set<string> {
-    const rows = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
-      name?: string
-    }>
-    return new Set(rows.map((row) => String(row.name ?? '')))
-  }
-
-  private ensureColumn(table: string, column: string, definition: string): void {
-    if (!this.tableColumnNames(table).has(column)) {
-      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
-    }
-  }
-
-  private ensureSchemaMigrations(): void {
-    this.ensureColumn('projects', 'prompt', "TEXT NOT NULL DEFAULT ''")
-    this.ensureColumn('audit_logs', 'exit_code', 'INTEGER')
-    this.ensureColumn('audit_logs', 'output_path', 'TEXT')
-    this.ensureColumn('threads', 'archived_at', 'INTEGER')
-    this.ensureColumn('threads', 'archive_reason', 'TEXT')
-    this.ensureColumn('threads', 'deleted_at', 'INTEGER')
-    this.ensureColumn('threads', 'storage_bytes', 'INTEGER NOT NULL DEFAULT 0')
-    this.ensureColumn('threads', 'last_accessed_at', 'INTEGER NOT NULL DEFAULT 0')
-    this.ensureColumn('messages', 'parts_codec', "TEXT NOT NULL DEFAULT 'json'")
-    this.ensureColumn('messages', 'parts_blob', 'BLOB')
-  }
-
-  private readAutoVacuumMode(): number {
-    try {
-      const row = this.db.prepare('PRAGMA auto_vacuum').get() as
-        | { auto_vacuum?: number | bigint }
-        | undefined
-      return Number(row?.auto_vacuum ?? 0)
-    } catch {
-      return 0
-    }
-  }
-
-  private enableAutoVacuum(): void {
-    try {
-      this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
-      this.db.exec('VACUUM')
-    } catch {
-      // Best-effort maintenance; a locked/in-memory database can continue without it.
-    }
   }
 
   close(): void {
@@ -190,31 +139,6 @@ export class GGTermDatabase {
         project.updatedAt
       )
     return prompt !== undefined ? { ...project, prompt } : { ...project, prompt: undefined }
-  }
-
-  private reconcileProjectThreadScopes(): void {
-    const projects = this.listProjects()
-    if (projects.length === 0) return
-    const projectsById = new Map(projects.map((project) => [project.id, project]))
-    const updateThreadScope = this.db.prepare(
-      `UPDATE threads
-       SET local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?
-       WHERE id = ?`
-    )
-    for (const thread of this.listThreads()) {
-      if (!thread.projectId) continue
-      const project = projectsById.get(thread.projectId)
-      if (!project) continue
-      const merged = mergeResourceScopes(project, [thread])
-      if (resourceScopesEqual(thread, merged)) continue
-      updateThreadScope.run(
-        JSON.stringify(merged.localDirs),
-        JSON.stringify(merged.localFiles),
-        JSON.stringify(merged.hostIds),
-        JSON.stringify(merged.hostAccountScope ?? {}),
-        thread.id
-      )
-    }
   }
 
   private writeProject(
@@ -1056,14 +980,11 @@ export class GGTermDatabase {
 
   private decodeMessageParts(row: Record<string, unknown>): MessagePart[] {
     const codec = String(row.parts_codec ?? 'json')
-    if (codec === 'zstd' && row.parts_blob instanceof Uint8Array) {
-      try {
-        return JSON.parse(
-          zstdDecompressSync(Buffer.from(row.parts_blob)).toString('utf8')
-        ) as MessagePart[]
-      } catch {
-        // Fall through to the plaintext column for legacy/corrupt rows.
-      }
+    if (codec === 'zstd') {
+      if (!(row.parts_blob instanceof Uint8Array)) return []
+      return JSON.parse(
+        zstdDecompressSync(Buffer.from(row.parts_blob)).toString('utf8')
+      ) as MessagePart[]
     }
     const json = String(row.parts_json ?? '')
     return json ? (JSON.parse(json) as MessagePart[]) : []
@@ -1254,14 +1175,14 @@ export class GGTermDatabase {
         const filePath = join(getSessionResourceDir(threadId), outputPath)
         return gunzipSync(readFileSync(filePath)).toString('utf8')
       } catch {
-        // Fall through to inline blob/preview when an externalized file is missing.
+        // Fall through to inline output/preview when an externalized file is missing.
       }
     }
     if (row.output_gzip instanceof Uint8Array) {
       try {
         return gunzipSync(Buffer.from(row.output_gzip)).toString('utf8')
       } catch {
-        // Fall through to the legacy preview if a stored blob is unreadable.
+        // Fall through to the preview when no inline output is stored.
       }
     }
     return row.output_preview ? String(row.output_preview) : null

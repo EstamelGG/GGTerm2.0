@@ -217,7 +217,7 @@ app.whenReady().then(async () => {
     }
   }
 
-  const dbPath = join(app.getPath('userData'), 'ggterm2.db')
+  const dbPath = join(app.getPath('userData'), 'ggterm2.v2.db')
   const modelsCatalogCachePath = join(app.getPath('userData'), 'models-dev-catalog.json.gz')
   configureModelsDevCatalog({
     fetcher: (input, init) => net.fetch(input, init),
