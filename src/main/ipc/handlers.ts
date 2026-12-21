@@ -19,6 +19,7 @@ import {
   type AuditLogOutputSearchResult,
   type BrowserRegisterViewInput,
   type CreateFolderInput,
+  type CreatePortForwardInput,
   type CreateHostInput,
   type CreateProjectInput,
   type CreateThreadInput,
@@ -34,6 +35,8 @@ import {
   type HostAssetsExportInput,
   type HostAssetsExportResult,
   type LocalOpenRequestEvent,
+  type PortForwardCloseResult,
+  type PortForwardCreateResult,
   type MoveThreadsToProjectInput,
   type ReadRemoteFileInput,
   type ReadRemoteFileResult,
@@ -148,6 +151,7 @@ import {
 } from '../plugins/skills'
 import { HostMetricsCollector } from '../ssh/host-metrics'
 import type { SshManager, SshSftpReadResult } from '../ssh/ssh-manager'
+import type { PortForwardManager } from '../ssh/port-forward-manager'
 import { IpcDeltaCoalescer } from './delta-coalescer'
 
 const MAX_URL_TITLE_BYTES = 65_536
@@ -298,7 +302,8 @@ export function registerIpcHandlers(
   browserDownloads: BrowserDownloadTracker,
   getWindow: () => BrowserWindow | null,
   mcpClientManager: McpClientManager,
-  mcpGateway: McpGatewayServer
+  mcpGateway: McpGatewayServer,
+  portForwardManager: PortForwardManager
 ): void {
   const API_KEY_SECRET = 'model_api_key'
   const metricsCollector = new HostMetricsCollector()
@@ -1460,6 +1465,7 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(IPC_CHANNELS.HOST_DELETE, (_event, hostId: string) => {
+    portForwardManager.closeForHost(hostId)
     const deleted = db.deleteHost(hostId)
     if (deleted) {
       sshManager.closeShellSessionsForHost(hostId)
@@ -1552,6 +1558,33 @@ export function registerIpcHandlers(
     }
     return metricsCollector.sampleHost(sshManager, host, { allHosts })
   })
+
+  ipcMain.handle(IPC_CHANNELS.PORT_FORWARD_LIST, () => portForwardManager.list())
+
+  ipcMain.handle(
+    IPC_CHANNELS.PORT_FORWARD_CREATE,
+    async (_event, input: CreatePortForwardInput): Promise<PortForwardCreateResult> => {
+      const allHosts = db.listHosts()
+      const hostId = typeof input?.hostId === 'string' ? input.hostId.trim() : ''
+      const host = allHosts.find((item) => item.id === hostId)
+      if (!host) {
+        return { ok: false, error: hostId ? `主机不存在：${hostId}` : '请选择 SSH 主机' }
+      }
+      return portForwardManager.create(host, input, allHosts)
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.PORT_FORWARD_CLOSE,
+    (_event, forwardId: string): PortForwardCloseResult => {
+      if (typeof forwardId !== 'string' || !forwardId.trim()) {
+        return { ok: false, error: '映射 ID 无效' }
+      }
+      return portForwardManager.close(forwardId)
+        ? { ok: true }
+        : { ok: false, error: '端口映射不存在或已停止' }
+    }
+  )
 
   ipcMain.handle(IPC_CHANNELS.FOLDER_CREATE, (_event, input: CreateFolderInput): HostFolder => {
     const folder = createFolderRecord(`folder-${randomUUID().slice(0, 8)}`, input)

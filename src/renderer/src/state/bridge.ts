@@ -10,6 +10,7 @@ import type {
   ContextUsageProfile,
   CreateFolderInput,
   CreateHostInput,
+  CreatePortForwardInput,
   CreateProjectInput,
   DataChangedScope,
   EditAndResendMessageInput,
@@ -18,6 +19,9 @@ import type {
   HostAssetsExportInput,
   HostAssetsExportResult,
   LocalOpenRequestEvent,
+  PortForwardCloseResult,
+  PortForwardCreateResult,
+  PortForwardUpdateEvent,
   ReadRemoteFileInput,
   SendMessageInput,
   ShellLocalStartInput,
@@ -46,6 +50,7 @@ import { discoverAvailableModels } from '@shared/model-discovery'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
+import { normalizePortForwardInput } from '@shared/port-forward'
 import {
   getProjectScopeChanges,
   mergeResourceScopes,
@@ -68,6 +73,7 @@ import type {
   McpServerConfig,
   MessagePart,
   ProjectRecord,
+  PortForwardRecord,
   StreamCoalescedChunk,
   StreamDoneEvent,
   StreamPartUpdate,
@@ -84,6 +90,8 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
   const streamDoneListeners = new Set<(event: StreamDoneEvent) => void>()
   const auditLogListeners = new Set<(entry: AuditLogEntry) => void>()
   const subAgentListeners = new Set<(run: SubAgentRun) => void>()
+  const portForwardListeners = new Set<(event: PortForwardUpdateEvent) => void>()
+  let webPortForwards: PortForwardRecord[] = []
 
   const emitPartUpdate = (event: StreamPartUpdate) => {
     for (const listener of streamPartListeners) listener(event)
@@ -93,6 +101,9 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
   }
   const emitAuditLogUpdate = (entry: AuditLogEntry) => {
     for (const listener of auditLogListeners) listener(entry)
+  }
+  const emitPortForwardUpdate = (event: PortForwardUpdateEvent) => {
+    for (const listener of portForwardListeners) listener(event)
   }
 
   const applyAutoArchive = () => {
@@ -1131,6 +1142,59 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       error: '浏览器预览模式无法关闭 Shell 会话'
     }),
+    listPortForwards: async () => structuredClone(webPortForwards),
+    createPortForward: async (
+      input: CreatePortForwardInput
+    ): Promise<PortForwardCreateResult> => {
+      const normalized = normalizePortForwardInput(input)
+      if (!normalized.ok) return { ok: false, error: normalized.error }
+      const host = state.hosts.find((item) => item.id === normalized.value.hostId)
+      if (!host) return { ok: false, error: '主机不存在' }
+      const value = normalized.value
+      const duplicate = webPortForwards.find(
+        (item) =>
+          item.status !== 'error' &&
+          item.direction === value.direction &&
+          item.bindAddress === value.bindAddress &&
+          item.bindPort === value.bindPort &&
+          (value.direction === 'local' || item.hostId === host.id)
+      )
+      if (duplicate) {
+        return {
+          ok: false,
+          error: `监听端点 ${duplicate.bindAddress}:${duplicate.bindPort} 已有活动映射`
+        }
+      }
+      const now = Date.now()
+      const forward: PortForwardRecord = {
+        id: `pf-${Math.random().toString(36).slice(2, 10)}`,
+        direction: value.direction,
+        hostId: host.id,
+        hostAlias: host.alias,
+        bindAddress: value.bindAddress,
+        bindPort: value.bindPort,
+        targetHost: value.targetHost,
+        targetPort: value.targetPort,
+        status: 'active',
+        createdAt: now,
+        startedAt: now
+      }
+      webPortForwards = [...webPortForwards, forward]
+      emitPortForwardUpdate({ type: 'upsert', forward: structuredClone(forward) })
+      return { ok: true, forward: structuredClone(forward) }
+    },
+    closePortForward: async (forwardId: string): Promise<PortForwardCloseResult> => {
+      if (!webPortForwards.some((item) => item.id === forwardId)) {
+        return { ok: false, error: '端口映射不存在或已停止' }
+      }
+      webPortForwards = webPortForwards.filter((item) => item.id !== forwardId)
+      emitPortForwardUpdate({ type: 'remove', id: forwardId })
+      return { ok: true }
+    },
+    onPortForwardUpdate: (listener) => {
+      portForwardListeners.add(listener)
+      return () => portForwardListeners.delete(listener)
+    },
     getExecSessionView: async (sessionId: string) => ({
       ok: false,
       sessionId,

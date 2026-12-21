@@ -24,6 +24,13 @@ import {
 } from '@shared/records'
 import { uniqueStrings } from '@shared/resource-scope'
 import { getNextScheduledRunAt } from '@shared/scheduled-tasks'
+import { normalizeTopologyDraft } from '@shared/topology'
+import {
+  describePortForward,
+  describePortForwardDirection,
+  formatPortForwardEndpoint,
+  normalizePortForwardInput
+} from '@shared/port-forward'
 import type {
   HostAccount,
   HostAddress,
@@ -1134,6 +1141,7 @@ export function createAgentTools(
             const deleted = executor.deps.db.deleteHost(existing.id)
             if (deleted) {
               executor.removeAuthorizedHost(existing.id)
+              executor.deps.portForwardManager?.closeForHost(existing.id)
               sshManager.closeShellSessionsForHost(existing.id)
               executor.notifyDataChanged('hosts')
             }
@@ -4329,6 +4337,290 @@ export function createAgentTools(
     })
   }
 
+  const portForwardTools: ToolSet = {
+    list_port_forwards: tool({
+      description:
+        'List active or failed TCP port forwarding mappings in GGTerm. Only mappings belonging to hosts authorized in the current session are returned. Pass hostId to filter a specific authorized host.',
+      inputSchema: z.object({
+        hostId: z.string().trim().min(1).optional()
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const manager = executor.deps.portForwardManager
+        if (!manager) {
+          return { ok: false, error: '当前运行环境未启用端口转发管理' } satisfies ToolFailure
+        }
+        if (input.hostId) {
+          const host = requireAuthorizedHost(executor, input.hostId)
+          if (isFailure(host)) return host
+        }
+        return executor.runGated({
+          toolName: 'list_port_forwards',
+          toolCallId,
+          abortSignal,
+          action: '读取端口转发映射',
+          reason: '检查当前运行中的端口映射',
+          category: 'readonly',
+          hostAlias: '端口转发',
+          audit: false,
+          execute: async () => {
+            const forwards = manager
+              .list()
+              .filter((item) => executor.isHostAuthorized(item.hostId))
+              .filter((item) => !input.hostId || item.hostId === input.hostId)
+            return { ok: true, total: forwards.length, forwards }
+          },
+          summarize: (value) =>
+            value.ok && 'total' in value ? `共 ${value.total} 个端口映射` : '读取端口映射失败'
+        })
+      }
+    }),
+    create_port_forward: tool({
+      description:
+        'Create a TCP port forwarding mapping on an authorized SSH host. direction="local" listens on this computer and forwards connections through the SSH host to targetHost:targetPort as seen from that host (ssh -L). direction="remote" makes the SSH host listen on bindAddress:bindPort and forward incoming connections to targetHost:targetPort reachable from this computer (ssh -R). Use 127.0.0.1 for bindAddress unless the user explicitly wants LAN exposure. The mapping stays active until closed or the app exits.',
+      inputSchema: z.object({
+        hostId: z
+          .string()
+          .trim()
+          .min(1)
+          .describe('Authorized SSH host ID that carries the tunnel.'),
+        direction: z
+          .enum(['local', 'remote'])
+          .describe('local = local listener to remote target; remote = remote listener to local target.'),
+        bindAddress: z
+          .string()
+          .trim()
+          .min(1)
+          .max(255)
+          .optional()
+          .describe('Listener address (default 127.0.0.1). Use 0.0.0.0 only when explicitly requested.'),
+        bindPort: z.number().int().min(1).max(65535).describe('Listener port.'),
+        targetHost: z
+          .string()
+          .trim()
+          .min(1)
+          .max(255)
+          .describe('Target host resolved from the side that receives the forwarded connection.'),
+        targetPort: z.number().int().min(1).max(65535).describe('Target port.'),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const manager = executor.deps.portForwardManager
+        if (!manager) {
+          return { ok: false, error: '当前运行环境未启用端口转发管理' } satisfies ToolFailure
+        }
+        const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
+        if (isFailure(host)) return host
+        const normalized = normalizePortForwardInput(input)
+        if (!normalized.ok) return normalized satisfies ToolFailure
+        const value = normalized.value
+        const preview = {
+          ...value,
+          hostAlias: host.alias
+        }
+        const endpoint = formatPortForwardEndpoint(value.bindAddress, value.bindPort)
+        const target = formatPortForwardEndpoint(value.targetHost, value.targetPort)
+        const commandText = `ssh ${
+          value.direction === 'local' ? '-L' : '-R'
+        } ${endpoint}:${target} ${host.alias}`
+        return executor.runGated({
+          toolName: 'create_port_forward',
+          toolCallId,
+          abortSignal,
+          action: `创建端口映射（${describePortForwardDirection(value.direction)}）`,
+          summary: describePortForward(preview),
+          commandText,
+          reason: input.reason,
+          category: 'mutation',
+          hostId: host.id,
+          hostAlias: host.alias,
+          execute: async () =>
+            manager.create(
+              host,
+              {
+                ...value,
+                ...(input.addressId ? { addressId: input.addressId } : {}),
+                ...(input.accountId ? { accountId: input.accountId } : {}),
+                ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
+                ...(input.direct !== undefined ? { direct: input.direct } : {})
+              },
+              executor.listAllHosts()
+            ),
+          summarize: (result) =>
+            result.ok && 'forward' in result && result.forward
+              ? `已创建端口映射 ${describePortForward(result.forward)}`
+              : '创建端口映射失败'
+        })
+      }
+    }),
+    close_port_forward: tool({
+      description:
+        'Stop and remove a TCP port forwarding mapping created in GGTerm. Requires the mapping ID returned by list_port_forwards or create_port_forward.',
+      inputSchema: z.object({
+        forwardId: z.string().min(1),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const manager = executor.deps.portForwardManager
+        if (!manager) {
+          return { ok: false, error: '当前运行环境未启用端口转发管理' } satisfies ToolFailure
+        }
+        const forward = manager.get(input.forwardId)
+        if (!forward) {
+          return { ok: false, error: `端口映射不存在或已停止：${input.forwardId}` } satisfies ToolFailure
+        }
+        const host = requireAuthorizedHost(executor, forward.hostId)
+        if (isFailure(host)) return host
+        return executor.runGated({
+          toolName: 'close_port_forward',
+          toolCallId,
+          abortSignal,
+          action: `停止端口映射（${describePortForwardDirection(forward.direction)}）`,
+          summary: describePortForward(forward),
+          reason: input.reason,
+          category: 'mutation',
+          hostId: forward.hostId,
+          hostAlias: forward.hostAlias,
+          execute: async () => {
+            if (!manager.close(forward.id)) {
+              return { ok: false, error: `端口映射已停止：${forward.id}` }
+            }
+            return { ok: true, forwardId: forward.id }
+          },
+          summarize: (result) =>
+            result.ok && 'forwardId' in result
+              ? `已停止端口映射 ${String(result.forwardId)}`
+              : '停止端口映射失败'
+        })
+      }
+    })
+  }
+
+  const topologyTools: ToolSet = {
+    render_topology: tool({
+      description:
+        'Render a structured infrastructure topology diagram inline in the conversation. Use this when the user asks to draw/visualize a network, system architecture, deployment flow, dependency graph, or connection map. Provide logical nodes and edges; the UI automatically computes a layered left-to-right layout, draws arrows/groups/status colors, and keeps the diagram visible in chat history. Node order determines vertical order within a column. Use kind to convey node role and status for health/alert state. Use diagramId with the same value if you need to replace an existing diagram in the same assistant response. Keep content grounded in user-provided facts or verified tool output; do not invent connections.',
+      inputSchema: z.object({
+        diagramId: z
+          .string()
+          .trim()
+          .min(1)
+          .max(64)
+          .optional()
+          .describe('Optional stable ID for replacing the same diagram in this response.'),
+        title: z.string().trim().min(1).max(100).optional(),
+        caption: z.string().trim().min(1).max(300).optional(),
+        nodes: z
+          .array(
+            z.object({
+              id: z.string().trim().min(1).max(64),
+              label: z.string().trim().min(1).max(80),
+              kind: z
+                .enum([
+                  'internet',
+                  'cloud',
+                  'network',
+                  'gateway',
+                  'router',
+                  'firewall',
+                  'switch',
+                  'load-balancer',
+                  'server',
+                  'host',
+                  'database',
+                  'storage',
+                  'service',
+                  'client',
+                  'container',
+                  'custom'
+                ])
+                .optional(),
+              detail: z
+                .string()
+                .trim()
+                .max(160)
+                .optional()
+                .describe('Optional secondary line such as IP, role, or version.'),
+              status: z
+                .enum(['neutral', 'active', 'success', 'warning', 'error'])
+                .optional(),
+              group: z
+                .string()
+                .trim()
+                .min(1)
+                .max(64)
+                .optional()
+                .describe('Optional group ID for drawing a dashed boundary.'),
+              layer: z
+                .number()
+                .int()
+                .min(0)
+                .max(20)
+                .optional()
+                .describe('Optional explicit left-to-right column override.')
+            })
+          )
+          .min(1)
+          .max(40),
+        edges: z
+          .array(
+            z.object({
+              id: z.string().trim().min(1).max(64).optional(),
+              from: z.string().trim().min(1),
+              to: z.string().trim().min(1),
+              label: z.string().trim().max(80).optional(),
+              direction: z.enum(['forward', 'both', 'none']).optional(),
+              style: z.enum(['solid', 'dashed', 'dotted']).optional(),
+              status: z
+                .enum(['neutral', 'active', 'success', 'warning', 'error'])
+                .optional()
+            })
+          )
+          .max(80)
+          .optional(),
+        groups: z
+          .array(
+            z.object({
+              id: z.string().trim().min(1).max(64),
+              label: z.string().trim().min(1).max(60),
+              tone: z
+                .enum(['neutral', 'blue', 'green', 'amber', 'red', 'purple'])
+                .optional()
+            })
+          )
+          .max(12)
+          .optional()
+      }),
+      execute: async (input, { toolCallId }) => {
+        const normalized = normalizeTopologyDraft(input)
+        if (!normalized.ok) return { ok: false, error: normalized.error } satisfies ToolFailure
+        const value = normalized.value
+        const diagramKey =
+          value.diagramId?.replace(/[^a-zA-Z0-9_-]/g, '-') || toolCallId
+        const partId = `part-topology-${diagramKey}`
+        executor.deps.upsertPart({
+          id: partId,
+          type: 'topology',
+          toolCallId,
+          ...(value.diagramId ? { diagramId: value.diagramId } : {}),
+          ...(value.title ? { title: value.title } : {}),
+          ...(value.caption ? { caption: value.caption } : {}),
+          nodes: value.nodes,
+          edges: value.edges,
+          ...(value.groups.length > 0 ? { groups: value.groups } : {}),
+          updatedAt: Date.now()
+        })
+        return {
+          ok: true,
+          diagramId: value.diagramId ?? toolCallId,
+          nodeCount: value.nodes.length,
+          edgeCount: value.edges.length,
+          summary: `已渲染${value.title ? `「${value.title}」` : ''}拓扑图（${value.nodes.length} 个节点，${value.edges.length} 条连接）`
+        }
+      }
+    })
+  }
+
   return {
     ...userChoiceTools,
     ...hostTools,
@@ -4340,6 +4632,8 @@ export function createAgentTools(
     ...localFileTools,
     ...browserTools,
     ...skillTools,
-    ...subAgentTools
+    ...subAgentTools,
+    ...portForwardTools,
+    ...topologyTools
   }
 }

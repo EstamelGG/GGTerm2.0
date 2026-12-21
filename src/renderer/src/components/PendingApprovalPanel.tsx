@@ -192,7 +192,7 @@ export function PendingApprovalPanel({
       <div className="px-3 pb-2 @[480px]:px-6">
         <div
           className="conversation-card-enter mx-auto flex max-h-[min(72dvh,620px)] w-full max-w-[700px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3"
-          style={{ boxShadow: 'var(--shadow-popover)' }}
+          style={{ boxShadow: 'var(--shadow-inline-card)' }}
         >
           <div className="flex min-h-7 shrink-0 flex-wrap items-center justify-between gap-2">
             <div className="flex min-w-0 flex-1 items-center gap-2">

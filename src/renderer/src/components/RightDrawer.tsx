@@ -20,13 +20,18 @@ import type {
   HostFolder,
   HostMetricSnapshot,
   HostRecord,
+  PortForwardRecord,
   SessionResourceAuthorization,
   SubAgentRun
 } from '@shared/types'
 import type {
   BrowserDownloadEntry,
   ComposerPredictInput,
-  ComposerPredictResult
+  ComposerPredictResult,
+  CreatePortForwardInput,
+  PortForwardCloseResult,
+  PortForwardCreateResult,
+  PortForwardUpdateEvent
 } from '@shared/ipc'
 import {
   ActivityRingIcon,
@@ -45,6 +50,7 @@ import {
   HostNodeIcon,
   MetricsPulseIcon,
   PlusIcon,
+  PortForwardIcon,
   RefreshIcon,
   SearchIcon,
   SubAgentGlyph,
@@ -69,6 +75,7 @@ import { getBridge } from '../state/bridge'
 import { useNow } from '../hooks/useNow'
 import { SubAgentChat } from './SubAgentChat'
 import { MetricsHostPickerModal } from './MetricsHostPickerModal'
+import { PortForwardPanel } from './PortForwardPanel'
 import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
 import { collectExecShellSessions } from '../utils/exec-sessions'
 import { formatCommandDuration } from '../utils/format-duration'
@@ -189,6 +196,7 @@ const SESSION_TILES: Array<{
   { kind: 'local-shell', title: '本地 Shell', Icon: TerminalPromptIcon },
   { kind: 'files', title: '资源目录', Icon: FolderIcon },
   { kind: 'browser', title: '网页', Icon: GlobeIcon },
+  { kind: 'port-forward', title: '端口转发', Icon: PortForwardIcon },
   { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
   { kind: 'audit', title: 'Shell 会话', Icon: TerminalPromptIcon }
 ]
@@ -200,6 +208,7 @@ const ASSET_TILES: Array<{
 }> = [
   { kind: 'remote-shell', title: '远程 Shell', Icon: TerminalPromptIcon },
   { kind: 'local-shell', title: '本地 Shell', Icon: TerminalPromptIcon },
+  { kind: 'port-forward', title: '端口转发', Icon: PortForwardIcon },
   { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
   { kind: 'audit', title: 'Agent 命令记录', Icon: CommandTraceIcon }
 ]
@@ -572,6 +581,87 @@ export function RightDrawer({
   const [drawerAuditReloadNonce, setDrawerAuditReloadNonce] = useState(0)
   const drawerAuditRequestSeqRef = useRef(0)
   const drawerAuditLoadedOffsetRef = useRef(0)
+  const [portForwards, setPortForwards] = useState<PortForwardRecord[]>([])
+  const [portForwardsLoading, setPortForwardsLoading] = useState(false)
+  const [portForwardsError, setPortForwardsError] = useState<string | null>(null)
+
+  const upsertPortForward = useCallback((forward: PortForwardRecord) => {
+    setPortForwards((previous) => {
+      const index = previous.findIndex((item) => item.id === forward.id)
+      if (index === -1) return [...previous, forward]
+      const next = previous.slice()
+      next[index] = forward
+      return next
+    })
+  }, [])
+
+  const refreshPortForwards = useCallback(async () => {
+    setPortForwardsLoading(true)
+    setPortForwardsError(null)
+    try {
+      const list = await getBridge().listPortForwards()
+      setPortForwards(list)
+    } catch {
+      setPortForwardsError('读取端口映射失败')
+    } finally {
+      setPortForwardsLoading(false)
+    }
+  }, [])
+
+  const handleCreatePortForward = useCallback(
+    async (input: CreatePortForwardInput): Promise<PortForwardCreateResult> => {
+      const result = await getBridge().createPortForward(input)
+      if (result.ok && result.forward) {
+        setPortForwardsError(null)
+        upsertPortForward(result.forward)
+      }
+      return result
+    },
+    [upsertPortForward]
+  )
+
+  const handleClosePortForward = useCallback(
+    async (forwardId: string): Promise<PortForwardCloseResult> => {
+      const result = await getBridge().closePortForward(forwardId)
+      if (result.ok) {
+        setPortForwardsError(null)
+        setPortForwards((previous) => previous.filter((item) => item.id !== forwardId))
+      }
+      return result
+    },
+    []
+  )
+
+  useEffect(() => {
+    let active = true
+    setPortForwardsLoading(true)
+    void getBridge()
+      .listPortForwards()
+      .then((list) => {
+        if (active) setPortForwards(list)
+      })
+      .catch(() => {
+        if (active) setPortForwardsError('读取端口映射失败')
+      })
+      .finally(() => {
+        if (active) setPortForwardsLoading(false)
+      })
+    const unsubscribe = getBridge().onPortForwardUpdate(
+      (event: PortForwardUpdateEvent) => {
+        if (event.type === 'remove') {
+          setPortForwardsError(null)
+          setPortForwards((previous) => previous.filter((item) => item.id !== event.id))
+        } else {
+          setPortForwardsError(null)
+          upsertPortForward(event.forward)
+        }
+      }
+    )
+    return () => {
+      active = false
+      unsubscribe()
+    }
+  }, [upsertPortForward])
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
   const focusedSubAgent = focusedSubAgentId
@@ -1149,6 +1239,18 @@ export function RightDrawer({
   ])
 
   const launcherTiles = contextMode === 'asset' ? ASSET_TILES : SESSION_TILES
+  const portForwardPreferredHostIds =
+    contextMode === 'asset'
+      ? selectedAssetHost
+        ? [selectedAssetHost.id]
+        : []
+      : scopedHosts.map((host) => host.id)
+  const defaultPortForwardHostId =
+    contextMode === 'asset'
+      ? selectedAssetHost?.id ?? null
+      : scopedHosts.length === 1
+        ? scopedHosts[0]!.id
+        : null
 
   const tileCounts: Partial<Record<Exclude<DrawerTabKind, 'new-tab'>, number>> = {
     files:
@@ -1159,7 +1261,8 @@ export function RightDrawer({
       contextMode === 'session'
         ? shellSessions.length
         : Math.max(drawerAuditTotal, filteredAudits.length),
-    metrics: metricHosts.length
+    metrics: metricHosts.length,
+    'port-forward': portForwards.filter((item) => item.status === 'active').length
   }
 
   const effectiveRemoteHostId =
@@ -1315,6 +1418,7 @@ export function RightDrawer({
                       )
                     )}
                     {tab.kind === 'remote-shell' && <TerminalPromptIcon size={11} />}
+                    {tab.kind === 'port-forward' && <PortForwardIcon size={12} />}
                     <HoverScrollText
                       text={tab.title}
                       title={tab.title}
@@ -1705,6 +1809,20 @@ export function RightDrawer({
             onAddFiles={onAddLocalFiles}
             onRemoveDir={onRemoveLocalDir}
             onRemoveFile={onRemoveLocalFile}
+          />
+        )}
+
+        {activeTab?.kind === 'port-forward' && (
+          <PortForwardPanel
+            hosts={allHosts}
+            preferredHostIds={portForwardPreferredHostIds}
+            defaultHostId={defaultPortForwardHostId}
+            forwards={portForwards}
+            loading={portForwardsLoading}
+            error={portForwardsError}
+            onCreate={handleCreatePortForward}
+            onCloseForward={handleClosePortForward}
+            onRefresh={refreshPortForwards}
           />
         )}
 

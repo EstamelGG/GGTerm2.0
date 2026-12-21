@@ -71,7 +71,7 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
   return (
     <div
       className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5"
-      style={{ boxShadow: 'var(--shadow-popover)' }}
+      style={{ boxShadow: 'var(--shadow-inline-card)' }}
     >
       <div className="flex items-start gap-2">
         <span

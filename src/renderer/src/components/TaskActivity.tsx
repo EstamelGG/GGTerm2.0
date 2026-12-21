@@ -4,6 +4,7 @@ import type { ChatMessage, MessagePart } from '@shared/types'
 import { collectExecShellSessions } from '../utils/exec-sessions'
 import { Collapse } from './Collapse'
 import { ContextCompactionNotice } from './ContextCompactionNotice'
+import { TopologyDiagram } from './TopologyDiagram'
 import { ActivityRingIcon, ChevronRightIcon, TerminalPromptIcon } from './Icons'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import {
@@ -17,6 +18,7 @@ import {
 type TextPart = Extract<MessagePart, { type: 'text' }>
 type SubAgentPart = Extract<MessagePart, { type: 'subagent-summary' }>
 type UserChoicePart = Extract<MessagePart, { type: 'user-choice-request' }>
+type TopologyPart = Extract<MessagePart, { type: 'topology' }>
 interface ProcessSegment {
   category: ProcessCategory
   count: number
@@ -42,6 +44,7 @@ type Step =
 /** Group only adjacent operations. A public update always starts a new section. */
 export function getTaskActivityLayout(parts: readonly MessagePart[]) {
   const steps: Step[] = []
+  const topologies: TopologyPart[] = []
   let answer: TextPart[] = []
   let failedCount = 0
   let pendingApproval = false
@@ -77,6 +80,10 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
       steps.push(part)
       if (part.type === 'context-compaction' && part.status === 'failed') failedCount++
       busy ||= part.type === 'subagent-summary' ? part.runningCount > 0 : part.status === 'running'
+      continue
+    }
+    if (part.type === 'topology') {
+      topologies.push(part)
       continue
     }
     if (part.type === 'user-choice-request') {
@@ -132,7 +139,7 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
   // two parts makes the conversation jump vertically.
   else if (thinking) status = '正在思考问题'
   else if (!busy && steps.length) status = '正在生成回复'
-  return { steps, answer, status, failedCount }
+  return { steps, answer, topologies, status, failedCount }
 }
 
 export function formatTaskDuration(milliseconds: number): string {
@@ -303,7 +310,10 @@ export function TaskActivity({
   const [expanded, setExpanded] = useState(false)
   const [shellSessionsOpen, setShellSessionsOpen] = useState(false)
   const contentId = useId()
-  const { steps, answer, status, failedCount } = useMemo(() => getTaskActivityLayout(parts), [parts])
+  const { steps, answer, topologies, status, failedCount } = useMemo(
+    () => getTaskActivityLayout(parts),
+    [parts]
+  )
   const interactiveShellSessions = useMemo(() => collectExecShellSessions([parts]), [parts])
   const duration = completedAt === undefined ? '执行摘要' : `用时 ${formatTaskDuration(completedAt - createdAt)}`
   const renderText = (part: TextPart) => (
@@ -422,6 +432,9 @@ export function TaskActivity({
         </div>
       )}
       {!isStreaming && !expanded && steps.map(step => step.type === 'steering' ? renderSteering(step) : null)}
+      {topologies.map((part) => (
+        <TopologyDiagram key={part.id} part={part} />
+      ))}
       {answer.map(renderText)}
       {isStreaming && status && (
         <div role="status" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-[13px] text-[var(--ink-secondary)]">

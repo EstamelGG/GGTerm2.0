@@ -13,7 +13,8 @@ const TAB_TITLES: Record<DrawerTabKind, string> = {
   'local-shell': '本地 Shell',
   files: '资源目录',
   audit: 'Agent 命令记录',
-  metrics: '性能卡片'
+  metrics: '性能卡片',
+  'port-forward': '端口转发'
 }
 
 interface DrawerTabState {

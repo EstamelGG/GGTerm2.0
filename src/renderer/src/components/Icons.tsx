@@ -157,6 +157,47 @@ export function MetricsPulseIcon(props: IconProps) {
   )
 }
 
+export function PortForwardIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M3.25 6.5H12.75" />
+      <path d="M10.5 4.25L12.75 6.5L10.5 8.75" />
+      <path d="M14.75 11.5H5.25" />
+      <path d="M7.5 9.25L5.25 11.5L7.5 13.75" />
+    </BaseIcon>
+  )
+}
+
+export function TopologyIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <circle cx="4" cy="9" r="1.5" />
+      <circle cx="14" cy="4.5" r="1.5" />
+      <circle cx="14" cy="13.5" r="1.5" />
+      <path d="M5.35 8.2L12.65 5.2" />
+      <path d="M5.35 9.8L12.65 12.8" />
+    </BaseIcon>
+  )
+}
+
+export function DatabaseIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <ellipse cx="9" cy="4.25" rx="4.75" ry="2" />
+      <path d="M4.25 4.25V9C4.25 10.1 6.38 11 9 11C11.62 11 13.75 10.1 13.75 9V4.25" />
+      <path d="M4.25 9V13.75C4.25 14.85 6.38 15.75 9 15.75C11.62 15.75 13.75 14.85 13.75 13.75V9" />
+    </BaseIcon>
+  )
+}
+
+export function CloudIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M5.25 13.75H13A3 3 0 0 0 13.3 7.8A4.5 4.5 0 0 0 4.55 6.7A3.6 3.6 0 0 0 5.25 13.75Z" />
+    </BaseIcon>
+  )
+}
+
 export function ThreadChatIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

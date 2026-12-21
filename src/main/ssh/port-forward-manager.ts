@@ -1,0 +1,485 @@
+import { randomUUID } from 'node:crypto'
+import net, { type Server, type Socket } from 'node:net'
+import type { Client, ClientChannel } from 'ssh2'
+import { errorMessage } from '@shared/error-message'
+import {
+  normalizePortForwardInput,
+  type NormalizedPortForwardInput
+} from '@shared/port-forward'
+import type {
+  CreatePortForwardInput,
+  PortForwardCreateResult,
+  PortForwardUpdateEvent
+} from '@shared/ipc'
+import type { HostRecord, PortForwardDirection, PortForwardRecord } from '@shared/types'
+
+export interface ForwardConnectionOptions {
+  addressId?: string
+  accountId?: string
+  jumpChainId?: string
+  direct?: boolean
+  allHosts?: HostRecord[]
+  timeoutMs?: number
+}
+
+export type OpenDedicatedForwardClient = (
+  host: HostRecord,
+  options: ForwardConnectionOptions
+) => Promise<
+  | { ok: true; client: Client; close: () => void }
+  | { ok: false; error: string }
+>
+
+interface ManagedPortForward {
+  record: PortForwardRecord
+  closed: boolean
+  closeResources: () => void
+}
+
+function formatPortForwardError(
+  error: unknown,
+  direction: PortForwardDirection
+): string {
+  const raw = errorMessage(error)
+  const lower = raw.toLowerCase()
+  if (lower.includes('eaddrinuse') || lower.includes('address already in use')) {
+    return '监听端口已被占用'
+  }
+  if (lower.includes('eacces') || lower.includes('permission denied')) {
+    return '无权限监听该端口'
+  }
+  if (lower.includes('administratively prohibited')) {
+    return '主机拒绝端口转发，请检查 sshd 的 AllowTcpForwarding 配置'
+  }
+  if (lower.includes('cannot listen to port')) {
+    return '远端主机无法监听该端口'
+  }
+  if (lower.includes('enotfound')) {
+    return '地址解析失败'
+  }
+  return raw || (direction === 'local' ? '创建本地端口转发失败' : '创建远程端口转发失败')
+}
+
+export class PortForwardManager {
+  private readonly forwards = new Map<string, ManagedPortForward>()
+  private readonly listeners = new Set<(event: PortForwardUpdateEvent) => void>()
+
+  constructor(private readonly openClient: OpenDedicatedForwardClient) {}
+
+  subscribe(listener: (event: PortForwardUpdateEvent) => void): () => void {
+    this.listeners.add(listener)
+    return () => this.listeners.delete(listener)
+  }
+
+  private emit(event: PortForwardUpdateEvent): void {
+    for (const listener of this.listeners) {
+      try {
+        listener(event)
+      } catch {
+        // A disconnected renderer must not break forward lifecycle management.
+      }
+    }
+  }
+
+  list(): PortForwardRecord[] {
+    return Array.from(this.forwards.values()).map((item) => ({ ...item.record }))
+  }
+
+  get(forwardId: string): PortForwardRecord | null {
+    const item = this.forwards.get(forwardId)
+    return item ? { ...item.record } : null
+  }
+
+  private findDuplicate(
+    hostId: string,
+    input: NormalizedPortForwardInput
+  ): PortForwardRecord | null {
+    for (const item of this.forwards.values()) {
+      const current = item.record
+      if (current.status === 'error') continue
+      if (input.direction === 'local') {
+        if (
+          current.direction === 'local' &&
+          current.bindAddress === input.bindAddress &&
+          current.bindPort === input.bindPort
+        ) {
+          return current
+        }
+      } else if (
+        current.direction === 'remote' &&
+        current.hostId === hostId &&
+        current.bindAddress === input.bindAddress &&
+        current.bindPort === input.bindPort
+      ) {
+        return current
+      }
+    }
+    return null
+  }
+
+  async create(
+    host: HostRecord,
+    input: CreatePortForwardInput,
+    allHosts: HostRecord[] = []
+  ): Promise<PortForwardCreateResult> {
+    const normalized = normalizePortForwardInput(input)
+    if (!normalized.ok) return { ok: false, error: normalized.error }
+    const value = normalized.value
+
+    const duplicate = this.findDuplicate(host.id, value)
+    if (duplicate) {
+      return {
+        ok: false,
+        error: `监听端点 ${duplicate.bindAddress}:${duplicate.bindPort} 已有活动映射`
+      }
+    }
+
+    const id = `pf-${randomUUID().slice(0, 8)}`
+    const managed: ManagedPortForward = {
+      record: {
+        id,
+        direction: value.direction,
+        hostId: host.id,
+        hostAlias: host.alias,
+        bindAddress: value.bindAddress,
+        bindPort: value.bindPort,
+        targetHost: value.targetHost,
+        targetPort: value.targetPort,
+        status: 'starting',
+        createdAt: Date.now()
+      },
+      closed: false,
+      closeResources: () => {}
+    }
+    this.forwards.set(id, managed)
+    this.emit({ type: 'upsert', forward: { ...managed.record } })
+
+    const opened = await this.openClient(host, {
+      ...(input.addressId ? { addressId: input.addressId } : {}),
+      ...(input.accountId ? { accountId: input.accountId } : {}),
+      ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
+      ...(input.direct !== undefined ? { direct: input.direct } : {}),
+      allHosts,
+      timeoutMs: 15_000
+    })
+    if (!opened.ok) {
+      this.removeForward(id)
+      return {
+        ok: false,
+        error: `无法连接 SSH 主机 ${host.alias}：${opened.error}`
+      }
+    }
+    if (managed.closed || this.forwards.get(id) !== managed) {
+      opened.close()
+      return { ok: false, error: '映射已取消' }
+    }
+
+    const client = opened.client
+    const sockets = new Set<Socket>()
+    const channels = new Set<ClientChannel>()
+    let server: Server | null = null
+    let remoteConnectionHandler:
+      | ((
+          details: {
+            srcIP: string
+            srcPort: number
+            destIP: string
+            destPort: number
+          },
+          accept: () => ClientChannel,
+          reject: () => void
+        ) => void)
+      | null = null
+    let cleaned = false
+
+    const cleanupResources = () => {
+      if (cleaned) return
+      cleaned = true
+      if (value.direction === 'remote' && managed.record.status === 'active') {
+        try {
+          client.unforwardIn(value.bindAddress, managed.record.bindPort, () => {})
+        } catch {
+          // The dedicated SSH connection is about to close anyway.
+        }
+      }
+      if (remoteConnectionHandler) {
+        client.removeListener('tcp connection', remoteConnectionHandler)
+        remoteConnectionHandler = null
+      }
+      for (const channel of channels) {
+        try {
+          channel.close()
+        } catch {
+          // Ignore cleanup errors from already-closed channels.
+        }
+        try {
+          channel.destroy()
+        } catch {
+          // Ignore cleanup errors from already-closed channels.
+        }
+      }
+      channels.clear()
+      for (const socket of sockets) {
+        try {
+          socket.destroy()
+        } catch {
+          // Ignore cleanup errors from already-closed sockets.
+        }
+      }
+      sockets.clear()
+      if (server) {
+        try {
+          server.close()
+        } catch {
+          // Ignore cleanup errors from an already-closed server.
+        }
+        server = null
+      }
+      opened.close()
+    }
+    managed.closeResources = cleanupResources
+
+    const failStart = (message: string): PortForwardCreateResult => {
+      if (!managed.closed) {
+        managed.closed = true
+        cleanupResources()
+        this.forwards.delete(id)
+        this.emit({ type: 'remove', id })
+      }
+      return { ok: false, error: message }
+    }
+
+    const failRuntime = (message: string) => {
+      if (managed.closed) return
+      managed.closed = true
+      managed.record = { ...managed.record, status: 'error', error: message }
+      cleanupResources()
+      this.emit({ type: 'upsert', forward: { ...managed.record } })
+    }
+
+    client.on('error', (error: Error) => {
+      failRuntime(formatPortForwardError(error, value.direction))
+    })
+    client.on('close', () => {
+      if (!managed.closed) failRuntime('SSH 连接已断开')
+    })
+
+    let boundPort = value.bindPort
+    if (value.direction === 'local') {
+      try {
+        server = net.createServer((socket) => {
+          if (managed.closed) {
+            socket.destroy()
+            return
+          }
+          sockets.add(socket)
+          socket.setNoDelay(true)
+          const srcAddress = socket.remoteAddress?.startsWith('::ffff:')
+            ? socket.remoteAddress.slice(7)
+            : socket.remoteAddress || '127.0.0.1'
+          const srcPort = socket.remotePort ?? 0
+          try {
+            client.forwardOut(
+              srcAddress,
+              srcPort,
+              value.targetHost,
+              value.targetPort,
+              (error, stream) => {
+                if (error) {
+                  sockets.delete(socket)
+                  socket.destroy()
+                  return
+                }
+                if (managed.closed) {
+                  try {
+                    stream.close()
+                  } catch {
+                    // Ignore close errors.
+                  }
+                  try {
+                    stream.destroy()
+                  } catch {
+                    // Ignore close errors.
+                  }
+                  sockets.delete(socket)
+                  socket.destroy()
+                  return
+                }
+                channels.add(stream)
+                let finished = false
+                const closeBoth = () => {
+                  if (finished) return
+                  finished = true
+                  channels.delete(stream)
+                  sockets.delete(socket)
+                  try {
+                    stream.close()
+                  } catch {
+                    // Ignore close errors.
+                  }
+                  try {
+                    stream.destroy()
+                  } catch {
+                    // Ignore close errors.
+                  }
+                  socket.destroy()
+                }
+                stream.on('error', closeBoth)
+                stream.on('close', closeBoth)
+                socket.on('error', closeBoth)
+                socket.on('close', closeBoth)
+                stream.pipe(socket)
+                socket.pipe(stream)
+              }
+            )
+          } catch {
+            sockets.delete(socket)
+            socket.destroy()
+          }
+        })
+        await new Promise<void>((resolve, reject) => {
+          const listenError = (error: Error) => {
+            server?.removeListener('listening', listenSuccess)
+            reject(error)
+          }
+          const listenSuccess = () => {
+            server?.removeListener('error', listenError)
+            resolve()
+          }
+          server!.once('error', listenError)
+          server!.once('listening', listenSuccess)
+          server!.listen(value.bindPort, value.bindAddress)
+        })
+      } catch (error) {
+        return failStart(formatPortForwardError(error, 'local'))
+      }
+      if (managed.closed || this.forwards.get(id) !== managed) {
+        return { ok: false, error: '映射已取消' }
+      }
+      const address = server.address()
+      if (address && typeof address === 'object') boundPort = address.port
+    } else {
+      const onTcpConnection = (
+        _details: {
+          srcIP: string
+          srcPort: number
+          destIP: string
+          destPort: number
+        },
+        accept: () => ClientChannel,
+        reject: () => void
+      ) => {
+        if (managed.closed) {
+          reject()
+          return
+        }
+        let channel: ClientChannel
+        try {
+          channel = accept()
+        } catch {
+          return
+        }
+        channels.add(channel)
+        const socket = net.connect({
+          host: value.targetHost,
+          port: value.targetPort
+        })
+        sockets.add(socket)
+        socket.setNoDelay(true)
+        let finished = false
+        const closeBoth = () => {
+          if (finished) return
+          finished = true
+          channels.delete(channel)
+          sockets.delete(socket)
+          try {
+            channel.close()
+          } catch {
+            // Ignore close errors.
+          }
+          try {
+            channel.destroy()
+          } catch {
+            // Ignore close errors.
+          }
+          socket.destroy()
+        }
+        channel.on('error', closeBoth)
+        channel.on('close', closeBoth)
+        socket.on('error', closeBoth)
+        socket.on('close', closeBoth)
+        socket.once('connect', () => {
+          if (managed.closed) {
+            closeBoth()
+            return
+          }
+          channel.pipe(socket)
+          socket.pipe(channel)
+        })
+      }
+      remoteConnectionHandler = onTcpConnection
+      client.on('tcp connection', onTcpConnection)
+      try {
+        boundPort = await new Promise<number>((resolve, reject) => {
+          client.forwardIn(value.bindAddress, value.bindPort, (error, port) => {
+            if (error) reject(error)
+            else resolve(port || value.bindPort)
+          })
+        })
+      } catch (error) {
+        return failStart(formatPortForwardError(error, 'remote'))
+      }
+    }
+
+    if (managed.closed || this.forwards.get(id) !== managed) {
+      return { ok: false, error: '映射已取消' }
+    }
+
+    managed.record = {
+      ...managed.record,
+      bindPort: boundPort,
+      status: 'active',
+      startedAt: Date.now()
+    }
+    this.emit({ type: 'upsert', forward: { ...managed.record } })
+    return { ok: true, forward: { ...managed.record } }
+  }
+
+  close(forwardId: string): boolean {
+    const managed = this.forwards.get(forwardId)
+    if (!managed) return false
+    managed.closed = true
+    managed.closeResources()
+    this.forwards.delete(forwardId)
+    this.emit({ type: 'remove', id: forwardId })
+    return true
+  }
+
+  closeForHost(hostId: string): number {
+    const ids = Array.from(this.forwards.values())
+      .filter((item) => item.record.hostId === hostId)
+      .map((item) => item.record.id)
+    let closed = 0
+    for (const id of ids) {
+      if (this.close(id)) closed += 1
+    }
+    return closed
+  }
+
+  disposeAll(): void {
+    for (const managed of this.forwards.values()) {
+      managed.closed = true
+      managed.closeResources()
+    }
+    this.forwards.clear()
+  }
+
+  private removeForward(forwardId: string): void {
+    const managed = this.forwards.get(forwardId)
+    if (!managed) return
+    managed.closed = true
+    managed.closeResources()
+    this.forwards.delete(forwardId)
+    this.emit({ type: 'remove', id: forwardId })
+  }
+}

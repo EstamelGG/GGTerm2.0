@@ -12,6 +12,7 @@ import {
   type ComposerPredictInput,
   type CreateFolderInput,
   type CreateHostInput,
+  type CreatePortForwardInput,
   type CreateProjectInput,
   type ExecSessionViewResult,
   type EditAndResendMessageInput,
@@ -19,6 +20,8 @@ import {
   type GGTermBridgeAPI,
   type HostAssetsExportInput,
   type HostAssetsExportResult,
+  type PortForwardCloseResult,
+  type PortForwardCreateResult,
   type ReadRemoteFileInput,
   type SendMessageInput,
   type ShellLocalStartInput,
@@ -176,6 +179,13 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_READ, input),
   closeShellSession: (sessionId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_CLOSE, sessionId),
+  listPortForwards: () => ipcRenderer.invoke(IPC_CHANNELS.PORT_FORWARD_LIST),
+  createPortForward: (input: CreatePortForwardInput): Promise<PortForwardCreateResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PORT_FORWARD_CREATE, input),
+  closePortForward: (forwardId: string): Promise<PortForwardCloseResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PORT_FORWARD_CLOSE, forwardId),
+  onPortForwardUpdate: (listener) =>
+    subscribe(IPC_CHANNELS.PORT_FORWARD_UPDATE, listener),
   getExecSessionView: (sessionId: string, after?: number): Promise<ExecSessionViewResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.EXEC_SESSION_VIEW_GET, sessionId, after),
   resizeShellSession: (input: ShellResizeInput) =>

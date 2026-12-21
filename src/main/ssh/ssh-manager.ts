@@ -116,6 +116,10 @@ export interface SshShellStartOptions extends SshSftpOptions {
   term?: string
 }
 
+export type SshDedicatedClientResult =
+  | { ok: true; client: Client; close: () => void }
+  | { ok: false; error: string }
+
 interface SshUnifiedExecOptions extends SshSftpOptions, ExecOptions {
   term?: string
 }
@@ -1238,6 +1242,25 @@ export class SshManager extends ShellSessionManager {
       }
     }
     return closed
+  }
+
+  async openDedicatedClient(
+    host: HostRecord,
+    options: SshSftpOptions = {},
+    timeoutMs = 12_000
+  ): Promise<SshDedicatedClientResult> {
+    const opened = await this.openChain(host, options, timeoutMs)
+    if (!opened.ok) return opened
+    let closed = false
+    return {
+      ok: true,
+      client: opened.chain.targetClient,
+      close: () => {
+        if (closed) return
+        closed = true
+        opened.chain.cleanup()
+      }
+    }
   }
 
   async testConnection(input: TestHostConnectionInput): Promise<TestHostConnectionResult> {

@@ -6,7 +6,7 @@ export interface BuiltinSkillDefinition {
   sinceVersion?: number
 }
 
-export const BUILTIN_SKILLS_VERSION = 2
+export const BUILTIN_SKILLS_VERSION = 3
 
 export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
   {
@@ -150,5 +150,43 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
 - 不要求用户手动克隆仓库或复制文件，导入、保存和启用由工具一次完成。
 - 不在对话中伪造安装成功；必须依据 skill_install 的真实返回结果。
 - 导入后技能会出现在“设置 → MCP和Skills”，来源为 GGTerm，可继续本地编辑。`
+  },
+  {
+    slug: 'topology-diagram',
+    name: '拓扑图绘制规范',
+    description:
+      '用户要求画网络拓扑、系统架构图、部署链路、依赖关系或节点连接图时使用；调用 render_topology 在对话中渲染结构化拓扑图组件。',
+    sinceVersion: 3,
+    content: `# 拓扑图绘制规范
+
+## 目标
+
+把网络、主机、服务和依赖关系整理成结构清晰的对话内拓扑图，让用户能直接看懂层级、链路和状态，而不是阅读 ASCII 图或长段文字。
+
+## 适用场景
+
+- 用户要求画网络拓扑、系统架构图、数据流或调用链路。
+- 需要展示多台主机、服务、数据库、网关、防火墙之间的连接关系。
+- 需要标出正常、使用中、警告或异常节点与链路。
+- 已有拓扑需要根据最新检查结果更新。
+
+## 执行步骤
+
+1. 先从用户描述或已验证的工具结果中整理事实：节点、分组、连接方向和链路状态。
+2. 不要把未验证或猜测的连接画成确定关系；不确定时用文字说明缺口，或先询问用户。
+3. 为每个节点使用稳定、简短的 id，label 使用用户能识别的名称，detail 放 IP、角色、端口等补充信息，不放密码、私钥、Token 等敏感信息。
+4. 根据节点角色选择 kind，例如 internet、cloud、gateway、firewall、switch、load-balancer、server、database、storage、service、container、client。
+5. 用 edges 表达连接，默认 direction 为 forward；双向链路用 both，无方向关系用 none；链路异常或告警时设置 status。
+6. 用 group 把同一机房、环境、集群或业务域分到同一组，并给出清晰的组名。
+7. 节点的输入顺序决定同一列内的纵向顺序；整体布局会自动按连接关系从左到右分层。只有用户明确指定层级或自动布局不理想时，才设置 layer 覆盖列位置。
+8. 调用 render_topology 输出图。需要修改同一轮对话中刚生成的图时，传入相同的 diagramId 重新渲染。
+9. 图后用一两句话说明关键链路、异常或下一步建议，不要重复复述所有节点。
+
+## 注意事项
+
+- 控制规模：单图建议不超过 15 个节点；更大的环境按业务域或机房拆分多张图。
+- 不要把拓扑画成字段堆砌；节点标签保持简短，复杂说明放到 caption 或正文。
+- 不要在没有数据时编造主机、服务或连接关系。
+- 需要展示实时健康状态时，先通过已有工具获取真实结果，再设置 status。`
   }
 ]

@@ -21,6 +21,7 @@ import { McpClientManager } from './plugins/mcp-client-manager'
 import { McpGatewayServer } from './plugins/mcp-gateway'
 import { seedBuiltinSkills } from './plugins/skills'
 import type { UnifiedExecSessionView } from './shell/types'
+import { PortForwardManager } from './ssh/port-forward-manager'
 import { SshManager } from './ssh/ssh-manager'
 
 let mainWindow: BrowserWindow | null = null
@@ -32,6 +33,9 @@ let mcpClientManager: McpClientManager | null = null
 let mcpGateway: McpGatewayServer | null = null
 const sshManager = new SshManager()
 const localShellManager = new LocalShellManager()
+const portForwardManager = new PortForwardManager((host, options) =>
+  sshManager.openDedicatedClient(host, options, options.timeoutMs)
+)
 
 const existingFeatures = app.commandLine.getSwitchValue('enable-features')
 const chromiumFeatures = ['HttpsFirstBalancedModeAutoEnable', 'HttpsUpgrades']
@@ -310,7 +314,8 @@ app.whenReady().then(async () => {
     localShellManager,
     browserController,
     subAgentManager,
-    mcpClientManager
+    mcpClientManager,
+    portForwardManager
   )
   mcpGateway = new McpGatewayServer(db, sshManager)
 
@@ -324,8 +329,14 @@ app.whenReady().then(async () => {
     browserDownloads,
     () => mainWindow,
     mcpClientManager,
-    mcpGateway
+    mcpGateway,
+    portForwardManager
   )
+  portForwardManager.subscribe((event) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(IPC_CHANNELS.PORT_FORWARD_UPDATE, event)
+    }
+  })
   void mcpGateway.restart(db.getSettings().mcpGateway)
   app.on('certificate-error', (event, _contents, url, _error, _certificate, callback) => {
     if (browserController?.shouldTrustCertificate(url)) {
@@ -354,6 +365,7 @@ app.on('before-quit', () => {
   void mcpGateway?.dispose()
   void mcpClientManager?.disposeAll()
   localShellManager.disposeAll()
+  portForwardManager.disposeAll()
   sshManager.disposeAll()
   db?.close()
 })

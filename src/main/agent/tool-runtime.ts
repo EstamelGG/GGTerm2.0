@@ -27,6 +27,7 @@ import {
 } from '../local/local-access'
 import { AuditOutputCollector } from '../shell/audit-output'
 import type { SshManager } from '../ssh/ssh-manager'
+import type { PortForwardManager } from '../ssh/port-forward-manager'
 import type { ApprovalGate } from './approval-gate'
 import { aiDebugStore, normalizeAiDebugUsage } from './ai-debug-store'
 import type { ShellReview } from './shell-review'
@@ -58,6 +59,7 @@ export interface ModelImageAttachment {
 export interface AgentToolRuntimeDeps {
   db: GGTermDatabase
   sshManager: SshManager
+  portForwardManager?: PortForwardManager
   localShellManager: LocalShellManager
   browserController: BrowserController | null
   browserOwnerKey: string
@@ -479,6 +481,7 @@ export class AgentToolExecutor {
       messageId: this.deps.messageId,
       approvalGate: this.deps.approvalGate,
       sshManager: this.deps.sshManager,
+      portForwardManager: this.deps.portForwardManager,
       localShellManager: this.deps.localShellManager,
       browserController: this.deps.browserController,
       approvalPolicy: this.deps.approvalPolicy,

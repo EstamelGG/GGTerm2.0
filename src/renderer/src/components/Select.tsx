@@ -49,6 +49,8 @@ export interface SelectProps {
   hideChevron?: boolean
   /** Visual invalid state (light red fill + border). */
   invalid?: boolean
+  /** Accessible required state for form comboboxes. */
+  ariaRequired?: boolean
   /** Trigger horizontal shake feedback on invalid submit. */
   shake?: boolean
   /** Render the trigger as a rounded pill. */
@@ -97,6 +99,7 @@ export function Select({
   hideCheck = false,
   hideChevron = false,
   invalid = false,
+  ariaRequired = false,
   shake = false,
   pill = false
 }: SelectProps) {
@@ -293,6 +296,7 @@ export function Select({
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-required={ariaRequired || undefined}
         aria-invalid={invalid || undefined}
         disabled={disabled}
         onClick={() => (open ? closeMenu(false) : openMenu())}

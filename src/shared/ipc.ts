@@ -19,6 +19,7 @@ import type {
   McpServerConfig,
   McpServerConnectionTestResult,
   ModelDiscoveryResult,
+  PortForwardRecord,
   ProjectRecord,
   PendingMessage,
   ReasoningEffort,
@@ -115,6 +116,10 @@ export const IPC_CHANNELS = {
   SHELL_READ: 'ggterm:shell:read',
   SHELL_CLOSE: 'ggterm:shell:close',
   SHELL_RESIZE: 'ggterm:shell:resize',
+  PORT_FORWARD_LIST: 'ggterm:port-forward:list',
+  PORT_FORWARD_CREATE: 'ggterm:port-forward:create',
+  PORT_FORWARD_CLOSE: 'ggterm:port-forward:close',
+  PORT_FORWARD_UPDATE: 'ggterm:port-forward:update',
   EXEC_SESSION_VIEW_GET: 'ggterm:exec-session:view-get',
   WINDOW_START_DRAG: 'ggterm:window:start-drag',
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
@@ -269,6 +274,34 @@ export interface ShellSessionResult {
   closed?: boolean
   error?: string
 }
+
+export interface CreatePortForwardInput {
+  hostId: string
+  direction: string
+  bindAddress?: string
+  bindPort: number
+  targetHost: string
+  targetPort: number
+  addressId?: string
+  accountId?: string
+  jumpChainId?: string
+  direct?: boolean
+}
+
+export interface PortForwardCreateResult {
+  ok: boolean
+  forward?: PortForwardRecord
+  error?: string
+}
+
+export interface PortForwardCloseResult {
+  ok: boolean
+  error?: string
+}
+
+export type PortForwardUpdateEvent =
+  | { type: 'upsert'; forward: PortForwardRecord }
+  | { type: 'remove'; id: string }
 
 export interface LocalFileEntry {
   name: string
@@ -713,6 +746,10 @@ export interface GGTermBridgeAPI {
   writeShellSession: (input: ShellWriteInput) => Promise<ShellSessionResult>
   readShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>
   closeShellSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
+  listPortForwards: () => Promise<PortForwardRecord[]>
+  createPortForward: (input: CreatePortForwardInput) => Promise<PortForwardCreateResult>
+  closePortForward: (forwardId: string) => Promise<PortForwardCloseResult>
+  onPortForwardUpdate: (listener: (event: PortForwardUpdateEvent) => void) => () => void
   getExecSessionView: (sessionId: string, after?: number) => Promise<ExecSessionViewResult>
   resizeShellSession: (input: ShellResizeInput) => Promise<{ ok: boolean; error?: string }>
   windowStartDrag: () => void

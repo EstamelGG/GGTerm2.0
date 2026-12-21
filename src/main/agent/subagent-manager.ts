@@ -37,6 +37,7 @@ import { createExternalMcpTools } from '../plugins/mcp-agent-tools'
 import type { McpClientManager, McpToolBinding } from '../plugins/mcp-client-manager'
 import { formatEnabledSkillLines, getEnabledSkills } from '../plugins/skills'
 import type { SshManager } from '../ssh/ssh-manager'
+import type { PortForwardManager } from '../ssh/port-forward-manager'
 import type { ApprovalGate } from './approval-gate'
 import { createModelDebugHooks } from './ai-debug-hooks'
 import {
@@ -97,6 +98,7 @@ export interface SubAgentParentContext {
   messageId: string
   approvalGate: ApprovalGate
   sshManager: SshManager
+  portForwardManager?: PortForwardManager
   localShellManager: LocalShellManager
   browserController: BrowserController | null
   approvalPolicy: ApprovalPolicy
@@ -617,6 +619,7 @@ export class SubAgentManager {
       const subExecutor = new AgentToolExecutor({
         db: this.db,
         sshManager: session.parentCtx.sshManager,
+        portForwardManager: session.parentCtx.portForwardManager,
         localShellManager: session.parentCtx.localShellManager,
         browserController: session.parentCtx.browserController,
         browserOwnerKey: browserOwnerKeyForSubAgent(session.run.threadId, session.run.id),
@@ -692,6 +695,17 @@ export class SubAgentManager {
               updatedAt: Date.now()
             }
             this.emitRun(session.run, session.parentCtx)
+            return
+          }
+
+          if (part.type === 'topology') {
+            const prefix = `subagent-${session.run.id}-`
+            if (!part.id.startsWith(prefix)) {
+              session.parentCtx.upsertParentPart({
+                ...part,
+                id: `${prefix}${part.id}`
+              })
+            }
           }
         },
         onAuditUpdate: session.parentCtx.onAuditUpdate,

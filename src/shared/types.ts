@@ -61,6 +61,25 @@ export type DrawerTabKind =
   | 'files'
   | 'audit'
   | 'metrics'
+  | 'port-forward'
+
+export type PortForwardDirection = 'local' | 'remote'
+export type PortForwardStatus = 'starting' | 'active' | 'error'
+
+export interface PortForwardRecord {
+  id: string
+  direction: PortForwardDirection
+  hostId: string
+  hostAlias: string
+  bindAddress: string
+  bindPort: number
+  targetHost: string
+  targetPort: number
+  status: PortForwardStatus
+  error?: string
+  createdAt: number
+  startedAt?: number
+}
 
 export type ViewLoadState = 'ready' | 'loading' | 'error'
 
@@ -216,6 +235,54 @@ export interface PendingMessage {
   imageCount: number
 }
 
+export type TopologyNodeKind =
+  | 'internet'
+  | 'cloud'
+  | 'network'
+  | 'gateway'
+  | 'router'
+  | 'firewall'
+  | 'switch'
+  | 'load-balancer'
+  | 'server'
+  | 'host'
+  | 'database'
+  | 'storage'
+  | 'service'
+  | 'client'
+  | 'container'
+  | 'custom'
+
+export type TopologyStatus = 'neutral' | 'active' | 'success' | 'warning' | 'error'
+
+export type TopologyGroupTone = 'neutral' | 'blue' | 'green' | 'amber' | 'red' | 'purple'
+
+export interface TopologyNode {
+  id: string
+  label: string
+  kind?: TopologyNodeKind
+  detail?: string
+  status?: TopologyStatus
+  group?: string
+  layer?: number
+}
+
+export interface TopologyEdge {
+  id?: string
+  from: string
+  to: string
+  label?: string
+  direction?: 'forward' | 'both' | 'none'
+  style?: 'solid' | 'dashed' | 'dotted'
+  status?: TopologyStatus
+}
+
+export interface TopologyGroup {
+  id: string
+  label: string
+  tone?: TopologyGroupTone
+}
+
 export type MessagePart =
   | {
       id: string
@@ -309,6 +376,18 @@ export type MessagePart =
       afterTokens?: number
       compactedMessageCount?: number
       error?: string
+    }
+  | {
+      id: string
+      type: 'topology'
+      toolCallId?: string
+      diagramId?: string
+      title?: string
+      caption?: string
+      nodes: TopologyNode[]
+      edges: TopologyEdge[]
+      groups?: TopologyGroup[]
+      updatedAt?: number
     }
 
 export interface ChatMessage {

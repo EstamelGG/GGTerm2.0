@@ -5,6 +5,7 @@ import {
   useRef,
   useState,
   type FormEvent,
+  type MouseEvent as ReactMouseEvent,
   type UIEvent
 } from 'react'
 import { createPortal } from 'react-dom'
@@ -537,6 +538,7 @@ export function SecondaryViews({
   const [copiedHostIpId, setCopiedHostIpId] = useState<string | null>(null)
   const [hostContextMenu, setHostContextMenu] = useState<{
     host: HostRecord
+    hosts: HostRecord[]
     x: number
     y: number
   } | null>(null)
@@ -544,10 +546,13 @@ export function SecondaryViews({
     Record<string, { status: 'testing' | 'ok' | 'fail'; label: string }>
   >({})
   const [leavingHostIds, setLeavingHostIds] = useState<Set<string>>(() => new Set())
-  const [confirmDeleteHost, setConfirmDeleteHost] = useState<HostRecord | null>(null)
+  const [selectedHostIds, setSelectedHostIds] = useState<Set<string>>(() => new Set())
+  const [confirmDeleteHosts, setConfirmDeleteHosts] = useState<HostRecord[] | null>(null)
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<HostFolder | null>(null)
   const [hostAssetsExportOpen, setHostAssetsExportOpen] = useState(false)
   const copiedHostIpTimerRef = useRef<number | null>(null)
+  const hostRangeAnchorRef = useRef<HTMLElement | null>(null)
+  const hostListRef = useRef<HTMLDivElement>(null)
 
   const [creatingFolderParent, setCreatingFolderParent] = useState<string | null | undefined>(
     undefined
@@ -795,6 +800,61 @@ export function SecondaryViews({
     }
   }, [hostContextMenu])
 
+  useEffect(() => {
+    if (activeNav !== 'hosts') {
+      hostRangeAnchorRef.current = null
+      setSelectedHostIds((prev) => (prev.size > 0 ? new Set() : prev))
+      return
+    }
+    const validIds = new Set(hosts.map((host) => host.id))
+    setSelectedHostIds((prev) => {
+      if (prev.size === 0) return prev
+      let changed = false
+      const next = new Set<string>()
+      for (const id of prev) {
+        if (validIds.has(id)) next.add(id)
+        else changed = true
+      }
+      return changed ? next : prev
+    })
+  }, [activeNav, hosts])
+
+  useEffect(() => {
+    if (
+      activeNav !== 'hosts' ||
+      selectedHostIds.size === 0 ||
+      hostContextMenu ||
+      confirmDeleteHosts
+    ) {
+      return
+    }
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      const target = event.target as HTMLElement | null
+      if (
+        target &&
+        (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
+      ) {
+        return
+      }
+      clearHostSelection()
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      if (target.closest('[data-host-selectable="true"]')) return
+      if (target.closest('[data-host-menu="true"]')) return
+      if (target.closest('[role="menu"]')) return
+      clearHostSelection()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    document.addEventListener('mousedown', onPointerDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown, true)
+    }
+  }, [activeNav, confirmDeleteHosts, hostContextMenu, selectedHostIds.size])
+
   const folderHostIdsMap = useMemo(() => {
     const map = new Map<string, string[]>()
     for (const folder of folders) {
@@ -862,6 +922,99 @@ export function SecondaryViews({
   }, [normalizedHostQuery, hosts, folders])
 
   const anyAssetFolderExpanded = folders.some((f) => Boolean(expandedAssetFolders[f.id]))
+
+  const clearHostSelection = () => {
+    hostRangeAnchorRef.current = null
+    setSelectedHostIds((prev) => (prev.size > 0 ? new Set() : prev))
+  }
+
+  const getVisibleHostRows = (): HTMLElement[] => {
+    const container = hostListRef.current
+    if (!container) return []
+    return Array.from(
+      container.querySelectorAll<HTMLElement>('[data-host-selectable="true"]')
+    ).filter((node) => {
+      if (!node.dataset.hostId) return false
+      if (node.closest('[aria-hidden="true"]')) return false
+      const rect = node.getBoundingClientRect()
+      return rect.width > 0 && rect.height > 0
+    })
+  }
+
+  const selectHostRangeTo = (
+    target: HTMLElement | null,
+    hostId: string,
+    additive: boolean
+  ) => {
+    const applySingle = () => {
+      setSelectedHostIds((prev) => {
+        if (!additive) return new Set([hostId])
+        const next = new Set(prev)
+        next.add(hostId)
+        return next
+      })
+    }
+    if (!target) {
+      applySingle()
+      return
+    }
+    const rows = getVisibleHostRows()
+    const anchorEl =
+      hostRangeAnchorRef.current && hostRangeAnchorRef.current.isConnected
+        ? hostRangeAnchorRef.current
+        : null
+    const anchorIndex = anchorEl ? rows.indexOf(anchorEl) : -1
+    const targetIndex = rows.indexOf(target)
+    if (anchorIndex < 0 || targetIndex < 0) {
+      hostRangeAnchorRef.current = target
+      applySingle()
+      return
+    }
+    const start = Math.min(anchorIndex, targetIndex)
+    const end = Math.max(anchorIndex, targetIndex)
+    const rangeIds = rows
+      .slice(start, end + 1)
+      .map((row) => row.dataset.hostId)
+      .filter((item): item is string => Boolean(item))
+    setSelectedHostIds((prev) => {
+      const next = additive ? new Set(prev) : new Set<string>()
+      for (const rangeId of rangeIds) next.add(rangeId)
+      return next
+    })
+  }
+
+  const handleHostRowClick = (
+    event: ReactMouseEvent<HTMLDivElement>,
+    host: HostRecord,
+    row: HTMLElement | null
+  ) => {
+    const additive = event.metaKey || event.ctrlKey
+    if (event.shiftKey) {
+      event.preventDefault()
+      selectHostRangeTo(row, host.id, additive)
+      return
+    }
+    if (additive) {
+      event.preventDefault()
+      setSelectedHostIds((prev) => {
+        const next = new Set(prev)
+        if (next.has(host.id)) {
+          next.delete(host.id)
+          return next
+        }
+        if (next.size === 0 && selectedHostId && hosts.some((item) => item.id === selectedHostId)) {
+          next.add(selectedHostId)
+        }
+        next.add(host.id)
+        return next
+      })
+      hostRangeAnchorRef.current = row
+      return
+    }
+    if (selectedHostIds.size > 0) clearHostSelection()
+    hostRangeAnchorRef.current = row
+    onSelectHost(host.id)
+  }
 
   const handleTestHostDefault = async (host: HostRecord) => {
     setHostTestStatus((prev) => ({
@@ -991,7 +1144,7 @@ export function SecondaryViews({
         role="menuitem"
         onClick={() => {
           closeHostMenus()
-          setConfirmDeleteHost(host)
+          setConfirmDeleteHosts([host])
         }}
         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
       >
@@ -1000,6 +1153,63 @@ export function SecondaryViews({
       </button>
     </>
   )
+
+  const renderMultiHostMenuItems = (targets: HostRecord[]) => {
+    const allPinned = targets.every((host) => host.isPinned)
+    return (
+      <>
+        <div className="px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink-secondary)]">
+          已选择 {targets.length} 台主机
+        </div>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            closeHostMenus()
+            const nextPinned = !allPinned
+            void Promise.all(
+              targets
+                .filter((host) => Boolean(host.isPinned) !== nextPinned)
+                .map((host) => onToggleHostPin(host.id))
+            )
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+        >
+          {allPinned ? (
+            <PinOffIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+          ) : (
+            <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+          )}
+          <span>{allPinned ? '取消置顶所选主机' : '置顶所选主机'}</span>
+        </button>
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            closeHostMenus()
+            void Promise.all(targets.map((host) => handleTestHostDefault(host)))
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+        >
+          <MetricsPulseIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+          <span>测试所选连接</span>
+        </button>
+        <div className="my-1 border-t border-[var(--border-hairline)]" />
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            closeHostMenus()
+            setConfirmDeleteHosts(targets)
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
+        >
+          <TrashIcon size={12} className="shrink-0" />
+          <span>永久删除 {targets.length} 台主机</span>
+        </button>
+      </>
+    )
+  }
 
   const handleToggleAllAssetFolders = () => {
     if (anyAssetFolderExpanded) {
@@ -1059,7 +1269,8 @@ export function SecondaryViews({
   }
 
   const renderHostRow = (host: HostRecord, depth: number) => {
-    const isSelected = selectedHostId === host.id
+    const isSelected =
+      selectedHostIds.size > 0 ? selectedHostIds.has(host.id) : selectedHostId === host.id
     const isMenuOpen = hostContextMenu?.host.id === host.id
     const isLeaving = leavingHostIds.has(host.id)
     const activeAgentCount = activeSubAgentCountByHost.get(host.id) ?? 0
@@ -1069,28 +1280,45 @@ export function SecondaryViews({
     return (
       <Collapse key={host.id} open={!isLeaving} allowOverflowWhenOpen>
         <div
-          onClick={() => onSelectHost(host.id)}
+          data-host-selectable="true"
+          data-host-id={host.id}
+          onClick={(event) => handleHostRowClick(event, host, event.currentTarget)}
           onContextMenu={(event) => {
             event.preventDefault()
             event.stopPropagation()
+            hostRangeAnchorRef.current = event.currentTarget
+            const wasSelected = selectedHostIds.has(host.id)
+            const selectedTargets = wasSelected
+              ? hosts.filter((item) => selectedHostIds.has(item.id))
+              : [host]
+            const targets = selectedTargets.some((item) => item.id === host.id)
+              ? selectedTargets
+              : [host]
+            if (!wasSelected) setSelectedHostIds(new Set([host.id]))
             setHostContextMenu({
               host,
-              x: Math.max(8, Math.min(event.clientX, window.innerWidth - 156)),
+              hosts: targets,
+              x: Math.max(
+                8,
+                Math.min(event.clientX, window.innerWidth - (targets.length > 1 ? 200 : 156))
+              ),
               y: Math.max(8, Math.min(event.clientY, window.innerHeight - 268))
             })
           }}
           aria-selected={isSelected}
-          className={`group relative flex h-10 cursor-pointer items-center gap-2 rounded-xl px-2 text-[13.5px] transition-colors ${
+          className={`group relative flex h-10 cursor-pointer select-none items-center gap-2 rounded-xl px-2 text-[13.5px] ${
             isRoot ? 'mx-1.5' : 'mr-2'
           } ${
-            isSelected ? 'bg-[var(--accent-soft-bg)]' : 'hover:bg-[var(--bg-subtle)]/65'
+            isSelected
+              ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
+              : 'text-[var(--ink-primary)] hover:bg-[var(--sidebar-hover-bg)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
           }`}
         >
           <span aria-hidden="true" className="h-3 w-3 shrink-0" />
           <span
-            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg transition-colors ${
+            className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg ${
               isSelected
-                ? 'bg-[var(--bg-elevated)] text-[var(--accent-soft-ink)]'
+                ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)]'
                 : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
             }`}
           >
@@ -1185,21 +1413,33 @@ export function SecondaryViews({
               title="更多"
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect()
-                setHostContextMenu((current) =>
-                  current?.host.id === host.id
-                    ? null
-                    : {
-                        host,
-                        x: Math.max(
-                          8,
-                          Math.min(rect.right - 132, window.innerWidth - 144)
-                        ),
-                        y: Math.max(
-                          8,
-                          Math.min(rect.bottom + 4, window.innerHeight - 268)
-                        )
-                      }
-                )
+                if (hostContextMenu?.host.id === host.id) {
+                  setHostContextMenu(null)
+                  return
+                }
+                const wasSelected = selectedHostIds.has(host.id)
+                const selectedTargets = wasSelected
+                  ? hosts.filter((item) => selectedHostIds.has(item.id))
+                  : [host]
+                const targets = selectedTargets.some((item) => item.id === host.id)
+                  ? selectedTargets
+                  : [host]
+                if (!wasSelected) setSelectedHostIds(new Set([host.id]))
+                setHostContextMenu({
+                  host,
+                  hosts: targets,
+                  x: Math.max(
+                    8,
+                    Math.min(
+                      rect.right - (targets.length > 1 ? 192 : 144),
+                      window.innerWidth - (targets.length > 1 ? 200 : 152)
+                    )
+                  ),
+                  y: Math.max(
+                    8,
+                    Math.min(rect.bottom + 4, window.innerHeight - 268)
+                  )
+                })
               }}
               className={`inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
                 isMenuOpen ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]' : ''
@@ -1513,7 +1753,10 @@ export function SecondaryViews({
             </div>
           </div>
 
-          <div className="@container flex-1 overflow-y-auto px-4 py-3 [overflow-anchor:none] [scrollbar-gutter:stable]">
+          <div
+            ref={hostListRef}
+            className="@container flex-1 overflow-y-auto px-4 py-3 [overflow-anchor:none] [scrollbar-gutter:stable]"
+          >
             <div className="mx-auto max-w-[780px] space-y-3">
               {creatingFolderParent !== undefined && (
                 <form
@@ -1580,7 +1823,7 @@ export function SecondaryViews({
                   {searchFilter ? '无匹配结果' : '暂无主机'}
                 </div>
               ) : (
-                <div className="overflow-visible rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
+                <div className="overflow-visible rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] select-none">
                   {renderAssetTree(null)}
                 </div>
               )}
@@ -1853,51 +2096,74 @@ export function SecondaryViews({
         createPortal(
           <div
             role="menu"
-            aria-label={`${hostContextMenu.host.alias} 操作`}
+            aria-label={
+              hostContextMenu.hosts.length > 1
+                ? `已选择 ${hostContextMenu.hosts.length} 台主机的操作`
+                : `${hostContextMenu.host.alias} 操作`
+            }
             data-host-context-menu="true"
             onMouseDown={(event) => event.stopPropagation()}
             onContextMenu={(event) => {
               event.preventDefault()
               event.stopPropagation()
             }}
-            className="fixed z-[95] flex w-36 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
+            className={`fixed z-[95] flex flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none ${
+              hostContextMenu.hosts.length > 1 ? 'w-48' : 'w-36'
+            }`}
             style={{
               left: `${hostContextMenu.x}px`,
               top: `${hostContextMenu.y}px`,
               boxShadow: 'var(--shadow-popover)'
             }}
           >
-            {renderHostMenuItems(hostContextMenu.host)}
+            {hostContextMenu.hosts.length > 1
+              ? renderMultiHostMenuItems(hostContextMenu.hosts)
+              : renderHostMenuItems(hostContextMenu.host)}
           </div>,
           document.body
         )}
 
       <ConfirmDialog
-        open={Boolean(confirmDeleteHost)}
-        title={confirmDeleteHost ? `删除主机「${confirmDeleteHost.alias}」？` : ''}
-        description={
-          confirmDeleteHost
-            ? `主机资产「${confirmDeleteHost.alias}」（${confirmDeleteHost.username}@${confirmDeleteHost.hostname}:${confirmDeleteHost.port}）将被永久删除，无法恢复。`
+        open={Boolean(confirmDeleteHosts)}
+        title={
+          confirmDeleteHosts
+            ? confirmDeleteHosts.length === 1
+              ? `删除主机「${confirmDeleteHosts[0]!.alias}」？`
+              : `永久删除 ${confirmDeleteHosts.length} 台主机？`
             : ''
         }
-        confirmLabel="删除主机"
+        description={
+          confirmDeleteHosts
+            ? confirmDeleteHosts.length === 1
+              ? `主机资产「${confirmDeleteHosts[0]!.alias}」（${confirmDeleteHosts[0]!.username}@${confirmDeleteHosts[0]!.hostname}:${confirmDeleteHosts[0]!.port}）将被永久删除，无法恢复。`
+              : `已选择的 ${confirmDeleteHosts.length} 台主机及其配置将被永久删除，无法恢复。`
+            : ''
+        }
+        confirmLabel={
+          confirmDeleteHosts && confirmDeleteHosts.length > 1
+            ? `删除 ${confirmDeleteHosts.length} 台主机`
+            : '删除主机'
+        }
         tone="danger"
-        onCancel={() => setConfirmDeleteHost(null)}
+        onCancel={() => setConfirmDeleteHosts(null)}
         onConfirm={() => {
-          const host = confirmDeleteHost
-          setConfirmDeleteHost(null)
-          if (!host) return
+          const targets = confirmDeleteHosts
+          setConfirmDeleteHosts(null)
+          if (!targets || targets.length === 0) return
+          const ids = targets.map((host) => host.id)
+          clearHostSelection()
           setLeavingHostIds((prev) => {
             const next = new Set(prev)
-            next.add(host.id)
+            for (const id of ids) next.add(id)
             return next
           })
           window.setTimeout(() => {
-            void onDeleteHost(host.id)
-            setLeavingHostIds((prev) => {
-              const next = new Set(prev)
-              next.delete(host.id)
-              return next
+            void Promise.all(targets.map((host) => onDeleteHost(host.id))).finally(() => {
+              setLeavingHostIds((prev) => {
+                const next = new Set(prev)
+                for (const id of ids) next.delete(id)
+                return next
+              })
             })
           }, 185)
         }}
