@@ -89,6 +89,15 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_thread_created
   ON messages(thread_id, created_at);
 
+CREATE TABLE IF NOT EXISTS thread_project_scopes (
+  thread_id TEXT PRIMARY KEY,
+  project_id TEXT,
+  project_name TEXT,
+  prompt_hash TEXT,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS subagent_runs (
   id TEXT PRIMARY KEY,
   thread_id TEXT NOT NULL,

@@ -189,7 +189,7 @@ export function TitleBar({
   ]
 
   const navButtonClass =
-    'inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30 disabled:hover:bg-transparent'
+    'inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)] disabled:opacity-30 disabled:hover:bg-transparent'
 
   return (
     <>
@@ -257,7 +257,7 @@ export function TitleBar({
                   className={`inline-flex h-7 items-center rounded-md px-2 text-[13px] transition-colors ${
                     openMenu === menu.key
                       ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
-                      : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
                   {menu.label}
@@ -302,7 +302,7 @@ export function TitleBar({
               onClick={() => bridge.windowMinimize()}
               aria-label="最小化"
               title="最小化"
-              className="inline-flex h-full w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-full w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
               <MinimizeGlyph />
             </button>
@@ -311,7 +311,7 @@ export function TitleBar({
               onClick={() => bridge.windowToggleMaximize()}
               aria-label={isMaximized ? '向下还原' : '最大化'}
               title={isMaximized ? '向下还原' : '最大化'}
-              className="inline-flex h-full w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-full w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
               {isMaximized ? <RestoreGlyph /> : <MaximizeGlyph />}
             </button>

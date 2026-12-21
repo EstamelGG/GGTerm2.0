@@ -50,7 +50,12 @@ import { LeftSidebar } from './components/LeftSidebar'
 import { LocalFileActionsProvider } from './components/LocalFileActions'
 import { RightDrawer, type AuditFocusRequest } from './components/RightDrawer'
 import { SecondaryViews } from './components/SecondaryViews'
-import { SettingsPage, type SettingsSection } from './components/SettingsPage'
+import {
+  SettingsContent,
+  SettingsSidebar,
+  type SettingsJumpTarget,
+  type SettingsSection
+} from './components/SettingsPage'
 import { TitleBar } from './components/TitleBar'
 import { WorkspaceLayout } from './components/WorkspaceLayout'
 import { TooltipLayer } from './components/TooltipLayer'
@@ -88,6 +93,7 @@ import { getBridge } from './state/bridge'
 import { closeShellPane } from './state/shell-sessions'
 
 const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 80
+const SIDEBAR_GLASS_ALPHA = 56
 const DRAWER_DRAG_MIN_WIDTH = 350
 const DRAWER_COLLAPSE_DRAG_OVERSHOOT = 80
 const SIDEBAR_MIN_WIDTH = 200
@@ -152,7 +158,7 @@ export function App() {
     const initial = (
       window as Window & {
         __GGTERM_INITIAL_APPEARANCE__?: Partial<
-          Pick<AppSettings, 'theme' | 'themePreset' | 'customBackground'>
+          Pick<AppSettings, 'theme' | 'themePreset'>
         >
       }
     ).__GGTERM_INITIAL_APPEARANCE__
@@ -162,9 +168,6 @@ export function App() {
       }
       if (initial.themePreset) {
         base.themePreset = initial.themePreset
-      }
-      if (initial.customBackground !== undefined) {
-        base.customBackground = initial.customBackground
       }
     }
     return base
@@ -436,6 +439,7 @@ export function App() {
   const [selectedAssetHostId, setSelectedAssetHostId] = useState<string | null>(null)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
+  const [settingsPendingJump, setSettingsPendingJump] = useState<SettingsJumpTarget | null>(null)
   const [hostPickerOpen, setHostPickerOpen] = useState(false)
   const hostPickerConfirmedRef = useRef<((pickedAliases: string[]) => void) | null>(null)
   const [hostPickerMode, setHostPickerMode] = useState<'session' | 'project' | 'scheduled'>('session')
@@ -510,15 +514,16 @@ export function App() {
   const isHostsView = activeNav === 'hosts'
   const supportsRightDrawer = isChatView || isHostsView
   const showRightDrawer = supportsRightDrawer && drawerOpen
+  const visibleRightDrawer = showRightDrawer && !settingsOpen
   const layout = getDrawerLayout(
     viewportWidth,
     sidebarWidth,
-    sidebarOpen,
-    showRightDrawer,
+    settingsOpen ? true : sidebarOpen,
+    visibleRightDrawer,
     preferredDrawerWidth
   )
   const { leftVisible } = layout
-  const isDrawerFullscreen = showRightDrawer && (drawerFullscreen || layout.compact)
+  const isDrawerFullscreen = visibleRightDrawer && (drawerFullscreen || layout.compact)
   const layoutRef = useRef(layout)
   layoutRef.current = layout
   const handleOpenAuditEntry = useCallback(
@@ -807,14 +812,6 @@ export function App() {
 
   useEffect(() => {
     const root = document.documentElement
-    const customBackground = settings.customBackground
-      ? normalizeHexColor(settings.customBackground)
-      : null
-    const customForeground = settings.customForeground
-      ? normalizeHexColor(settings.customForeground)
-      : null
-    const effectiveCustomInk =
-      customForeground ?? (customBackground ? getReadableInk(customBackground) : null)
     const customAccent =
       settings.accentColor === 'custom'
         ? normalizeHexColor(settings.customAccentColor) ?? '#2563eb'
@@ -826,19 +823,6 @@ export function App() {
     root.dataset.fontSize = settings.fontSize
     root.dataset.fontFamily = settings.fontFamily
     root.dataset.reduceMotion = String(settings.reduceMotion)
-    root.dataset.customBg = String(Boolean(customBackground))
-    root.dataset.customInk = String(Boolean(effectiveCustomInk))
-
-    if (customBackground) {
-      root.style.setProperty('--custom-bg', customBackground)
-    } else {
-      root.style.removeProperty('--custom-bg')
-    }
-    if (effectiveCustomInk) {
-      root.style.setProperty('--custom-ink', effectiveCustomInk)
-    } else {
-      root.style.removeProperty('--custom-ink')
-    }
     if (customAccent) {
       root.style.setProperty('--custom-accent', customAccent)
       root.style.setProperty('--custom-accent-ink', getReadableInk(customAccent))
@@ -846,14 +830,21 @@ export function App() {
       root.style.removeProperty('--custom-accent')
       root.style.removeProperty('--custom-accent-ink')
     }
+    root.dataset.glass = 'true'
+    const rawSidebar = window.getComputedStyle(root).getPropertyValue('--bg-sidebar').trim()
+    if (rawSidebar) {
+      root.style.setProperty(
+        '--sidebar-glass-bg',
+        `color-mix(in srgb, ${rawSidebar} ${SIDEBAR_GLASS_ALPHA}%, transparent)`
+      )
+    }
     bridge.setNativeTheme?.(settings.theme)
     try {
       window.localStorage.setItem(
         'ggterm:appearance-cache',
         JSON.stringify({
           theme: settings.theme,
-          themePreset: settings.themePreset,
-          customBackground: settings.customBackground
+          themePreset: settings.themePreset
         })
       )
     } catch {
@@ -865,8 +856,6 @@ export function App() {
     settings.themePreset,
     settings.accentColor,
     settings.customAccentColor,
-    settings.customBackground,
-    settings.customForeground,
     settings.fontFamily,
     settings.fontSize,
     settings.reduceMotion,
@@ -1250,8 +1239,18 @@ export function App() {
 
   const openSettings = (section: SettingsSection = 'appearance') => {
     setSettingsSection(section)
+    setSettingsPendingJump(null)
     setSettingsOpen(true)
   }
+
+  const closeSettings = () => {
+    setSettingsOpen(false)
+    setSettingsPendingJump(null)
+  }
+
+  const handleSettingsPendingJumpHandled = useCallback(() => {
+    setSettingsPendingJump(null)
+  }, [])
 
   const handleSaveSettings = async (patch: Partial<AppSettings> & { apiKey?: string }) => {
     const updated = await bridge.updateSettings(patch)
@@ -1973,7 +1972,6 @@ export function App() {
   const handleDeleteThreads = async (threadIds: string[]) => {
     if (threadIds.length === 0) return
     const idSet = new Set(threadIds)
-    await Promise.all(threadIds.map((threadId) => bridge.deleteThread(threadId)))
     setThreads((prev) => prev.filter((thread) => !idSet.has(thread.id)))
     setMessagesByThread((prev) => {
       const next = { ...prev }
@@ -1985,6 +1983,7 @@ export function App() {
     if (activeThreadId && idSet.has(activeThreadId)) {
       handleStartTempChat()
     }
+    await Promise.all(threadIds.map((threadId) => bridge.deleteThread(threadId)))
   }
 
   const persistSessionModelSelection = async (selection: {
@@ -2512,7 +2511,7 @@ export function App() {
       onOpenSettings={() => openSettings()}
       theme={effectiveTheme}
       onToggleTheme={() => void handleToggleTheme()}
-      drawerOpen={showRightDrawer}
+      drawerOpen={visibleRightDrawer}
       onToggleDrawer={() => {
         if (isDrawerFullscreen) {
           setDrawerFullscreen(false)
@@ -2545,14 +2544,14 @@ export function App() {
         onDoubleClick={(event) => {
           if (windowDragRegion(event.target)) bridge.windowToggleMaximize()
         }}
-        className={`flex h-dvh w-screen flex-col overflow-hidden text-[var(--ink-primary)] ${
-          isElectronDarwin ? 'mac-window bg-[var(--bg-sidebar)]' : 'bg-[var(--bg-canvas)]'
+        className={`flex h-dvh w-screen flex-col overflow-hidden bg-[var(--sidebar-glass-bg)] text-[var(--ink-primary)] ${
+          isElectronDarwin ? 'mac-window' : ''
         }`}
       >
         <WorkspaceLayout
           integratedTitleBar={isElectronDarwin}
           layout={layout}
-          drawerOpen={showRightDrawer}
+          drawerOpen={visibleRightDrawer}
           drawerFullscreen={isDrawerFullscreen}
           resizingSidebar={isResizingSidebar && !sidebarSnapAnimating}
           resizingDrawer={isResizingDrawer && !drawerSnapAnimating}
@@ -2570,27 +2569,23 @@ export function App() {
           }}
           onResetDrawer={() => setPreferredDrawerWidth(null)}
           titleBar={titleBar}
-          settings={settingsOpen && (
-            <SettingsPage
-              integratedTitleBar={isElectronDarwin}
-              settings={settings}
-              effectiveTheme={effectiveTheme}
-              models={modelPresets}
-              initialSection={settingsSection}
-              onClose={() => setSettingsOpen(false)}
-              onSave={handleSaveSettings}
-              onDiscoverModels={(input) => bridge.discoverModels(input)}
-              onScanSkills={() => bridge.scanSkills()}
-              onCreateSkill={(input) => bridge.createSkill(input)}
-              onUpdateSkill={(input) => bridge.updateSkill(input)}
-              onReadSkill={(path) => bridge.readSkill(path)}
-              onTestMcpServer={(config) => bridge.testMcpServer(config)}
-              onGetMcpGatewayStatus={() => bridge.getMcpGatewayStatus()}
-              onPickDirectory={() => bridge.pickLocalDirectory()}
-            />
-          )}
           sidebar={
-            <LeftSidebar
+            settingsOpen ? (
+              <SettingsSidebar
+                integratedTitleBar={isElectronDarwin}
+                activeSection={settingsSection}
+                onSelectSection={(section) => {
+                  setSettingsPendingJump(null)
+                  setSettingsSection(section)
+                }}
+                onJumpToSetting={(section, name) => {
+                  setSettingsSection(section)
+                  setSettingsPendingJump({ section, name })
+                }}
+                onClose={closeSettings}
+              />
+            ) : (
+              <LeftSidebar
               integratedTitleBar={isElectronDarwin}
               activeNav={activeNav}
               activeProjectId={activeProjectId}
@@ -2639,7 +2634,8 @@ export function App() {
               onToggleActivityView={() => setActivityView((prev) => !prev)}
               onChangeTheme={(theme) => void handleChangeTheme(theme)}
               onOpenSettings={() => openSettings()}
-            />
+              />
+            )
           }
           drawer={
             <RightDrawer
@@ -2666,7 +2662,7 @@ export function App() {
               browserDownloads={browserDownloads}
               onToggleBrowserFavorite={handleToggleBrowserFavorite}
               onClearBrowserHistory={handleClearBrowserHistory}
-              isOpen={showRightDrawer}
+              isOpen={visibleRightDrawer}
               isFullscreen={isDrawerFullscreen}
               revealFlashNonce={drawerRevealFlashNonce}
               sessionLocalDirs={selectedLocalDirs}
@@ -2727,7 +2723,25 @@ export function App() {
             />
           }
         >
-          {isChatView ? (
+          {settingsOpen ? (
+            <SettingsContent
+              integratedTitleBar={isElectronDarwin}
+              settings={settings}
+              activeSection={settingsSection}
+              pendingJump={settingsPendingJump}
+              onPendingJumpHandled={handleSettingsPendingJumpHandled}
+              models={modelPresets}
+              onSave={handleSaveSettings}
+              onDiscoverModels={(input) => bridge.discoverModels(input)}
+              onScanSkills={() => bridge.scanSkills()}
+              onCreateSkill={(input) => bridge.createSkill(input)}
+              onUpdateSkill={(input) => bridge.updateSkill(input)}
+              onReadSkill={(path) => bridge.readSkill(path)}
+              onTestMcpServer={(config) => bridge.testMcpServer(config)}
+              onGetMcpGatewayStatus={() => bridge.getMcpGatewayStatus()}
+              onPickDirectory={() => bridge.pickLocalDirectory()}
+            />
+          ) : isChatView ? (
             <CenterStage
               activeProject={activeProject}
               activeThread={activeThread}

@@ -7,8 +7,6 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   themePreset: 'default',
   accentColor: 'blue',
   customAccentColor: '#2563eb',
-  customBackground: null,
-  customForeground: null,
   fontFamily: 'system',
   fontSize: 'standard',
   reduceMotion: false,

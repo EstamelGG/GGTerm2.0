@@ -59,12 +59,14 @@ import { aiDebugStore, normalizeAiDebugUsage } from './ai-debug-store'
 import { createModelDebugHooks } from './ai-debug-hooks'
 import { ContextCompactor, type CompactableMessage } from './context-compactor'
 import {
+  buildProjectScopeTransitionNotice,
   buildReasoningProviderOptions,
   buildScreenshotInjectionMessage,
   composeSystemPromptWithProject,
   createOpenAICompatibleModel,
   describeAgentError,
   formatAuthorizedHostLines,
+  projectScopeSnapshot,
   resolveThreadProjectPrompt
 } from './llm-helpers'
 import type { SubAgentManager } from './subagent-manager'
@@ -107,6 +109,7 @@ Application settings are out of scope; never attempt to change them.
 For local commands, use the local operating system details provided in the runtime context and only run platform-compatible commands.
 On a remote host, confirm the operating system, distribution, and package manager before running OS- or package-manager-specific commands; never assume apt, yum, dnf, or apk is available.
 ${RESOURCE_LINK_PROMPT_GUIDANCE} When linking a built-in slash command, use only these canonical names: ${BUILTIN_SLASH_COMMAND_NAMES}.
+Project instruction scope: project instructions are active only when they appear inside a <project-prompt project-id="...">...</project-prompt> block of this system prompt. If no <project-prompt> block is present (for example because this conversation is not in a project or was moved out), or if earlier assistant messages or context summaries contain project-specific formatting, suffixes, catchphrases, signatures, or rules that are not present in the active <project-prompt> block, do not continue or imitate them; follow only the base instructions, the active <project-prompt> block (if any), and the user's latest request.
 Reply in the user's language.`
 
 const MAX_COMPACTION_SUMMARY_CHARS = 4_000
@@ -640,9 +643,18 @@ export class AgentRuntime {
         .flatMap((message) => message.sourceIds ?? [message.id])
     }
 
+    const projectContext = resolveThreadProjectPrompt(this.db, thread?.id)
+    const projectScopeNotice = thread
+      ? buildProjectScopeTransitionNotice(
+          this.db.getThreadProjectScopeState(thread.id),
+          projectContext,
+          history.some((message) => message.role === 'assistant')
+        )
+      : null
     const systemPrompt = composeSystemPromptWithProject(
       STATIC_SYSTEM_PROMPT,
-      resolveThreadProjectPrompt(this.db, thread?.id)
+      projectContext,
+      projectScopeNotice
     )
 
     return {
@@ -680,6 +692,7 @@ export class AgentRuntime {
     hostAccountScope?: Record<string, string[]>
     maxSteps: number
     userGoal: string
+    hasPriorAssistantMessages: boolean
     abortSignal?: AbortSignal
     upsertPart: (part: MessagePart) => void
     onAuditUpdate: (entry: AuditLogEntry) => void
@@ -725,10 +738,18 @@ export class AgentRuntime {
       ...createExternalMcpTools(executor, params.mcpToolBindings ?? [])
     }
     const maxSteps = params.maxSteps
+    const projectContext = resolveThreadProjectPrompt(this.db, params.threadId)
+    const projectScopeNotice = buildProjectScopeTransitionNotice(
+      this.db.getThreadProjectScopeState(params.threadId),
+      projectContext,
+      params.hasPriorAssistantMessages
+    )
     const systemPrompt = composeSystemPromptWithProject(
       STATIC_SYSTEM_PROMPT,
-      resolveThreadProjectPrompt(this.db, params.threadId)
+      projectContext,
+      projectScopeNotice
     )
+    this.db.saveThreadProjectScopeState(params.threadId, projectScopeSnapshot(projectContext))
     let lastLowEfficiencyWarningStep = -10
     return new ToolLoopAgent({
       model: params.model,
@@ -1092,6 +1113,7 @@ export class AgentRuntime {
         hostAccountScope: params.hostAccountScope,
         maxSteps,
         userGoal,
+        hasPriorAssistantMessages: params.history.some((message) => message.role === 'assistant'),
         abortSignal: params.abortSignal,
         upsertPart,
         onAuditUpdate: params.onAuditUpdate,

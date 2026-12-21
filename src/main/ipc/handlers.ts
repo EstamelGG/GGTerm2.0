@@ -108,7 +108,11 @@ import type { AgentRuntime } from '../agent/runtime'
 import { aiDebugStore } from '../agent/ai-debug-store'
 import { ThreadTurns } from '../agent/thread-turns'
 import { predictNextUserMessage } from '../agent/composer-prediction'
-import { summarizeThreadTitle } from '../agent/thread-title'
+import {
+  deriveFallbackThreadTitle,
+  isThreadTitleGenerationFailure,
+  summarizeThreadTitle
+} from '../agent/thread-title'
 import type { SubAgentManager, SubAgentParentContext } from '../agent/subagent-manager'
 import {
   browserOwnerKeyForThread,
@@ -564,6 +568,32 @@ export function registerIpcHandlers(
     const rawMessages = db.listMessagesByThread(threadId)
     const roundCount = rawMessages.filter((message) => message.role === 'user').length
     if (roundCount === 0) return
+    const messages = rawMessages
+      .map((message) => ({
+        role: message.role,
+        content: message.parts
+          .filter(
+            (part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text'
+          )
+          .map((part) => part.text)
+          .join('\n')
+          .trim()
+      }))
+      .filter((message) => message.content.length > 0)
+    if (messages.length === 0) return
+
+    if (isThreadTitleGenerationFailure(thread.title)) {
+      const fallbackTitle = deriveFallbackThreadTitle(messages)
+      if (!fallbackTitle) return
+      if (thread.title === fallbackTitle) {
+        db.markThreadTitleAutoRound(threadId, roundCount)
+        return
+      }
+      const updated = db.setThreadAutoTitle(threadId, fallbackTitle, roundCount)
+      if (updated) sendThreadTitleUpdated(updated)
+      return
+    }
+
     const lastMessage = rawMessages[rawMessages.length - 1]
     if (
       lastMessage?.role === 'assistant' &&
@@ -589,34 +619,22 @@ export function registerIpcHandlers(
       const runtimeModel = resolveRuntimeModel(settings, thread.modelId || settings.selectedModelId)
       if (!runtimeModel.modelId) return
       const reasoningEffort = resolveReasoningEffortForModel(runtimeModel, 'none')
-      const messages = rawMessages
-        .map((message) => ({
-          role: message.role,
-          content: message.parts
-            .filter(
-              (part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text'
-            )
-            .map((part) => part.text)
-            .join('\n')
-            .trim()
-        }))
-        .filter((message) => message.content.length > 0)
-      if (messages.length === 0) return
 
       const controller = new AbortController()
       timer = setTimeout(() => controller.abort(), 15_000)
-      const title = await summarizeThreadTitle({
-        messages,
-        currentTitle: thread.title,
-        config: {
-          baseURL: runtimeModel.baseURL,
-          apiKey,
-          modelId: runtimeModel.modelId,
-          ...(runtimeModel.providerName ? { providerName: runtimeModel.providerName } : {}),
-          reasoningEffort
-        },
-        abortSignal: controller.signal
-      })
+      const title =
+        (await summarizeThreadTitle({
+          messages,
+          currentTitle: thread.title,
+          config: {
+            baseURL: runtimeModel.baseURL,
+            apiKey,
+            modelId: runtimeModel.modelId,
+            ...(runtimeModel.providerName ? { providerName: runtimeModel.providerName } : {}),
+            reasoningEffort
+          },
+          abortSignal: controller.signal
+        })) ?? deriveFallbackThreadTitle(messages)
       if (!title) return
 
       const currentThread = db.listThreads().find((item) => item.id === threadId)
@@ -773,7 +791,10 @@ export function registerIpcHandlers(
       titleBackfillStarted = true
       const titleCandidates = threads
         .filter(
-          (thread) => !thread.isArchived && db.getThreadTitleAutoRound(thread.id) === 0
+          (thread) =>
+            !thread.isArchived &&
+            (db.getThreadTitleAutoRound(thread.id) === 0 ||
+              isThreadTitleGenerationFailure(thread.title))
         )
         .slice(0, 20)
       if (titleCandidates.length > 0) {

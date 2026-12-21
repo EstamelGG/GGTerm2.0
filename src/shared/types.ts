@@ -168,6 +168,12 @@ export interface ThreadRecord extends ResourceScope {
   updatedAt: number
 }
 
+export interface ThreadProjectScopeState {
+  projectId: string | null
+  projectName?: string
+  promptHash?: string
+}
+
 export type ResourceAuthorizationKind = 'host' | 'directory' | 'file'
 
 export type ResourceAuthorizationSource =
@@ -613,8 +619,6 @@ export interface AppSettings {
   themePreset: ThemePreset
   accentColor: AccentColor
   customAccentColor: string
-  customBackground: string | null
-  customForeground: string | null
   fontFamily: FontFamily
   fontSize: FontSizeScale
   reduceMotion: boolean

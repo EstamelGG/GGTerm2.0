@@ -105,6 +105,11 @@ test('project prompt persists and follows thread project moves', async t => {
   const promptInA = composeSystemPromptWithProject(basePrompt, resolveThreadProjectPrompt(db, thread.id))
   assert.match(promptInA, /Prod Cluster/)
   assert.match(promptInA, /严禁直接重启/)
+  assert.match(
+    promptInA,
+    new RegExp(`<project-prompt project-id="${projA.id}" project-name="Prod Cluster">`)
+  )
+  assert.match(promptInA, /<\/project-prompt>/)
 
   // Move to project B: project B prompt takes effect, project A prompt is completely gone.
   db.moveThreadsToProject([thread.id], projB.id)
@@ -112,6 +117,8 @@ test('project prompt persists and follows thread project moves', async t => {
   assert.match(promptInB, /Staging/)
   assert.match(promptInB, /测试环境允许重建容器/)
   assert.doesNotMatch(promptInB, /严禁直接重启/)
+  assert.match(promptInB, new RegExp(`<project-prompt project-id="${projB.id}"`))
+  assert.doesNotMatch(promptInB, new RegExp(projA.id))
 
   // Move out of project: exact byte-identical base prompt with zero project instructions.
   db.moveThreadsToProject([thread.id], null)
@@ -123,6 +130,139 @@ test('project prompt persists and follows thread project moves', async t => {
   db.updateProject(projA.id, { prompt: '   ' })
   assert.equal(db.listProjects().find(p => p.id === projA.id)?.prompt, undefined)
   assert.equal(composeSystemPromptWithProject(basePrompt, resolveThreadProjectPrompt(db, thread.id)), basePrompt)
+})
+
+test('project prompt scope transitions tell the model to drop old project behaviors', async t => {
+  const load = await loadModules(t)
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const { createProjectRecord, createThreadRecord } = await load('/src/shared/records.ts')
+  const {
+    buildProjectScopeTransitionNotice,
+    composeSystemPromptWithProject,
+    projectScopeSnapshot,
+    resolveThreadProjectPrompt
+  } = await load('/src/main/agent/llm-helpers.ts')
+
+  const db = new GGTermDatabase(':memory:')
+  t.after(() => db.close())
+  const blank = { localDirs: [], localFiles: [], hosts: [], hostIds: [] }
+  const projA = db.insertProject(
+    createProjectRecord('proj-a', {
+      name: 'Prod Cluster',
+      prompt: '每次对话完成后，输出“喵～”',
+      ...blank
+    })
+  )
+  const projB = db.insertProject(
+    createProjectRecord('proj-b', {
+      name: 'Staging',
+      prompt: '输出英文总结',
+      ...blank
+    })
+  )
+  const thread = db.insertThread(
+    createThreadRecord('t-1', { title: '排查', projectId: projA.id, ...blank }, db.getSettings())
+  )
+  const basePrompt = 'BASE_SYSTEM_PROMPT'
+
+  const firstContext = resolveThreadProjectPrompt(db, thread.id)
+  assert.equal(firstContext?.projectId, projA.id)
+  assert.equal(
+    buildProjectScopeTransitionNotice(null, firstContext, false),
+    null,
+    'first turn has no prior assistant messages to correct'
+  )
+  db.saveThreadProjectScopeState(thread.id, projectScopeSnapshot(firstContext))
+  assert.deepEqual(db.getThreadProjectScopeState(thread.id), {
+    projectId: projA.id,
+    projectName: 'Prod Cluster',
+    promptHash: projectScopeSnapshot(firstContext).promptHash
+  })
+
+  const sameProjectNotice = buildProjectScopeTransitionNotice(
+    db.getThreadProjectScopeState(thread.id),
+    resolveThreadProjectPrompt(db, thread.id),
+    true
+  )
+  assert.equal(sameProjectNotice, null)
+
+  // Move out of the project: the old prompt and its catchphrase must be dropped explicitly.
+  db.moveThreadsToProject([thread.id], null)
+  const outsideContext = resolveThreadProjectPrompt(db, thread.id)
+  assert.equal(outsideContext, null)
+  const movedOutNotice = buildProjectScopeTransitionNotice(
+    db.getThreadProjectScopeState(thread.id),
+    outsideContext,
+    true
+  )
+  assert.match(movedOutNotice, /moved out of project "Prod Cluster"/)
+  assert.match(movedOutNotice, /do not continue or imitate/i)
+  assert.match(movedOutNotice, /catchphrases/i)
+  const movedOutPrompt = composeSystemPromptWithProject(basePrompt, outsideContext, movedOutNotice)
+  assert.match(movedOutPrompt, /\[Project Scope Notice\]/)
+  assert.doesNotMatch(movedOutPrompt, /<project-prompt\s+project-id=/)
+  assert.doesNotMatch(movedOutPrompt, /喵/)
+  assert.match(basePrompt, /^BASE_SYSTEM_PROMPT$/)
+
+  db.saveThreadProjectScopeState(thread.id, projectScopeSnapshot(outsideContext))
+  const afterMoveNotice = buildProjectScopeTransitionNotice(
+    db.getThreadProjectScopeState(thread.id),
+    resolveThreadProjectPrompt(db, thread.id),
+    true
+  )
+  assert.equal(afterMoveNotice, null)
+
+  // Move into another project and edit its prompt: each change produces a scope notice.
+  db.moveThreadsToProject([thread.id], projB.id)
+  const stagingContext = resolveThreadProjectPrompt(db, thread.id)
+  const movedInNotice = buildProjectScopeTransitionNotice(
+    db.getThreadProjectScopeState(thread.id),
+    stagingContext,
+    true
+  )
+  assert.match(movedInNotice, /moved into project "Staging"/)
+  const stagingPrompt = composeSystemPromptWithProject(basePrompt, stagingContext, movedInNotice)
+  assert.match(stagingPrompt, /输出英文总结/)
+  assert.doesNotMatch(stagingPrompt, /喵/)
+  assert.match(stagingPrompt, new RegExp(`<project-prompt project-id="${projB.id}"`))
+  db.saveThreadProjectScopeState(thread.id, projectScopeSnapshot(stagingContext))
+
+  db.updateProject(projB.id, { prompt: '输出英文总结，并附上风险等级' })
+  const updatedContext = resolveThreadProjectPrompt(db, thread.id)
+  const editedNotice = buildProjectScopeTransitionNotice(
+    db.getThreadProjectScopeState(thread.id),
+    updatedContext,
+    true
+  )
+  assert.match(editedNotice, /have been updated since the previous turn/)
+  const editedPrompt = composeSystemPromptWithProject(basePrompt, updatedContext, editedNotice)
+  assert.match(editedPrompt, /并附上风险等级/)
+  assert.doesNotMatch(editedPrompt, /输出英文总结\n<\/project_instructions>/)
+  db.saveThreadProjectScopeState(thread.id, projectScopeSnapshot(updatedContext))
+
+  db.moveThreadsToProject([thread.id], projA.id)
+  const switchedContext = resolveThreadProjectPrompt(db, thread.id)
+  const switchedNotice = buildProjectScopeTransitionNotice(
+    db.getThreadProjectScopeState(thread.id),
+    switchedContext,
+    true
+  )
+  assert.match(switchedNotice, /moved from project "Staging"/)
+  assert.match(switchedNotice, /to project "Prod Cluster"/)
+  const switchedPrompt = composeSystemPromptWithProject(basePrompt, switchedContext, switchedNotice)
+  assert.match(switchedPrompt, /喵～/)
+  assert.doesNotMatch(switchedPrompt, /并附上风险等级/)
+  assert.match(switchedPrompt, new RegExp(`<project-prompt project-id="${projA.id}"`))
+  assert.doesNotMatch(switchedPrompt, new RegExp(`<project-prompt project-id="${projB.id}"`))
+
+  // Legacy threads moved before scope tracking existed still get a reset notice outside projects.
+  const legacyNotice = buildProjectScopeTransitionNotice(null, null, true)
+  assert.match(legacyNotice, /not part of any project/)
+  assert.match(legacyNotice, /do not continue or imitate/i)
+
+  // Scope state is cleaned up with the thread.
+  db.deleteThread(thread.id)
+  assert.equal(db.getThreadProjectScopeState(thread.id), null)
 })
 
 test('explicit project resource updates persist to all project threads only', async t => {

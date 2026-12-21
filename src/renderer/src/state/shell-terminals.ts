@@ -151,7 +151,7 @@ export function observeTerminal({ host, term, fit }: TerminalSurface): () => voi
     attributes: true,
     attributeFilter: [
       'class', 'style', 'data-theme', 'data-theme-preset', 'data-accent',
-      'data-font-size', 'data-font-family', 'data-custom-bg', 'data-custom-ink'
+      'data-font-size', 'data-font-family'
     ]
   })
   update()

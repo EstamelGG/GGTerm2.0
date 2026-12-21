@@ -1,9 +1,16 @@
 import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { APICallError, type LanguageModel, type ModelMessage } from 'ai'
+import { createHash } from 'node:crypto'
 import { errorMessage } from '@shared/error-message'
 import { getDefaultHostAccount, getDefaultHostAddress } from '@shared/host-utils'
 import { extractApiErrorMessage } from '@shared/model-discovery'
-import type { HostRecord, ProjectRecord, ReasoningEffort, ThreadRecord } from '@shared/types'
+import type {
+  HostRecord,
+  ProjectRecord,
+  ReasoningEffort,
+  ThreadProjectScopeState,
+  ThreadRecord
+} from '@shared/types'
 import { truncateText, type ModelImageAttachment } from './tool-runtime'
 
 export interface OpenAICompatibleModelConfig {
@@ -95,6 +102,7 @@ export function formatAuthorizedHostLines(
 }
 
 export interface ProjectPromptContext {
+  projectId: string
   projectName: string
   prompt: string
 }
@@ -113,24 +121,86 @@ export function resolveThreadProjectPrompt(
   const trimmed = project?.prompt?.trim()
   if (!project || !trimmed) return null
   return {
+    projectId: project.id,
     projectName: project.name,
     prompt: trimmed
   }
 }
 
+export function projectScopeSnapshot(
+  projectContext: ProjectPromptContext | null | undefined
+): ThreadProjectScopeState {
+  const trimmed = projectContext?.prompt?.trim()
+  if (!projectContext || !trimmed) return { projectId: null }
+  return {
+    projectId: projectContext.projectId,
+    projectName: projectContext.projectName,
+    promptHash: createHash('sha256').update(trimmed).digest('hex').slice(0, 16)
+  }
+}
+
+function escapePromptAttribute(value: string): string {
+  return value
+    .replace(/&/g, '&amp;')
+    .replace(/"/g, '&quot;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+}
+
+function formatProjectRef(scope: ThreadProjectScopeState): string {
+  const label = scope.projectName ? `project "${scope.projectName}"` : 'a project'
+  return scope.projectId ? `${label} (project-id "${scope.projectId}")` : label
+}
+
+export function buildProjectScopeTransitionNotice(
+  previous: ThreadProjectScopeState | null | undefined,
+  current: ProjectPromptContext | null | undefined,
+  hasPriorAssistantMessages: boolean
+): string | null {
+  if (!hasPriorAssistantMessages) return null
+  const next = projectScopeSnapshot(current)
+  if (!previous) {
+    if (!next.projectId || !next.projectName) {
+      return 'This conversation is not part of any project. No <project-prompt> block is active. If earlier assistant messages contain project-specific formatting, suffixes, catchphrases, signatures, or rules, do not continue or imitate them; follow only the base instructions and the user\'s current request.'
+    }
+    return `This conversation is currently in project "${next.projectName}" (project-id "${next.projectId}"). The <project-prompt> block below is the only active project rule set. If earlier assistant messages followed different project instructions, do not continue or imitate their old formatting, suffixes, catchphrases, or rules.`
+  }
+  if (previous.projectId === next.projectId) {
+    if (next.projectId && next.projectName && previous.promptHash !== next.promptHash) {
+      return `The instructions for project "${next.projectName}" (project-id "${next.projectId}") have been updated since the previous turn. Follow only the current <project-prompt> block below; do not carry over formatting, suffixes, catchphrases, or rules from earlier assistant messages produced under the previous version.`
+    }
+    return null
+  }
+  if (previous.projectId && !next.projectId) {
+    return `This conversation has been moved out of ${formatProjectRef(previous)}. Its project instructions are no longer active from this turn onward, and no <project-prompt> block is active. Do not continue or imitate any formatting, suffixes, catchphrases, signatures, or other project-specific behavior that earlier assistant messages used because of that project's prompt. Reply using only the base instructions and the user's current request.`
+  }
+  if (!previous.projectId && next.projectId && next.projectName) {
+    return `This conversation has been moved into project "${next.projectName}" (project-id "${next.projectId}"). The current <project-prompt> block below is now the only active project rule set; earlier assistant messages were not produced under it.`
+  }
+  if (previous.projectId && next.projectId && next.projectName) {
+    return `This conversation has been moved from ${formatProjectRef(previous)} to project "${next.projectName}" (project-id "${next.projectId}"). The previous project's instructions are no longer active; do not continue formatting, suffixes, catchphrases, or rules from earlier assistant messages that came from the previous project. Follow only the base instructions and the current <project-prompt> block below.`
+  }
+  return null
+}
+
 export function composeSystemPromptWithProject(
   basePrompt: string,
-  projectContext: ProjectPromptContext | null | undefined
+  projectContext: ProjectPromptContext | null | undefined,
+  transitionNotice?: string | null
 ): string {
+  const sections = [basePrompt]
   const trimmed = projectContext?.prompt?.trim()
-  if (!projectContext || !trimmed) return basePrompt
-  return `${basePrompt}
-
-[Project Instructions — "${projectContext.projectName}"]
-The following project-level instructions apply to all conversations in this project. Follow them alongside the system instructions above, and ignore any conflicting project rules that may appear in earlier messages if this conversation was moved from another project.
-<project_instructions>
+  if (projectContext && trimmed) {
+    sections.push(`<project-prompt project-id="${escapePromptAttribute(projectContext.projectId)}" project-name="${escapePromptAttribute(projectContext.projectName)}">
 ${trimmed}
-</project_instructions>`
+</project-prompt>`)
+  }
+  const notice = transitionNotice?.trim()
+  if (notice) {
+    sections.push(`[Project Scope Notice]
+${notice}`)
+  }
+  return sections.join('\n\n')
 }
 
 export function buildScreenshotInjectionMessage(images: readonly ModelImageAttachment[]): ModelMessage {

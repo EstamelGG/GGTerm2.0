@@ -71,13 +71,26 @@ import { StatusIcon } from './StatusIcon'
 import { normalizeHexColor } from '../utils/color'
 import { appVersion, buildTime } from '../utils/app-metadata'
 
-interface SettingsPageProps {
+export interface SettingsJumpTarget {
+  section: SettingsSection
+  name: string
+}
+
+interface SettingsSidebarProps {
+  integratedTitleBar: boolean
+  activeSection: SettingsSection
+  onSelectSection: (section: SettingsSection) => void
+  onJumpToSetting: (section: SettingsSection, name: string) => void
+  onClose: () => void
+}
+
+interface SettingsContentProps {
   integratedTitleBar: boolean
   settings: AppSettings
-  effectiveTheme: 'light' | 'dark'
+  activeSection: SettingsSection
+  pendingJump: SettingsJumpTarget | null
+  onPendingJumpHandled: () => void
   models: ModelPreset[]
-  initialSection?: SettingsSection
-  onClose: () => void
   onSave: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<void>
   onDiscoverModels: (input: DiscoverModelsInput) => Promise<ModelDiscoveryResult>
   onScanSkills: () => Promise<SkillScanResult>
@@ -97,11 +110,6 @@ export type SettingsSection =
   | 'extensions'
   | 'general'
   | 'about'
-
-interface SettingJumpTarget {
-  section: SettingsSection
-  name: string
-}
 
 interface NavItem {
   id: SettingsSection
@@ -513,13 +521,142 @@ function ColorPill({
   )
 }
 
-export function SettingsPage({
+export function SettingsSidebar({
+  integratedTitleBar,
+  activeSection,
+  onSelectSection,
+  onJumpToSetting,
+  onClose
+}: SettingsSidebarProps) {
+  const [query, setQuery] = useState('')
+  const normalizedQuery = query.trim().toLowerCase()
+  const filteredGroups = useMemo(() => {
+    const terms = normalizedQuery.split(/\s+/).filter(Boolean)
+    if (terms.length === 0) {
+      return NAV_GROUPS.map((group) => ({
+        ...group,
+        items: group.items.map((item) => ({ ...item, matchedSettingNames: [] as string[] }))
+      }))
+    }
+    return NAV_GROUPS.map((group) => ({
+      ...group,
+      items: group.items
+        .map((item) => {
+          const searchableText = [item.label, item.keywords, ...item.settingNames]
+            .join(' ')
+            .toLowerCase()
+          if (!terms.every((term) => searchableText.includes(term))) return null
+          return {
+            ...item,
+            matchedSettingNames: item.settingNames.filter((name) =>
+              terms.every((term) => name.toLowerCase().includes(term))
+            )
+          }
+        })
+        .filter((item): item is NavItem & { matchedSettingNames: string[] } => item !== null)
+    })).filter((group) => group.items.length > 0)
+  }, [normalizedQuery])
+
+  return (
+    <aside
+      aria-label="设置导航"
+      className={`flex h-full w-full flex-col bg-transparent select-none ${
+        integratedTitleBar ? '' : 'border-r border-[var(--border-panel)]'
+      }`}
+    >
+      <div className="flex h-12 shrink-0 items-center px-2">
+        <button
+          type="button"
+          onClick={onClose}
+          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
+        >
+          <ChevronLeftIcon size={14} />
+          <span>返回应用</span>
+        </button>
+      </div>
+
+      <div className="px-3 pb-2">
+        <div className="relative">
+          <SearchIcon
+            size={13}
+            className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
+          />
+          <input
+            type="search"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+            placeholder="搜索设置"
+            aria-label="搜索设置"
+            className="h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-2.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
+          />
+        </div>
+      </div>
+
+      <nav
+        aria-label="设置分类"
+        className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3"
+      >
+        {filteredGroups.length === 0 ? (
+          <p className="px-2.5 py-4 text-[13px] text-[var(--ink-secondary)]">未找到相关设置</p>
+        ) : (
+          filteredGroups.map((group) => (
+            <div key={group.label} className="pt-3 first:pt-1">
+              <div className="px-2.5 pb-1 text-[12px] font-medium text-[var(--ink-secondary)]">
+                {group.label}
+              </div>
+              <div className="flex flex-col gap-0.5">
+                {group.items.map((item) => {
+                  const ItemIcon = item.icon
+                  const selected = activeSection === item.id
+                  return (
+                    <div key={item.id}>
+                      <button
+                        type="button"
+                        onClick={() => onSelectSection(item.id)}
+                        aria-current={selected ? 'page' : undefined}
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] transition-colors ${
+                          selected
+                            ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
+                            : 'text-[var(--ink-secondary)] hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
+                        }`}
+                      >
+                        <ItemIcon size={14} className="shrink-0" />
+                        <span className="truncate">{item.label}</span>
+                      </button>
+                      {item.matchedSettingNames.length > 0 && (
+                        <div className="ml-[17px] mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-2.5">
+                          {item.matchedSettingNames.map((settingName) => (
+                            <button
+                              key={settingName}
+                              type="button"
+                              title={settingName}
+                              onClick={() => onJumpToSetting(item.id, settingName)}
+                              className="w-full rounded-lg px-2 py-1 text-left text-[12.5px] leading-5 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
+                            >
+                              <span className="block truncate">{settingName}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
+                  )
+                })}
+              </div>
+            </div>
+          ))
+        )}
+      </nav>
+    </aside>
+  )
+}
+
+export function SettingsContent({
   integratedTitleBar,
   settings,
-  effectiveTheme,
+  activeSection,
+  pendingJump,
+  onPendingJumpHandled,
   models,
-  initialSection = 'appearance',
-  onClose,
   onSave,
   onDiscoverModels,
   onScanSkills,
@@ -529,11 +666,7 @@ export function SettingsPage({
   onTestMcpServer,
   onGetMcpGatewayStatus,
   onPickDirectory
-}: SettingsPageProps) {
-  const [activeSection, setActiveSection] = useState<SettingsSection>(initialSection)
-  const [query, setQuery] = useState('')
-  const [pendingJump, setPendingJump] = useState<SettingJumpTarget | null>(null)
-
+}: SettingsContentProps) {
   const [showApiKey, setShowApiKey] = useState(false)
   const [urlShaking, setUrlShaking] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
@@ -554,6 +687,7 @@ export function SettingsPage({
   const scannedOnceRef = useRef(settings.discoveredModels.length > 0)
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const mainRef = useRef<HTMLElement | null>(null)
+  const lastSectionRef = useRef(activeSection)
 
   const initialSavedModel = models.find((m) => m.id === settings.selectedModelId) ?? models[0]
   const savedReasoningEffort = resolveReasoningEffortForModel(
@@ -591,6 +725,12 @@ export function SettingsPage({
   }, [])
 
   useEffect(() => {
+    if (activeSection !== lastSectionRef.current) {
+      lastSectionRef.current = activeSection
+      if (!pendingJump || pendingJump.section !== activeSection) {
+        mainRef.current?.scrollTo({ top: 0, behavior: 'auto' })
+      }
+    }
     if (!pendingJump || activeSection !== pendingJump.section) return
 
     const frame = window.requestAnimationFrame(() => {
@@ -621,53 +761,11 @@ export function SettingsPage({
           flashTimerRef.current = null
         }, 1400)
       }
-      setPendingJump(null)
+      onPendingJumpHandled()
     })
 
     return () => window.cancelAnimationFrame(frame)
-  }, [activeSection, pendingJump, settings.reduceMotion])
-
-  const normalizedQuery = query.trim().toLowerCase()
-  const filteredGroups = useMemo(() => {
-    const terms = normalizedQuery.split(/\s+/).filter(Boolean)
-
-    if (terms.length === 0) {
-      return NAV_GROUPS.map((group) => ({
-        ...group,
-        items: group.items.map((item) => ({ ...item, matchedSettingNames: [] as string[] }))
-      }))
-    }
-
-    return NAV_GROUPS.map((group) => ({
-      ...group,
-      items: group.items
-        .map((item) => {
-          const searchableText = [item.label, item.keywords, ...item.settingNames]
-            .join(' ')
-            .toLowerCase()
-          if (!terms.every((term) => searchableText.includes(term))) return null
-
-          return {
-            ...item,
-            matchedSettingNames: item.settingNames.filter((name) => {
-              const normalizedName = name.toLowerCase()
-              return terms.every((term) => normalizedName.includes(term))
-            })
-          }
-        })
-        .filter((item): item is NavItem & { matchedSettingNames: string[] } => item !== null)
-    })).filter((group) => group.items.length > 0)
-  }, [normalizedQuery])
-
-  const selectSection = (section: SettingsSection) => {
-    setPendingJump(null)
-    setActiveSection(section)
-  }
-
-  const jumpToSetting = (section: SettingsSection, name: string) => {
-    setActiveSection(section)
-    setPendingJump({ section, name })
-  }
+  }, [activeSection, onPendingJumpHandled, pendingJump, settings.reduceMotion])
 
   const modelCatalog = useMemo(
     () => mergeModelPresets(models, scannedModels),
@@ -957,8 +1055,6 @@ export function SettingsPage({
     settings.theme !== 'system' ||
     settings.themePreset !== 'default' ||
     settings.accentColor !== 'blue' ||
-    settings.customBackground !== null ||
-    settings.customForeground !== null ||
     settings.fontFamily !== 'system' ||
     settings.fontSize !== 'standard' ||
     settings.reduceMotion
@@ -1004,8 +1100,6 @@ export function SettingsPage({
       themePreset: 'default',
       accentColor: 'blue',
       customAccentColor: DEFAULT_CUSTOM_ACCENT,
-      customBackground: null,
-      customForeground: null,
       fontFamily: 'system',
       fontSize: 'standard',
       reduceMotion: false
@@ -1104,54 +1198,6 @@ export function SettingsPage({
               onChange={(value) => void onSave({ customAccentColor: value })}
             />
           )}
-        </SettingRow>
-
-        <SettingRow
-          title="背景"
-          description="设置应用内容区域的背景颜色；未设置时跟随主题预设。"
-        >
-          {settings.customBackground && (
-            <button
-              type="button"
-              onClick={() => void onSave({ customBackground: null })}
-              aria-label="恢复主题背景"
-              title="恢复主题背景"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <RotateCcw size={13} />
-            </button>
-          )}
-          <ColorPill
-            value={settings.customBackground}
-            displayColor="var(--bg-canvas)"
-            inputColor={effectiveTheme === 'dark' ? '#1c1c1f' : '#ffffff'}
-            ariaLabel="背景颜色"
-            onChange={(value) => void onSave({ customBackground: value })}
-          />
-        </SettingRow>
-
-        <SettingRow
-          title="前景"
-          description="选择主要文本颜色；未设置时根据背景自动匹配。"
-        >
-          {settings.customForeground && (
-            <button
-              type="button"
-              onClick={() => void onSave({ customForeground: null })}
-              aria-label="恢复自动前景"
-              title="恢复自动前景"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <RotateCcw size={13} />
-            </button>
-          )}
-          <ColorPill
-            value={settings.customForeground}
-            displayColor="var(--ink-primary)"
-            inputColor={effectiveTheme === 'dark' ? '#f4f4f5' : '#1a1a1a'}
-            ariaLabel="前景颜色"
-            onChange={(value) => void onSave({ customForeground: value })}
-          />
         </SettingRow>
 
         <SettingRow title="字体" description="设置菜单和控件的字体。">
@@ -1817,119 +1863,31 @@ export function SettingsPage({
   )
 
   return (
-    <div className="flex h-full min-h-0 w-full bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
-      <aside className="flex h-full w-52 shrink-0 flex-col border-r border-[var(--border-panel)] bg-[var(--bg-sidebar)] sm:w-60">
-        {integratedTitleBar && <div className="app-drag-region h-10 shrink-0" />}
-        <div className="flex h-12 shrink-0 items-center px-2">
-          <button
-            type="button"
-            onClick={onClose}
-            className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-          >
-            <ChevronLeftIcon size={14} />
-            <span>返回应用</span>
-          </button>
-        </div>
-
-        <div className="px-3 pb-2">
-          <div className="relative">
-            <SearchIcon
-              size={13}
-              className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
+    <div className="flex h-full min-h-0 w-full flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
+      {integratedTitleBar && <div className="app-drag-region h-10 shrink-0" />}
+      <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="mx-auto w-full max-w-[780px] px-5 py-8 sm:px-8 sm:py-9">
+          {activeSection === 'appearance' && renderAppearance()}
+          {activeSection === 'editor' && renderEditor()}
+          {activeSection === 'approval' && renderApproval()}
+          {activeSection === 'models' && renderModels()}
+          {activeSection === 'extensions' && (
+            <ExtensionsSettings
+              settings={settings}
+              onSave={onSave}
+              onScanSkills={onScanSkills}
+              onCreateSkill={onCreateSkill}
+              onUpdateSkill={onUpdateSkill}
+              onReadSkill={onReadSkill}
+              onTestMcpServer={onTestMcpServer}
+              onGetMcpGatewayStatus={onGetMcpGatewayStatus}
+              onPickDirectory={onPickDirectory}
             />
-            <input
-              type="search"
-              value={query}
-              onChange={(event) => {
-                setQuery(event.target.value)
-                setPendingJump(null)
-              }}
-              placeholder="搜索设置"
-              aria-label="搜索设置"
-              className="h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-2.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
-            />
-          </div>
-        </div>
-
-        <nav aria-label="设置分类" className="min-h-0 flex-1 overflow-y-auto px-2 pb-3">
-          {filteredGroups.length === 0 ? (
-            <p className="px-2.5 py-4 text-[13px] text-[var(--ink-secondary)]">未找到相关设置</p>
-          ) : (
-            filteredGroups.map((group) => (
-              <div key={group.label} className="pt-3 first:pt-1">
-                <div className="px-2.5 pb-1 text-[12px] font-medium text-[var(--ink-secondary)]">
-                  {group.label}
-                </div>
-                <div className="flex flex-col gap-0.5">
-                  {group.items.map((item) => {
-                    const ItemIcon = item.icon
-                    const selected = activeSection === item.id
-                    return (
-                      <div key={item.id}>
-                        <button
-                          type="button"
-                          onClick={() => selectSection(item.id)}
-                          aria-current={selected ? 'page' : undefined}
-                          className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] transition-colors ${
-                            selected
-                              ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
-                              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
-                          }`}
-                        >
-                          <ItemIcon size={14} className="shrink-0" />
-                          <span className="truncate">{item.label}</span>
-                        </button>
-                        {item.matchedSettingNames.length > 0 && (
-                          <div className="ml-[17px] mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-2.5">
-                            {item.matchedSettingNames.map((settingName) => (
-                              <button
-                                key={settingName}
-                                type="button"
-                                title={settingName}
-                                onClick={() => jumpToSetting(item.id, settingName)}
-                                className="w-full rounded-lg px-2 py-1 text-left text-[12.5px] leading-5 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                              >
-                                <span className="block truncate">{settingName}</span>
-                              </button>
-                            ))}
-                          </div>
-                        )}
-                      </div>
-                    )
-                  })}
-                </div>
-              </div>
-            ))
           )}
-        </nav>
-      </aside>
-
-      <div className="flex min-w-0 flex-1 flex-col">
-        {integratedTitleBar && <div className="app-drag-region h-10 shrink-0" />}
-        <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto">
-          <div className="mx-auto w-full max-w-[780px] px-5 py-8 sm:px-8 sm:py-9">
-            {activeSection === 'appearance' && renderAppearance()}
-            {activeSection === 'editor' && renderEditor()}
-            {activeSection === 'approval' && renderApproval()}
-            {activeSection === 'models' && renderModels()}
-            {activeSection === 'extensions' && (
-              <ExtensionsSettings
-                settings={settings}
-                onSave={onSave}
-                onScanSkills={onScanSkills}
-                onCreateSkill={onCreateSkill}
-                onUpdateSkill={onUpdateSkill}
-                onReadSkill={onReadSkill}
-                onTestMcpServer={onTestMcpServer}
-                onGetMcpGatewayStatus={onGetMcpGatewayStatus}
-                onPickDirectory={onPickDirectory}
-              />
-            )}
-            {activeSection === 'general' && renderGeneral()}
-            {activeSection === 'about' && renderAbout()}
-          </div>
-        </main>
-      </div>
+          {activeSection === 'general' && renderGeneral()}
+          {activeSection === 'about' && renderAbout()}
+        </div>
+      </main>
     </div>
   )
 }

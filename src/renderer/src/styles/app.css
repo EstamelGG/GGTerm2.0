@@ -356,38 +356,15 @@
   --term-prompt: color-mix(in srgb, var(--custom-accent) 64%, #ffffff);
 }
 
-:root[data-theme][data-theme-preset][data-custom-bg='true'] {
-  --bg-canvas: var(--custom-bg);
-  --bg-sidebar: color-mix(in srgb, var(--custom-bg) 96%, var(--ink-primary) 4%);
-  --bg-elevated: color-mix(in srgb, var(--custom-bg) 98%, var(--ink-primary) 2%);
-  --bg-subtle: color-mix(in srgb, var(--custom-bg) 93%, var(--ink-primary) 7%);
-  --bg-hover: color-mix(in srgb, var(--custom-bg) 89%, var(--ink-primary) 11%);
-  --bg-active: color-mix(in srgb, var(--custom-bg) 85%, var(--ink-primary) 15%);
-  --bg-bubble: color-mix(in srgb, var(--custom-bg) 86%, var(--accent) 14%);
-  --border-hairline: color-mix(in srgb, var(--custom-bg) 84%, var(--ink-primary) 16%);
-  --border-panel: color-mix(in srgb, var(--custom-bg) 88%, var(--ink-primary) 12%);
-  --border-control: color-mix(in srgb, var(--custom-bg) 48%, var(--ink-primary) 52%);
-  --accent-soft-bg: color-mix(in srgb, var(--custom-bg) 86%, var(--accent) 14%);
-  --accent-soft-ink: color-mix(in srgb, var(--accent) 82%, var(--ink-primary) 18%);
-  --term-bg: color-mix(in srgb, var(--custom-bg) 98%, var(--ink-primary) 2%);
-  --term-header-bg: color-mix(in srgb, var(--custom-bg) 95%, var(--ink-primary) 5%);
-  --term-input-bg: color-mix(in srgb, var(--custom-bg) 99%, var(--ink-primary) 1%);
-  --term-ink: var(--ink-primary);
-  --term-muted: color-mix(in srgb, var(--ink-primary) 62%, var(--custom-bg) 38%);
-  --term-border: color-mix(in srgb, var(--custom-bg) 84%, var(--ink-primary) 16%);
-}
-
-:root[data-theme][data-theme-preset][data-custom-ink='true'] {
-  --ink-primary: var(--custom-ink);
-  --ink-secondary: color-mix(in srgb, var(--custom-ink) 68%, var(--bg-canvas) 32%);
-  --btn-solid-bg: var(--custom-ink);
-  --btn-solid-hover: color-mix(in srgb, var(--custom-ink) 86%, var(--bg-canvas) 14%);
-  --btn-solid-ink: var(--bg-canvas);
-  --term-ink: var(--custom-ink);
-  --term-muted: color-mix(in srgb, var(--custom-ink) 64%, var(--bg-canvas) 36%);
-}
-
 @layer base {
+  :root {
+    --sidebar-glass-bg: var(--bg-sidebar);
+    --sidebar-hover-bg: color-mix(in srgb, var(--ink-primary) 7%, transparent);
+    --sidebar-hover-ring: color-mix(in srgb, var(--ink-primary) 12%, transparent);
+    --sidebar-selected-bg: color-mix(in srgb, var(--ink-primary) 13%, transparent);
+    --sidebar-selected-ring: color-mix(in srgb, var(--ink-primary) 18%, transparent);
+  }
+
   html,
   body,
   #root {
@@ -399,6 +376,12 @@
     font-family: var(--font-family-ui);
     -webkit-font-smoothing: antialiased;
     overflow: hidden;
+  }
+
+  :root[data-glass='true'],
+  :root[data-glass='true'] body,
+  :root[data-glass='true'] #root {
+    background-color: transparent;
   }
 
   code,
@@ -493,6 +476,27 @@
   inset: -1px 0;
   z-index: 0;
   pointer-events: auto;
+}
+
+.sidebar-nav-divider {
+  position: relative;
+}
+
+.sidebar-nav-divider::after {
+  content: '';
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  left: 0;
+  height: 1px;
+  background: color-mix(in srgb, var(--ink-primary) 10%, transparent);
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity 160ms ease;
+}
+
+.sidebar-nav-divider[data-scrolled='true']::after {
+  opacity: 1;
 }
 
 .sidebar-row-action-layer {

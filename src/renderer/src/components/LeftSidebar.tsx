@@ -186,6 +186,7 @@ export function LeftSidebar({
   const [query, setQuery] = useState('')
   const [contextMenu, setContextMenu] = useState<ThreadContextMenuState | null>(null)
   const [selection, setSelection] = useState<Set<string>>(() => new Set())
+  const [listScrolled, setListScrolled] = useState(false)
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
   const [confirmArchiveProjects, setConfirmArchiveProjects] = useState<ProjectRecord[] | null>(
@@ -285,11 +286,15 @@ export function LeftSidebar({
     const currentTarget = hoverCardTargetRef.current
     if (!currentTarget || currentTarget.kind !== kind || currentTarget.id !== id) return
     hoverCardTargetRef.current = null
+    scheduleHoverCardClose()
+  }
+
+  const scheduleHoverCardClose = () => {
     cancelHoverCardDismiss()
     hoverCardDismissTimerRef.current = window.setTimeout(() => {
       hoverCardDismissTimerRef.current = null
       clearThreadInfoCard()
-    }, 140)
+    }, 260)
   }
 
   const scheduleThreadInfoCard = (thread: ThreadRecord, rowEl: HTMLElement) => {
@@ -690,6 +695,14 @@ export function LeftSidebar({
   })
 
   const hasPinnedItems = pinnedProjects.length > 0 || pinnedThreads.length > 0
+  const recentThreadsLeavingAll =
+    recentActiveThreads.length > 0 &&
+    recentActiveThreads.every((thread) => leavingIds.has(thread.id))
+  const showRecentEmpty = recentActiveThreads.length === 0 || recentThreadsLeavingAll
+  const showActivityEmpty =
+    recentThreadsLeavingAll ||
+    (pinnedThreads.length === 0 && activityDateGroups.length === 0)
+  const emptyStateDuration = leavingIds.size > 0 ? 180 : 0
 
   const clearSelection = () => {
     rangeAnchorRef.current = null
@@ -1023,12 +1036,12 @@ export function LeftSidebar({
           }}
           className={`sidebar-row-hit group relative flex min-w-0 cursor-grab items-center rounded-lg active:cursor-grabbing ${
             isSelected
-              ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--accent)]/45'
+              ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
               : isActive
-                ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
+                ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
               : isContextTarget
-                ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
-                : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+                ? 'bg-[var(--sidebar-hover-bg)] text-[var(--ink-primary)]'
+                : 'text-[var(--ink-primary)] hover:bg-[var(--sidebar-hover-bg)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
           }`}
         >
           <button
@@ -1093,7 +1106,7 @@ export function LeftSidebar({
               }}
               aria-label={thread.isPinned ? `取消置顶 ${thread.title}` : `置顶 ${thread.title}`}
               title={thread.isPinned ? '取消置顶' : '置顶'}
-              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--ink-primary)] ${
+              className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)] ${
                 thread.isPinned ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-secondary)]'
               }`}
             >
@@ -1110,7 +1123,7 @@ export function LeftSidebar({
               }}
               aria-label={thread.isArchived ? `取消归档 ${thread.title}` : `归档 ${thread.title}`}
               title={thread.isArchived ? '取消归档' : '归档'}
-              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
               {thread.isArchived ? <ArchiveRestoreIcon size={14} /> : <ArchiveIcon size={14} />}
             </button>
@@ -1144,6 +1157,19 @@ export function LeftSidebar({
     const isSelected = selection.has(projectSelectionKey(project.id))
     const projectRowKey = `project:${project.id}`
     const isHovered = hoveredRowKey === projectRowKey
+    const projectThreadsLeavingAll =
+      projectThreads.length > 0 &&
+      projectThreads.every((thread) => leavingIds.has(thread.id))
+    const showProjectEmpty =
+      !isComposingDraft && (projectThreads.length === 0 || projectThreadsLeavingAll)
+    const remainingProjectActiveThreads = activeThreads.filter(
+      (thread) => thread.projectId === project.id && !leavingIds.has(thread.id)
+    )
+    const projectEmptyLabel =
+      remainingProjectActiveThreads.length > 0 &&
+      remainingProjectActiveThreads.every((thread) => thread.isPinned)
+        ? '会话均已置顶'
+        : '暂无会话'
 
     return (
       <Collapse
@@ -1198,10 +1224,10 @@ export function LeftSidebar({
               isDragOver
                 ? 'bg-[var(--accent-soft-bg)] ring-1 ring-[var(--accent)]'
                 : isSelected
-                  ? 'bg-[var(--accent-soft-bg)] font-medium ring-1 ring-inset ring-[var(--accent)]/45'
+                  ? 'bg-[var(--sidebar-selected-bg)] font-medium ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
                   : isMenuOpen
-                    ? 'bg-[var(--bg-hover)]'
-                    : 'hover:bg-[var(--bg-hover)]'
+                    ? 'bg-[var(--sidebar-hover-bg)]'
+                    : 'hover:bg-[var(--sidebar-hover-bg)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
             }`}
           >
           <button
@@ -1214,12 +1240,7 @@ export function LeftSidebar({
                 event.currentTarget.closest<HTMLElement>('[data-sidebar-selectable="true"]')
               )
             }
-            style={
-              !isExpanded && hasPendingApproval
-                ? ({ '--row-pending-hover-pr': '134px' } as React.CSSProperties)
-                : undefined
-            }
-            className={`relative z-[1] flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 pr-20 text-left ${
+            className={`relative z-[1] flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 pr-16 text-left ${
               !isExpanded && hasPendingApproval ? 'sidebar-row-pending-trigger' : ''
             }`}
           >
@@ -1236,11 +1257,6 @@ export function LeftSidebar({
 
           {statusIndicator && (
             <div
-              style={
-                !isExpanded && hasPendingApproval
-                  ? ({ '--row-pending-hover-right': '74px' } as React.CSSProperties)
-                  : undefined
-              }
               className={`${
                 !isExpanded && hasPendingApproval
                   ? 'sidebar-row-status-persistent'
@@ -1274,9 +1290,9 @@ export function LeftSidebar({
               }}
               aria-label={`项目 ${project.name} 更多操作`}
               title="更多"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
-              <MoreHorizontalIcon size={17} />
+              <MoreHorizontalIcon size={14} />
             </button>
             <button
               type="button"
@@ -1289,9 +1305,9 @@ export function LeftSidebar({
               }}
               aria-label={`在项目 ${project.name} 中新建对话`}
               title="新建项目对话"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-active)] hover:text-[var(--ink-primary)]"
+              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
-              <ComposeIcon size={16} />
+              <ComposeIcon size={14} />
             </button>
           </div>
 
@@ -1303,26 +1319,24 @@ export function LeftSidebar({
           lightweight
           durationMs={180}
         >
-          <div className="ml-[14px] mt-0.5 space-y-0.5 border-l border-[var(--border-hairline)] pb-1 pl-2.5">
-            {isComposingDraft && (
-              <div className="flex items-center rounded-lg bg-[var(--bg-active)] px-2 py-1.5 text-[13.5px] font-medium text-[var(--ink-primary)]">
-                <span className="truncate">新对话</span>
-              </div>
-            )}
-            {projectThreads.length === 0 && !isComposingDraft ? (
-              (() => {
-                const activeInProject = activeThreads.filter((t) => t.projectId === project.id)
-                const allPinned =
-                  activeInProject.length > 0 && activeInProject.every((t) => t.isPinned)
-                return (
-                  <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
-                    {allPinned ? '会话均已置顶' : '暂无会话'}
-                  </p>
-                )
-              })()
-            ) : (
-              projectThreads.map((thread) => renderThreadRow(thread, `proj-${project.id}`))
-            )}
+          <div className="ml-[14px] mt-0.5 border-l border-[var(--border-hairline)] pb-1 pl-2.5">
+            <div className="space-y-0.5">
+              {isComposingDraft && (
+                <div className="flex items-center rounded-lg bg-[var(--sidebar-selected-bg)] px-2 py-1.5 text-[13.5px] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]">
+                  <span className="truncate">新对话</span>
+                </div>
+              )}
+              {projectThreads.map((thread) => renderThreadRow(thread, `proj-${project.id}`))}
+            </div>
+            <Collapse
+              open={showProjectEmpty}
+              lightweight
+              durationMs={emptyStateDuration}
+            >
+              <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
+                {projectEmptyLabel}
+              </p>
+            </Collapse>
           </div>
         </Collapse>
         </div>
@@ -1387,7 +1401,7 @@ export function LeftSidebar({
     <aside
       ref={sidebarRef}
       aria-label="主导航侧边栏"
-      className={`flex h-full w-full flex-col bg-[var(--bg-sidebar)] select-none ${
+      className={`flex h-full w-full flex-col bg-transparent select-none ${
         integratedTitleBar ? '' : 'border-r border-[var(--border-panel)]'
       }`}
     >
@@ -1415,8 +1429,8 @@ export function LeftSidebar({
             title={activityView ? '退出活动视图 (Ctrl+Alt+U)' : '活动视图 (Ctrl+Alt+U)'}
             className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
               activityView
-                ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
-                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                ? 'bg-[var(--sidebar-selected-bg)] text-[var(--ink-primary)]'
+                : 'text-[var(--ink-secondary)] hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]'
             }`}
           >
             <FilterIcon size={13} />
@@ -1434,8 +1448,8 @@ export function LeftSidebar({
             title="搜索"
             className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
               searchOpen
-                ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
-                : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                ? 'bg-[var(--sidebar-selected-bg)] text-[var(--ink-primary)]'
+                : 'text-[var(--ink-secondary)] hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]'
             }`}
           >
             <SearchIcon size={13} />
@@ -1460,7 +1474,11 @@ export function LeftSidebar({
         </div>
       )}
 
-      <nav aria-label="主要功能" className="shrink-0 space-y-0.5 border-b border-[var(--border-panel)] px-2 pb-2">
+      <nav
+        aria-label="主要功能"
+        data-scrolled={listScrolled ? 'true' : undefined}
+        className="sidebar-nav-divider shrink-0 space-y-0.5 px-2 pb-2"
+      >
         {PRIMARY_NAV.map(({ key, label, Icon }) => {
           const isActive =
             key === 'chat'
@@ -1481,8 +1499,8 @@ export function LeftSidebar({
               aria-current={isActive ? 'page' : undefined}
               className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[14px] transition-colors ${
                 isActive
-                  ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
-                  : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
+                  ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
+                  : 'text-[var(--ink-primary)] hover:bg-[var(--sidebar-hover-bg)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
               }`}
             >
               <Icon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
@@ -1494,42 +1512,52 @@ export function LeftSidebar({
 
       <div
         ref={listContainerRef}
-        onScroll={clearThreadInfoCard}
-        className="flex-1 overflow-x-hidden overflow-y-auto pb-2 pl-2 pr-0.5 pt-2 [scrollbar-gutter:stable]"
+        onScroll={(event) => {
+          clearThreadInfoCard()
+          const scrolled = event.currentTarget.scrollTop > 1
+          setListScrolled((previous) => (previous === scrolled ? previous : scrolled))
+        }}
+        className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2 pl-2 pr-0.5 pt-2 [scrollbar-gutter:stable]"
       >
         {activityView ? (
-          <section data-flip-id="sec:activity" aria-label="活动视图" className="space-y-3">
-            {pinnedThreads.length > 0 && (
-              <div data-flip-id="sec:activity-priority">
-                <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">
-                  优先事项
+          <section data-flip-id="sec:activity" aria-label="活动视图">
+            <div className="space-y-3">
+              {pinnedThreads.length > 0 && (
+                <div data-flip-id="sec:activity-priority">
+                  <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">
+                    优先事项
+                  </div>
+                  <div className="space-y-0.5 pt-0.5">
+                    {pinnedThreads.map((thread) =>
+                      renderThreadRow(thread, 'activity-priority')
+                    )}
+                  </div>
                 </div>
-                <div className="space-y-0.5 pt-0.5">
-                  {pinnedThreads.map((thread) =>
-                    renderThreadRow(thread, 'activity-priority')
-                  )}
-                </div>
-              </div>
-            )}
+              )}
 
-            {activityDateGroups.map((group) => (
-              <div key={group.key} data-flip-id={`sec:activity-${group.key}`}>
-                <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">
-                  {group.label}
+              {activityDateGroups.map((group) => (
+                <div key={group.key} data-flip-id={`sec:activity-${group.key}`}>
+                  <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">
+                    {group.label}
+                  </div>
+                  <div className="space-y-0.5 pt-0.5">
+                    {group.threads.map((thread) =>
+                      renderThreadRow(thread, `activity-${group.key}`)
+                    )}
+                  </div>
                 </div>
-                <div className="space-y-0.5 pt-0.5">
-                  {group.threads.map((thread) =>
-                    renderThreadRow(thread, `activity-${group.key}`)
-                  )}
-                </div>
-              </div>
-            ))}
+              ))}
+            </div>
 
-            {pinnedThreads.length === 0 && activityDateGroups.length === 0 && (
+            <Collapse
+              open={showActivityEmpty}
+              lightweight
+              durationMs={emptyStateDuration}
+            >
               <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
                 {normalizedQuery ? '未找到匹配的会话' : '暂无活跃会话'}
               </p>
-            )}
+            </Collapse>
           </section>
         ) : (
           <>
@@ -1596,7 +1624,7 @@ export function LeftSidebar({
                   onClick={onOpenCreateProject}
                   aria-label="新建项目"
                   title="新建项目"
-                  className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
                 >
                   <PlusIcon size={13} />
                 </button>
@@ -1648,14 +1676,19 @@ export function LeftSidebar({
                 lightweight
                 durationMs={180}
               >
-                <div className="space-y-0.5 pt-0.5">
-                  {recentActiveThreads.length === 0 ? (
+                <div className="pt-0.5">
+                  <div className="space-y-0.5">
+                    {recentActiveThreads.map((thread) => renderThreadRow(thread, 'recent'))}
+                  </div>
+                  <Collapse
+                    open={showRecentEmpty}
+                    lightweight
+                    durationMs={emptyStateDuration}
+                  >
                     <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
                       暂无活跃会话
                     </p>
-                  ) : (
-                    recentActiveThreads.map((thread) => renderThreadRow(thread, 'recent'))
-                  )}
+                  </Collapse>
                 </div>
               </Collapse>
             </section>
@@ -1707,7 +1740,7 @@ export function LeftSidebar({
           type="button"
           onClick={onOpenSettings}
           aria-label="设置"
-          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
         >
           <SettingsGearIcon size={15} className="shrink-0" />
           <span className="truncate">设置</span>
@@ -1718,7 +1751,7 @@ export function LeftSidebar({
           onClick={() => onChangeTheme(NEXT_THEME_MODE[theme])}
           aria-label={`视觉模式：${THEME_MODE_LABELS[theme]}，点击切换到${THEME_MODE_LABELS[NEXT_THEME_MODE[theme]]}`}
           title={`视觉模式：${THEME_MODE_LABELS[theme]}（点击切换到${THEME_MODE_LABELS[NEXT_THEME_MODE[theme]]}）`}
-          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
         >
           {theme === 'system' ? (
             <MonitorIcon size={14} className="shrink-0" />
@@ -2064,7 +2097,9 @@ export function LeftSidebar({
           <div
             role="tooltip"
             aria-label={`${hoveredCardThread.title || '未命名会话'} 会话信息`}
-            className="thread-info-card-enter pointer-events-none fixed z-[85] w-[296px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[var(--ink-primary)] select-none"
+            onMouseEnter={cancelHoverCardDismiss}
+            onMouseLeave={scheduleHoverCardClose}
+            className="thread-info-card-enter fixed z-[85] w-[296px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[var(--ink-primary)] select-none"
             style={{
               left: hoveredThreadCard.left,
               top: hoveredThreadCard.top,
@@ -2130,7 +2165,9 @@ export function LeftSidebar({
             <div
               role="tooltip"
               aria-label={`${project.name} 项目信息`}
-              className="thread-info-card-enter pointer-events-none fixed z-[85] w-[296px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] select-none"
+              onMouseEnter={cancelHoverCardDismiss}
+              onMouseLeave={scheduleHoverCardClose}
+              className="thread-info-card-enter fixed z-[85] w-[296px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] select-none"
               style={{
                 left: hoveredProjectCard.left,
                 top: hoveredProjectCard.top,

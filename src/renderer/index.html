@@ -16,7 +16,6 @@
         var theme = params.get('initialTheme') || (cached && cached.theme) || 'system'
         if (theme !== 'light' && theme !== 'dark' && theme !== 'system') theme = 'system'
         var preset = params.get('themePreset') || (cached && cached.themePreset) || 'default'
-        var customBg = params.get('customBg') || (cached && cached.customBackground) || null
         var resolved =
           params.get('resolvedTheme') ||
           (theme === 'system'
@@ -28,14 +27,9 @@
         root.dataset.theme = resolved
         root.dataset.themePreset = preset
         root.style.colorScheme = resolved
-        if (customBg && /^#[0-9a-fA-F]{6}$/.test(customBg)) {
-          root.dataset.customBg = 'true'
-          root.style.setProperty('--custom-bg', customBg)
-        }
         window.__GGTERM_INITIAL_APPEARANCE__ = {
           theme: theme,
-          themePreset: preset,
-          customBackground: customBg
+          themePreset: preset
         }
       })()
     </script>

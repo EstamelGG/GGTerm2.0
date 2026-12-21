@@ -23,6 +23,7 @@ import type {
   SubAgentMessage,
   SubAgentRun,
   SubAgentStep,
+  ThreadProjectScopeState,
   ThreadRecord
 } from '@shared/types'
 import type {
@@ -1060,6 +1061,42 @@ export class GGTermDatabase {
     }
   }
 
+  getThreadProjectScopeState(threadId: string): ThreadProjectScopeState | null {
+    const row = this.db
+      .prepare(
+        'SELECT project_id, project_name, prompt_hash FROM thread_project_scopes WHERE thread_id = ?'
+      )
+      .get(threadId) as
+      | { project_id?: string | null; project_name?: string | null; prompt_hash?: string | null }
+      | undefined
+    if (!row) return null
+    return {
+      projectId: row.project_id ?? null,
+      ...(row.project_name ? { projectName: row.project_name } : {}),
+      ...(row.prompt_hash ? { promptHash: row.prompt_hash } : {})
+    }
+  }
+
+  saveThreadProjectScopeState(threadId: string, scope: ThreadProjectScopeState): void {
+    this.db
+      .prepare(
+        `INSERT INTO thread_project_scopes (thread_id, project_id, project_name, prompt_hash, updated_at)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(thread_id) DO UPDATE SET
+           project_id = excluded.project_id,
+           project_name = excluded.project_name,
+           prompt_hash = excluded.prompt_hash,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        threadId,
+        scope.projectId,
+        scope.projectName ?? null,
+        scope.promptHash ?? null,
+        Date.now()
+      )
+  }
+
   updateThreadStorageBytes(threadId: string, bytes: number): void {
     const safeBytes = Math.max(0, Math.trunc(bytes))
     this.db
@@ -1691,6 +1728,10 @@ export class GGTermDatabase {
       ...DEFAULT_APP_SETTINGS,
       ...stored
     }
+    const mergedRecord = merged as unknown as Record<string, unknown>
+    delete mergedRecord.customBackground
+    delete mergedRecord.customForeground
+    delete mergedRecord.windowOpacity
     const storedFontSize = (stored as { fontSize?: string }).fontSize
     if (storedFontSize) {
       merged.fontSize =

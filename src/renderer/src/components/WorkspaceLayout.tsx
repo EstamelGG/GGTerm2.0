@@ -13,7 +13,6 @@ interface WorkspaceLayoutProps {
   onResizeDrawer: () => void
   onResetDrawer: () => void
   titleBar: ReactNode
-  settings: ReactNode
   sidebar: ReactNode
   drawer: ReactNode
   children: ReactNode
@@ -59,18 +58,15 @@ const slide = '220ms cubic-bezier(0.22, 1, 0.36, 1)'
 export function WorkspaceLayout({
   integratedTitleBar, layout, drawerOpen, drawerFullscreen, resizingSidebar, resizingDrawer,
   drawerSnapAnimating = false,
-  onResizeSidebar, onResizeDrawer, onResetDrawer, titleBar, settings, sidebar, drawer, children
+  onResizeSidebar, onResizeDrawer, onResetDrawer, titleBar, sidebar, drawer, children
 }: WorkspaceLayoutProps) {
   const { leftVisible, sidebarWidthPx, drawerWidth } = layout
   return (
     <>
       {!integratedTitleBar && titleBar}
       <div className="relative flex min-h-0 flex-1 overflow-clip">
-        {settings && <div className="absolute inset-0 z-30">{settings}</div>}
         <div
-          aria-hidden={!!settings}
-          inert={!!settings}
-          className={`flex min-h-0 flex-1 overflow-clip ${settings ? 'invisible' : ''}`}
+          className="flex min-h-0 flex-1 overflow-clip"
           style={{
             '--sidebar-width': `${leftVisible ? sidebarWidthPx : 0}px`,
             transition: resizingSidebar ? 'none' : `--sidebar-width ${slide}`

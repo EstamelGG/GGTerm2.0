@@ -1,6 +1,7 @@
 import { join } from 'node:path'
 import { existsSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
+import { release as osRelease } from 'node:os'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { app, BrowserWindow, Menu, nativeImage, nativeTheme, net, shell } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc'
@@ -77,26 +78,26 @@ const WINDOW_BG_BY_THEME: Record<'light' | 'dark', Record<ThemePreset, string>> 
 
 function resolveWindowBackground(
   resolvedTheme: 'light' | 'dark',
-  themePreset: ThemePreset,
-  customBackground: string | null
+  themePreset: ThemePreset
 ): string {
-  if (customBackground && /^#[0-9a-fA-F]{6}$/.test(customBackground.trim())) {
-    return customBackground.trim()
-  }
   return WINDOW_BG_BY_THEME[resolvedTheme][themePreset] ?? WINDOW_BG_BY_THEME[resolvedTheme].default
 }
 
+function supportsWindowsAcrylic(): boolean {
+  if (process.platform !== 'win32') return false
+  const build = Number(osRelease().split('.')[2] ?? 0)
+  return Number.isFinite(build) && build >= 22621
+}
+
 function createMainWindow(
-  appearance: Pick<AppSettings, 'theme' | 'themePreset' | 'customBackground'>
+  appearance: Pick<AppSettings, 'theme' | 'themePreset'>
 ): BrowserWindow {
   nativeTheme.themeSource = appearance.theme
   const resolvedTheme: 'light' | 'dark' = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
   const iconPath = resolveAppIconPath()
-  const backgroundColor = resolveWindowBackground(
-    resolvedTheme,
-    appearance.themePreset,
-    appearance.customBackground
-  )
+  const backgroundColor = resolveWindowBackground(resolvedTheme, appearance.themePreset)
+  const isMac = process.platform === 'darwin'
+  const useWindowsAcrylic = supportsWindowsAcrylic()
 
   const win = new BrowserWindow({
     width: 1320,
@@ -107,7 +108,21 @@ function createMainWindow(
     title: 'GGTerm2.0',
     icon: process.platform === 'darwin' ? undefined : (iconPath ?? undefined),
     autoHideMenuBar: true,
-    backgroundColor,
+    ...(isMac
+      ? {
+          transparent: true,
+          backgroundColor: '#00000000',
+          vibrancy: 'under-window' as const,
+          visualEffectState: 'active' as const
+        }
+      : useWindowsAcrylic
+        ? {
+            backgroundColor: '#00000000',
+            backgroundMaterial: 'acrylic' as const
+          }
+      : {
+          backgroundColor
+        }),
     frame: process.platform === 'darwin',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     trafficLightPosition: process.platform === 'darwin' ? { x: 14, y: 12 } : undefined,
@@ -175,9 +190,6 @@ function createMainWindow(
     initialTheme: appearance.theme,
     resolvedTheme,
     themePreset: appearance.themePreset
-  }
-  if (appearance.customBackground && /^#[0-9a-fA-F]{6}$/.test(appearance.customBackground.trim())) {
-    query.customBg = appearance.customBackground.trim()
   }
 
   if (process.env.ELECTRON_RENDERER_URL) {
