@@ -15,6 +15,8 @@ import type {
   EditAndResendMessageInput,
   EditAction,
   GGTermBridgeAPI,
+  HostAssetsExportInput,
+  HostAssetsExportResult,
   LocalOpenRequestEvent,
   ReadRemoteFileInput,
   SendMessageInput,
@@ -453,6 +455,12 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       }
       return target
     },
+    exportHostAssets: async (
+      _input: HostAssetsExportInput
+    ): Promise<HostAssetsExportResult> => ({
+      ok: false,
+      error: '浏览器预览模式不支持导出主机资产，请使用桌面端'
+    }),
     testHostConnection: async (input: TestHostConnectionInput): Promise<TestHostConnectionResult> =>
       runSimulatedConnectionTest(input),
     sampleHostMetrics: async () => ({

@@ -17,6 +17,8 @@ import {
   type EditAndResendMessageInput,
   type EditAction,
   type GGTermBridgeAPI,
+  type HostAssetsExportInput,
+  type HostAssetsExportResult,
   type ReadRemoteFileInput,
   type SendMessageInput,
   type ShellLocalStartInput,
@@ -85,6 +87,8 @@ const bridge: GGTermBridgeAPI = {
   deleteHost: (hostId: string) => ipcRenderer.invoke(IPC_CHANNELS.HOST_DELETE, hostId),
   toggleHostPin: (hostId: string) => ipcRenderer.invoke(IPC_CHANNELS.HOST_TOGGLE_PIN, hostId),
   touchHost: (hostId: string) => ipcRenderer.invoke(IPC_CHANNELS.HOST_TOUCH, hostId),
+  exportHostAssets: (input: HostAssetsExportInput): Promise<HostAssetsExportResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.HOST_ASSETS_EXPORT, input),
   testHostConnection: (input: TestHostConnectionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOST_TEST_CONNECTION, input),
   sampleHostMetrics: (hostId: string) =>

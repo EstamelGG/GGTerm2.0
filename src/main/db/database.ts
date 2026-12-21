@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -47,6 +47,15 @@ import { getSessionArtifactsDir, getSessionResourceDir } from '../local/resource
 
 export const MESSAGE_COMPRESSION_THRESHOLD_BYTES = 4096
 export const AUDIT_OUTPUT_EXTERNALIZE_THRESHOLD_BYTES = 64 * 1024
+const LEGACY_ASSET_MIGRATION_KEY = 'legacy_asset_migration_v1'
+
+export interface LegacyAssetMigrationResult {
+  skipped: boolean
+  reason?: string
+  folders: number
+  hosts: number
+  projects: number
+}
 
 export interface ContextSummarySnapshot {
   prefixHash: string
@@ -83,6 +92,234 @@ export class GGTermDatabase {
 
   close(): void {
     this.db.close()
+  }
+
+  migrateLegacyAssetsIfNeeded(legacyDbPath: string): LegacyAssetMigrationResult {
+    const empty = { skipped: true, folders: 0, hosts: 0, projects: 0 }
+    if (this.getSecret(LEGACY_ASSET_MIGRATION_KEY)) {
+      return { ...empty, reason: 'already-migrated' }
+    }
+    if (!legacyDbPath || !existsSync(legacyDbPath)) {
+      return { ...empty, reason: 'legacy-db-missing' }
+    }
+
+    let legacy: DatabaseSync | null = null
+    try {
+      legacy = new DatabaseSync(legacyDbPath, { readOnly: true })
+      const hasTable = (name: string): boolean =>
+        Boolean(
+          legacy!
+            .prepare(
+              "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1"
+            )
+            .get(name)
+        )
+      if (!hasTable('hosts')) {
+        return { ...empty, reason: 'legacy-hosts-missing' }
+      }
+      const columnsOf = (table: string): Set<string> => {
+        const rows = legacy!
+          .prepare(`PRAGMA table_info(${table})`)
+          .all() as Array<{ name?: string }>
+        return new Set(rows.map((row) => String(row.name ?? '')))
+      }
+      const col = (columns: Set<string>, name: string, fallback: string): string =>
+        columns.has(name) ? name : fallback
+      const arrayJson = (value: unknown): string => {
+        try {
+          const parsed = JSON.parse(String(value ?? ''))
+          return Array.isArray(parsed) ? JSON.stringify(parsed) : '[]'
+        } catch {
+          return '[]'
+        }
+      }
+      const objectJson = (value: unknown): string => {
+        try {
+          const parsed = JSON.parse(String(value ?? ''))
+          return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
+            ? JSON.stringify(parsed)
+            : '{}'
+        } catch {
+          return '{}'
+        }
+      }
+      const numberOr = (value: unknown, fallback: number): number => {
+        const parsed = Number(value)
+        return Number.isFinite(parsed) ? parsed : fallback
+      }
+
+      const folderRows = hasTable('host_folders')
+        ? (() => {
+            const columns = columnsOf('host_folders')
+            return legacy!
+              .prepare(
+                `SELECT
+                   ${col(columns, 'id', 'NULL')} AS id,
+                   ${col(columns, 'name', "'未分组'")} AS name,
+                   ${col(columns, 'parent_id', 'NULL')} AS parent_id,
+                   ${col(columns, 'created_at', '0')} AS created_at,
+                   ${col(columns, 'updated_at', '0')} AS updated_at
+                 FROM host_folders`
+              )
+              .all() as Array<Record<string, unknown>>
+          })()
+        : []
+
+      const hostColumns = columnsOf('hosts')
+      const hostRows = legacy
+        .prepare(
+          `SELECT
+             ${col(hostColumns, 'id', 'NULL')} AS id,
+             ${col(hostColumns, 'alias', "'未命名主机'")} AS alias,
+             ${col(hostColumns, 'hostname', "''")} AS hostname,
+             ${col(hostColumns, 'port', '22')} AS port,
+             ${col(hostColumns, 'username', "'root'")} AS username,
+             ${col(hostColumns, 'folder_id', 'NULL')} AS folder_id,
+             ${col(hostColumns, 'auth_method', "'password'")} AS auth_method,
+             ${col(hostColumns, 'accounts_json', "'[]'")} AS accounts_json,
+             ${col(hostColumns, 'addresses_json', "'[]'")} AS addresses_json,
+             ${col(hostColumns, 'jump_chains_json', "'[]'")} AS jump_chains_json,
+             ${col(hostColumns, 'is_pinned', '0')} AS is_pinned,
+             ${col(hostColumns, 'last_used_at', '0')} AS last_used_at,
+             ${col(hostColumns, 'created_at', '0')} AS created_at,
+             ${col(hostColumns, 'updated_at', '0')} AS updated_at
+           FROM hosts`
+        )
+        .all() as Array<Record<string, unknown>>
+
+      const projectRows = hasTable('projects')
+        ? (() => {
+            const columns = columnsOf('projects')
+            return legacy!
+              .prepare(
+                `SELECT
+                   ${col(columns, 'id', 'NULL')} AS id,
+                   ${col(columns, 'name', "'未命名项目'")} AS name,
+                   ${col(columns, 'prompt', "''")} AS prompt,
+                   ${col(columns, 'local_dirs_json', "'[]'")} AS local_dirs_json,
+                   ${col(columns, 'local_files_json', "'[]'")} AS local_files_json,
+                   ${col(columns, 'host_ids_json', "'[]'")} AS host_ids_json,
+                   ${col(columns, 'host_account_scope_json', "'{}'")} AS host_account_scope_json,
+                   ${col(columns, 'is_pinned', '0')} AS is_pinned,
+                   ${col(columns, 'is_archived', '0')} AS is_archived,
+                   ${col(columns, 'created_at', '0')} AS created_at,
+                   ${col(columns, 'updated_at', '0')} AS updated_at
+                 FROM projects`
+              )
+              .all() as Array<Record<string, unknown>>
+          })()
+        : []
+
+      let folders = 0
+      let hosts = 0
+      let projects = 0
+      this.db.exec('BEGIN IMMEDIATE')
+      try {
+        this.db.exec('PRAGMA defer_foreign_keys = ON')
+        const insertFolder = this.db.prepare(
+          `INSERT OR IGNORE INTO host_folders (id, name, parent_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?)`
+        )
+        for (const row of folderRows) {
+          const id = row.id ? String(row.id) : ''
+          if (!id) continue
+          const result = insertFolder.run(
+            id,
+            String(row.name ?? '未分组'),
+            row.parent_id ? String(row.parent_id) : null,
+            numberOr(row.created_at, Date.now()),
+            numberOr(row.updated_at, numberOr(row.created_at, Date.now()))
+          )
+          if (Number(result.changes) > 0) folders += 1
+        }
+
+        const validFolderIds = new Set(this.listFolders().map((folder) => folder.id))
+        const insertHost = this.db.prepare(
+          `INSERT OR IGNORE INTO hosts (
+             id, alias, hostname, port, username, folder_id, auth_method,
+             accounts_json, addresses_json, jump_chains_json, is_pinned,
+             last_used_at, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        for (const row of hostRows) {
+          const id = row.id ? String(row.id) : ''
+          if (!id) continue
+          const folderId = row.folder_id ? String(row.folder_id) : null
+          const createdAt = numberOr(row.created_at, Date.now())
+          const updatedAt = numberOr(row.updated_at, createdAt)
+          const result = insertHost.run(
+            id,
+            String(row.alias ?? '未命名主机'),
+            String(row.hostname ?? ''),
+            numberOr(row.port, 22),
+            String(row.username ?? 'root'),
+            folderId && validFolderIds.has(folderId) ? folderId : null,
+            normalizeAuthMethod(row.auth_method),
+            arrayJson(row.accounts_json),
+            arrayJson(row.addresses_json),
+            arrayJson(row.jump_chains_json),
+            Number(row.is_pinned ?? 0) ? 1 : 0,
+            numberOr(row.last_used_at, updatedAt),
+            createdAt,
+            updatedAt
+          )
+          if (Number(result.changes) > 0) hosts += 1
+        }
+
+        const insertProject = this.db.prepare(
+          `INSERT OR IGNORE INTO projects (
+             id, name, prompt, local_dirs_json, local_files_json, host_ids_json,
+             host_account_scope_json, is_pinned, is_archived, created_at, updated_at
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        )
+        for (const row of projectRows) {
+          const id = row.id ? String(row.id) : ''
+          if (!id) continue
+          const createdAt = numberOr(row.created_at, Date.now())
+          const result = insertProject.run(
+            id,
+            String(row.name ?? '未命名项目'),
+            String(row.prompt ?? ''),
+            arrayJson(row.local_dirs_json),
+            arrayJson(row.local_files_json),
+            arrayJson(row.host_ids_json),
+            objectJson(row.host_account_scope_json),
+            Number(row.is_pinned ?? 0) ? 1 : 0,
+            Number(row.is_archived ?? 0) ? 1 : 0,
+            createdAt,
+            numberOr(row.updated_at, createdAt)
+          )
+          if (Number(result.changes) > 0) projects += 1
+        }
+        this.db.exec('COMMIT')
+      } catch (error) {
+        this.db.exec('ROLLBACK')
+        throw error
+      }
+
+      this.saveSecret(
+        LEGACY_ASSET_MIGRATION_KEY,
+        JSON.stringify({
+          migratedAt: Date.now(),
+          sourcePath: legacyDbPath,
+          folders,
+          hosts,
+          projects
+        })
+      )
+      return { skipped: false, folders, hosts, projects }
+    } catch (error) {
+      return {
+        ...empty,
+        reason: error instanceof Error ? error.message : '资产迁移失败'
+      }
+    } finally {
+      try {
+        legacy?.close()
+      } catch {
+        // Ignore close errors.
+      }
+    }
   }
 
   listProjects(): ProjectRecord[] {

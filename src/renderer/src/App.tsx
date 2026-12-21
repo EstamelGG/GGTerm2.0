@@ -1736,6 +1736,11 @@ export function App() {
     openTabInStack('asset', 'metrics', { hostId }, { revealDrawer: false })
   }
 
+  const handleViewAssetHostMetrics = (host: HostRecord) => {
+    setSelectedAssetHostId(host.id)
+    openTabInStack('asset', 'metrics', { hostId: host.id }, { revealDrawer: true })
+  }
+
   const handleConnectAssetHost = (host: HostRecord) => {
     setSelectedAssetHostId(host.id)
     void touchHosts([host.id])
@@ -2817,6 +2822,7 @@ export function App() {
               onExpandDrawer={openRightDocked}
               onRetryBootstrap={() => void loadWorkspace()}
               onSelectHost={handleSelectAssetHost}
+              onViewHostMetrics={handleViewAssetHostMetrics}
               onConnectHost={handleConnectAssetHost}
               onCreateHostSession={handleCreateHostSession}
               onOpenCreateHost={handleOpenCreateHost}

@@ -1,4 +1,6 @@
 import type {
+  HostGpuDevice,
+  HostGpuProcess,
   HostDiskPartition,
   HostMetricSnapshot,
   HostNetworkInterface,
@@ -10,6 +12,7 @@ const MAX_SERIES_POINTS = 24
 const MAX_NET_SERIES_POINTS = 120
 const COUNTER_FRESH_WINDOW_MS = 30_000
 const COLD_START_DELAY_SEC = 0.3
+const GPU_PROCESS_LIMIT = 5
 
 interface CpuCounter {
   total: number
@@ -54,7 +57,7 @@ export function buildHostMetricsProbeCommand(coldStart: boolean): string {
     'echo "===DISK==="; cat /proc/diskstats 2>/dev/null',
     'echo "===LOAD==="; if [ -r /proc/loadavg ]; then cat /proc/loadavg; else sysctl -n vm.loadavg 2>/dev/null || uptime 2>/dev/null; fi',
     'echo "===UPTIME==="; if [ -r /proc/uptime ]; then cat /proc/uptime; else sysctl -n kern.boottime 2>/dev/null; fi',
-    'echo "===GPU==="; if command -v nvidia-smi >/dev/null 2>&1; then nvidia-smi --query-gpu=name,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw --format=csv,noheader,nounits 2>/dev/null; fi'
+    'echo "===GPU==="; if command -v nvidia-smi >/dev/null 2>&1; then tmo=""; command -v timeout >/dev/null 2>&1 && tmo="timeout 4"; $tmo nvidia-smi --query-gpu=index,uuid,utilization.gpu,memory.used,memory.total,temperature.gpu,power.draw,power.limit,fan.speed,driver_version,name --format=csv,noheader,nounits 2>/dev/null | sed "s/^/G /"; $tmo nvidia-smi --query-compute-apps=gpu_uuid,pid,used_memory,process_name --format=csv,noheader,nounits 2>/dev/null | sed "s/^/A /"; fi'
   ]
     .filter(Boolean)
     .join('; ')
@@ -450,44 +453,201 @@ function parseGpuStats(text: string | undefined): {
   gpuMemoryTotalMB?: number
   gpuTempC?: number
   gpuPowerW?: number
+  gpuDevices?: HostGpuDevice[]
+  gpuProcesses?: HostGpuProcess[]
 } | undefined {
   if (!text) return undefined
-  const rows = text
+  const lines = text
     .split('\n')
     .map((line) => line.trim())
     .filter(Boolean)
-    .map((line) => line.split(',').map((part) => part.trim()))
-    .filter((parts) => parts.length >= 5)
+  const gpuLines = lines.filter((line) => line.startsWith('G '))
+  const appLines = lines.filter((line) => line.startsWith('A '))
+  const legacyLines = gpuLines.length === 0 ? lines.filter((line) => !line.startsWith('A ')) : []
+  const clampPercent = (value: number): number => Math.max(0, Math.min(100, value))
+  const parseNumber = (value: string | undefined): number | null => {
+    const raw = value?.trim() ?? ''
+    if (!raw) return null
+    const parsed = Number(raw)
+    return Number.isFinite(parsed) ? parsed : null
+  }
 
-  if (rows.length === 0) return undefined
+  type ParsedGpuRow = {
+    index: number
+    uuid: string
+    name: string
+    driver: string
+    utilizationPercent: number | null
+    memoryUsedMB: number | null
+    memoryTotalMB: number | null
+    temperatureC: number | null
+    powerW: number | null
+    powerLimitW: number | null
+    fanPercent: number | null
+  }
 
-  const parsedRows = rows
-    .map((parts) => {
-      // Support both 6-col (name, util, used, total, temp, power) and 4-col fallback
-      const hasName = Number.isNaN(Number(parts[0]))
-      const offset = hasName ? 1 : 0
-      const name = hasName ? parts[0] : undefined
-      const util = Number(parts[offset])
-      const used = Number(parts[offset + 1])
-      const total = Number(parts[offset + 2])
-      const temp = Number(parts[offset + 3])
-      const power = parts[offset + 4] !== undefined ? Number(parts[offset + 4]) : NaN
-      if (![util, used, total, temp].every((n) => Number.isFinite(n))) return null
-      return { name, util, used, total, temp, power: Number.isFinite(power) ? power : undefined }
-    })
-    .filter((item): item is NonNullable<typeof item> => item !== null)
+  const parseGpuRow = (line: string): ParsedGpuRow | null => {
+    const fields = line.slice(2).split(',')
+    if (fields.length < 11) return null
+    const index = parseNumber(fields[0])
+    if (index === null || index < 0) return null
+    const util = parseNumber(fields[2])
+    const memUsedRaw = parseNumber(fields[3])
+    const memTotalRaw = parseNumber(fields[4])
+    const fan = parseNumber(fields[8])
+    return {
+      index: Math.round(index),
+      uuid: fields[1]?.trim() ?? '',
+      name: fields.slice(10).join(',').trim(),
+      driver: fields[9]?.trim() ?? '',
+      utilizationPercent: util === null ? null : clampPercent(util),
+      memoryUsedMB: memUsedRaw === null ? null : Math.max(0, memUsedRaw),
+      memoryTotalMB: memTotalRaw === null ? null : Math.max(0, memTotalRaw),
+      temperatureC: parseNumber(fields[5]),
+      powerW: parseNumber(fields[6]),
+      powerLimitW: parseNumber(fields[7]),
+      fanPercent: fan === null ? null : clampPercent(fan)
+    }
+  }
+
+  const parseGpuAppRow = (line: string): { uuid: string; process: HostGpuProcess } | null => {
+    const fields = line.slice(2).split(',')
+    if (fields.length < 4) return null
+    const uuid = fields[0]?.trim() ?? ''
+    const pid = parseNumber(fields[1])
+    if (!uuid || pid === null || pid <= 0) return null
+    return {
+      uuid,
+      process: {
+        pid: Math.round(pid),
+        name: fields.slice(3).join(',').trim(),
+        memoryMB: Math.max(0, parseNumber(fields[2]) ?? 0)
+      }
+    }
+  }
+
+  const parseLegacyGpuRow = (line: string, index: number): ParsedGpuRow | null => {
+    const parts = line.split(',').map((part) => part.trim())
+    if (parts.length < 4) return null
+    const hasName = Number.isNaN(Number(parts[0]))
+    const offset = hasName ? 1 : 0
+    const util = parseNumber(parts[offset])
+    const memUsed = parseNumber(parts[offset + 1])
+    const memTotal = parseNumber(parts[offset + 2])
+    const temperature = parseNumber(parts[offset + 3])
+    if (util === null || memUsed === null || memTotal === null || temperature === null) return null
+    return {
+      index,
+      uuid: `gpu-${index}`,
+      name: hasName ? (parts[0] ?? '') : '',
+      driver: '',
+      utilizationPercent: clampPercent(util),
+      memoryUsedMB: Math.max(0, memUsed),
+      memoryTotalMB: Math.max(0, memTotal),
+      temperatureC: temperature,
+      powerW: parseNumber(parts[offset + 4]),
+      powerLimitW: null,
+      fanPercent: null
+    }
+  }
+
+  const parsedRows = gpuLines.length > 0
+    ? gpuLines.map(parseGpuRow).filter((row): row is ParsedGpuRow => row !== null)
+    : legacyLines
+        .map(parseLegacyGpuRow)
+        .filter((row): row is ParsedGpuRow => row !== null)
 
   if (parsedRows.length === 0) return undefined
 
-  const avgUtil = Math.round(parsedRows.reduce((sum, r) => sum + r.util, 0) / parsedRows.length)
-  const totalUsed = Math.round(parsedRows.reduce((sum, r) => sum + r.used, 0))
-  const totalMem = Math.round(parsedRows.reduce((sum, r) => sum + r.total, 0))
-  const maxTemp = Math.round(Math.max(...parsedRows.map((r) => r.temp)))
-  const powers = parsedRows.map((r) => r.power).filter((p): p is number => p !== undefined)
-  const totalPower = powers.length > 0 ? Math.round(powers.reduce((a, b) => a + b, 0)) : undefined
-  const firstName = parsedRows[0]?.name
+  const processesByUuid = new Map<string, HostGpuProcess[]>()
+  for (const line of appLines) {
+    const parsed = parseGpuAppRow(line)
+    if (!parsed) continue
+    const list = processesByUuid.get(parsed.uuid) ?? []
+    list.push(parsed.process)
+    processesByUuid.set(parsed.uuid, list)
+  }
+
+  const devices: HostGpuDevice[] = parsedRows
+    .map((row) => {
+      const allProcesses = (processesByUuid.get(row.uuid) ?? [])
+        .slice()
+        .sort((left, right) => right.memoryMB - left.memoryMB)
+      const processes = allProcesses.slice(0, GPU_PROCESS_LIMIT)
+      const memoryUsedMB = row.memoryUsedMB !== null ? Math.round(row.memoryUsedMB) : null
+      const memoryTotalMB = row.memoryTotalMB !== null ? Math.round(row.memoryTotalMB) : null
+      return {
+        index: row.index,
+        ...(row.uuid ? { uuid: row.uuid } : {}),
+        name: row.name || 'GPU',
+        ...(row.driver ? { driver: row.driver } : {}),
+        utilizationPercent: row.utilizationPercent,
+        memoryUsedMB,
+        memoryTotalMB,
+        ...(memoryUsedMB !== null && memoryTotalMB !== null && memoryTotalMB > 0
+          ? {
+              memoryPercent: clampPercent(
+                Math.round((memoryUsedMB / memoryTotalMB) * 100)
+              )
+            }
+          : {}),
+        ...(row.temperatureC !== null
+          ? { temperatureC: Math.round(row.temperatureC) }
+          : {}),
+        ...(row.powerW !== null ? { powerW: Math.round(row.powerW) } : {}),
+        ...(row.powerLimitW !== null
+          ? { powerLimitW: Math.round(row.powerLimitW) }
+          : {}),
+        ...(row.fanPercent !== null
+          ? { fanPercent: Math.round(row.fanPercent) }
+          : {}),
+        processes
+      }
+    })
+    .sort((left, right) => left.index - right.index)
+
+  const utilizationValues = devices
+    .map((device) => device.utilizationPercent)
+    .filter((value): value is number => value !== null)
+  const avgUtil =
+    utilizationValues.length > 0
+      ? Math.round(
+          utilizationValues.reduce((sum, value) => sum + value, 0) /
+            utilizationValues.length
+        )
+      : 0
+  const memoryDevices = devices.filter(
+    (device): device is HostGpuDevice & { memoryUsedMB: number; memoryTotalMB: number } =>
+      device.memoryUsedMB !== null && device.memoryTotalMB !== null
+  )
+  const totalUsed = Math.round(
+    memoryDevices.reduce((sum, device) => sum + device.memoryUsedMB, 0)
+  )
+  const totalMem = Math.round(
+    memoryDevices.reduce((sum, device) => sum + device.memoryTotalMB, 0)
+  )
+  const temperatures = devices
+    .map((device) => device.temperatureC)
+    .filter((value): value is number => value !== undefined)
+  const maxTemp =
+    temperatures.length > 0 ? Math.round(Math.max(...temperatures)) : undefined
+  const powers = devices
+    .map((device) => device.powerW)
+    .filter((value): value is number => value !== undefined)
+  const totalPower =
+    powers.length > 0 ? Math.round(powers.reduce((sum, value) => sum + value, 0)) : undefined
+  const firstName = devices[0]?.name
   const gpuName =
-    firstName && parsedRows.length > 1 ? `${firstName} ×${parsedRows.length}` : firstName
+    firstName && devices.length > 1 ? `${firstName} ×${devices.length}` : firstName
+  const gpuProcesses = devices
+    .flatMap((device) =>
+      device.processes.map((process) => ({
+        ...process,
+        gpuIndex: device.index
+      }))
+    )
+    .sort((left, right) => right.memoryMB - left.memoryMB)
+    .slice(0, GPU_PROCESS_LIMIT)
 
   return {
     ...(gpuName ? { gpuName } : {}),
@@ -500,7 +660,9 @@ function parseGpuStats(text: string | undefined): {
         }
       : {}),
     ...(Number.isFinite(maxTemp) ? { gpuTempC: maxTemp } : {}),
-    ...(totalPower !== undefined ? { gpuPowerW: totalPower } : {})
+    ...(totalPower !== undefined ? { gpuPowerW: totalPower } : {}),
+    gpuDevices: devices,
+    ...(gpuProcesses.length > 0 ? { gpuProcesses } : {})
   }
 }
 

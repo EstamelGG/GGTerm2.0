@@ -2158,6 +2158,7 @@ export function RightDrawer({
                   const netPeakMBps = Math.max(0, ...netRxSeries, ...netTxSeries)
                   const netScaleMax = Math.max(0.05, netPeakMBps * 1.15)
                   const hasGpu = snapshot?.gpuPercent !== undefined
+                  const gpuDevices = snapshot?.gpuDevices ?? []
                   const safeHostKey = host.id.replace(/[^a-zA-Z0-9_-]/g, '')
                   const netRxGradientId = `net-rx-area-${safeHostKey}`
                   const netTxGradientId = `net-tx-area-${safeHostKey}`
@@ -2191,7 +2192,7 @@ export function RightDrawer({
                   return (
                     <section
                       key={host.id}
-                      className="@container rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2"
+                      className="@container rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 transition-colors duration-150 hover:border-[var(--accent)]/70"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
@@ -2380,7 +2381,7 @@ export function RightDrawer({
                             />
                             {hasGpu && (
                               <MetricRingGauge
-                                label="GPU"
+                                label={gpuDevices.length > 1 ? `GPU ×${gpuDevices.length}` : 'GPU'}
                                 percent={snapshot.gpuPercent!}
                                 color={METRIC_VIOLET}
                                 headerMeta={
@@ -2398,10 +2399,12 @@ export function RightDrawer({
                                   {
                                     label: '显存',
                                     value:
-                                      snapshot.gpuMemoryPercent !== undefined
-                                        ? `${snapshot.gpuMemoryPercent}%`
-                                        : '--',
-                                    color: 'var(--border-control)'
+                                      snapshot.gpuMemoryUsedMB !== undefined &&
+                                      snapshot.gpuMemoryTotalMB !== undefined &&
+                                      snapshot.gpuMemoryTotalMB > 0
+                                        ? `${formatMemSize(snapshot.gpuMemoryUsedMB)}/${formatMemSize(snapshot.gpuMemoryTotalMB)}`
+                                        : '无法采集',
+                                    color: METRIC_BLUE
                                   }
                                 ]}
                               />
@@ -2575,17 +2578,18 @@ export function RightDrawer({
                           )}
 
                           {hasGpu && (
-                            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 rounded-lg bg-[var(--bg-subtle)]/55 px-2 py-1 text-[10.5px]">
-                              <span
-                                className="min-w-0 truncate font-medium text-[var(--ink-primary)]"
-                                title={snapshot.gpuName}
-                              >
-                                {snapshot.gpuName ?? 'GPU'}
-                              </span>
-                              <div className="flex shrink-0 items-center gap-2 font-mono tabular-nums text-[var(--ink-secondary)]">
+                            <div className="mt-1.5 space-y-1.5 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
+                              <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
+                                <span
+                                  className="min-w-0 truncate font-medium text-[var(--ink-primary)]"
+                                  title={snapshot.gpuName}
+                                >
+                                  {snapshot.gpuName ?? 'GPU'}
+                                </span>
                                 {snapshot.gpuMemoryUsedMB !== undefined &&
-                                  snapshot.gpuMemoryTotalMB !== undefined && (
-                                    <span>
+                                  snapshot.gpuMemoryTotalMB !== undefined &&
+                                  snapshot.gpuMemoryTotalMB > 0 && (
+                                    <span className="shrink-0 font-mono tabular-nums">
                                       显存{' '}
                                       <span className="text-[var(--ink-primary)]">
                                         {formatMemSize(snapshot.gpuMemoryUsedMB)}/
@@ -2593,15 +2597,154 @@ export function RightDrawer({
                                       </span>
                                     </span>
                                   )}
-                                {snapshot.gpuTempC !== undefined && (
-                                  <span className="text-[var(--ink-primary)]">
-                                    {snapshot.gpuTempC}°C
-                                  </span>
-                                )}
-                                {snapshot.gpuPowerW !== undefined && (
-                                  <span>{snapshot.gpuPowerW}W</span>
-                                )}
                               </div>
+                              {gpuDevices.map((device) => {
+                                const utilPct = device.utilizationPercent
+                                const utilWidth =
+                                  utilPct === null
+                                    ? 0
+                                    : Math.max(utilPct > 0 ? 4 : 0, utilPct)
+                                const memoryUsedMB = device.memoryUsedMB
+                                const memoryTotalMB = device.memoryTotalMB
+                                const hasMemory =
+                                  memoryUsedMB !== null &&
+                                  memoryTotalMB !== null &&
+                                  memoryTotalMB > 0
+                                const memPct = hasMemory
+                                  ? (device.memoryPercent ??
+                                    Math.round((memoryUsedMB / memoryTotalMB) * 100))
+                                  : 0
+                                const memWidth = Math.max(memPct > 0 ? 4 : 0, memPct)
+                                const deviceMeta = [
+                                  device.temperatureC !== undefined
+                                    ? `${device.temperatureC}°C`
+                                    : null,
+                                  device.powerW !== undefined
+                                    ? device.powerLimitW !== undefined
+                                      ? `${device.powerW}/${device.powerLimitW}W`
+                                      : `${device.powerW}W`
+                                    : null,
+                                  device.fanPercent !== undefined
+                                    ? `风扇 ${device.fanPercent}%`
+                                    : null
+                                ].filter((item): item is string => Boolean(item))
+                                const deviceTitle = [
+                                  `#${device.index} ${device.name || 'GPU'}`,
+                                  device.driver ? `驱动 ${device.driver}` : null,
+                                  ...deviceMeta
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')
+                                return (
+                                  <div
+                                    key={device.index}
+                                    className={
+                                      gpuDevices.length > 1
+                                        ? 'space-y-1 border-t border-[var(--border-hairline)]/60 pt-1.5 first:border-t-0 first:pt-0'
+                                        : 'space-y-1'
+                                    }
+                                  >
+                                    <div className="flex items-center justify-between gap-2 text-[10px] leading-tight">
+                                      <span
+                                        className="min-w-0 truncate font-mono text-[var(--ink-secondary)]"
+                                        title={deviceTitle}
+                                      >
+                                        {gpuDevices.length > 1
+                                          ? `#${device.index} ${device.name || 'GPU'}`
+                                          : device.driver
+                                            ? `驱动 ${device.driver}`
+                                            : `GPU #${device.index}`}
+                                      </span>
+                                      {deviceMeta.length > 0 && (
+                                        <span className="flex shrink-0 items-center gap-1.5 font-mono tabular-nums text-[var(--ink-secondary)]">
+                                          {deviceMeta.map((item) => (
+                                            <span key={item}>{item}</span>
+                                          ))}
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div className="flex items-center gap-1.5 font-mono text-[10px] leading-tight tabular-nums">
+                                      <span className="w-7 shrink-0 font-sans text-[var(--ink-secondary)]">
+                                        算力
+                                      </span>
+                                      <div className="h-[4px] flex-1 overflow-hidden rounded-full bg-[var(--border-hairline)]">
+                                        <div
+                                          className="h-full rounded-full transition-[width] duration-300"
+                                          style={{
+                                            width: `${utilWidth}%`,
+                                            backgroundColor: getRingColor(
+                                              utilPct ?? 0,
+                                              METRIC_VIOLET
+                                            )
+                                          }}
+                                        />
+                                      </div>
+                                      <span className="w-9 shrink-0 text-right text-[var(--ink-primary)]">
+                                        {utilPct === null ? '--' : `${utilPct}%`}
+                                      </span>
+                                    </div>
+                                    {hasMemory ? (
+                                      <div className="flex items-center gap-1.5 font-mono text-[10px] leading-tight tabular-nums">
+                                        <span className="w-7 shrink-0 font-sans text-[var(--ink-secondary)]">
+                                          显存
+                                        </span>
+                                        <div className="h-[4px] flex-1 overflow-hidden rounded-full bg-[var(--border-hairline)]">
+                                          <div
+                                            className="h-full rounded-full transition-[width] duration-300"
+                                            style={{
+                                              width: `${memWidth}%`,
+                                              backgroundColor: getRingColor(memPct, METRIC_BLUE)
+                                            }}
+                                          />
+                                        </div>
+                                        <span className="shrink-0 text-right text-[var(--ink-primary)]">
+                                          {formatMemSize(memoryUsedMB)}/
+                                          {formatMemSize(memoryTotalMB)}
+                                        </span>
+                                        <span className="w-7 shrink-0 text-right text-[var(--ink-secondary)]">
+                                          {memPct}%
+                                        </span>
+                                      </div>
+                                    ) : (
+                                      <div
+                                        title="nvidia-smi 未提供显存总量/占用量（部分统一内存设备如 GB10 不支持该字段）"
+                                        className="flex items-center justify-between gap-2 text-[10px] leading-tight"
+                                      >
+                                        <span className="shrink-0 font-sans text-[var(--ink-secondary)]">
+                                          显存
+                                        </span>
+                                        <span className="shrink-0 text-[9.5px] text-[var(--ink-secondary)]">
+                                          无法采集
+                                        </span>
+                                      </div>
+                                    )}
+                                    {device.processes.length > 0 && (
+                                      <div className="space-y-0.5 rounded-md bg-[var(--bg-elevated)]/70 px-1.5 py-1">
+                                        <div className="text-[9.5px] leading-tight text-[var(--ink-secondary)]">
+                                          进程显存占用 Top {device.processes.length}
+                                        </div>
+                                        {device.processes.map((proc) => (
+                                          <div
+                                            key={`${device.index}:${proc.pid}`}
+                                            title={`${proc.name} · PID ${proc.pid} · ${formatMemSize(proc.memoryMB)}`}
+                                            className="flex items-baseline gap-1.5 font-mono text-[10px] leading-snug tabular-nums"
+                                          >
+                                            <span className="min-w-0 flex-1 truncate text-[var(--ink-primary)]">
+                                              {proc.name}
+                                            </span>
+                                            <span className="shrink-0 text-[9px] text-[var(--ink-secondary)]">
+                                              {proc.pid}
+                                            </span>
+                                            <span className="w-10 shrink-0 text-right text-[var(--ink-primary)]">
+                                              {formatMemSize(proc.memoryMB)}
+                                            </span>
+                                          </div>
+                                        ))}
+                                      </div>
+                                    )}
+                                  </div>
+                                )
+                              })}
                             </div>
                           )}
 

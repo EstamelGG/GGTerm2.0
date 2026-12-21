@@ -1,4 +1,6 @@
 import { randomUUID } from 'node:crypto'
+import { writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage } from 'electron'
 import { rejectionSummary } from '@shared/approval-policy'
@@ -29,6 +31,8 @@ import {
   type EditAction,
   type ExecSessionViewResult,
   type FetchUrlTitleResult,
+  type HostAssetsExportInput,
+  type HostAssetsExportResult,
   type LocalOpenRequestEvent,
   type MoveThreadsToProjectInput,
   type ReadRemoteFileInput,
@@ -113,6 +117,10 @@ import {
 import type { BrowserDownloadTracker } from '../browser/browser-session'
 import type { GGTermDatabase } from '../db/database'
 import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
+import {
+  createEncryptedHostAssetsFile,
+  HOST_ASSETS_EXPORT_VERSION
+} from '../local/host-assets-export'
 import type { ManagedShellSession, ShellSessionOutput } from '../shell/types'
 import { sanitizeTerminalOutput } from '../shell/session-buffer'
 import {
@@ -1450,6 +1458,63 @@ export function registerIpcHandlers(
     if (updated) sendDataChanged('hosts')
     return updated
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.HOST_ASSETS_EXPORT,
+    async (_event, input: HostAssetsExportInput): Promise<HostAssetsExportResult> => {
+      const password = typeof input?.password === 'string' ? input.password : ''
+      if (!password) {
+        return { ok: false, error: '请输入导出密码' }
+      }
+      const folders = db.listFolders()
+      const hosts = db.listHosts()
+      const projects = db.listProjects()
+      let encrypted: ReturnType<typeof createEncryptedHostAssetsFile>
+      try {
+        encrypted = createEncryptedHostAssetsFile(
+          {
+            formatVersion: HOST_ASSETS_EXPORT_VERSION,
+            exportedAt: new Date().toISOString(),
+            appVersion: app.getVersion(),
+            folders,
+            hosts,
+            projects
+          },
+          password
+        )
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) || '加密主机资产失败' }
+      }
+      const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
+      const options: Electron.SaveDialogOptions = {
+        title: '导出加密主机资产',
+        defaultPath: join(app.getPath('documents'), `GGTerm-hosts-${stamp}.ggterm`),
+        filters: [{ name: 'GGTerm 加密资产', extensions: ['ggterm'] }]
+      }
+      const win = getWindow()
+      const result = win
+        ? await dialog.showSaveDialog(win, options)
+        : await dialog.showSaveDialog(options)
+      if (result.canceled || !result.filePath) {
+        return { ok: false, canceled: true }
+      }
+      try {
+        await writeFile(result.filePath, JSON.stringify(encrypted, null, 2), 'utf8')
+        return {
+          ok: true,
+          filePath: result.filePath,
+          hosts: hosts.length,
+          folders: folders.length,
+          projects: projects.length
+        }
+      } catch (error) {
+        return {
+          ok: false,
+          error: `写入导出文件失败：${errorMessage(error)}`
+        }
+      }
+    }
+  )
 
   ipcMain.handle(
     IPC_CHANNELS.HOST_TEST_CONNECTION,

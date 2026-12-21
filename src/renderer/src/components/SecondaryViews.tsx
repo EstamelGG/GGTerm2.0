@@ -8,6 +8,7 @@ import {
   type UIEvent
 } from 'react'
 import { createPortal } from 'react-dom'
+import { Download } from 'lucide-react'
 import {
   buildFolderPath,
   buildTestHopFromHost,
@@ -40,6 +41,7 @@ import {
   ComposeIcon,
   CopyIcon,
   EditPencilIcon,
+  EyeIcon,
   FolderIcon,
   FolderOpenIcon,
   HostNodeIcon,
@@ -58,6 +60,7 @@ import { DrawerExpandButton, SidebarExpandButton } from './PaneToggleButtons'
 import { RejectionForm } from './RejectionForm'
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
+import { HostAssetsExportDialog } from './HostAssetsExportDialog'
 import { ScheduledTasksView } from './ScheduledTasksView'
 import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
 import { StatusIcon } from './StatusIcon'
@@ -106,6 +109,7 @@ interface SecondaryViewsProps {
   onExpandDrawer: () => void
   onRetryBootstrap: () => void
   onSelectHost: (hostId: string) => void
+  onViewHostMetrics: (host: HostRecord) => void
   onConnectHost: (host: HostRecord) => void
   onCreateHostSession: (host: HostRecord) => Promise<void> | void
   onOpenCreateHost: () => void
@@ -509,6 +513,7 @@ export function SecondaryViews({
   onExpandDrawer,
   onRetryBootstrap,
   onSelectHost,
+  onViewHostMetrics,
   onConnectHost,
   onCreateHostSession,
   onOpenCreateHost,
@@ -541,6 +546,7 @@ export function SecondaryViews({
   const [leavingHostIds, setLeavingHostIds] = useState<Set<string>>(() => new Set())
   const [confirmDeleteHost, setConfirmDeleteHost] = useState<HostRecord | null>(null)
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<HostFolder | null>(null)
+  const [hostAssetsExportOpen, setHostAssetsExportOpen] = useState(false)
   const copiedHostIpTimerRef = useRef<number | null>(null)
 
   const [creatingFolderParent, setCreatingFolderParent] = useState<string | null | undefined>(
@@ -927,6 +933,18 @@ export function SecondaryViews({
       >
         <ComposeIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
         <span>创建会话</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onClick={() => {
+          closeHostMenus()
+          onViewHostMetrics(host)
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+      >
+        <EyeIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+        <span>查看性能卡片</span>
       </button>
       <button
         type="button"
@@ -1389,6 +1407,16 @@ export function SecondaryViews({
             <>
               <button
                 type="button"
+                aria-label="导出主机资产"
+                title="导出加密主机资产"
+                onClick={() => setHostAssetsExportOpen(true)}
+                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)] @[460px]:px-2.5"
+              >
+                <Download size={12} />
+                <span className="hidden @[520px]:inline">导出</span>
+              </button>
+              <button
+                type="button"
                 aria-label="新目录"
                 title="新目录"
                 onClick={() => {
@@ -1832,7 +1860,7 @@ export function SecondaryViews({
               event.preventDefault()
               event.stopPropagation()
             }}
-            className="fixed z-[95] flex w-32 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
+            className="fixed z-[95] flex w-36 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
             style={{
               left: `${hostContextMenu.x}px`,
               top: `${hostContextMenu.y}px`,
@@ -1896,6 +1924,14 @@ export function SecondaryViews({
           if (!folder) return
           void onDeleteFolder(folder.id)
         }}
+      />
+
+      <HostAssetsExportDialog
+        open={hostAssetsExportOpen}
+        hostCount={hosts.length}
+        folderCount={folders.length}
+        projectCount={projects.length}
+        onClose={() => setHostAssetsExportOpen(false)}
       />
     </main>
   )

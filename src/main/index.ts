@@ -234,6 +234,15 @@ app.whenReady().then(async () => {
     }
   })
   db = new GGTermDatabase(dbPath)
+  const legacyAssetDbPath = join(app.getPath('userData'), 'ggterm2.db')
+  if (legacyAssetDbPath !== dbPath) {
+    const migration = db.migrateLegacyAssetsIfNeeded(legacyAssetDbPath)
+    if (!migration.skipped) {
+      console.info(
+        `Migrated legacy assets: ${migration.folders} folders, ${migration.hosts} hosts, ${migration.projects} projects`
+      )
+    }
+  }
   const runMaintenance = () => {
     if (!db) return
     try {

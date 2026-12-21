@@ -166,7 +166,114 @@ test('computes warm-start deltas from previous counters and appends rolling seri
 test('builds cold vs warm probe commands and formats uptime cleanly', () => {
   assert.ok(buildHostMetricsProbeCommand(true).includes('===STAT1==='))
   assert.ok(!buildHostMetricsProbeCommand(false).includes('===STAT1==='))
+  const command = buildHostMetricsProbeCommand(false)
+  assert.ok(command.includes('--query-gpu=index,uuid,utilization.gpu,memory.used,memory.total'))
+  assert.ok(command.includes('--query-compute-apps=gpu_uuid,pid,used_memory,process_name'))
   assert.equal(formatHostUptime(90), '1分钟')
   assert.equal(formatHostUptime(3 * 3600 + 25 * 60), '3小时 25分')
   assert.equal(formatHostUptime(5 * 86400 + 2 * 3600), '5天 2小时')
+})
+
+test('parses multi-GPU devices with utilization, VRAM and top VRAM processes', () => {
+  const raw = [
+    '===GPU===',
+    'G 0, GPU-aaa, 72, 10240, 24576, 66, 180.5, 350, 55, 550.54.15, NVIDIA A100-PCIE-40GB',
+    'G 1, GPU-bbb, 5, 2048, 24576, 41, 30.2, 350, 30, 550.54.15, NVIDIA A100-PCIE-40GB',
+    'A GPU-aaa, 500, 100, /usr/bin/python3',
+    'A GPU-aaa, 101, 6400, /opt/app/train.py',
+    'A GPU-aaa, 202, 2048, /usr/bin/python3',
+    'A GPU-aaa, 303, 1024, /usr/bin/ffmpeg',
+    'A GPU-aaa, 404, 512, /usr/bin/python3',
+    'A GPU-aaa, 505, 256, /usr/bin/python3',
+    'A GPU-bbb, 777, 2048, /usr/bin/inference-server',
+    'A GPU-unknown, 999, 9999, /usr/bin/orphan'
+  ].join('\n')
+
+  const { snapshot } = parseHostMetricsOutput(raw, SAMPLE_HOST, null, 1_700_000_000_000)
+
+  assert.equal(snapshot.gpuName, 'NVIDIA A100-PCIE-40GB ×2')
+  assert.equal(snapshot.gpuPercent, 39)
+  assert.equal(snapshot.gpuMemoryUsedMB, 12288)
+  assert.equal(snapshot.gpuMemoryTotalMB, 49152)
+  assert.equal(snapshot.gpuMemoryPercent, 25)
+  assert.equal(snapshot.gpuTempC, 66)
+  assert.equal(snapshot.gpuPowerW, 211)
+
+  assert.equal(snapshot.gpuDevices?.length, 2)
+  const [first, second] = snapshot.gpuDevices
+  assert.equal(first.index, 0)
+  assert.equal(first.uuid, 'GPU-aaa')
+  assert.equal(first.driver, '550.54.15')
+  assert.equal(first.utilizationPercent, 72)
+  assert.equal(first.memoryUsedMB, 10240)
+  assert.equal(first.memoryTotalMB, 24576)
+  assert.equal(first.memoryPercent, 42)
+  assert.equal(first.temperatureC, 66)
+  assert.equal(first.powerW, 181)
+  assert.equal(first.powerLimitW, 350)
+  assert.equal(first.fanPercent, 55)
+  assert.deepEqual(
+    first.processes.map((proc) => [proc.pid, proc.name, proc.memoryMB]),
+    [
+      [101, '/opt/app/train.py', 6400],
+      [202, '/usr/bin/python3', 2048],
+      [303, '/usr/bin/ffmpeg', 1024],
+      [404, '/usr/bin/python3', 512],
+      [505, '/usr/bin/python3', 256]
+    ]
+  )
+  assert.equal(second.index, 1)
+  assert.equal(second.utilizationPercent, 5)
+  assert.deepEqual(
+    second.processes.map((proc) => [proc.pid, proc.name, proc.memoryMB]),
+    [[777, '/usr/bin/inference-server', 2048]]
+  )
+
+  assert.deepEqual(
+    snapshot.gpuProcesses?.map((proc) => [proc.gpuIndex, proc.pid, proc.memoryMB]),
+    [
+      [0, 101, 6400],
+      [0, 202, 2048],
+      [1, 777, 2048],
+      [0, 303, 1024],
+      [0, 404, 512]
+    ]
+  )
+})
+
+test('parses unified-memory GPUs where nvidia-smi reports memory as N/A', () => {
+  const raw = [
+    '===GPU===',
+    'G 0, GPU-4cc7e6fb-ec55-6efb-3ce7-3eb0e2367341, 0, [N/A], [N/A], 34, 8.69, [N/A], [N/A], 580.159.03, NVIDIA GB10',
+    'A GPU-4cc7e6fb-ec55-6efb-3ce7-3eb0e2367341, 3378, 53327, VLLM::EngineCore'
+  ].join('\n')
+
+  const { snapshot } = parseHostMetricsOutput(raw, SAMPLE_HOST, null, 1_700_000_000_000)
+
+  assert.equal(snapshot.gpuName, 'NVIDIA GB10')
+  assert.equal(snapshot.gpuPercent, 0)
+  assert.equal(snapshot.gpuMemoryUsedMB, undefined)
+  assert.equal(snapshot.gpuMemoryTotalMB, undefined)
+  assert.equal(snapshot.gpuMemoryPercent, undefined)
+  assert.equal(snapshot.gpuTempC, 34)
+  assert.equal(snapshot.gpuPowerW, 9)
+
+  assert.equal(snapshot.gpuDevices?.length, 1)
+  const [device] = snapshot.gpuDevices
+  assert.equal(device.name, 'NVIDIA GB10')
+  assert.equal(device.driver, '580.159.03')
+  assert.equal(device.utilizationPercent, 0)
+  assert.equal(device.memoryUsedMB, null)
+  assert.equal(device.memoryTotalMB, null)
+  assert.equal(device.memoryPercent, undefined)
+  assert.equal(device.powerLimitW, undefined)
+  assert.equal(device.fanPercent, undefined)
+  assert.deepEqual(
+    device.processes.map((proc) => [proc.pid, proc.name, proc.memoryMB]),
+    [[3378, 'VLLM::EngineCore', 53327]]
+  )
+  assert.deepEqual(
+    snapshot.gpuProcesses?.map((proc) => [proc.gpuIndex, proc.pid, proc.memoryMB]),
+    [[0, 3378, 53327]]
+  )
 })

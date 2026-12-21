@@ -386,6 +386,29 @@ export interface HostNetworkInterface {
   addresses: string[]
 }
 
+export interface HostGpuProcess {
+  pid: number
+  name: string
+  memoryMB: number
+  gpuIndex?: number
+}
+
+export interface HostGpuDevice {
+  index: number
+  uuid?: string
+  name: string
+  driver?: string
+  utilizationPercent: number | null
+  memoryUsedMB: number | null
+  memoryTotalMB: number | null
+  memoryPercent?: number
+  temperatureC?: number
+  powerW?: number
+  powerLimitW?: number
+  fanPercent?: number
+  processes: HostGpuProcess[]
+}
+
 export interface HostMetricSnapshot {
   hostId: string
   hostAlias: string
@@ -413,6 +436,8 @@ export interface HostMetricSnapshot {
   gpuMemoryTotalMB?: number
   gpuTempC?: number
   gpuPowerW?: number
+  gpuDevices?: HostGpuDevice[]
+  gpuProcesses?: HostGpuProcess[]
   networkRxMBps?: number
   networkTxMBps?: number
   networkInterfaces?: HostNetworkInterface[]

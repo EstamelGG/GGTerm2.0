@@ -132,6 +132,9 @@ function formatThreadRelativeTime(timestamp: number | undefined, now = Date.now(
   return formatActivityDateLabel(timestamp, now)
 }
 
+const threadSelectionKey = (id: string) => `thread:${id}`
+const projectSelectionKey = (id: string) => `project:${id}`
+
 export function LeftSidebar({
   integratedTitleBar = false,
   activeNav,
@@ -170,6 +173,7 @@ export function LeftSidebar({
 }: LeftSidebarProps) {
   const [projectMenu, setProjectMenu] = useState<{
     project: ProjectRecord
+    projects: ProjectRecord[]
     x: number
     y: number
   } | null>(null)
@@ -181,11 +185,13 @@ export function LeftSidebar({
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [contextMenu, setContextMenu] = useState<ThreadContextMenuState | null>(null)
-  const [selectedThreadIds, setSelectedThreadIds] = useState<Set<string>>(() => new Set())
+  const [selection, setSelection] = useState<Set<string>>(() => new Set())
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
-  const [confirmArchiveProject, setConfirmArchiveProject] = useState<ProjectRecord | null>(null)
-  const [confirmDeleteProject, setConfirmDeleteProject] = useState<ProjectRecord | null>(null)
+  const [confirmArchiveProjects, setConfirmArchiveProjects] = useState<ProjectRecord[] | null>(
+    null
+  )
+  const [confirmDeleteProjects, setConfirmDeleteProjects] = useState<ProjectRecord[] | null>(null)
   const [confirmDeleteThreads, setConfirmDeleteThreads] = useState<ThreadRecord[] | null>(null)
   const [confirmMoveThread, setConfirmMoveThread] = useState<{
     thread: ThreadRecord
@@ -209,7 +215,6 @@ export function LeftSidebar({
   const listContainerRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
-  const selectedAnchorRef = useRef<string | null>(null)
   const animTimersRef = useRef<number[]>([])
   const hoverCardTimerRef = useRef<number | null>(null)
   const hoverCardDismissTimerRef = useRef<number | null>(null)
@@ -565,20 +570,23 @@ export function LeftSidebar({
   }, [renamingThreadId])
 
   useEffect(() => {
-    const existingIds = new Set(threads.map((thread) => thread.id))
-    setSelectedThreadIds((prev) => {
+    const validKeys = new Set<string>()
+    for (const thread of threads) validKeys.add(threadSelectionKey(thread.id))
+    for (const project of projects) validKeys.add(projectSelectionKey(project.id))
+    setSelection((prev) => {
+      if (prev.size === 0) return prev
       let changed = false
       const next = new Set<string>()
-      for (const id of prev) {
-        if (existingIds.has(id)) next.add(id)
+      for (const key of prev) {
+        if (validKeys.has(key)) next.add(key)
         else changed = true
       }
       return changed ? next : prev
     })
-  }, [threads])
+  }, [projects, threads])
 
   useEffect(() => {
-    if (selectedThreadIds.size === 0 || contextMenu) return
+    if (selection.size === 0 || contextMenu || projectMenu) return
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return
       const target = event.target as HTMLElement | null
@@ -588,12 +596,22 @@ export function LeftSidebar({
       ) {
         return
       }
-      setSelectedThreadIds(new Set())
-      selectedAnchorRef.current = null
+      setSelection(new Set())
+    }
+    const onPointerDown = (event: MouseEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      if (target.closest('[data-sidebar-selectable="true"]')) return
+      if (target.closest('[role="menu"]')) return
+      setSelection(new Set())
     }
     window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [contextMenu, selectedThreadIds.size])
+    document.addEventListener('mousedown', onPointerDown, true)
+    return () => {
+      window.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('mousedown', onPointerDown, true)
+    }
+  }, [contextMenu, projectMenu, selection.size])
 
   useEffect(() => {
     if (!projectMenu) return
@@ -670,115 +688,59 @@ export function LeftSidebar({
 
   const hasPinnedItems = pinnedProjects.length > 0 || pinnedThreads.length > 0
 
-  const clearThreadSelection = () => {
-    setSelectedThreadIds(new Set())
-    selectedAnchorRef.current = null
-  }
-
-  const getVisibleThreadRows = (): Array<{ key: string; id: string }> => {
-    const container = listContainerRef.current
-    if (!container) return []
-    const rows: Array<{ key: string; id: string }> = []
-    for (const node of container.querySelectorAll<HTMLElement>('[data-thread-row-key]')) {
-      const key = node.dataset.threadRowKey
-      const id = node.dataset.threadRowId
-      if (!key || !id) continue
-      if (node.closest('[aria-hidden="true"]')) continue
-      const rect = node.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) continue
-      rows.push({ key, id })
-    }
-    return rows
-  }
-
-  const selectThreadRange = (threadId: string, targetRowKey: string, additive: boolean) => {
-    const visibleRows = getVisibleThreadRows()
-    const currentAnchor = selectedAnchorRef.current
-    const anchorKey =
-      currentAnchor && visibleRows.some((row) => row.key === currentAnchor)
-        ? currentAnchor
-        : targetRowKey
-    const anchorIndex = visibleRows.findIndex((row) => row.key === anchorKey)
-    const targetIndex = visibleRows.findIndex((row) => row.key === targetRowKey)
-
-    if (anchorIndex < 0 || targetIndex < 0) {
-      setSelectedThreadIds((prev) => {
-        if (!additive) return new Set([threadId])
-        const next = new Set(prev)
-        next.add(threadId)
-        return next
-      })
-      selectedAnchorRef.current = anchorKey
-      return
-    }
-
-    const start = Math.min(anchorIndex, targetIndex)
-    const end = Math.max(anchorIndex, targetIndex)
-    const rangeIds = new Set(visibleRows.slice(start, end + 1).map((row) => row.id))
-    setSelectedThreadIds((prev) => {
-      if (!additive) return new Set(rangeIds)
-      const next = new Set(prev)
-      for (const id of rangeIds) next.add(id)
-      return next
-    })
-    selectedAnchorRef.current = anchorKey
+  const clearSelection = () => {
+    setSelection((prev) => (prev.size > 0 ? new Set() : prev))
   }
 
   const handleThreadRowClick = (
     event: ReactMouseEvent<HTMLButtonElement>,
-    thread: ThreadRecord,
-    rowKey: string
+    thread: ThreadRecord
   ) => {
     const additive = event.metaKey || event.ctrlKey
-    if (event.shiftKey) {
-      event.preventDefault()
-      selectThreadRange(thread.id, rowKey, additive)
-      return
-    }
-
     if (additive) {
       event.preventDefault()
-      if (selectedThreadIds.has(thread.id)) {
-        const next = new Set(selectedThreadIds)
-        next.delete(thread.id)
-        setSelectedThreadIds(next)
-        if (selectedAnchorRef.current === rowKey) {
-          selectedAnchorRef.current = null
+      const key = threadSelectionKey(thread.id)
+      setSelection((prev) => {
+        const next = new Set(prev)
+        if (next.has(key)) {
+          next.delete(key)
+          return next
         }
-      } else {
-        const next = new Set(selectedThreadIds)
-        next.add(thread.id)
-        setSelectedThreadIds(next)
-        selectedAnchorRef.current = rowKey
-      }
+        if (
+          next.size === 0 &&
+          activeNav === 'chat' &&
+          activeThreadId &&
+          activeThreadId !== thread.id
+        ) {
+          const active = threads.find((item) => item.id === activeThreadId)
+          if (active && !active.isArchived) next.add(threadSelectionKey(active.id))
+        }
+        next.add(key)
+        return next
+      })
       return
     }
 
-    if (selectedThreadIds.size > 0) {
-      setSelectedThreadIds(new Set())
-    }
-    selectedAnchorRef.current = rowKey
+    if (selection.size > 0) clearSelection()
     onSelectThread(thread.id)
   }
 
   const handleThreadContextMenu = (
     event: ReactMouseEvent<HTMLDivElement>,
-    thread: ThreadRecord,
-    rowKey: string
+    thread: ThreadRecord
   ) => {
     event.preventDefault()
     setProjectMenu(null)
-    const wasSelected = selectedThreadIds.has(thread.id)
-    let targets = wasSelected
-      ? threads.filter((item) => selectedThreadIds.has(item.id))
+    const wasSelected = selection.has(threadSelectionKey(thread.id))
+    const selectedTargets = wasSelected
+      ? threads.filter((item) => selection.has(threadSelectionKey(item.id)))
       : [thread]
-    if (!targets.some((item) => item.id === thread.id)) {
-      targets = [thread, ...targets]
-    }
+    const targets = selectedTargets.some((item) => item.id === thread.id)
+      ? selectedTargets
+      : [thread]
     if (!wasSelected) {
-      setSelectedThreadIds(new Set([thread.id]))
+      setSelection(new Set([threadSelectionKey(thread.id)]))
     }
-    selectedAnchorRef.current = rowKey
     setContextMenu({ thread, threads: targets, x: event.clientX, y: event.clientY })
   }
 
@@ -786,14 +748,75 @@ export function LeftSidebar({
     setExpandedProjectIds((prev) => ({ ...prev, [projectId]: !prev[projectId] }))
   }
 
-  const openProjectMenuAt = (project: ProjectRecord, x: number, y: number) => {
+  const handleProjectRowClick = (
+    event: ReactMouseEvent<HTMLButtonElement>,
+    project: ProjectRecord
+  ) => {
+    const additive = event.metaKey || event.ctrlKey
+    if (additive) {
+      event.preventDefault()
+      const key = projectSelectionKey(project.id)
+      setSelection((prev) => {
+        const next = new Set(prev)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        return next
+      })
+      return
+    }
+    if (selection.size > 0) clearSelection()
+    toggleProjectExpand(project.id)
+  }
+
+  const openProjectMenuAt = (
+    project: ProjectRecord,
+    x: number,
+    y: number,
+    useSelection = false
+  ) => {
     clearThreadInfoCard()
     setContextMenu(null)
+    const key = projectSelectionKey(project.id)
+    const keepMulti = useSelection && selection.has(key)
+    const targets = keepMulti
+      ? projects.filter((item) => selection.has(projectSelectionKey(item.id)))
+      : [project]
+    if (!keepMulti) {
+      setSelection(new Set([key]))
+    }
     setProjectMenu({
       project,
-      x: Math.max(8, Math.min(x, window.innerWidth - 152)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 176))
+      projects: targets.length > 0 ? targets : [project],
+      x: Math.max(8, Math.min(x, window.innerWidth - 184)),
+      y: Math.max(8, Math.min(y, window.innerHeight - 240))
     })
+  }
+
+  const setProjectsPinned = (targets: ProjectRecord[], pinned: boolean) => {
+    for (const project of targets) {
+      if (Boolean(project.isPinned) !== pinned) triggerProjectPinFlip(project)
+    }
+    clearSelection()
+  }
+
+  const archiveProjects = (targets: ProjectRecord[]) => {
+    if (targets.length === 0) return
+    if (targets.every((project) => project.isArchived)) {
+      targets.forEach((project) => triggerProjectArchive(project, false))
+      clearSelection()
+      return
+    }
+    setConfirmArchiveProjects(targets.filter((project) => !project.isArchived))
+    clearSelection()
+  }
+
+  const requestDeleteProjects = (targets: ProjectRecord[]) => {
+    const deletable = targets.filter(
+      (project) => !threads.some((thread) => thread.projectId === project.id)
+    )
+    if (deletable.length === 0) return
+    setConfirmDeleteProjects(deletable)
+    clearSelection()
   }
 
   const startInlineRename = (thread: ThreadRecord) => {
@@ -850,7 +873,7 @@ export function LeftSidebar({
   const renderThreadRow = (thread: ThreadRecord, keyPrefix: string) => {
     const isActive = activeNav === 'chat' && activeThreadId === thread.id
     const isContextTarget = contextMenu?.thread.id === thread.id
-    const isSelected = selectedThreadIds.has(thread.id)
+    const isSelected = selection.has(threadSelectionKey(thread.id))
     const isRenaming = renamingThreadId === thread.id
     const isTemporaryThread = !thread.projectId
     const hasPendingApproval = pendingApprovalThreadIds.has(thread.id)
@@ -897,8 +920,7 @@ export function LeftSidebar({
       >
         <div
           data-flip-id={flipId}
-          data-thread-row-id={thread.id}
-          data-thread-row-key={rowKey}
+          data-sidebar-selectable="true"
           data-selected={isSelected ? 'true' : undefined}
           data-row-hover-host="true"
           data-row-hovered={isHovered ? 'true' : undefined}
@@ -919,11 +941,13 @@ export function LeftSidebar({
           onDragEnd={() => setDragOverProjectId(null)}
           onContextMenu={(e) => {
             clearThreadInfoCard()
-            handleThreadContextMenu(e, thread, rowKey)
+            handleThreadContextMenu(e, thread)
           }}
           className={`sidebar-row-hit group relative flex min-w-0 cursor-grab items-center rounded-lg active:cursor-grabbing ${
-            isSelected || isActive
-              ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
+            isSelected
+              ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--accent)]/45'
+              : isActive
+                ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
               : isContextTarget
                 ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
                 : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
@@ -933,7 +957,7 @@ export function LeftSidebar({
             type="button"
             onClick={(event) => {
               clearThreadInfoCard()
-              handleThreadRowClick(event, thread, rowKey)
+              handleThreadRowClick(event, thread)
             }}
             aria-current={isActive ? 'page' : undefined}
             className={`relative z-[1] flex w-full min-w-0 items-center py-1.5 pl-2 text-left text-[13.5px] ${
@@ -981,6 +1005,7 @@ export function LeftSidebar({
               onClick={(e) => {
                 e.stopPropagation()
                 clearThreadInfoCard()
+                clearSelection()
                 const rowEl = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-flip-id]')
                 triggerThreadPinFlip(thread, rowEl)
               }}
@@ -997,6 +1022,7 @@ export function LeftSidebar({
               onClick={(e) => {
                 e.stopPropagation()
                 clearThreadInfoCard()
+                clearSelection()
                 const rowEl = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-flip-id]')
                 triggerThreadArchive(thread, rowEl)
               }}
@@ -1033,6 +1059,7 @@ export function LeftSidebar({
 
     const isLeaving = leavingIds.has(project.id)
     const isDragOver = dragOverProjectId === project.id
+    const isSelected = selection.has(projectSelectionKey(project.id))
     const projectRowKey = `project:${project.id}`
     const isHovered = hoveredRowKey === projectRowKey
 
@@ -1047,6 +1074,8 @@ export function LeftSidebar({
         <div data-flip-id={`project:${project.id}`} className="min-w-0">
           <div
             data-project-menu="true"
+            data-sidebar-selectable="true"
+            data-selected={isSelected ? 'true' : undefined}
             data-menu-open={isMenuOpen ? 'true' : undefined}
             data-row-hover-host="true"
             data-row-hovered={isHovered ? 'true' : undefined}
@@ -1080,20 +1109,22 @@ export function LeftSidebar({
             onContextMenu={(event) => {
               clearThreadInfoCard()
               event.preventDefault()
-              openProjectMenuAt(project, event.clientX, event.clientY)
+              openProjectMenuAt(project, event.clientX, event.clientY, true)
             }}
             className={`sidebar-row-hit group relative flex min-w-0 items-center rounded-lg text-[var(--ink-primary)] ${
               isDragOver
                 ? 'bg-[var(--accent-soft-bg)] ring-1 ring-[var(--accent)]'
-                : isMenuOpen
-                  ? 'bg-[var(--bg-hover)]'
-                  : 'hover:bg-[var(--bg-hover)]'
+                : isSelected
+                  ? 'bg-[var(--accent-soft-bg)] font-medium ring-1 ring-inset ring-[var(--accent)]/45'
+                  : isMenuOpen
+                    ? 'bg-[var(--bg-hover)]'
+                    : 'hover:bg-[var(--bg-hover)]'
             }`}
           >
           <button
             type="button"
             aria-expanded={isExpanded}
-            onClick={() => toggleProjectExpand(project.id)}
+            onClick={(event) => handleProjectRowClick(event, project)}
             style={
               !isExpanded && hasPendingApproval
                 ? ({ '--row-pending-hover-pr': '134px' } as React.CSSProperties)
@@ -1148,7 +1179,7 @@ export function LeftSidebar({
                 if (projectMenu?.project.id === project.id) {
                   setProjectMenu(null)
                 } else {
-                  openProjectMenuAt(project, anchorRight - 144, anchorBottom + 4)
+                  openProjectMenuAt(project, anchorRight - 176, anchorBottom + 4)
                 }
               }}
               aria-label={`项目 ${project.name} 更多操作`}
@@ -1162,6 +1193,7 @@ export function LeftSidebar({
               onClick={() => {
                 clearThreadInfoCard()
                 setProjectMenu(null)
+                clearSelection()
                 setExpandedProjectIds((prev) => ({ ...prev, [project.id]: true }))
                 onNewProjectThread(project.id)
               }}
@@ -1218,6 +1250,37 @@ export function LeftSidebar({
     pinnedThreads.some((t) => pendingApprovalThreadIds.has(t.id))
   const singleDeletingThread =
     confirmDeleteThreads && confirmDeleteThreads.length === 1 ? confirmDeleteThreads[0] : null
+  const archiveProjectChatCount = confirmArchiveProjects
+    ? confirmArchiveProjects.reduce(
+        (sum, project) => sum + activeThreads.filter((t) => t.projectId === project.id).length,
+        0
+      )
+    : 0
+  const singleArchiveProject =
+    confirmArchiveProjects && confirmArchiveProjects.length === 1
+      ? confirmArchiveProjects[0] ?? null
+      : null
+  const singleDeleteProject =
+    confirmDeleteProjects && confirmDeleteProjects.length === 1
+      ? confirmDeleteProjects[0] ?? null
+      : null
+  const projectMenuTargets = projectMenu?.projects.length
+    ? projectMenu.projects
+    : projectMenu
+      ? [projectMenu.project]
+      : []
+  const projectMenuIsMulti = projectMenuTargets.length > 1
+  const projectMenuActiveTargets = projectMenuTargets.filter((item) => !item.isArchived)
+  const projectMenuCanPin = projectMenuActiveTargets.length > 0
+  const projectMenuAllPinned =
+    projectMenuCanPin && projectMenuActiveTargets.every((item) => Boolean(item.isPinned))
+  const projectMenuAllArchived =
+    projectMenuTargets.length > 0 && projectMenuTargets.every((item) => item.isArchived)
+  const projectMenuCanDelete =
+    projectMenuTargets.length > 0 &&
+    projectMenuTargets.every(
+      (item) => !threads.some((thread) => thread.projectId === item.id)
+    )
   const hoveredCardThread = hoveredThreadCard
     ? threads.find((thread) => thread.id === hoveredThreadCard.threadId) ?? null
     : null
@@ -1585,18 +1648,18 @@ export function LeftSidebar({
             projects={activeProjects}
             onClose={() => setContextMenu(null)}
             onRename={(t) => {
-              clearThreadSelection()
+              clearSelection()
               startInlineRename(t)
             }}
             onSetPinned={(targets, pinned) => {
               const first = targets[0]
               if (targets.length === 1 && first) triggerThreadPinFlip(first)
               else onSetThreadsPinned(targets.map((t) => t.id), pinned)
-              clearThreadSelection()
+              clearSelection()
             }}
             onSetUnread={(targets, unread) => {
               onSetThreadsUnread(targets.map((t) => t.id), unread)
-              clearThreadSelection()
+              clearSelection()
             }}
             onMoveToProject={(targets, projectId) => {
               const first = targets[0]
@@ -1609,18 +1672,18 @@ export function LeftSidebar({
                   setExpandedProjectIds((prev) => ({ ...prev, [projectId]: true }))
                 }
               }
-              clearThreadSelection()
+              clearSelection()
             }}
             onFork={(t) => {
-              clearThreadSelection()
+              clearSelection()
               onForkThread(t.id)
             }}
             onCopyTitle={(t) => {
-              clearThreadSelection()
+              clearSelection()
               onCopyThreadTitle(t.id)
             }}
             onCopyTranscript={(t) => {
-              clearThreadSelection()
+              clearSelection()
               onCopyThreadTranscript(t.id)
             }}
             onSetArchived={(targets, archived) => {
@@ -1630,7 +1693,7 @@ export function LeftSidebar({
               } else {
                 onSetThreadsArchived(targets.map((t) => t.id), archived)
               }
-              clearThreadSelection()
+              clearSelection()
             }}
             onDelete={(targets) => {
               if (targets.length === 0) return
@@ -1664,7 +1727,7 @@ export function LeftSidebar({
           setConfirmDeleteThreads(null)
           if (!targets || targets.length === 0) return
           const ids = targets.map((thread) => thread.id)
-          clearThreadSelection()
+          clearSelection()
           setLeavingIds((prev) => {
             const next = new Set(prev)
             for (const id of ids) next.add(id)
@@ -1682,53 +1745,69 @@ export function LeftSidebar({
       />
 
       <ConfirmDialog
-        open={Boolean(confirmArchiveProject)}
+        open={Boolean(confirmArchiveProjects)}
         title={
-          confirmArchiveProject
-            ? activeThreads.filter((t) => t.projectId === confirmArchiveProject.id).length > 0
-              ? `归档 ${activeThreads.filter((t) => t.projectId === confirmArchiveProject.id).length} 个聊天？`
-              : '归档项目？'
+          confirmArchiveProjects
+            ? singleArchiveProject
+              ? archiveProjectChatCount > 0
+                ? `归档 ${archiveProjectChatCount} 个聊天？`
+                : '归档项目？'
+              : `归档 ${confirmArchiveProjects.length} 个项目？`
             : ''
         }
         description={
-          confirmArchiveProject
-            ? activeThreads.filter((t) => t.projectId === confirmArchiveProject.id).length > 0
-              ? `这会将 ${confirmArchiveProject.name} 中的聊天归档。之后你可以在已归档中找到它们`
-              : `这会将 ${confirmArchiveProject.name} 归档。之后你可以在已归档中找到它`
+          confirmArchiveProjects
+            ? singleArchiveProject
+              ? archiveProjectChatCount > 0
+                ? `这会将 ${singleArchiveProject.name} 中的聊天归档。之后你可以在已归档中找到它们`
+                : `这会将 ${singleArchiveProject.name} 归档。之后你可以在已归档中找到它`
+              : archiveProjectChatCount > 0
+                ? `这会将所选 ${confirmArchiveProjects.length} 个项目及其中 ${archiveProjectChatCount} 个聊天一并归档。之后你可以在已归档中找到它们`
+                : `这会将所选 ${confirmArchiveProjects.length} 个项目归档。之后你可以在已归档中找到它们`
             : ''
         }
-        confirmLabel={
-          confirmArchiveProject &&
-          activeThreads.filter((t) => t.projectId === confirmArchiveProject.id).length > 0
-            ? '全部归档'
-            : '归档'
-        }
+        confirmLabel={archiveProjectChatCount > 0 ? '全部归档' : '归档'}
         tone="danger"
-        onCancel={() => setConfirmArchiveProject(null)}
+        onCancel={() => setConfirmArchiveProjects(null)}
         onConfirm={() => {
-          const targetProject = confirmArchiveProject
-          setConfirmArchiveProject(null)
-          if (targetProject) triggerProjectArchive(targetProject, true)
+          const targets = confirmArchiveProjects
+          setConfirmArchiveProjects(null)
+          if (!targets || targets.length === 0) return
+          targets.forEach((project) => triggerProjectArchive(project, true))
         }}
       />
 
       <ConfirmDialog
-        open={Boolean(confirmDeleteProject)}
-        title="删除项目？"
-        description={
-          confirmDeleteProject
-            ? `项目「${confirmDeleteProject.name}」及其配置将被永久删除，无法恢复。`
+        open={Boolean(confirmDeleteProjects)}
+        title={
+          confirmDeleteProjects
+            ? singleDeleteProject
+              ? '删除项目？'
+              : `永久删除 ${confirmDeleteProjects.length} 个项目？`
             : ''
         }
-        confirmLabel="删除项目"
+        description={
+          confirmDeleteProjects
+            ? singleDeleteProject
+              ? `项目「${singleDeleteProject.name}」及其配置将被永久删除，无法恢复。`
+              : `所选 ${confirmDeleteProjects.length} 个项目及其配置将被永久删除，无法恢复。`
+            : ''
+        }
+        confirmLabel={
+          confirmDeleteProjects && confirmDeleteProjects.length > 1
+            ? `删除 ${confirmDeleteProjects.length} 个项目`
+            : '删除项目'
+        }
         tone="danger"
-        onCancel={() => setConfirmDeleteProject(null)}
+        onCancel={() => setConfirmDeleteProjects(null)}
         onConfirm={() => {
-          const target = confirmDeleteProject
-          setConfirmDeleteProject(null)
-          if (!target) return
-          if (threads.some((thread) => thread.projectId === target.id)) return
-          void onDeleteProject(target.id)
+          const targets = confirmDeleteProjects
+          setConfirmDeleteProjects(null)
+          if (!targets || targets.length === 0) return
+          if (targets.some((project) => threads.some((thread) => thread.projectId === project.id))) {
+            return
+          }
+          targets.forEach((project) => void onDeleteProject(project.id))
         }}
       />
 
@@ -1775,47 +1854,66 @@ export function LeftSidebar({
         createPortal(
           <div
             role="menu"
-            aria-label={`${projectMenu.project.name} 项目操作`}
+            aria-label={
+              projectMenuIsMulti
+                ? `已选择 ${projectMenuTargets.length} 个项目的操作`
+                : `${projectMenu.project.name} 项目操作`
+            }
             data-project-context-menu="true"
             onMouseDown={(event) => event.stopPropagation()}
             onContextMenu={(event) => event.preventDefault()}
-            className="fixed z-[95] flex w-36 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
+            className="fixed z-[95] flex w-44 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
             style={{
               left: projectMenu.x,
               top: projectMenu.y,
               boxShadow: 'var(--shadow-popover)'
             }}
           >
-            <button
-              type="button"
-              role="menuitem"
-              onClick={() => {
-                const target = projectMenu.project
-                setProjectMenu(null)
-                onEditProject(target.id)
-              }}
-              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-            >
-              <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-              <span>编辑</span>
-            </button>
-            {!projectMenu.project.isArchived && (
+            {projectMenuIsMulti && (
+              <div className="px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-secondary)]">
+                已选择 {projectMenuTargets.length} 个项目
+              </div>
+            )}
+            {!projectMenuIsMulti && (
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => {
                   const target = projectMenu.project
                   setProjectMenu(null)
-                  triggerProjectPinFlip(target)
+                  clearSelection()
+                  onEditProject(target.id)
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
-                {projectMenu.project.isPinned ? (
+                <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+                <span>编辑</span>
+              </button>
+            )}
+            {projectMenuCanPin && (
+              <button
+                type="button"
+                role="menuitem"
+                onClick={() => {
+                  setProjectMenu(null)
+                  setProjectsPinned(projectMenuActiveTargets, !projectMenuAllPinned)
+                }}
+                className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                {projectMenuAllPinned ? (
                   <PinOffIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
                 ) : (
                   <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
                 )}
-                <span>{projectMenu.project.isPinned ? '取消置顶' : '置顶'}</span>
+                <span>
+                  {projectMenuIsMulti
+                    ? projectMenuAllPinned
+                      ? '取消置顶所选项目'
+                      : '置顶所选项目'
+                    : projectMenu.project.isPinned
+                      ? '取消置顶'
+                      : '置顶'}
+                </span>
               </button>
             )}
             <div className="my-1 border-t border-[var(--border-hairline)]" />
@@ -1823,38 +1921,44 @@ export function LeftSidebar({
               type="button"
               role="menuitem"
               onClick={() => {
-                const target = projectMenu.project
                 setProjectMenu(null)
-                if (target.isArchived) {
-                  triggerProjectArchive(target, false)
-                } else {
-                  setConfirmArchiveProject(target)
-                }
+                archiveProjects(projectMenuTargets)
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
-              {projectMenu.project.isArchived ? (
+              {projectMenuAllArchived ? (
                 <ArchiveRestoreIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
               ) : (
                 <ArchiveIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
               )}
-              <span>{projectMenu.project.isArchived ? '取消归档' : '归档'}</span>
+              <span>
+                {projectMenuIsMulti
+                  ? projectMenuAllArchived
+                    ? '取消归档所选项目'
+                    : '归档所选项目'
+                  : projectMenu.project.isArchived
+                    ? '取消归档'
+                    : '归档'}
+              </span>
             </button>
-            {!threads.some((thread) => thread.projectId === projectMenu.project.id) && (
+            {projectMenuCanDelete && (
               <>
                 <div className="my-1 border-t border-[var(--border-hairline)]" />
                 <button
                   type="button"
                   role="menuitem"
                   onClick={() => {
-                    const target = projectMenu.project
                     setProjectMenu(null)
-                    setConfirmDeleteProject(target)
+                    requestDeleteProjects(projectMenuTargets)
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg)]"
                 >
                   <TrashIcon size={13} className="shrink-0" />
-                  <span>删除项目</span>
+                  <span>
+                    {projectMenuIsMulti
+                      ? `永久删除 ${projectMenuTargets.length} 个项目`
+                      : '删除项目'}
+                  </span>
                 </button>
               </>
             )}

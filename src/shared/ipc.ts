@@ -62,6 +62,7 @@ export const IPC_CHANNELS = {
   HOST_DELETE: 'ggterm:host:delete',
   HOST_TOGGLE_PIN: 'ggterm:host:toggle-pin',
   HOST_TOUCH: 'ggterm:host:touch',
+  HOST_ASSETS_EXPORT: 'ggterm:host-assets:export',
   HOST_TEST_CONNECTION: 'ggterm:host:test-connection',
   HOST_METRICS_SAMPLE: 'ggterm:host:metrics-sample',
   FOLDER_CREATE: 'ggterm:folder:create',
@@ -370,6 +371,20 @@ export interface CreateHostInput {
   jumpChains?: JumpChain[]
 }
 
+export interface HostAssetsExportInput {
+  password: string
+}
+
+export interface HostAssetsExportResult {
+  ok: boolean
+  canceled?: boolean
+  error?: string
+  filePath?: string
+  hosts?: number
+  folders?: number
+  projects?: number
+}
+
 export interface CreateFolderInput {
   name: string
   parentId: string | null
@@ -636,6 +651,7 @@ export interface GGTermBridgeAPI {
   deleteHost: (hostId: string) => Promise<{ deleted: boolean }>
   toggleHostPin: (hostId: string) => Promise<HostRecord | null>
   touchHost: (hostId: string) => Promise<HostRecord | null>
+  exportHostAssets: (input: HostAssetsExportInput) => Promise<HostAssetsExportResult>
   testHostConnection: (input: TestHostConnectionInput) => Promise<TestHostConnectionResult>
   sampleHostMetrics: (hostId: string) => Promise<HostMetricsSampleResult>
   createFolder: (input: CreateFolderInput) => Promise<HostFolder>
