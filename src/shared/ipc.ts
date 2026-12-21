@@ -197,7 +197,6 @@ export interface ShellRemoteStartInput {
   accountId?: string
   jumpChainId?: string
   direct?: boolean
-  hostAccountScope?: Record<string, string[]>
   cwd?: string
   cols?: number
   rows?: number
@@ -296,10 +295,8 @@ export interface ReadLocalFileResult {
 }
 
 export interface ReadRemoteFileInput {
-  threadId?: string
   hostId: string
   path: string
-  hostAccountScope?: Record<string, string[]>
 }
 
 export interface ReadRemoteFileResult extends ReadLocalFileResult {

@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
-  getAllowedHostAccounts,
+  getHostAccounts,
   getDefaultHostJumpChain,
   getDefaultHostAddress,
   getHostAddresses,
@@ -44,7 +44,6 @@ interface ShellPaneProps {
   hosts?: HostRecord[]
   allHosts?: HostRecord[]
   activeHostId?: string | null
-  hostAccountScope?: Record<string, string[]>
   localDirs?: string[]
   folders?: HostFolder[]
   preferredHostIds?: string[]
@@ -88,7 +87,6 @@ export function ShellPane({
   hosts = [],
   allHosts = [],
   activeHostId = null,
-  hostAccountScope,
   localDirs = [],
   folders = [],
   preferredHostIds = [],
@@ -107,8 +105,8 @@ export function ShellPane({
   const hasTerminalSurface = mode === 'local' || Boolean(activeHost)
 
   const availableAccounts = useMemo(
-    () => (activeHost ? getAllowedHostAccounts(activeHost, hostAccountScope) : []),
-    [activeHost, hostAccountScope]
+    () => (activeHost ? getHostAccounts(activeHost) : []),
+    [activeHost]
   )
 
   const defaultJumpChain = useMemo(
@@ -513,7 +511,6 @@ export function ShellPane({
                 accountId: activeAccount.id,
                 jumpChainId: activeRoute.kind === 'jump' ? activeRoute.targetId : undefined,
                 direct: activeRoute.kind === 'direct',
-                hostAccountScope,
                 cols: size.cols,
                 rows: size.rows
               })

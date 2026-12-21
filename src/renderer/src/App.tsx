@@ -2428,25 +2428,6 @@ export function App() {
     return hosts.filter((h) => selectedHostIds.includes(h.id))
   }, [hosts, selectedHostIds])
 
-  const scopedRemoteHosts = useMemo(() => {
-    const now = Date.now()
-    const activeHostAuthorizations = scopedResourceAuthorizations.filter(
-      (entry) =>
-        entry.kind === 'host' &&
-        (entry.expiresAt === undefined || entry.expiresAt > now)
-    )
-    const primaryHostIds = new Set(
-      activeHostAuthorizations
-        .filter((entry) => entry.source !== 'jump-dependency')
-        .map((entry) => entry.resourceId)
-    )
-    const candidateHostIds =
-      primaryHostIds.size > 0
-        ? primaryHostIds
-        : new Set(activeHostAuthorizations.map((entry) => entry.resourceId))
-    return hosts.filter((host) => candidateHostIds.has(host.id))
-  }, [hosts, scopedResourceAuthorizations])
-
   menuActionRef.current = (action) => {
     switch (action) {
       case 'new-chat':
@@ -2522,12 +2503,8 @@ export function App() {
   return (
     <LocalFileActionsProvider
       localDirs={selectedLocalDirs}
-      localFiles={selectedLocalFiles}
       sessionTempDir={sessionTempDir}
-      remoteHosts={scopedRemoteHosts}
       knownHosts={hosts}
-      remoteThreadId={activeThreadId}
-      hostAccountScope={effectiveHostAccountScope}
       onOpenHostShell={handleOpenHostShell}
       onBeforeSideEffect={ensureDraftThreadForActivity}
     >
@@ -2671,7 +2648,6 @@ export function App() {
               scopedHosts={isHostsView ? hosts : scopedSessionHosts}
               allHosts={hosts}
               folders={folders}
-              hostAccountScope={effectiveHostAccountScope}
               selectedAssetHost={selectedAssetHost}
               metricsByHost={metricsByHost}
               onSampleHostMetrics={handleSampleHostMetrics}

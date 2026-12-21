@@ -348,6 +348,7 @@ export function ExtensionsSettings({
   >({})
 
   const [skillScan, setSkillScan] = useState<SkillScanResult | null>(null)
+  const [skillRootFilter, setSkillRootFilter] = useState<string | null>(null)
   const [skillLoading, setSkillLoading] = useState(true)
   const [skillError, setSkillError] = useState<string | null>(null)
   const [skillBusyPath, setSkillBusyPath] = useState<string | null>(null)
@@ -821,6 +822,18 @@ export function ExtensionsSettings({
   const enabledCount = skillScan
     ? skillScan.skills.filter((skill) => skill.imported && skill.enabled).length
     : settings.skills.filter((item) => item.enabled).length
+  const activeSkillRootFilter =
+    skillRootFilter &&
+    skillScan?.roots.some((root) => root.path === skillRootFilter)
+      ? skillRootFilter
+      : null
+  const visibleSkills = skillScan
+    ? activeSkillRootFilter
+      ? skillScan.skills.filter(
+          (skill) => skill.rootPath === activeSkillRootFilter
+        )
+      : skillScan.skills
+    : []
 
   return (
     <>
@@ -1472,22 +1485,34 @@ export function ExtensionsSettings({
 
           {skillScan && skillScan.roots.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
-              {skillScan.roots.map((root) => (
-                <span
-                  key={root.path}
-                  title={root.path}
-                  className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[10.5px] ${
-                    root.exists
-                      ? 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
-                      : 'border border-dashed border-[var(--border-hairline)] text-[var(--ink-secondary)]/70'
-                  }`}
-                >
-                  {root.label}
-                  <span className="font-mono tabular-nums">
-                    {root.exists ? root.skillCount : '—'}
-                  </span>
-                </span>
-              ))}
+              {skillScan.roots.map((root) => {
+                const selected = activeSkillRootFilter === root.path
+                return (
+                  <button
+                    key={root.path}
+                    type="button"
+                    aria-pressed={selected}
+                    title={`${root.path} · 点击筛选，再次点击取消`}
+                    onClick={() =>
+                      setSkillRootFilter((current) =>
+                        current === root.path ? null : root.path
+                      )
+                    }
+                    className={`inline-flex items-center gap-1 rounded-md border px-1.5 py-0.5 text-[10.5px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                      selected
+                        ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                        : root.exists
+                          ? 'border-transparent bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                          : 'border-dashed border-[var(--border-hairline)] text-[var(--ink-secondary)]/70 hover:bg-[var(--bg-subtle)]/60'
+                    }`}
+                  >
+                    {root.label}
+                    <span className="font-mono tabular-nums">
+                      {root.exists ? root.skillCount : '—'}
+                    </span>
+                  </button>
+                )
+              })}
             </div>
           )}
 
@@ -1507,9 +1532,20 @@ export function ExtensionsSettings({
             <div className="rounded-xl border border-dashed border-[var(--border-hairline)] px-3.5 py-4 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
               还没有技能。点击“新建技能”创建本地技能，或通过“添加目录”引用已有技能目录。
             </div>
+          ) : activeSkillRootFilter && visibleSkills.length === 0 ? (
+            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--border-hairline)] px-3.5 py-4 text-[12.5px] text-[var(--ink-secondary)]">
+              <span>该分类下暂无可用技能。</span>
+              <button
+                type="button"
+                onClick={() => setSkillRootFilter(null)}
+                className="rounded-lg px-2 py-1 text-[12px] font-medium text-[var(--accent-link)] transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                查看全部技能
+              </button>
+            </div>
           ) : (
             <div className="space-y-2">
-              {skillScan?.skills.map((skill) => {
+              {visibleSkills.map((skill) => {
                 const busy = skillBusyPath === skill.path
                 return (
                   <div

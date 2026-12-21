@@ -258,7 +258,6 @@ function ResourceLinkChip({
     openRemotePath,
     openHostShell,
     openExternal,
-    isLocalPathAccessible,
     getKnownHost
   } = useLocalFileActions()
 
@@ -311,18 +310,6 @@ function ResourceLinkChip({
   const isDirectory = link.kind === 'local-directory'
   const Icon = isDirectory ? FolderOpenIcon : FileTextIcon
   const display = formatResourceLinkLabel(label, link.path)
-  if (!isLocalPathAccessible(link.path)) {
-    return (
-      <span
-        title={`路径未在当前会话授权：${link.path}`}
-        className="inline-flex max-w-full items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 align-baseline font-mono text-[12.5px] text-[var(--ink-secondary)]"
-      >
-        <Icon size={11} className="shrink-0" />
-        <span className="max-w-[420px] truncate">{display}</span>
-      </span>
-    )
-  }
-
   const title = isDirectory
     ? `打开本地目录 ${link.path}`
     : `在本地文件查看器中打开 ${link.path}`

@@ -2,6 +2,11 @@ import { randomUUID } from 'node:crypto'
 import { generateText, type LanguageModel } from 'ai'
 import { errorMessage } from '@shared/error-message'
 import { getApprovalPolicyLabel, rejectionSummary } from '@shared/approval-policy'
+import {
+  DEFAULT_COMMAND_BLACKLIST,
+  findBlacklistedCommandMatch,
+  normalizeCommandBlacklist
+} from '@shared/command-blacklist'
 import { getHostAccounts } from '@shared/host-utils'
 import type {
   ApprovalPolicy,
@@ -81,6 +86,7 @@ export interface GatedActionOptions<T extends { ok: boolean }> {
   toolCallId: string
   abortSignal?: AbortSignal
   action: string
+  commandText?: string
   summary?: string
   reason: string
   category: ActionCategory
@@ -658,11 +664,22 @@ export class AgentToolExecutor {
     )
     let needsApproval = false
     let autoReason = ''
+    let blacklistMatch: string | null = null
 
     if (!cached) {
       const approvalPolicy = this.deps.getApprovalPolicy?.() ?? this.deps.approvalPolicy
+      const configuredBlacklist = this.deps.db?.getSettings?.().commandBlacklist
+      const commandBlacklist = Array.isArray(configuredBlacklist)
+        ? normalizeCommandBlacklist(configuredBlacklist)
+        : DEFAULT_COMMAND_BLACKLIST
+      blacklistMatch = options.commandText
+        ? findBlacklistedCommandMatch(options.commandText, commandBlacklist)
+        : null
       if (options.forceApproval) {
         needsApproval = true
+      } else if (blacklistMatch) {
+        needsApproval = true
+        autoReason = `命中命令黑名单「${blacklistMatch}」，必须人工审批`
       } else if (approvalPolicy === 'full-auto') {
         needsApproval = false
       } else if (approvalPolicy === 'confirm-all') {
@@ -726,7 +743,9 @@ export class AgentToolExecutor {
           ...(actionSummary ? { summary: actionSummary } : {}),
           reason: reasonWithJudge,
           category: options.category,
-          ...(options.forceApproval ? { forceApproval: true } : {})
+          ...(options.forceApproval || blacklistMatch
+            ? { forceApproval: true }
+            : {})
         },
         options.abortSignal
       )

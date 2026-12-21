@@ -589,6 +589,7 @@ export interface AppSettings {
   fontSize: FontSizeScale
   reduceMotion: boolean
   defaultApprovalPolicy: ApprovalPolicy
+  commandBlacklist: string[]
   selectedModelId: string
   contextWindow: number
   contextWindowSource: ContextWindowSource

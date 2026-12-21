@@ -543,12 +543,12 @@ export function LeftSidebar({
   }
 
   useEffect(() => {
-    if (activeProjectId) {
+    if (activeProjectId && !activeThreadId) {
       setExpandedProjectIds((prev) =>
         prev[activeProjectId] ? prev : { ...prev, [activeProjectId]: true }
       )
     }
-  }, [activeProjectId])
+  }, [activeProjectId, activeThreadId])
 
   useEffect(() => {
     if (searchOpen && document.hasFocus()) searchRef.current?.focus()
@@ -921,10 +921,10 @@ export function LeftSidebar({
             clearThreadInfoCard()
             handleThreadContextMenu(e, thread, rowKey)
           }}
-          className={`group relative flex min-w-0 cursor-grab items-center rounded-lg transition-colors active:cursor-grabbing ${
+          className={`sidebar-row-hit group relative flex min-w-0 cursor-grab items-center rounded-lg active:cursor-grabbing ${
             isSelected || isActive
               ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
-              : isContextTarget || isHovered
+              : isContextTarget
                 ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
                 : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
           }`}
@@ -936,7 +936,7 @@ export function LeftSidebar({
               handleThreadRowClick(event, thread, rowKey)
             }}
             aria-current={isActive ? 'page' : undefined}
-            className={`flex w-full min-w-0 items-center py-1.5 pl-2 text-left text-[13.5px] ${
+            className={`relative z-[1] flex w-full min-w-0 items-center py-1.5 pl-2 text-left text-[13.5px] ${
               hasPendingApproval
                 ? `sidebar-row-pending-trigger ${isTemporaryThread ? 'pr-24' : 'pr-20'}`
                 : 'pr-16'
@@ -1082,10 +1082,10 @@ export function LeftSidebar({
               event.preventDefault()
               openProjectMenuAt(project, event.clientX, event.clientY)
             }}
-            className={`group relative flex min-w-0 items-center rounded-lg text-[var(--ink-primary)] transition-colors ${
+            className={`sidebar-row-hit group relative flex min-w-0 items-center rounded-lg text-[var(--ink-primary)] ${
               isDragOver
                 ? 'bg-[var(--accent-soft-bg)] ring-1 ring-[var(--accent)]'
-                : isMenuOpen || isHovered
+                : isMenuOpen
                   ? 'bg-[var(--bg-hover)]'
                   : 'hover:bg-[var(--bg-hover)]'
             }`}
@@ -1099,7 +1099,7 @@ export function LeftSidebar({
                 ? ({ '--row-pending-hover-pr': '134px' } as React.CSSProperties)
                 : undefined
             }
-            className={`flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 pr-20 text-left ${
+            className={`relative z-[1] flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 pr-20 text-left ${
               !isExpanded && hasPendingApproval ? 'sidebar-row-pending-trigger' : ''
             }`}
           >

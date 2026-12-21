@@ -487,7 +487,16 @@
 }
 
 /* Keep sidebar rows dimensionally stable while their actions fade in. */
+.sidebar-row-hit::before {
+  content: '';
+  position: absolute;
+  inset: -1px 0;
+  z-index: 0;
+  pointer-events: auto;
+}
+
 .sidebar-row-action-layer {
+  z-index: 2;
   visibility: hidden;
   pointer-events: none;
   opacity: 0;

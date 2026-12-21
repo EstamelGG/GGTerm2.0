@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { TextDecoder } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage } from 'electron'
 import { rejectionSummary } from '@shared/approval-policy'
+import { normalizeCommandBlacklist } from '@shared/command-blacklist'
 import { errorMessage } from '@shared/error-message'
 import {
   IPC_CHANNELS,
@@ -65,7 +66,7 @@ import {
 } from '@shared/records'
 import { resolveModelPreset } from '@shared/model-selection'
 import { resolveModelContextWindow } from '@shared/context-window'
-import { getAllowedHostAccounts, getHostIdsWithJumpDependencies } from '@shared/host-utils'
+import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
 import { getLocalFileMediaFormat } from '@shared/local-file-format'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import {
@@ -927,6 +928,11 @@ export function registerIpcHandlers(
           skills: rest.skills
         })
       }
+      if (rest.commandBlacklist !== undefined) {
+        nextPatch.commandBlacklist = normalizeCommandBlacklist(
+          rest.commandBlacklist
+        )
+      }
       if (rest.theme) {
         nativeTheme.themeSource = rest.theme
       }
@@ -1123,48 +1129,9 @@ export function registerIpcHandlers(
         }
       }
 
-      let accountScope = input.hostAccountScope
-      if (typeof input.threadId === 'string' && input.threadId.trim()) {
-        const thread = db.listThreads().find((item) => item.id === input.threadId)
-        if (!thread) {
-          return {
-            ok: false,
-            hostId: host.id,
-            hostAlias: host.alias,
-            path: remotePath,
-            error: '当前会话不存在或已被删除'
-          }
-        }
-        const authorizedHostIds = getHostIdsWithJumpDependencies(
-          allHosts,
-          new Set([
-            ...thread.hostIds,
-            ...runtime.approvalGate.getTemporarilyAuthorizedHostIds(thread.id)
-          ])
-        )
-        if (!authorizedHostIds.includes(host.id)) {
-          return {
-            ok: false,
-            hostId: host.id,
-            hostAlias: host.alias,
-            path: remotePath,
-            error: `主机「${host.alias}」尚未在当前会话中授权`
-          }
-        }
-        accountScope = thread.hostAccountScope ?? input.hostAccountScope
-      }
-
-      const allowedAccounts = accountScope
-        ? getAllowedHostAccounts(host, accountScope)
-        : host.accounts
-      const scopedHost =
-        allowedAccounts && allowedAccounts.length > 0
-          ? { ...host, accounts: allowedAccounts }
-          : host
-
       let result: SshSftpReadResult
       try {
-        result = await sshManager.readFile(scopedHost, remotePath, 'auto', {
+        result = await sshManager.readFile(host, remotePath, 'auto', {
           allHosts,
           maxBytes: MAX_REMOTE_PREVIEW_BYTES
         })
@@ -1294,24 +1261,8 @@ export function registerIpcHandlers(
         return { ok: false, error: `主机不存在：${input.hostId}` }
       }
 
-      const allowedAccounts = input.hostAccountScope
-        ? getAllowedHostAccounts(host, input.hostAccountScope)
-        : host.accounts
-      if (
-        input.accountId &&
-        allowedAccounts &&
-        allowedAccounts.length > 0 &&
-        !allowedAccounts.some((account) => account.id === input.accountId)
-      ) {
-        return { ok: false, error: '该登录账号不在当前项目授权范围内' }
-      }
-
-      const scopedHost =
-        allowedAccounts && allowedAccounts.length > 0
-          ? { ...host, accounts: allowedAccounts }
-          : host
       try {
-        const session = await sshManager.startShellSession(scopedHost, {
+        const session = await sshManager.startShellSession(host, {
           addressId: input.addressId,
           accountId: input.accountId,
           jumpChainId: input.jumpChainId,

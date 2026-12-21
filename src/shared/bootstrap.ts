@@ -1,4 +1,5 @@
 import { DEFAULT_CONTEXT_WINDOW } from './context-window'
+import { DEFAULT_COMMAND_BLACKLIST } from './command-blacklist'
 import type { AppSettings, BootstrapPayload } from './types'
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
@@ -12,6 +13,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   fontSize: 'standard',
   reduceMotion: false,
   defaultApprovalPolicy: 'readonly-auto',
+  commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST],
   selectedModelId: 'deepseek-v4-pro',
   contextWindow: DEFAULT_CONTEXT_WINDOW,
   contextWindowSource: 'default',

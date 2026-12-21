@@ -2270,6 +2270,7 @@ export function createAgentTools(
             toolCallId,
             abortSignal,
             ...commandReview(host.alias),
+            commandText: input.command,
             category,
             hostId: host.id,
             hostAlias: host.alias,
@@ -2295,6 +2296,7 @@ export function createAgentTools(
           toolCallId,
           abortSignal,
           ...commandReview('本机'),
+          commandText: input.command,
           category,
           hostAlias: '本机',
           execute: async (onOutput) =>
@@ -2373,6 +2375,7 @@ export function createAgentTools(
           toolCallId,
           abortSignal,
           action,
+          ...(!isPollOnly && mode !== 'code' ? { commandText: chars } : {}),
           shellReview,
           reason: shellReview?.reason ?? reason,
           category: isPollOnly ? 'readonly' : 'mutation',

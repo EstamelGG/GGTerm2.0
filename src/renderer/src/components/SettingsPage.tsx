@@ -23,6 +23,12 @@ import type {
   ThemePreset
 } from '@shared/types'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
+import {
+  DEFAULT_COMMAND_BLACKLIST,
+  MAX_COMMAND_BLACKLIST_ENTRIES,
+  MAX_COMMAND_BLACKLIST_ENTRY_LENGTH,
+  normalizeCommandBlacklist
+} from '@shared/command-blacklist'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { mergeModelPresets } from '@shared/model-discovery'
 import {
@@ -49,6 +55,7 @@ import { z } from 'zod'
 import {
   CheckIcon,
   ChevronLeftIcon,
+  CloseIcon,
   ComposeIcon,
   InfoIcon,
   ModelChipIcon,
@@ -538,6 +545,8 @@ export function SettingsPage({
     settings.apiKeyConfigured && settings.discoveredModels.length > 0
   )
   const [scanCatalogError, setScanCatalogError] = useState<string | null>(null)
+  const [commandBlacklistInput, setCommandBlacklistInput] = useState('')
+  const [commandBlacklistError, setCommandBlacklistError] = useState<string | null>(null)
   const shakeTimerRef = useRef<number | null>(null)
   const savedTimerRef = useRef<number | null>(null)
   const flashTimerRef = useRef<number | null>(null)
@@ -1286,11 +1295,47 @@ export function SettingsPage({
     </>
   )
 
+  const configuredCommandBlacklist = normalizeCommandBlacklist(
+    settings.commandBlacklist ?? DEFAULT_COMMAND_BLACKLIST
+  )
+
+  const addCommandBlacklist = () => {
+    const value = commandBlacklistInput.trim().replace(/\s+/g, ' ')
+    if (!value) return
+    if (value.length > MAX_COMMAND_BLACKLIST_ENTRY_LENGTH) {
+      setCommandBlacklistError(
+        `单条命令不能超过 ${MAX_COMMAND_BLACKLIST_ENTRY_LENGTH} 个字符`
+      )
+      return
+    }
+    if (configuredCommandBlacklist.length >= MAX_COMMAND_BLACKLIST_ENTRIES) {
+      setCommandBlacklistError(
+        `黑名单最多配置 ${MAX_COMMAND_BLACKLIST_ENTRIES} 条命令`
+      )
+      return
+    }
+    const next = normalizeCommandBlacklist([...configuredCommandBlacklist, value])
+    if (next.length === configuredCommandBlacklist.length) {
+      setCommandBlacklistError('该命令已在黑名单中')
+      return
+    }
+    setCommandBlacklistError(null)
+    setCommandBlacklistInput('')
+    void onSave({ commandBlacklist: next })
+  }
+
+  const removeCommandBlacklist = (entry: string) => {
+    setCommandBlacklistError(null)
+    void onSave({
+      commandBlacklist: configuredCommandBlacklist.filter((item) => item !== entry)
+    })
+  }
+
   const renderApproval = () => (
     <>
       <SectionHeader
         title="审批策略"
-        description="选择新会话默认的确认方式，也可在输入框左下角随时切换。"
+        description="选择新会话默认的确认方式，并配置始终强制审批的命令黑名单；也可在输入框左下角随时切换策略。"
       />
       <section>
         <div
@@ -1364,10 +1409,100 @@ export function SettingsPage({
         >
           <AlertCircle size={15} className="mt-0.5 shrink-0" />
           <span>
-            宽松模式会跳过全部确认步骤，执行前不会再请求审批。请仅在可信任的环境中使用，并确保操作范围受控。
+            宽松模式会跳过普通确认步骤，但命中命令黑名单的操作仍会强制请求审批。请仅在可信任的环境中使用，并确保操作范围受控。
           </span>
         </div>
       )}
+      <section className="mt-8" data-setting-name="命令黑名单">
+        <div className="mb-3 flex items-center justify-between gap-3">
+          <div
+            data-setting-title
+            className="inline-block text-[13px] font-medium text-[var(--ink-secondary)]"
+          >
+            命令黑名单
+          </div>
+          <button
+            type="button"
+            onClick={() => {
+              setCommandBlacklistError(null)
+              void onSave({ commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST] })
+            }}
+            className="rounded-lg px-2 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+          >
+            恢复默认
+          </button>
+        </div>
+        <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
+          <p className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+            命中命令关键词时，无论当前审批策略为何（包括宽松模式），Agent 都必须先获得人工审批。
+          </p>
+
+          <div
+            className="mt-3 flex flex-wrap gap-1.5"
+            aria-label="已配置的命令黑名单"
+          >
+            {configuredCommandBlacklist.length === 0 ? (
+              <span className="text-[12px] text-[var(--ink-secondary)]">
+                当前未配置黑名单命令
+              </span>
+            ) : (
+              configuredCommandBlacklist.map((entry) => (
+                <span
+                  key={entry.toLowerCase()}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] py-1 pl-2 pr-1 font-mono text-[12px] text-[var(--ink-primary)]"
+                >
+                  <span>{entry}</span>
+                  <button
+                    type="button"
+                    onClick={() => removeCommandBlacklist(entry)}
+                    aria-label={`移除黑名单命令 ${entry}`}
+                    className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <CloseIcon size={9} />
+                  </button>
+                </span>
+              ))
+            )}
+          </div>
+
+          <div className="mt-3 flex flex-wrap gap-2">
+            <input
+              value={commandBlacklistInput}
+              onChange={(event) => {
+                setCommandBlacklistInput(event.target.value)
+                if (commandBlacklistError) setCommandBlacklistError(null)
+              }}
+              onKeyDown={(event) => {
+                if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                  event.preventDefault()
+                  addCommandBlacklist()
+                }
+              }}
+              maxLength={MAX_COMMAND_BLACKLIST_ENTRY_LENGTH}
+              placeholder="输入命令关键词，如 rm、shutdown、git reset --hard"
+              aria-label="添加黑名单命令"
+              className="h-9 min-w-[220px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
+            />
+            <button
+              type="button"
+              disabled={!commandBlacklistInput.trim()}
+              onClick={addCommandBlacklist}
+              className="inline-flex h-9 items-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-40"
+            >
+              添加
+            </button>
+          </div>
+
+          {commandBlacklistError && (
+            <p
+              role="alert"
+              className="mt-2 text-[12px] text-[var(--status-err-ink)]"
+            >
+              {commandBlacklistError}
+            </p>
+          )}
+        </div>
+      </section>
     </>
   )
 

@@ -43,8 +43,6 @@ interface LocalFileActionsValue {
   listDirectory: (path: string) => Promise<ListLocalDirectoryResult>
   saveFile: (path: string, content: string, baseDir?: string) => Promise<WriteLocalFileResult>
   resolveLocalPathTarget: (path: string) => ResolvedLocalPathTarget
-  isLocalPathAccessible: (path: string) => boolean
-  remoteHosts: HostRecord[]
   notify: (message: string, tone?: FileToastTone) => void
 }
 
@@ -66,12 +64,8 @@ export function useLocalFileActions(): LocalFileActionsValue {
 
 interface LocalFileActionsProviderProps {
   localDirs: string[]
-  localFiles?: string[]
   sessionTempDir?: string | null
-  remoteHosts?: HostRecord[]
   knownHosts?: HostRecord[]
-  remoteThreadId?: string | null
-  hostAccountScope?: Record<string, string[]>
   onOpenHostShell?: (hostId: string) => void
   onBeforeSideEffect?: () => Promise<unknown> | unknown
   children: ReactNode
@@ -102,46 +96,10 @@ function comparablePath(value: string): string {
   return value.trim().replace(/[\\/]+$/, '')
 }
 
-function normalizeLocalPathForCompare(raw: string): string {
-  const trimmed = raw.trim()
-  if (!trimmed) return ''
-  const value = trimmed.replace(/\\/g, '/')
-  const driveMatch = value.match(/^([A-Za-z]:)(\/|$)/)
-  const isUnixAbsolute = value.startsWith('/')
-  const prefix = driveMatch
-    ? `${driveMatch[1]!.toLowerCase()}/`
-    : isUnixAbsolute
-      ? '/'
-      : ''
-  const rest = driveMatch
-    ? value.slice(driveMatch[0].length)
-    : isUnixAbsolute
-      ? value.slice(1)
-      : value
-  const parts: string[] = []
-  for (const segment of rest.split('/')) {
-    if (!segment || segment === '.') continue
-    if (segment === '..') {
-      if (parts.length > 0 && parts[parts.length - 1] !== '..') {
-        parts.pop()
-      } else if (!prefix) {
-        parts.push('..')
-      }
-      continue
-    }
-    parts.push(segment)
-  }
-  return `${prefix}${parts.join('/')}` || prefix
-}
-
 export function LocalFileActionsProvider({
   localDirs,
-  localFiles = [],
   sessionTempDir,
-  remoteHosts = [],
   knownHosts = [],
-  remoteThreadId = null,
-  hostAccountScope,
   onOpenHostShell,
   onBeforeSideEffect,
   children
@@ -221,40 +179,6 @@ export function LocalFileActionsProvider({
       }
     },
     [effectiveLocalDirs]
-  )
-
-  const isLocalPathAccessible = useCallback(
-    (rawPath: string): boolean => {
-      const trimmed = rawPath.trim()
-      if (!trimmed) return false
-      const isExplicit =
-        hasExplicitPathRoot(trimmed) || /^\.{1,2}[\\/]/.test(trimmed)
-      if (!isExplicit) return false
-      const candidateRaw = hasExplicitPathRoot(trimmed)
-        ? trimmed
-        : primaryBaseDir
-          ? `${primaryBaseDir.replace(/[\\/]+$/, '')}/${trimmed}`
-          : ''
-      const candidate = normalizeLocalPathForCompare(candidateRaw)
-      if (!candidate) return false
-      const authorizedFiles = new Set(
-        localFiles.map(normalizeLocalPathForCompare).filter(Boolean)
-      )
-      if (authorizedFiles.has(candidate)) return true
-      const authorizedRoots = [
-        ...(sessionTempDir ? [sessionTempDir] : []),
-        ...localDirs
-      ]
-        .map(normalizeLocalPathForCompare)
-        .filter(Boolean)
-      return authorizedRoots.some(
-        (root) =>
-          root === '/' ||
-          candidate === root ||
-          candidate.startsWith(`${root}/`)
-      )
-    },
-    [localDirs, localFiles, primaryBaseDir, sessionTempDir]
   )
 
   const openExternal = useCallback(
@@ -374,14 +298,9 @@ export function LocalFileActionsProvider({
         notify('远程路径为空，无法打开', 'error')
         return
       }
-      if (remoteHosts.length === 0) {
-        notify('当前会话没有已授权的远程主机，无法通过 SFTP 打开该路径', 'error')
-        return
-      }
-
-      const host = remoteHosts.find((item) => item.id === hostId)
+      const host = knownHostById.get(hostId.trim())
       if (!host) {
-        notify(`主机「${hostId}」当前不在会话授权范围内，无法读取该远程文件`, 'error')
+        notify(`主机不存在：${hostId}`, 'error')
         return
       }
 
@@ -391,10 +310,8 @@ export function LocalFileActionsProvider({
       )
       try {
         const result = await bridge.readRemoteFile({
-          ...(remoteThreadId ? { threadId: remoteThreadId } : {}),
           hostId: host.id,
-          path: cleaned,
-          ...(hostAccountScope ? { hostAccountScope } : {})
+          path: cleaned
         })
         if (!result.ok) {
           notify(
@@ -430,7 +347,7 @@ export function LocalFileActionsProvider({
         )
       }
     },
-    [bridge, hostAccountScope, notify, remoteHosts, remoteThreadId]
+    [bridge, knownHostById, notify]
   )
 
   const getKnownHost = useCallback(
@@ -511,8 +428,6 @@ export function LocalFileActionsProvider({
       listDirectory,
       saveFile,
       resolveLocalPathTarget,
-      isLocalPathAccessible,
-      remoteHosts,
       notify
     }),
     [
@@ -523,8 +438,6 @@ export function LocalFileActionsProvider({
       openLocalPath,
       openRemotePath,
       getKnownHost,
-      isLocalPathAccessible,
-      remoteHosts,
       resolveLocalPathTarget,
       revealPath,
       saveFile

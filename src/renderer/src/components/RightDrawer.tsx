@@ -126,7 +126,6 @@ interface RightDrawerProps {
   scopedHosts: HostRecord[]
   allHosts: HostRecord[]
   folders: HostFolder[]
-  hostAccountScope?: Record<string, string[]>
   selectedAssetHost: HostRecord | null
   metricsByHost: Record<string, HostMetricSnapshot>
   onSampleHostMetrics?: (hostId: string) => Promise<{ ok: boolean; error?: string }>
@@ -478,7 +477,6 @@ export function RightDrawer({
   scopedHosts,
   allHosts,
   folders,
-  hostAccountScope,
   selectedAssetHost,
   metricsByHost,
   onSampleHostMetrics,
@@ -1528,7 +1526,6 @@ export function RightDrawer({
               folders={folders}
               preferredHostIds={contextMode === 'session' ? scopedHosts.map((host) => host.id) : []}
               activeHostId={effectiveRemoteHostId}
-              hostAccountScope={contextMode === 'session' ? hostAccountScope : undefined}
               onBeforeUserInput={
                 contextMode === 'session' ? onBeforeSideEffect : undefined
               }

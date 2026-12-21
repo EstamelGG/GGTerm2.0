@@ -27,7 +27,7 @@ export const APPROVAL_POLICY_OPTIONS: ApprovalPolicyOption[] = [
   {
     value: 'full-auto',
     label: '宽松模式',
-    hint: '所有操作全部放行'
+    hint: '普通操作全部放行，命令黑名单仍强制审批'
   }
 ]
 
