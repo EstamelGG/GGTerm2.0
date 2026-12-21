@@ -55,6 +55,8 @@ import { createExternalMcpTools } from '../plugins/mcp-agent-tools'
 import type { McpClientManager, McpToolBinding } from '../plugins/mcp-client-manager'
 import { formatEnabledSkillLines, getEnabledSkills } from '../plugins/skills'
 import { ApprovalGate } from './approval-gate'
+import { aiDebugStore, normalizeAiDebugUsage } from './ai-debug-store'
+import { createModelDebugHooks } from './ai-debug-hooks'
 import { ContextCompactor, type CompactableMessage } from './context-compactor'
 import {
   buildReasoningProviderOptions,
@@ -883,12 +885,28 @@ export class AgentRuntime {
         }
         upsertPart({ ...compaction, status: 'running' })
 
+        const compactionInstructions =
+          'You compact earlier conversation history for an infrastructure operations agent. Preserve concrete facts and constraints; never invent details.'
+        const compactionPrompt = buildCompactionPrompt(newChunk, activeSummary?.summaryText)
+        const debugRound = aiDebugStore.startRound({
+          threadId: params.threadId,
+          messageId: params.messageId,
+          runId: params.messageId,
+          agentLabel: '上下文压缩',
+          kind: 'compaction',
+          ...(params.config.providerName ? { provider: params.config.providerName } : {}),
+          modelId: params.config.modelId,
+          ...(params.config.modelLabel ? { modelLabel: params.config.modelLabel } : {}),
+          approvalPolicy: params.approvalPolicy,
+          reasoningEffort: params.reasoningEffort,
+          instructions: compactionInstructions,
+          messages: [{ role: 'user', content: compactionPrompt }]
+        })
         try {
           const generated = await generateText({
             model,
-            instructions:
-              'You compact earlier conversation history for an infrastructure operations agent. Preserve concrete facts and constraints; never invent details.',
-            prompt: buildCompactionPrompt(newChunk, activeSummary?.summaryText),
+            instructions: compactionInstructions,
+            prompt: compactionPrompt,
             maxOutputTokens: retryOutputBudget,
             abortSignal: params.abortSignal
           })
@@ -896,6 +914,13 @@ export class AgentRuntime {
           if (!summaryText) {
             throw new Error('模型未返回上下文摘要')
           }
+          aiDebugStore.updateRound(debugRound.id, {
+            status: 'completed',
+            text: summaryText,
+            usage: normalizeAiDebugUsage(generated.usage),
+            finishReason: generated.finishReason,
+            response: generated.response
+          })
 
           const nextSummary: ContextSummaryRecord = {
             prefixHash,
@@ -919,13 +944,22 @@ export class AgentRuntime {
           })
         } catch (error) {
           if (params.abortSignal?.aborted) {
+            aiDebugStore.updateRound(debugRound.id, {
+              status: 'aborted',
+              error: '已停止执行'
+            })
             upsertPart({ ...compaction, status: 'stopped' })
             throw error
           }
+          const compactionError = describeAgentError(error, params.config.apiKey)
+          aiDebugStore.updateRound(debugRound.id, {
+            status: 'failed',
+            error: compactionError
+          })
           upsertPart({
             ...compaction,
             status: 'failed',
-            error: describeAgentError(error, params.config.apiKey)
+            error: compactionError
           })
         }
       }
@@ -956,6 +990,7 @@ export class AgentRuntime {
     const parts: MessagePart[] = []
     const streamPartIds = new Map<string, string>()
     let errorText: string | null = null
+    let debugHooks: ReturnType<typeof createModelDebugHooks> | null = null
 
     const findPart = (partId: string) => parts.find((part) => part.id === partId)
     const upsertPart = (part: MessagePart) => {
@@ -1064,11 +1099,22 @@ export class AgentRuntime {
         onOpenLocalPathRequest: params.onOpenLocalPathRequest
       })
 
+      debugHooks = createModelDebugHooks({
+        threadId: params.threadId,
+        messageId: params.messageId,
+        runId: params.messageId,
+        ...(params.config.providerName ? { provider: params.config.providerName } : {}),
+        modelId: params.config.modelId,
+        ...(params.config.modelLabel ? { modelLabel: params.config.modelLabel } : {}),
+        approvalPolicy: params.approvalPolicy,
+        reasoningEffort: params.reasoningEffort
+      })
       const stream = await agent.stream({
         messages: prepared.messages,
         experimental_steering: params.steering,
         ...buildReasoningProviderOptions(params.reasoningEffort),
-        abortSignal: params.abortSignal
+        abortSignal: params.abortSignal,
+        ...debugHooks.hooks
       })
 
       for await (const chunk of stream.fullStream) {
@@ -1131,6 +1177,13 @@ export class AgentRuntime {
       }
     } finally {
       const aborted = Boolean(params.abortSignal?.aborted)
+      const debugStatus = aborted ? 'aborted' : errorText ? 'failed' : 'completed'
+      debugHooks?.finishOpen(debugStatus, errorText ?? undefined)
+      aiDebugStore.finishOpenRounds(
+        { threadId: params.threadId, messageId: params.messageId, kind: 'model' },
+        debugStatus,
+        errorText ?? undefined
+      )
       for (let index = 0; index < parts.length; index += 1) {
         const part = parts[index]!
         if (part.type === 'reasoning' && !part.isComplete) {

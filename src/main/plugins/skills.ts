@@ -20,6 +20,7 @@ import type {
   SkillUpdateInput
 } from '@shared/types'
 import { BUILTIN_SKILLS, BUILTIN_SKILLS_VERSION } from './builtin-skills'
+import { createRandomResourceTempDir } from '../local/resource-library'
 
 const MAX_SCAN_DEPTH = 4
 const MAX_SCANNED_SKILLS = 500
@@ -794,7 +795,7 @@ async function cloneRepository(
   ref: string | undefined,
   abortSignal?: AbortSignal
 ): Promise<{ dir: string; cleanup: () => Promise<void> }> {
-  const tempRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'ggterm-skill-repo-'))
+  const tempRoot = createRandomResourceTempDir('ggterm-skill-repo')
   const dir = path.join(tempRoot, 'repo')
   const args = ['clone', '--depth', '1', '--single-branch']
   if (ref) args.push('--branch', ref)

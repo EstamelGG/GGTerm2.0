@@ -1361,6 +1361,11 @@
   color: var(--ink-primary);
   -webkit-text-fill-color: transparent;
   caret-color: var(--ink-primary);
+  scrollbar-width: none;
+}
+
+.composer-textarea-overlay::-webkit-scrollbar {
+  display: none;
 }
 
 .composer-textarea-overlay::placeholder {

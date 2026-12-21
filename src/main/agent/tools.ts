@@ -2182,6 +2182,7 @@ export function createAgentTools(
               sshManager.closeShellSessionsForThread(existing.id)
               localShellManager.closeShellSessionsForThread(existing.id)
               removeSessionTempDir(existing.id)
+              executor.deps.db.reclaimSpace()
               executor.notifyDataChanged('threads')
               return { ok: true, threadId: existing.id, title: existing.title }
             }

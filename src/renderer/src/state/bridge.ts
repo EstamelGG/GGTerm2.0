@@ -1,5 +1,7 @@
 import { rejectionSummary } from '@shared/approval-policy'
 import type {
+  AiDebugRound,
+  AiDebugRoundSummary,
   ApprovalDecisionInput,
   AuditLogListQuery,
   BrowserOpenRequestEvent,
@@ -1076,6 +1078,9 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
           .map((entry) => entry.id)
       }
     },
+    listAiDebugRounds: async (_threadId?: string | null): Promise<AiDebugRoundSummary[]> => [],
+    getAiDebugRound: async (_roundId: string): Promise<AiDebugRound | null> => null,
+    clearAiDebugRounds: async (_threadId?: string | null) => ({ ok: true }),
     onSubAgentUpdate: (listener) => {
       subAgentListeners.add(listener)
       return () => subAgentListeners.delete(listener)
@@ -1183,7 +1188,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       error: '浏览器预览模式无法打开文件管理器'
     }),
     getSessionTempDir: async (threadId) =>
-      `/tmp/GGTerm2.0/${threadId.replace(/[^A-Za-z0-9._-]/g, '_')}`,
+      `/tmp/GGTerm2.0/resource-library/sessions/${threadId.replace(/[^A-Za-z0-9._-]/g, '_')}`,
     fetchUrlTitle: async (rawUrl) => {
       const normalized = parseStandaloneUrl(rawUrl) ?? rawUrl
       return {

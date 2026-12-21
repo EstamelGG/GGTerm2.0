@@ -2,7 +2,6 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import {
-  app,
   clipboard,
   nativeImage,
   webContents,
@@ -19,6 +18,7 @@ import {
   type BrowserRegisterViewInput,
   type BrowserRegisterViewResult
 } from '@shared/ipc'
+import { getScreenshotResourceDir } from '../local/resource-library'
 import {
   showAgentCursor,
   type AgentCursorRect,
@@ -2345,9 +2345,11 @@ export class BrowserController {
         image = image.resize({ width: MAX_SCREENSHOT_WIDTH })
       }
       const png = image.toPNG()
-      const outputDir = path.join(app.getPath('temp'), 'ggterm-browser-screenshots')
-      await fs.mkdir(outputDir, { recursive: true })
-      const filePath = path.join(outputDir, `shot-${Date.now()}.png`)
+      const outputDir = getScreenshotResourceDir(ownerKey)
+      const filePath = path.join(
+        outputDir,
+        `shot-${Date.now()}-${randomUUID().slice(0, 6)}.png`
+      )
       await fs.writeFile(filePath, png)
       const size = image.getSize()
       const page = await this.getPageInfo(contents)

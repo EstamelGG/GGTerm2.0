@@ -1,5 +1,7 @@
 import {
+  useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -107,6 +109,7 @@ import { DrawerExpandButton, SidebarExpandButton } from './PaneToggleButtons'
 import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprovalPanel'
 import { ReasoningSlider } from './ReasoningSlider'
 import { SessionSummaryButton } from './SessionSummaryButton'
+import { AiDebugTool } from './AiDebugTool'
 import { TaskActivity } from './TaskActivity'
 import { UserChoiceCard } from './UserChoiceCard'
 import { VirtualMessageList } from './VirtualMessageList'
@@ -537,7 +540,7 @@ export function CenterStage({
   const slashListRef = useRef<HTMLDivElement>(null)
   const mentionListRef = useRef<HTMLDivElement>(null)
 
-  useEffect(() => {
+  const syncComposerTextarea = useCallback(() => {
     const el = textareaRef.current
     if (!el) return
     el.style.height = 'auto'
@@ -545,7 +548,11 @@ export function CenterStage({
     if (backdropRef.current) {
       backdropRef.current.scrollTop = el.scrollTop
     }
-  }, [composerDraft])
+  }, [])
+
+  useLayoutEffect(() => {
+    syncComposerTextarea()
+  }, [composerDraft, syncComposerTextarea])
 
   const effectiveCaret = Math.min(caretPos, composerDraft.length)
   const slashTrigger = useMemo(
@@ -1587,6 +1594,10 @@ export function CenterStage({
         </div>
 
         <div className="app-no-drag flex shrink-0 items-center gap-1">
+          <AiDebugTool
+            threadId={activeThread?.id ?? null}
+            threadTitle={activeThread?.title ?? headerTitle}
+          />
           <SessionSummaryButton
             key={activeThread?.id ?? activeProject?.id ?? 'draft'}
             messages={messages}
@@ -2348,6 +2359,7 @@ export function CenterStage({
                   setCaretPos(e.target.selectionStart ?? e.target.value.length)
                 }}
                 onPaste={handlePaste}
+                onCompositionUpdate={() => syncComposerTextarea()}
                 onCompositionEnd={(event) => {
                   onComposerDraftChange(event.currentTarget.value)
                   setCaretPos(

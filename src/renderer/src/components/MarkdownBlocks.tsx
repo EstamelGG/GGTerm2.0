@@ -12,6 +12,7 @@ import {
 } from './Icons'
 import { useLocalFileActions } from './LocalFileActions'
 import { useSmoothStreamingText } from '../hooks/useSmoothStreamingText'
+import { formatTableForClipboard } from '../utils/markdown-table-copy'
 
 type TableAlignment = 'left' | 'center' | 'right' | null
 type PlainTextRenderer = (text: string, keyPrefix: string) => ReactNode
@@ -666,6 +667,17 @@ const MemoMarkdownBlock = memo(
         }
       }
     }, [])
+    const copyWithFeedback = (text: string) => {
+      void navigator.clipboard?.writeText(text)
+      setCopied(true)
+      if (copiedResetTimerRef.current !== null) {
+        window.clearTimeout(copiedResetTimerRef.current)
+      }
+      copiedResetTimerRef.current = window.setTimeout(() => {
+        copiedResetTimerRef.current = null
+        setCopied(false)
+      }, 1500)
+    }
     const fadeFor = (suffix: string): InlineFadeOptions | undefined =>
       streamFadeFrom === undefined
         ? undefined
@@ -715,47 +727,64 @@ const MemoMarkdownBlock = memo(
     }
 
     if (block.kind === 'table') {
+      const handleCopyTable = () => {
+        copyWithFeedback(formatTableForClipboard(block.headers, block.rows))
+      }
+
       return (
-        <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)]">
-          <table className="w-full border-collapse text-left text-[13px]">
-            <thead className="bg-[var(--bg-subtle)]">
-              <tr>
-                {block.headers.map((header, index) => (
-                  <th
-                    key={`${index}-${header}`}
-                    className="border-b border-[var(--border-hairline)] px-3 py-2 font-medium text-[var(--ink-primary)] [overflow-wrap:anywhere]"
-                    style={{ textAlign: block.alignments[index] ?? 'left' }}
-                  >
-                    {renderInline(header, `table-head-${index}`, renderPlainText, onSelectCommand)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {block.rows.map((row, rowIndex) => (
-                <tr key={rowIndex} className="border-b border-[var(--border-hairline)] last:border-b-0">
-                  {block.headers.map((_, cellIndex) => (
-                    <td
-                      key={cellIndex}
-                      className="px-3 py-2 align-top leading-snug text-[var(--ink-primary)] [overflow-wrap:anywhere]"
-                      style={{ textAlign: block.alignments[cellIndex] ?? 'left' }}
+        <div className="relative">
+          <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)]">
+            <table className="w-full border-collapse text-left text-[13px]">
+              <thead className="bg-[var(--bg-subtle)]">
+                <tr>
+                  {block.headers.map((header, index) => (
+                    <th
+                      key={`${index}-${header}`}
+                      className="border-b border-[var(--border-hairline)] px-3 py-2 font-medium text-[var(--ink-primary)] last:pr-10 [overflow-wrap:anywhere]"
+                      style={{ textAlign: block.alignments[index] ?? 'left' }}
                     >
-                      {renderInline(
-                        row[cellIndex] ?? '',
-                        `table-${rowIndex}-${cellIndex}`,
-                        renderPlainText,
-                        onSelectCommand,
-                        rowIndex === block.rows.length - 1 &&
-                          cellIndex === block.headers.length - 1
-                          ? fadeFor(`cell-${rowIndex}-${cellIndex}`)
-                          : undefined
-                      )}
-                    </td>
+                      {renderInline(header, `table-head-${index}`, renderPlainText, onSelectCommand)}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
+              </thead>
+              <tbody>
+                {block.rows.map((row, rowIndex) => (
+                  <tr key={rowIndex} className="border-b border-[var(--border-hairline)] last:border-b-0">
+                    {block.headers.map((_, cellIndex) => (
+                      <td
+                        key={cellIndex}
+                        className="px-3 py-2 align-top leading-snug text-[var(--ink-primary)] [overflow-wrap:anywhere]"
+                        style={{ textAlign: block.alignments[cellIndex] ?? 'left' }}
+                      >
+                        {renderInline(
+                          row[cellIndex] ?? '',
+                          `table-${rowIndex}-${cellIndex}`,
+                          renderPlainText,
+                          onSelectCommand,
+                          rowIndex === block.rows.length - 1 &&
+                            cellIndex === block.headers.length - 1
+                            ? fadeFor(`cell-${rowIndex}-${cellIndex}`)
+                            : undefined
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+          <button
+            type="button"
+            onClick={handleCopyTable}
+            aria-label={copied ? '已复制表格' : '复制表格'}
+            title={copied ? '已复制表格' : '复制表格'}
+            className={`absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-sm transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+              copied ? 'text-[var(--accent-link)]' : 'text-[var(--ink-secondary)]'
+            }`}
+          >
+            {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
+          </button>
         </div>
       )
     }
@@ -793,15 +822,7 @@ const MemoMarkdownBlock = memo(
 
     if (block.kind === 'code') {
       const handleCopy = () => {
-        void navigator.clipboard?.writeText(block.code)
-        setCopied(true)
-        if (copiedResetTimerRef.current !== null) {
-          window.clearTimeout(copiedResetTimerRef.current)
-        }
-        copiedResetTimerRef.current = window.setTimeout(() => {
-          copiedResetTimerRef.current = null
-          setCopied(false)
-        }, 1500)
+        copyWithFeedback(block.code)
       }
 
       return (

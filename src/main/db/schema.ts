@@ -3,6 +3,8 @@ PRAGMA journal_mode = WAL;
 PRAGMA synchronous = NORMAL;
 PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
+PRAGMA auto_vacuum = INCREMENTAL;
+PRAGMA journal_size_limit = 67108864;
 
 CREATE TABLE IF NOT EXISTS host_folders (
   id TEXT PRIMARY KEY,
@@ -59,6 +61,11 @@ CREATE TABLE IF NOT EXISTS threads (
   is_pinned INTEGER NOT NULL DEFAULT 0,
   is_unread INTEGER NOT NULL DEFAULT 0,
   is_archived INTEGER NOT NULL DEFAULT 0,
+  archived_at INTEGER,
+  archive_reason TEXT,
+  deleted_at INTEGER,
+  storage_bytes INTEGER NOT NULL DEFAULT 0,
+  last_accessed_at INTEGER NOT NULL DEFAULT 0,
   title_auto_round INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,
   updated_at INTEGER NOT NULL,
@@ -69,7 +76,9 @@ CREATE TABLE IF NOT EXISTS messages (
   id TEXT PRIMARY KEY,
   thread_id TEXT NOT NULL,
   role TEXT NOT NULL,
-  parts_json TEXT NOT NULL,
+  parts_json TEXT NOT NULL DEFAULT '',
+  parts_codec TEXT NOT NULL DEFAULT 'json',
+  parts_blob BLOB,
   created_at INTEGER NOT NULL,
   completed_at INTEGER,
   is_streaming INTEGER NOT NULL DEFAULT 0,
@@ -116,6 +125,7 @@ CREATE TABLE IF NOT EXISTS audit_logs (
   session_id TEXT,
   output_preview TEXT,
   output_gzip BLOB,
+  output_path TEXT,
   output_size INTEGER,
   duration_ms INTEGER,
   exit_code INTEGER,

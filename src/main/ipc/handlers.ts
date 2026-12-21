@@ -101,6 +101,7 @@ import type {
   ThreadRecord
 } from '@shared/types'
 import type { AgentRuntime } from '../agent/runtime'
+import { aiDebugStore } from '../agent/ai-debug-store'
 import { ThreadTurns } from '../agent/thread-turns'
 import { predictNextUserMessage } from '../agent/composer-prediction'
 import { summarizeThreadTitle } from '../agent/thread-title'
@@ -905,6 +906,24 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(
+    IPC_CHANNELS.AI_DEBUG_LIST,
+    (_event, threadId?: string | null) =>
+      aiDebugStore.listSummaries(typeof threadId === 'string' && threadId ? threadId : null)
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.AI_DEBUG_GET,
+    (_event, roundId: string) =>
+      typeof roundId === 'string' && roundId ? aiDebugStore.getRound(roundId) : null
+  )
+  ipcMain.handle(
+    IPC_CHANNELS.AI_DEBUG_CLEAR,
+    (_event, threadId?: string | null) => {
+      aiDebugStore.clear(typeof threadId === 'string' && threadId ? threadId : null)
+      return { ok: true }
+    }
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.SETTINGS_UPDATE,
     async (_event, patch: Partial<AppSettings> & { apiKey?: string }): Promise<AppSettings> => {
       const { apiKey, ...rest } = patch
@@ -1513,6 +1532,8 @@ export function registerIpcHandlers(
       runtime.approvalGate.clearThread(threadId)
       runtime.userChoiceGate.clearThread(threadId)
       removeSessionTempDir(threadId)
+      aiDebugStore.clear(threadId)
+      db.reclaimSpace()
       sendDataChanged('threads')
     }
     return { deleted }

@@ -2134,14 +2134,6 @@ export function RightDrawer({
                     <p className="mt-1 text-[11px] text-[var(--ink-secondary)]/80">
                       仅展示并采样所选主机的性能卡片
                     </p>
-                    <button
-                      type="button"
-                      onClick={handleOpenMetricHostPicker}
-                      className="mt-3 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                    >
-                      <HostNodeIcon size={12} />
-                      <span>选择主机</span>
-                    </button>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 items-start gap-2 @[540px]:grid-cols-2 @[900px]:grid-cols-3">

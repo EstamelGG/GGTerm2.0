@@ -158,6 +158,11 @@ export interface ThreadRecord extends ResourceScope {
   isPinned: boolean
   isUnread?: boolean
   isArchived?: boolean
+  archivedAt?: number
+  archiveReason?: string
+  deletedAt?: number
+  storageBytes?: number
+  lastAccessedAt?: number
   activeSubAgentCount: number
   createdAt: number
   updatedAt: number

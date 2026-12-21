@@ -15,6 +15,7 @@ import { configureBrowserSession } from './browser/browser-session'
 import { GGTermDatabase } from './db/database'
 import { registerIpcHandlers } from './ipc/handlers'
 import { LocalShellManager } from './local/local-shell-manager'
+import { runStorageMaintenance } from './local/storage-maintenance'
 import { McpClientManager } from './plugins/mcp-client-manager'
 import { McpGatewayServer } from './plugins/mcp-gateway'
 import { seedBuiltinSkills } from './plugins/skills'
@@ -233,6 +234,22 @@ app.whenReady().then(async () => {
     }
   })
   db = new GGTermDatabase(dbPath)
+  const runMaintenance = () => {
+    if (!db) return
+    try {
+      runStorageMaintenance(db)
+    } catch (error) {
+      console.warn('Storage maintenance failed', error)
+    }
+  }
+  const maintenanceInitTimer = setTimeout(runMaintenance, 2500)
+  maintenanceInitTimer.unref?.()
+  const maintenanceTimer = setInterval(runMaintenance, 6 * 60 * 60 * 1000)
+  maintenanceTimer.unref?.()
+  app.on('before-quit', () => {
+    clearTimeout(maintenanceInitTimer)
+    clearInterval(maintenanceTimer)
+  })
   const persistExecSession = (view: UnifiedExecSessionView, threadId?: string) => {
     db?.saveExecSessionSnapshot({ ...view, threadId })
     if (!view.running) {

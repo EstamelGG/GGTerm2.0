@@ -38,6 +38,7 @@ import type { McpClientManager, McpToolBinding } from '../plugins/mcp-client-man
 import { formatEnabledSkillLines, getEnabledSkills } from '../plugins/skills'
 import type { SshManager } from '../ssh/ssh-manager'
 import type { ApprovalGate } from './approval-gate'
+import { createModelDebugHooks } from './ai-debug-hooks'
 import {
   buildReasoningProviderOptions,
   buildScreenshotInjectionMessage,
@@ -810,12 +811,24 @@ export class SubAgentManager {
           return { messages: [...messages, ...injected] }
         }
       })
+      const debugHooks = createModelDebugHooks({
+        threadId: session.run.threadId,
+        messageId: session.parentCtx.messageId,
+        runId: session.run.id,
+        agentLabel: `子代理 · ${session.run.title}`,
+        ...(session.model.providerName ? { provider: session.model.providerName } : {}),
+        modelId: session.model.modelId,
+        modelLabel: session.model.label,
+        approvalPolicy: session.approvalPolicy,
+        reasoningEffort: session.model.reasoningEffort
+      })
 
       try {
         const result = await agent.generate({
           messages: session.conversation,
           ...buildReasoningProviderOptions(session.model.reasoningEffort),
-          abortSignal: abortController.signal
+          abortSignal: abortController.signal,
+          ...debugHooks.hooks
         })
 
         const finalText = truncate(
@@ -882,6 +895,7 @@ export class SubAgentManager {
         const errMsg = abortController.signal.aborted
           ? '子代理执行已中止'
           : describeAgentError(error, session.model.apiKey, '子代理执行已中止')
+        debugHooks.finishOpen(abortController.signal.aborted ? 'aborted' : 'failed', errMsg)
         const settledSteps: SubAgentStep[] = session.run.steps.map((step) =>
           step.status === 'running' || step.status === 'waiting'
             ? { ...step, status: 'paused' }
@@ -911,6 +925,7 @@ export class SubAgentManager {
         })
         return this.buildSnapshotResult(session, false, errMsg)
       } finally {
+        debugHooks.finishOpen(abortController.signal.aborted ? 'aborted' : 'completed')
         if (parentSignal) {
           parentSignal.removeEventListener('abort', onParentAbort)
         }

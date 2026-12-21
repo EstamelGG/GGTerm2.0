@@ -28,7 +28,9 @@ import {
   type TestHostConnectionInput,
   type UpdateAgentApprovalPolicyInput,
   type UpdateThreadPatch,
-  type UserChoiceResponseInput
+  type UserChoiceResponseInput,
+  type AiDebugRound,
+  type AiDebugRoundSummary
 } from '@shared/ipc'
 import type {
   AppSettings,
@@ -133,6 +135,12 @@ const bridge: GGTermBridgeAPI = {
     input: AuditLogOutputSearchInput
   ): Promise<AuditLogOutputSearchResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.AUDIT_LOG_OUTPUT_SEARCH, input),
+  listAiDebugRounds: (threadId?: string | null): Promise<AiDebugRoundSummary[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AI_DEBUG_LIST, threadId),
+  getAiDebugRound: (roundId: string): Promise<AiDebugRound | null> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AI_DEBUG_GET, roundId),
+  clearAiDebugRounds: (threadId?: string | null): Promise<{ ok: boolean }> =>
+    ipcRenderer.invoke(IPC_CHANNELS.AI_DEBUG_CLEAR, threadId),
   onSubAgentUpdate: (listener) => subscribe(IPC_CHANNELS.SUBAGENT_UPDATE, listener),
   registerBrowserView: (input: BrowserRegisterViewInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_REGISTER_VIEW, input),

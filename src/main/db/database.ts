@@ -1,8 +1,13 @@
 import { randomUUID } from 'node:crypto'
-import { mkdirSync } from 'node:fs'
-import { dirname } from 'node:path'
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
-import { gunzipSync, gzipSync } from 'node:zlib'
+import {
+  gunzipSync,
+  gzipSync,
+  zstdCompressSync,
+  zstdDecompressSync
+} from 'node:zlib'
 import type {
   AppSettings,
   AuditLogEntry,
@@ -38,6 +43,10 @@ import {
   resourceScopesEqual
 } from '@shared/resource-scope'
 import { SCHEMA_SQL } from './schema'
+import { getSessionArtifactsDir, getSessionResourceDir } from '../local/resource-library'
+
+export const MESSAGE_COMPRESSION_THRESHOLD_BYTES = 4096
+export const AUDIT_OUTPUT_EXTERNALIZE_THRESHOLD_BYTES = 64 * 1024
 
 export interface ContextSummarySnapshot {
   prefixHash: string
@@ -69,23 +78,57 @@ export class GGTermDatabase {
   constructor(dbPath: string) {
     mkdirSync(dirname(dbPath), { recursive: true })
     this.db = new DatabaseSync(dbPath)
+    const autoVacuumBefore = this.readAutoVacuumMode()
+    this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
     this.db.exec(SCHEMA_SQL)
     this.ensureSchemaMigrations()
+    if (autoVacuumBefore !== 2) this.enableAutoVacuum()
     this.reconcileProjectThreadScopes()
   }
 
-  private ensureSchemaMigrations(): void {
-    const projectColumns = this.db
-      .prepare('PRAGMA table_info(projects)')
-      .all() as Array<{ name?: string }>
-    if (!projectColumns.some((col) => col.name === 'prompt')) {
-      this.db.exec("ALTER TABLE projects ADD COLUMN prompt TEXT NOT NULL DEFAULT ''")
+  private tableColumnNames(table: string): Set<string> {
+    const rows = this.db.prepare(`PRAGMA table_info(${table})`).all() as Array<{
+      name?: string
+    }>
+    return new Set(rows.map((row) => String(row.name ?? '')))
+  }
+
+  private ensureColumn(table: string, column: string, definition: string): void {
+    if (!this.tableColumnNames(table).has(column)) {
+      this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${definition}`)
     }
-    const auditColumns = this.db
-      .prepare('PRAGMA table_info(audit_logs)')
-      .all() as Array<{ name?: string }>
-    if (!auditColumns.some((col) => col.name === 'exit_code')) {
-      this.db.exec('ALTER TABLE audit_logs ADD COLUMN exit_code INTEGER')
+  }
+
+  private ensureSchemaMigrations(): void {
+    this.ensureColumn('projects', 'prompt', "TEXT NOT NULL DEFAULT ''")
+    this.ensureColumn('audit_logs', 'exit_code', 'INTEGER')
+    this.ensureColumn('audit_logs', 'output_path', 'TEXT')
+    this.ensureColumn('threads', 'archived_at', 'INTEGER')
+    this.ensureColumn('threads', 'archive_reason', 'TEXT')
+    this.ensureColumn('threads', 'deleted_at', 'INTEGER')
+    this.ensureColumn('threads', 'storage_bytes', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn('threads', 'last_accessed_at', 'INTEGER NOT NULL DEFAULT 0')
+    this.ensureColumn('messages', 'parts_codec', "TEXT NOT NULL DEFAULT 'json'")
+    this.ensureColumn('messages', 'parts_blob', 'BLOB')
+  }
+
+  private readAutoVacuumMode(): number {
+    try {
+      const row = this.db.prepare('PRAGMA auto_vacuum').get() as
+        | { auto_vacuum?: number | bigint }
+        | undefined
+      return Number(row?.auto_vacuum ?? 0)
+    } catch {
+      return 0
+    }
+  }
+
+  private enableAutoVacuum(): void {
+    try {
+      this.db.exec('PRAGMA auto_vacuum = INCREMENTAL')
+      this.db.exec('VACUUM')
+    } catch {
+      // Best-effort maintenance; a locked/in-memory database can continue without it.
     }
   }
 
@@ -324,12 +367,29 @@ export class GGTermDatabase {
         .prepare('UPDATE projects SET is_archived = 1, is_pinned = 0, updated_at = ? WHERE id = ?')
         .run(now, projectId)
       this.db
-        .prepare('UPDATE threads SET is_archived = 1, is_pinned = 0 WHERE project_id = ?')
-        .run(projectId)
+        .prepare(
+          `UPDATE threads
+           SET is_archived = 1,
+               is_pinned = 0,
+               archived_at = COALESCE(archived_at, ?),
+               archive_reason = CASE
+                 WHEN archive_reason IS NULL OR archive_reason = '' THEN 'project'
+                 ELSE archive_reason
+               END
+           WHERE project_id = ?`
+        )
+        .run(now, projectId)
     } else {
       this.db
         .prepare('UPDATE projects SET is_archived = 0, updated_at = ? WHERE id = ?')
         .run(now, projectId)
+      this.db
+        .prepare(
+          `UPDATE threads
+           SET is_archived = 0, archived_at = NULL, archive_reason = NULL
+           WHERE project_id = ? AND is_archived = 1 AND archive_reason = 'project'`
+        )
+        .run(projectId)
     }
     return {
       project: this.listProjects().find((p) => p.id === projectId) ?? null,
@@ -338,6 +398,7 @@ export class GGTermDatabase {
   }
 
   archiveInactiveThreads(cutoff: number): string[] {
+    const now = Date.now()
     const rows = this.db
       .prepare(
         'SELECT id FROM threads WHERE is_archived = 0 AND is_pinned = 0 AND updated_at < ?'
@@ -346,9 +407,11 @@ export class GGTermDatabase {
     if (rows.length === 0) return []
     this.db
       .prepare(
-        'UPDATE threads SET is_archived = 1, is_pinned = 0 WHERE is_archived = 0 AND is_pinned = 0 AND updated_at < ?'
+        `UPDATE threads
+         SET is_archived = 1, is_pinned = 0, archived_at = ?, archive_reason = 'auto'
+         WHERE is_archived = 0 AND is_pinned = 0 AND updated_at < ?`
       )
-      .run(cutoff)
+      .run(now, cutoff)
     return rows.map((row) => row.id)
   }
 
@@ -522,7 +585,7 @@ export class GGTermDatabase {
   listThreads(): ThreadRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, model_changes_json, is_pinned, is_unread, is_archived, created_at, updated_at
+        `SELECT id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, model_changes_json, is_pinned, is_unread, is_archived, archived_at, archive_reason, deleted_at, storage_bytes, last_accessed_at, created_at, updated_at
          FROM threads
          ORDER BY is_pinned DESC, updated_at DESC`
       )
@@ -549,6 +612,19 @@ export class GGTermDatabase {
         isPinned: Boolean(row.is_pinned),
         isUnread: Boolean(row.is_unread),
         isArchived: Boolean(row.is_archived),
+        ...(row.archived_at !== null && row.archived_at !== undefined
+          ? { archivedAt: Number(row.archived_at) }
+          : {}),
+        ...(row.archive_reason ? { archiveReason: String(row.archive_reason) } : {}),
+        ...(row.deleted_at !== null && row.deleted_at !== undefined
+          ? { deletedAt: Number(row.deleted_at) }
+          : {}),
+        ...(Number(row.storage_bytes ?? 0) > 0
+          ? { storageBytes: Number(row.storage_bytes) }
+          : {}),
+        ...(Number(row.last_accessed_at ?? 0) > 0
+          ? { lastAccessedAt: Number(row.last_accessed_at) }
+          : {}),
         activeSubAgentCount: 0,
         createdAt: Number(row.created_at),
         updatedAt: Number(row.updated_at)
@@ -559,8 +635,8 @@ export class GGTermDatabase {
   insertThread(thread: ThreadRecord): ThreadRecord {
     this.db
       .prepare(
-        `INSERT INTO threads (id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, model_changes_json, is_pinned, is_unread, is_archived, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO threads (id, title, project_id, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, model_id, reasoning_effort, model_changes_json, is_pinned, is_unread, is_archived, archived_at, archive_reason, deleted_at, storage_bytes, last_accessed_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         thread.id,
@@ -576,6 +652,11 @@ export class GGTermDatabase {
         thread.isPinned ? 1 : 0,
         thread.isUnread ? 1 : 0,
         thread.isArchived ? 1 : 0,
+        thread.archivedAt ?? null,
+        thread.archiveReason ?? null,
+        thread.deletedAt ?? null,
+        thread.storageBytes ?? 0,
+        thread.lastAccessedAt ?? 0,
         thread.createdAt,
         thread.updatedAt
       )
@@ -631,6 +712,17 @@ export class GGTermDatabase {
     const nextPinned = patch.isPinned !== undefined ? patch.isPinned : existing.isPinned
     const nextUnread = patch.isUnread !== undefined ? patch.isUnread : Boolean(existing.isUnread)
     const nextArchived = patch.isArchived !== undefined ? patch.isArchived : Boolean(existing.isArchived)
+    const archiveChanged = nextArchived !== Boolean(existing.isArchived)
+    const nextArchivedAt = nextArchived
+      ? archiveChanged
+        ? Date.now()
+        : existing.archivedAt ?? null
+      : null
+    const nextArchiveReason = nextArchived
+      ? archiveChanged
+        ? 'manual'
+        : existing.archiveReason ?? 'manual'
+      : null
     const shouldTouchTime = patch.title !== undefined || patch.projectId !== undefined
     const nextUpdatedAt = shouldTouchTime ? Date.now() : existing.updatedAt
 
@@ -638,7 +730,7 @@ export class GGTermDatabase {
       this.db
         .prepare(
           `UPDATE threads
-           SET title = ?, project_id = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, model_id = ?, reasoning_effort = ?, model_changes_json = ?, is_pinned = ?, is_unread = ?, is_archived = ?, updated_at = ?
+           SET title = ?, project_id = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, model_id = ?, reasoning_effort = ?, model_changes_json = ?, is_pinned = ?, is_unread = ?, is_archived = ?, archived_at = ?, archive_reason = ?, updated_at = ?
            WHERE id = ?`
         )
         .run(
@@ -654,6 +746,8 @@ export class GGTermDatabase {
           nextPinned ? 1 : 0,
           nextUnread ? 1 : 0,
           nextArchived ? 1 : 0,
+          nextArchivedAt,
+          nextArchiveReason,
           nextUpdatedAt,
           threadId
         )
@@ -788,11 +882,41 @@ export class GGTermDatabase {
   }
 
   deleteThread(threadId: string): boolean {
-    const result = this.db.prepare('DELETE FROM threads WHERE id = ?').run(threadId)
-    if (result.changes) {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const result = this.db.prepare('DELETE FROM threads WHERE id = ?').run(threadId)
+      if (!Number(result.changes)) {
+        this.db.exec('ROLLBACK')
+        return false
+      }
       this.db.prepare('DELETE FROM exec_sessions WHERE thread_id = ?').run(threadId)
+      this.db.prepare('DELETE FROM audit_logs WHERE thread_id = ?').run(threadId)
+      this.db.exec('COMMIT')
+      return true
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
     }
-    return Number(result.changes) > 0
+  }
+
+  updateThreadStorageBytes(threadId: string, bytes: number): void {
+    const safeBytes = Math.max(0, Math.trunc(bytes))
+    this.db
+      .prepare('UPDATE threads SET storage_bytes = ? WHERE id = ?')
+      .run(safeBytes, threadId)
+  }
+
+  reclaimSpace(): void {
+    try {
+      this.db.exec('PRAGMA incremental_vacuum')
+    } catch {
+      // Ignore maintenance errors when the database is busy.
+    }
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    } catch {
+      // WAL checkpoint is best-effort.
+    }
   }
 
   forkThread(threadId: string): { thread: ThreadRecord; messages: ChatMessage[] } | null {
@@ -907,7 +1031,7 @@ export class GGTermDatabase {
   listMessagesByThread(threadId: string): ChatMessage[] {
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, role, parts_json, created_at, completed_at, is_streaming, status
+        `SELECT id, thread_id, role, parts_json, parts_codec, parts_blob, created_at, completed_at, is_streaming, status
          FROM messages
          WHERE thread_id = ?
          ORDER BY created_at ASC`
@@ -918,7 +1042,7 @@ export class GGTermDatabase {
       id: String(row.id),
       threadId: String(row.thread_id),
       role: row.role as ChatMessage['role'],
-      parts: JSON.parse(String(row.parts_json)) as MessagePart[],
+      parts: this.decodeMessageParts(row),
       createdAt: Number(row.created_at),
       ...(row.completed_at !== null && row.completed_at !== undefined
         ? { completedAt: Number(row.completed_at) }
@@ -930,13 +1054,31 @@ export class GGTermDatabase {
     }))
   }
 
+  private decodeMessageParts(row: Record<string, unknown>): MessagePart[] {
+    const codec = String(row.parts_codec ?? 'json')
+    if (codec === 'zstd' && row.parts_blob instanceof Uint8Array) {
+      try {
+        return JSON.parse(
+          zstdDecompressSync(Buffer.from(row.parts_blob)).toString('utf8')
+        ) as MessagePart[]
+      } catch {
+        // Fall through to the plaintext column for legacy/corrupt rows.
+      }
+    }
+    const json = String(row.parts_json ?? '')
+    return json ? (JSON.parse(json) as MessagePart[]) : []
+  }
+
   upsertMessage(message: ChatMessage): void {
+    const now = Date.now()
     this.db
       .prepare(
-        `INSERT INTO messages (id, thread_id, role, parts_json, created_at, completed_at, is_streaming, status)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO messages (id, thread_id, role, parts_json, parts_codec, parts_blob, created_at, completed_at, is_streaming, status)
+         VALUES (?, ?, ?, ?, 'json', NULL, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            parts_json = excluded.parts_json,
+           parts_codec = 'json',
+           parts_blob = NULL,
            completed_at = excluded.completed_at,
            is_streaming = excluded.is_streaming,
            status = excluded.status`
@@ -951,7 +1093,65 @@ export class GGTermDatabase {
         message.isStreaming ? 1 : 0,
         message.status ?? null
       )
-    this.db.prepare('UPDATE threads SET updated_at = ? WHERE id = ?').run(Date.now(), message.threadId)
+    this.db
+      .prepare('UPDATE threads SET updated_at = ?, last_accessed_at = ? WHERE id = ?')
+      .run(now, now, message.threadId)
+  }
+
+  compressThreadMessages(
+    threadId: string,
+    minBytes = MESSAGE_COMPRESSION_THRESHOLD_BYTES
+  ): number {
+    const rows = this.db
+      .prepare(
+        `SELECT id, parts_json, parts_codec, parts_blob, is_streaming
+         FROM messages
+         WHERE thread_id = ?`
+      )
+      .all(threadId) as Array<Record<string, unknown>>
+    let compressed = 0
+    const update = this.db.prepare(
+      `UPDATE messages
+       SET parts_json = '', parts_codec = 'zstd', parts_blob = ?
+       WHERE id = ?`
+    )
+    for (const row of rows) {
+      if (String(row.parts_codec ?? 'json') === 'zstd') continue
+      if (Number(row.is_streaming ?? 0) === 1) continue
+      const json = String(row.parts_json ?? '')
+      if (Buffer.byteLength(json, 'utf8') < minBytes) continue
+      const blob = zstdCompressSync(Buffer.from(json, 'utf8'))
+      update.run(blob, String(row.id))
+      compressed += 1
+    }
+    return compressed
+  }
+
+  compressArchivedMessages(
+    minBytes = MESSAGE_COMPRESSION_THRESHOLD_BYTES
+  ): { threads: number; messages: number } {
+    const threadRows = this.db
+      .prepare('SELECT id FROM threads WHERE is_archived = 1')
+      .all() as Array<{ id?: string }>
+    let threads = 0
+    let messages = 0
+    for (const row of threadRows) {
+      const threadId = String(row.id ?? '')
+      if (!threadId) continue
+      const compressed = this.compressThreadMessages(threadId, minBytes)
+      if (compressed > 0) {
+        threads += 1
+        messages += compressed
+      }
+    }
+    return { threads, messages }
+  }
+
+  getMessageStorageCodec(messageId: string): string | null {
+    const row = this.db
+      .prepare('SELECT parts_codec FROM messages WHERE id = ?')
+      .get(messageId) as { parts_codec?: string } | undefined
+    return row?.parts_codec ? String(row.parts_codec) : null
   }
 
   listSubAgents(): SubAgentRun[] {
@@ -1047,6 +1247,16 @@ export class GGTermDatabase {
   }
 
   private decodeAuditOutput(row: Record<string, unknown>): string | null {
+    const outputPath = typeof row.output_path === 'string' ? row.output_path : ''
+    const threadId = typeof row.thread_id === 'string' ? row.thread_id : ''
+    if (outputPath && threadId) {
+      try {
+        const filePath = join(getSessionResourceDir(threadId), outputPath)
+        return gunzipSync(readFileSync(filePath)).toString('utf8')
+      } catch {
+        // Fall through to inline blob/preview when an externalized file is missing.
+      }
+    }
     if (row.output_gzip instanceof Uint8Array) {
       try {
         return gunzipSync(Buffer.from(row.output_gzip)).toString('utf8')
@@ -1120,7 +1330,7 @@ export class GGTermDatabase {
 
     const rows = this.db
       .prepare(
-        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_gzip, output_size, duration_ms, exit_code
+        `SELECT id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_gzip, output_path, output_size, duration_ms, exit_code
          FROM audit_logs
          ${whereSql}
          ORDER BY created_at DESC, rowid DESC`
@@ -1149,7 +1359,7 @@ export class GGTermDatabase {
     const { sql: whereSql, params: whereParams } = this.buildAuditLogWhere(options)
     const rows = this.db
       .prepare(
-        `SELECT id, output_preview, output_gzip
+        `SELECT id, thread_id, output_preview, output_gzip, output_path
          FROM audit_logs
          ${whereSql}
          ORDER BY created_at DESC, rowid DESC`
@@ -1167,7 +1377,9 @@ export class GGTermDatabase {
 
   getAuditLogOutput(entryId: string): string | null {
     const row = this.db
-      .prepare('SELECT output_gzip, output_preview FROM audit_logs WHERE id = ?')
+      .prepare(
+        'SELECT thread_id, output_gzip, output_path, output_preview FROM audit_logs WHERE id = ?'
+      )
       .get(entryId) as Record<string, unknown> | undefined
     if (!row) return null
     return this.decodeAuditOutput(row)
@@ -1220,11 +1432,29 @@ export class GGTermDatabase {
     const outputSize =
       entry.outputSize ??
       (entry.output !== undefined ? entry.output.length : undefined)
+    let outputPath: string | null = null
+    let storedOutput = compressedOutput
+    if (
+      entry.threadId &&
+      compressedOutput &&
+      (outputSize ?? 0) >= AUDIT_OUTPUT_EXTERNALIZE_THRESHOLD_BYTES
+    ) {
+      try {
+        const auditArtifactsDir = join(getSessionArtifactsDir(entry.threadId), 'audit')
+        mkdirSync(auditArtifactsDir, { recursive: true, mode: 0o700 })
+        outputPath = `artifacts/audit/${entry.id}.gz`
+        writeFileSync(join(getSessionResourceDir(entry.threadId), outputPath), compressedOutput)
+        storedOutput = null
+      } catch {
+        outputPath = null
+        storedOutput = compressedOutput
+      }
+    }
 
     this.db
       .prepare(
-        `INSERT INTO audit_logs (id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_gzip, output_size, duration_ms, exit_code, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `INSERT INTO audit_logs (id, thread_id, message_id, tool_call_id, host_id, host_alias, timestamp_label, command, summary, category, status, session_id, output_preview, output_gzip, output_path, output_size, duration_ms, exit_code, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(id) DO UPDATE SET
            thread_id = excluded.thread_id,
            message_id = excluded.message_id,
@@ -1238,7 +1468,11 @@ export class GGTermDatabase {
            status = excluded.status,
            session_id = excluded.session_id,
            output_preview = excluded.output_preview,
-           output_gzip = COALESCE(excluded.output_gzip, audit_logs.output_gzip),
+           output_gzip = CASE
+             WHEN excluded.output_path IS NOT NULL THEN NULL
+             ELSE COALESCE(excluded.output_gzip, audit_logs.output_gzip)
+           END,
+           output_path = COALESCE(excluded.output_path, audit_logs.output_path),
            output_size = COALESCE(excluded.output_size, audit_logs.output_size),
            duration_ms = excluded.duration_ms,
            exit_code = COALESCE(excluded.exit_code, audit_logs.exit_code)`
@@ -1257,7 +1491,8 @@ export class GGTermDatabase {
         entry.status,
         entry.sessionId ?? null,
         entry.outputPreview ?? null,
-        compressedOutput,
+        storedOutput,
+        outputPath,
         outputSize ?? null,
         entry.durationMs ?? null,
         entry.exitCode ?? null,

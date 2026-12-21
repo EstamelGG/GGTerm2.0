@@ -1,4 +1,6 @@
 import type { ComposerMode } from './composer-directives'
+import type { AiDebugRound, AiDebugRoundSummary } from './ai-debug'
+export type { AiDebugRound, AiDebugRoundSummary } from './ai-debug'
 import type {
   AppSettings,
   ApprovalPolicy,
@@ -90,6 +92,9 @@ export const IPC_CHANNELS = {
   AUDIT_LOG_UPDATE: 'ggterm:audit:log-update',
   AUDIT_LOG_OUTPUT_GET: 'ggterm:audit:output-get',
   AUDIT_LOG_OUTPUT_SEARCH: 'ggterm:audit:output-search',
+  AI_DEBUG_LIST: 'ggterm:ai-debug:list',
+  AI_DEBUG_GET: 'ggterm:ai-debug:get',
+  AI_DEBUG_CLEAR: 'ggterm:ai-debug:clear',
   SUBAGENT_UPDATE: 'ggterm:subagent:update',
   DATA_CHANGED: 'ggterm:data:changed',
   BROWSER_REGISTER_VIEW: 'ggterm:browser:register-view',
@@ -670,6 +675,9 @@ export interface GGTermBridgeAPI {
   searchAuditLogOutputs: (
     input: AuditLogOutputSearchInput
   ) => Promise<AuditLogOutputSearchResult>
+  listAiDebugRounds: (threadId?: string | null) => Promise<AiDebugRoundSummary[]>
+  getAiDebugRound: (roundId: string) => Promise<AiDebugRound | null>
+  clearAiDebugRounds: (threadId?: string | null) => Promise<{ ok: boolean }>
   onSubAgentUpdate: (listener: (run: SubAgentRun) => void) => () => void
   registerBrowserView: (input: BrowserRegisterViewInput) => Promise<BrowserRegisterViewResult>
   unregisterBrowserView: (tabId: string) => void
