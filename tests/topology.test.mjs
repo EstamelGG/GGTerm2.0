@@ -280,7 +280,7 @@ test('render_topology tool creates and updates a persistent topology part', asyn
   assert.equal(layout.topologies[0].id, 'part-topology-office')
   assert.equal(layout.steps.length, 0)
 
-  assert.equal(BUILTIN_SKILLS_VERSION, 3)
+  assert.equal(BUILTIN_SKILLS_VERSION, 4)
   const skill = BUILTIN_SKILLS.find((item) => item.slug === 'topology-diagram')
   assert.ok(skill)
   assert.match(skill.description, /render_topology|拓扑/)

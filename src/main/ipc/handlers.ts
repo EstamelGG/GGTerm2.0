@@ -2588,6 +2588,15 @@ export function registerIpcHandlers(
     BrowserWindow.fromWebContents(event.sender)?.close()
   })
 
+  ipcMain.on(IPC_CHANNELS.WINDOW_OPEN_DEVTOOLS, (event) => {
+    const contents = event.sender
+    if (contents.isDevToolsOpened()) {
+      contents.devToolsWebContents?.focus()
+      return
+    }
+    contents.openDevTools({ mode: 'detach' })
+  })
+
   ipcMain.on(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN, (event) => {
     const win = BrowserWindow.fromWebContents(event.sender)
     if (!win) return

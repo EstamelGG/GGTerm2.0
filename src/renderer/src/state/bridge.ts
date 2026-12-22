@@ -1218,6 +1218,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     windowMinimize: () => {},
     windowToggleMaximize: () => {},
     windowClose: () => {},
+    windowOpenDevTools: () => {},
     windowToggleFullscreen: () => {},
     windowIsMaximized: async () => false,
     onWindowMaximizedChange: () => () => {},

@@ -124,6 +124,7 @@ export const IPC_CHANNELS = {
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'ggterm:window:toggle-maximize',
   WINDOW_CLOSE: 'ggterm:window:close',
+  WINDOW_OPEN_DEVTOOLS: 'ggterm:window:open-devtools',
   WINDOW_TOGGLE_FULLSCREEN: 'ggterm:window:toggle-fullscreen',
   WINDOW_IS_MAXIMIZED: 'ggterm:window:is-maximized',
   WINDOW_MAXIMIZED_CHANGED: 'ggterm:window:maximized-changed',
@@ -755,6 +756,7 @@ export interface GGTermBridgeAPI {
   windowMinimize: () => void
   windowToggleMaximize: () => void
   windowClose: () => void
+  windowOpenDevTools: () => void
   windowToggleFullscreen: () => void
   windowIsMaximized: () => Promise<boolean>
   onWindowMaximizedChange: (listener: (maximized: boolean) => void) => () => void

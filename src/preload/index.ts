@@ -193,6 +193,7 @@ const bridge: GGTermBridgeAPI = {
   windowMinimize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_MINIMIZE),
   windowToggleMaximize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
   windowClose: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_CLOSE),
+  windowOpenDevTools: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_OPEN_DEVTOOLS),
   windowToggleFullscreen: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_FULLSCREEN),
   windowIsMaximized: () => ipcRenderer.invoke(IPC_CHANNELS.WINDOW_IS_MAXIMIZED),
   onWindowMaximizedChange: (listener) => subscribe(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, listener),

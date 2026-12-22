@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState } from 'react'
+import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { CircleAlert } from 'lucide-react'
 import type { MessagePart } from '@shared/types'
 import { Collapse } from './Collapse'
@@ -258,16 +258,29 @@ function ProcessEntryRow({
   const [expanded, setExpanded] = useState(false)
   const [now, setNow] = useState(() => Date.now())
   const [outputFade, setOutputFade] = useState({ top: false, bottom: false })
+  const [outputHScroll, setOutputHScroll] = useState({
+    visible: false,
+    widthPct: 100,
+    leftPct: 0
+  })
   const [copiedField, setCopiedField] = useState<'command' | 'output' | null>(null)
   const contentId = useId()
   const outputRef = useRef<HTMLPreElement | null>(null)
+  const horizontalTrackRef = useRef<HTMLDivElement | null>(null)
+  const horizontalDragRef = useRef<{
+    pointerId: number
+    startX: number
+    startScrollLeft: number
+    scrollableWidth: number
+    thumbTravel: number
+  } | null>(null)
   const copyResetTimerRef = useRef<number | null>(null)
   const status = entryStatus(entry)
   const { part } = entry
   const CategoryIcon = PROCESS_CATEGORY_ICONS[category]
   const exitCode = getExitCode(entry)
   const output = part.resultSummary?.trim() ?? ''
-  const rawLiveOutput = part.liveOutput ?? ''
+  const rawLiveOutput = (part.liveOutput ?? '').trimEnd()
   const displayOutput =
     status === 'running' ? rawLiveOutput : rawLiveOutput.trim() ? rawLiveOutput : output
   const statusVerb = getStatusVerb(category, status)
@@ -339,14 +352,96 @@ function ProcessEntryRow({
     }, 1500)
   }
 
+  const syncHorizontalScroll = () => {
+    const node = outputRef.current
+    if (!node) return
+    const scrollableWidth = node.scrollWidth - node.clientWidth
+    const visible = scrollableWidth > 1
+    const widthPct = visible
+      ? Math.max(8, Math.min(100, (node.clientWidth / node.scrollWidth) * 100))
+      : 100
+    const maxLeftPct = 100 - widthPct
+    const leftPct =
+      visible && maxLeftPct > 0
+        ? Math.min(maxLeftPct, Math.max(0, (node.scrollLeft / scrollableWidth) * maxLeftPct))
+        : 0
+    setOutputHScroll((previous) =>
+      previous.visible === visible &&
+      Math.abs(previous.widthPct - widthPct) < 0.1 &&
+      Math.abs(previous.leftPct - leftPct) < 0.1
+        ? previous
+        : { visible, widthPct, leftPct }
+    )
+  }
+
+  const handleHorizontalThumbPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const node = outputRef.current
+    const track = horizontalTrackRef.current
+    if (!node || !track) return
+    const scrollableWidth = node.scrollWidth - node.clientWidth
+    const trackWidth = track.clientWidth
+    if (scrollableWidth <= 1 || trackWidth <= 0) return
+    const thumbWidth = (node.clientWidth / node.scrollWidth) * trackWidth
+    const thumbTravel = Math.max(1, trackWidth - thumbWidth)
+    event.preventDefault()
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    horizontalDragRef.current = {
+      pointerId: event.pointerId,
+      startX: event.clientX,
+      startScrollLeft: node.scrollLeft,
+      scrollableWidth,
+      thumbTravel
+    }
+  }
+
+  const handleHorizontalThumbPointerMove = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const drag = horizontalDragRef.current
+    const node = outputRef.current
+    if (!drag || !node || drag.pointerId !== event.pointerId) return
+    const deltaX = event.clientX - drag.startX
+    const nextScrollLeft =
+      drag.startScrollLeft + (deltaX / drag.thumbTravel) * drag.scrollableWidth
+    node.scrollLeft = Math.min(drag.scrollableWidth, Math.max(0, nextScrollLeft))
+    syncHorizontalScroll()
+  }
+
+  const handleHorizontalThumbPointerEnd = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (horizontalDragRef.current?.pointerId === event.pointerId) {
+      horizontalDragRef.current = null
+    }
+  }
+
+  const handleHorizontalTrackPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) return
+    const node = outputRef.current
+    if (!node) return
+    const scrollableWidth = node.scrollWidth - node.clientWidth
+    if (scrollableWidth <= 1) return
+    const rect = event.currentTarget.getBoundingClientRect()
+    if (rect.width <= 0) return
+    const clickRatio = Math.min(1, Math.max(0, (event.clientX - rect.left) / rect.width))
+    const widthRatio = Math.min(1, Math.max(0.08, node.clientWidth / node.scrollWidth))
+    const maxThumbLeftRatio = 1 - widthRatio
+    if (maxThumbLeftRatio <= 0) return
+    const thumbLeftRatio = Math.min(
+      maxThumbLeftRatio,
+      Math.max(0, clickRatio - widthRatio / 2)
+    )
+    node.scrollLeft = (thumbLeftRatio / maxThumbLeftRatio) * scrollableWidth
+    syncHorizontalScroll()
+  }
+
   useEffect(() => {
     if (!expanded) {
       setOutputFade({ top: false, bottom: false })
+      setOutputHScroll({ visible: false, widthPct: 100, leftPct: 0 })
       return
     }
     const node = outputRef.current
     if (!node) {
       setOutputFade({ top: false, bottom: false })
+      setOutputHScroll({ visible: false, widthPct: 100, leftPct: 0 })
       return
     }
     const syncFade = () => {
@@ -366,13 +461,24 @@ function ProcessEntryRow({
         part.toolName === 'browser_eval'
       node.scrollTop = keepTop ? 0 : node.scrollHeight
       syncFade()
+      syncHorizontalScroll()
+    }
+    const handleScroll = () => {
+      syncFade()
+      syncHorizontalScroll()
     }
     sync()
     const frame = requestAnimationFrame(sync)
-    node.addEventListener('scroll', syncFade, { passive: true })
+    const resizeObserver = new ResizeObserver(() => {
+      syncFade()
+      syncHorizontalScroll()
+    })
+    resizeObserver.observe(node)
+    node.addEventListener('scroll', handleScroll, { passive: true })
     return () => {
       cancelAnimationFrame(frame)
-      node.removeEventListener('scroll', syncFade)
+      resizeObserver.disconnect()
+      node.removeEventListener('scroll', handleScroll)
     }
   }, [expanded, status, rawLiveOutput, displayOutput, part.toolName])
 
@@ -479,27 +585,29 @@ function ProcessEntryRow({
 
             {displayOutput ? (
               <div className="group/output relative">
-                <pre
-                  ref={outputRef}
-                  className="command-output-scroll overflow-auto whitespace-pre pb-3 pl-3 pr-10 pt-2 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]"
-                  style={{
-                    maxHeight: `calc(${OUTPUT_PREVIEW_LINES_BELOW_COMMAND} * 1.65em + 16px)`
-                  }}
-                >
-                  {displayOutput}
-                </pre>
-                {outputFade.top && (
+                <div className="relative">
+                  <pre
+                    ref={outputRef}
+                    className="command-output-scroll overflow-auto whitespace-pre pb-3 pl-3 pr-10 pt-2 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]"
+                    style={{
+                      maxHeight: `calc(${OUTPUT_PREVIEW_LINES_BELOW_COMMAND} * 1.65em + 16px)`
+                    }}
+                  >
+                    {displayOutput}
+                  </pre>
+                  {outputFade.top && (
                     <div
                       aria-hidden="true"
                       className="pointer-events-none absolute left-0 right-3 top-0 h-4 bg-gradient-to-b from-[var(--bg-subtle)] to-transparent"
                     />
-                )}
-                {outputFade.bottom && (
+                  )}
+                  {outputFade.bottom && (
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute bottom-3 left-0 right-3 h-4 bg-gradient-to-t from-[var(--bg-subtle)] to-transparent"
+                      className="pointer-events-none absolute bottom-0 left-0 right-3 h-4 bg-gradient-to-t from-[var(--bg-subtle)] to-transparent"
                     />
-                )}
+                  )}
+                </div>
                 <button
                   type="button"
                   onClick={() => handleCopyField('output', displayOutput.trimEnd())}
@@ -514,6 +622,32 @@ function ProcessEntryRow({
                 >
                   {copiedField === 'output' ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
                 </button>
+                {outputHScroll.visible && (
+                  <div className="px-3 pb-2 pt-1.5">
+                    <div
+                      ref={horizontalTrackRef}
+                      role="scrollbar"
+                      aria-orientation="horizontal"
+                      aria-valuemin={0}
+                      aria-valuemax={100}
+                      aria-valuenow={Math.round(outputHScroll.leftPct)}
+                      onPointerDown={handleHorizontalTrackPointerDown}
+                      className="relative h-1 w-full cursor-pointer rounded-full bg-[color-mix(in_srgb,var(--ink-secondary)_10%,transparent)]"
+                    >
+                      <div
+                        onPointerDown={handleHorizontalThumbPointerDown}
+                        onPointerMove={handleHorizontalThumbPointerMove}
+                        onPointerUp={handleHorizontalThumbPointerEnd}
+                        onPointerCancel={handleHorizontalThumbPointerEnd}
+                        className="absolute top-0 h-1 cursor-grab rounded-full bg-[color-mix(in_srgb,var(--ink-secondary)_34%,transparent)] transition-colors hover:bg-[color-mix(in_srgb,var(--ink-secondary)_50%,transparent)] active:cursor-grabbing"
+                        style={{
+                          width: `${outputHScroll.widthPct}%`,
+                          left: `${outputHScroll.leftPct}%`
+                        }}
+                      />
+                    </div>
+                  </div>
+                )}
               </div>
             ) : status === 'running' ? (
               <div className="px-3 py-2 text-[12.5px] text-[var(--ink-secondary)]">

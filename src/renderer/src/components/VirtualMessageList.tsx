@@ -70,6 +70,8 @@ export function VirtualMessageList<T>({
   const prevFollowStreamingRef = useRef(followStreamingSignal)
   const pendingFollowRef = useRef(false)
   const followRafRef = useRef<number | null>(null)
+  const initialBottomPinRef = useRef(true)
+  const initialBottomPinTimerRef = useRef<number | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(640)
   const [, bumpTick] = useState(0)
@@ -79,6 +81,7 @@ export function VirtualMessageList<T>({
     heightsRef.current.clear()
     stickBottomRef.current = true
     pendingThreadResetRef.current = true
+    initialBottomPinRef.current = true
   }
 
   useEffect(() => {
@@ -101,7 +104,29 @@ export function VirtualMessageList<T>({
         cancelAnimationFrame(bottomAnimationRef.current)
       }
       if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current)
+      if (initialBottomPinTimerRef.current !== null) {
+        window.clearTimeout(initialBottomPinTimerRef.current)
+      }
     }
+  }, [])
+
+  const releaseInitialBottomPin = useCallback(() => {
+    initialBottomPinRef.current = false
+    if (initialBottomPinTimerRef.current !== null) {
+      window.clearTimeout(initialBottomPinTimerRef.current)
+      initialBottomPinTimerRef.current = null
+    }
+  }, [])
+
+  const scheduleInitialBottomPinRelease = useCallback(() => {
+    if (!initialBottomPinRef.current) return
+    if (initialBottomPinTimerRef.current !== null) {
+      window.clearTimeout(initialBottomPinTimerRef.current)
+    }
+    initialBottomPinTimerRef.current = window.setTimeout(() => {
+      initialBottomPinTimerRef.current = null
+      initialBottomPinRef.current = false
+    }, 180)
   }, [])
 
   const animateToBottom = useCallback((duration = 320) => {
@@ -156,6 +181,7 @@ export function VirtualMessageList<T>({
   const scrollToOffset = useCallback((targetTop: number) => {
     const el = containerRef.current
     if (!el) return
+    releaseInitialBottomPin()
     if (bottomAnimationRef.current !== null) {
       cancelAnimationFrame(bottomAnimationRef.current)
       bottomAnimationRef.current = null
@@ -171,7 +197,7 @@ export function VirtualMessageList<T>({
     }
     ignoreStickUntilRef.current = performance.now() + 600
     el.scrollTo({ top: nextTop, behavior: 'smooth' })
-  }, [])
+  }, [releaseInitialBottomPin])
 
   const prevLengthRef = useRef(items.length)
 
@@ -186,6 +212,7 @@ export function VirtualMessageList<T>({
       }
       prevLengthRef.current = items.length
       stickBottomRef.current = true
+      initialBottomPinRef.current = true
       el.scrollTop = el.scrollHeight
       lastScrollTopRef.current = el.scrollTop
       setScrollTop(el.scrollTop)
@@ -256,16 +283,17 @@ export function VirtualMessageList<T>({
     })
   }, [followStreamingSignal])
 
-  // Layout measurements may arrive after streaming text was appended. Follow
-  // those measurements only while a recent streaming update requested it, so
-  // diagram/canvas resizes never pull the viewport back to the bottom.
+  // Layout measurements may arrive after streaming text was appended or after
+  // entering a thread with virtualized heights. Follow those measurements while
+  // streaming or first settling at the bottom, then stop so later resizes do
+  // not pull a reader back down.
   useLayoutEffect(() => {
     const el = containerRef.current
     if (
       !el ||
-      !pendingFollowRef.current ||
       !stickBottomRef.current ||
-      bottomAnimationRef.current !== null
+      bottomAnimationRef.current !== null ||
+      (!pendingFollowRef.current && !initialBottomPinRef.current)
     ) {
       return
     }
@@ -285,6 +313,7 @@ export function VirtualMessageList<T>({
       const prev = heightsRef.current.get(key)
       if (prev === undefined || Math.abs(prev - h) > 0.5) {
         heightsRef.current.set(key, h)
+        scheduleInitialBottomPinRelease()
         bumpTick((t) => (t + 1) % 1000000)
       }
     }
@@ -292,7 +321,7 @@ export function VirtualMessageList<T>({
     const ro = new ResizeObserver(updateHeight)
     ro.observe(node)
     observersRef.current.set(node, ro)
-  }, [])
+  }, [scheduleInitialBottomPinRelease])
 
   // Cleanup observers for unmounted nodes after each render.
   useEffect(() => {
@@ -355,6 +384,7 @@ export function VirtualMessageList<T>({
     } else if (performance.now() >= ignoreStickUntilRef.current) {
       if (nextTop < lastScrollTopRef.current - 1) {
         stickBottomRef.current = false
+        releaseInitialBottomPin()
       } else if (distanceFromBottom <= 24) {
         stickBottomRef.current = true
       }
@@ -375,7 +405,10 @@ export function VirtualMessageList<T>({
         style={{ overflowAnchor: 'none' }}
         onScroll={handleScroll}
         onWheel={(event) => {
-          if (event.deltaY < 0) stickBottomRef.current = false
+          if (event.deltaY < 0) {
+            stickBottomRef.current = false
+            releaseInitialBottomPin()
+          }
         }}
         onTouchStart={(event) => {
           touchStartYRef.current = event.touches[0]?.clientY ?? null
@@ -385,6 +418,7 @@ export function VirtualMessageList<T>({
           const currentY = event.touches[0]?.clientY
           if (startY !== null && currentY !== undefined && currentY > startY + 2) {
             stickBottomRef.current = false
+            releaseInitialBottomPin()
           }
         }}
         onTouchEnd={() => {

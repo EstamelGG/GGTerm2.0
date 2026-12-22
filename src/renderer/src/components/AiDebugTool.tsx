@@ -6,6 +6,7 @@ import {
   Check,
   ChevronDown,
   Copy,
+  MonitorCog,
   RefreshCw,
   Trash2
 } from 'lucide-react'
@@ -561,6 +562,15 @@ export function AiDebugTool({
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
+                  <button
+                    type="button"
+                    onClick={() => bridge.windowOpenDevTools()}
+                    title="打开 UI 开发者工具"
+                    className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    <MonitorCog size={13} />
+                    <span>UI DevTools</span>
+                  </button>
                   <button
                     type="button"
                     onClick={() => void refreshList()}

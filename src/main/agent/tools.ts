@@ -28,6 +28,7 @@ import {
 import { uniqueStrings } from '@shared/resource-scope'
 import { getNextScheduledRunAt } from '@shared/scheduled-tasks'
 import { normalizeTopologyDraft } from '@shared/topology'
+import { isCartesianChartDraft, normalizeChartDraft } from '@shared/chart'
 import {
   describePortForward,
   describePortForwardDirection,
@@ -4671,6 +4672,120 @@ export function createAgentTools(
     })
   }
 
+  const chartTools: ToolSet = {
+    render_chart: tool({
+      description:
+        'Render a structured data chart inline in the conversation. Use this when the user asks to visualize quantitative data such as disk usage, capacity breakdown, network throughput over time, CPU/memory/GPU trends, or comparisons across hosts/directories. Supported kinds: line, area, bar (with optional stacked), pie, doughnut. For line/area/bar provide categories (x-axis labels, max 80; bar max 30) and series (1-8 series, each values length must equal categories length). For pie/doughnut provide slices with label and value. Use unit for suffixes such as %, MB/s, GB. Use chartId with the same value to replace an existing chart in the same assistant response. Only chart real data from the user or verified tool output; never invent numbers. For topology/architecture diagrams use render_topology instead.',
+      inputSchema: z.object({
+        chartId: z
+          .string()
+          .trim()
+          .min(1)
+          .max(64)
+          .optional()
+          .describe('Optional stable ID for replacing the same chart in this response.'),
+        title: z.string().trim().min(1).max(100).optional(),
+        caption: z.string().trim().min(1).max(300).optional(),
+        kind: z
+          .enum(['line', 'area', 'bar', 'pie', 'doughnut'])
+          .describe('Chart type.'),
+        unit: z
+          .string()
+          .trim()
+          .min(1)
+          .max(16)
+          .optional()
+          .describe('Optional value suffix shown in tooltips/axes, e.g. %, MB/s, GB.'),
+        categories: z
+          .array(z.string().trim().min(1).max(40))
+          .min(1)
+          .max(80)
+          .optional()
+          .describe('X-axis labels. Required for line/area/bar.'),
+        series: z
+          .array(
+            z.object({
+              name: z.string().trim().min(1).max(40).optional(),
+              values: z.array(z.number()).min(1).max(80),
+              tone: z
+                .enum(['blue', 'green', 'amber', 'red', 'purple', 'cyan', 'pink', 'slate'])
+                .optional()
+                .describe('Optional semantic color; defaults to palette order.')
+            })
+          )
+          .min(1)
+          .max(8)
+          .optional()
+          .describe('Data series. Required for line/area/bar. Each values length must match categories.'),
+        slices: z
+          .array(
+            z.object({
+              label: z.string().trim().min(1).max(40),
+              value: z.number(),
+              tone: z
+                .enum(['blue', 'green', 'amber', 'red', 'purple', 'cyan', 'pink', 'slate'])
+                .optional()
+            })
+          )
+          .min(1)
+          .max(16)
+          .optional()
+          .describe('Slice data. Required for pie/doughnut; values must be non-negative.'),
+        stacked: z
+          .boolean()
+          .optional()
+          .describe('Stack bar series on top of each other. Only valid for kind=bar.')
+      }),
+      execute: async (input, { toolCallId }) => {
+        const normalized = normalizeChartDraft(input)
+        if (!normalized.ok) return { ok: false, error: normalized.error } satisfies ToolFailure
+        const value = normalized.value
+        const chartKey = value.chartId?.replace(/[^a-zA-Z0-9_-]/g, '-') || toolCallId
+        const partId = `part-chart-${chartKey}`
+        if (isCartesianChartDraft(value)) {
+          executor.deps.upsertPart({
+            id: partId,
+            type: 'chart',
+            toolCallId,
+            ...(value.chartId ? { chartId: value.chartId } : {}),
+            ...(value.title ? { title: value.title } : {}),
+            ...(value.caption ? { caption: value.caption } : {}),
+            kind: value.kind,
+            ...(value.unit ? { unit: value.unit } : {}),
+            categories: value.categories,
+            series: value.series,
+            ...(value.stacked ? { stacked: true } : {}),
+            updatedAt: Date.now()
+          })
+          return {
+            ok: true,
+            chartId: value.chartId ?? toolCallId,
+            kind: value.kind,
+            summary: `已渲染${value.title ? `「${value.title}」` : ''}${value.kind === 'line' ? '折线图' : value.kind === 'area' ? '面积图' : '柱状图'}（${value.series.length} 个系列，${value.categories.length} 个数据点）`
+          }
+        }
+        executor.deps.upsertPart({
+          id: partId,
+          type: 'chart',
+          toolCallId,
+          ...(value.chartId ? { chartId: value.chartId } : {}),
+          ...(value.title ? { title: value.title } : {}),
+          ...(value.caption ? { caption: value.caption } : {}),
+          kind: value.kind,
+          ...(value.unit ? { unit: value.unit } : {}),
+          slices: value.slices,
+          updatedAt: Date.now()
+        })
+        return {
+          ok: true,
+          chartId: value.chartId ?? toolCallId,
+          kind: value.kind,
+          summary: `已渲染${value.title ? `「${value.title}」` : ''}${value.kind === 'doughnut' ? '环形图' : '饼图'}（${value.slices.length} 个分片）`
+        }
+      }
+    })
+  }
+
   return {
     ...userChoiceTools,
     ...hostTools,
@@ -4684,6 +4799,7 @@ export function createAgentTools(
     ...skillTools,
     ...subAgentTools,
     ...portForwardTools,
-    ...topologyTools
+    ...topologyTools,
+    ...chartTools
   }
 }

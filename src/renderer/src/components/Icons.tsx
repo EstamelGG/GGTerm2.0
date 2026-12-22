@@ -157,6 +157,18 @@ export function MetricsPulseIcon(props: IconProps) {
   )
 }
 
+export function ChartIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M2.5 15.25H15.5" />
+      <path d="M4.5 15.25V10.5" />
+      <path d="M8.25 15.25V5.5" />
+      <path d="M12 15.25V8.25" />
+      <path d="M15.5 15.25V3.75" />
+    </BaseIcon>
+  )
+}
+
 export function PortForwardIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

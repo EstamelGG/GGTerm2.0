@@ -6,7 +6,7 @@ export interface BuiltinSkillDefinition {
   sinceVersion?: number
 }
 
-export const BUILTIN_SKILLS_VERSION = 3
+export const BUILTIN_SKILLS_VERSION = 4
 
 export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
   {
@@ -188,5 +188,48 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
 - 不要把拓扑画成字段堆砌；节点标签保持简短，复杂说明放到 caption 或正文。
 - 不要在没有数据时编造主机、服务或连接关系。
 - 需要展示实时健康状态时，先通过已有工具获取真实结果，再设置 status。`
+  },
+  {
+    slug: 'chart-visualization',
+    name: '数据图表绘制规范',
+    description:
+      '用户要求用图表展示磁盘占用、网速、CPU/内存/GPU 趋势、容量分布或主机对比等数量数据时使用；调用 render_chart 在对话中渲染结构化图表。',
+    sinceVersion: 4,
+    content: `# 数据图表绘制规范
+
+## 目标
+
+把真实采集到的数量数据整理成清晰、可交互的对话内图表，帮助用户快速看出趋势、占比和差异，而不是堆砌原始命令输出或 ASCII 图。
+
+## 适用场景
+
+- 磁盘/目录占用、容量已用与剩余等占比数据。
+- 网速上下行、CPU、内存、GPU 占用等随时间变化的趋势。
+- 多主机、多目录或多服务之间的数值对比。
+- 需要把命令输出中的关键数字转成可视化摘要。
+
+## 图表类型选择
+
+- 占比构成（磁盘各目录、容量剩余）：pie 或 doughnut，分片控制在 8 个以内，太多的长尾项合并为“其他”。
+- 时间趋势（网速、CPU、内存、延迟）：line 或 area，类别使用时间点或采样标签。
+- 多组数值对比（主机、目录、服务）：bar；需要看构成变化时用 stacked: true。
+- 数据必须来自用户提供或工具真实返回；禁止编造、补零或估算未采集的数据点。
+
+## 执行步骤
+
+1. 先整理真实数据：确认单位、时间范围、分类标签和各系列数值。
+2. 选择最合适的 kind，并为每个系列设置简短明确的 name；必要时用 tone 指定语义颜色（如上行/下行分别用 red/green）。
+3. line/area/bar 传 categories 和 series，确保每个 series.values 与 categories 一一对应、长度一致；数值必须是有限数字。
+4. pie/doughnut 传 slices（label + value），过滤掉零值，不要把负数用于饼图。
+5. 调用 render_chart，给出简洁 title、必要的 caption 和 unit（如 %、MB/s、GB）。
+6. 同一轮对话中需要更新或重绘时，传入相同的 chartId，避免堆叠多张旧图。
+7. 图后用一两句话解释关键变化或最大占比，不要逐项复述全部数据。
+
+## 注意事项
+
+- 单张折线/面积图建议不超过 30 个数据点，柱状图不超过 20 个分类，系列不超过 6 个；超过时先聚合或取关键区间。
+- 不要把拓扑/连接关系塞进图表，应使用 render_topology。
+- 不要泄露密码、私钥、Token 等敏感信息。
+- 没有真实数据时先执行采集或询问用户，不能生成虚假图表。`
   }
 ]

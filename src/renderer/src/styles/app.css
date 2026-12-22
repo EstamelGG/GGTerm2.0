@@ -655,11 +655,32 @@
   transition: padding-right 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
 
+.sidebar-row-label {
+  padding-right: 8px;
+  transition: padding-right 140ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.sidebar-row-label.sidebar-row-label-status,
+.sidebar-row-label.sidebar-row-label-temporary {
+  padding-right: 28px;
+}
+
+.sidebar-row-label.sidebar-row-label-temporary-status {
+  padding-right: 52px;
+}
+
 [data-row-hover-host]:hover > .sidebar-row-pending-trigger,
 [data-row-hover-host]:focus-within > .sidebar-row-pending-trigger,
 [data-row-hovered='true'] > .sidebar-row-pending-trigger,
 [data-row-hover-host][data-menu-open='true'] > .sidebar-row-pending-trigger {
   padding-right: var(--row-pending-hover-pr, 118px);
+}
+
+[data-row-hover-host]:hover > .sidebar-row-label,
+[data-row-hover-host]:focus-within > .sidebar-row-label,
+[data-row-hovered='true'] > .sidebar-row-label,
+[data-row-hover-host][data-menu-open='true'] > .sidebar-row-label {
+  padding-right: 64px;
 }
 
 /* Lay out the summary once at full size. The reveal leaves room for its shadow. */
@@ -1103,6 +1124,11 @@
 .command-output-scroll::-webkit-scrollbar-thumb {
   border: 2px solid transparent;
   background-clip: padding-box;
+}
+
+.command-output-scroll::-webkit-scrollbar:horizontal {
+  display: none;
+  height: 0;
 }
 
 .command-line-scroll::-webkit-scrollbar-track,

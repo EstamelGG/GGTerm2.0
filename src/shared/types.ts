@@ -284,6 +284,30 @@ export interface TopologyGroup {
   tone?: TopologyGroupTone
 }
 
+export type ChartKind = 'line' | 'area' | 'bar' | 'pie' | 'doughnut'
+
+export type ChartColorTone =
+  | 'blue'
+  | 'green'
+  | 'amber'
+  | 'red'
+  | 'purple'
+  | 'cyan'
+  | 'pink'
+  | 'slate'
+
+export interface ChartSeries {
+  name: string
+  values: number[]
+  tone?: ChartColorTone
+}
+
+export interface ChartSlice {
+  label: string
+  value: number
+  tone?: ChartColorTone
+}
+
 export type MessagePart =
   | {
       id: string
@@ -388,6 +412,32 @@ export type MessagePart =
       nodes: TopologyNode[]
       edges: TopologyEdge[]
       groups?: TopologyGroup[]
+      updatedAt?: number
+    }
+  | {
+      id: string
+      type: 'chart'
+      toolCallId?: string
+      chartId?: string
+      title?: string
+      caption?: string
+      kind: Exclude<ChartKind, 'pie' | 'doughnut'>
+      unit?: string
+      categories: string[]
+      series: ChartSeries[]
+      stacked?: boolean
+      updatedAt?: number
+    }
+  | {
+      id: string
+      type: 'chart'
+      toolCallId?: string
+      chartId?: string
+      title?: string
+      caption?: string
+      kind: Extract<ChartKind, 'pie' | 'doughnut'>
+      unit?: string
+      slices: ChartSlice[]
       updatedAt?: number
     }
 

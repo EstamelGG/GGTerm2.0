@@ -101,6 +101,7 @@ interface HoverScrollTextProps {
   title?: string
   wheelScroll?: boolean
   autoScroll?: boolean
+  showOverflowMask?: boolean
 }
 
 /**
@@ -113,13 +114,14 @@ export function HoverScrollText({
   className = '',
   title,
   wheelScroll = true,
-  autoScroll = false
+  autoScroll = false,
+  showOverflowMask = true
 }: HoverScrollTextProps) {
   const { ref, overflowEdges, updateOverflowEdges } = useHorizontalScroll<HTMLSpanElement>(
     children ?? text,
     wheelScroll
   )
-  const mask = getOverflowMask(overflowEdges)
+  const mask = showOverflowMask ? getOverflowMask(overflowEdges) : undefined
 
   useEffect(() => {
     if (!autoScroll || isReducedMotion()) return

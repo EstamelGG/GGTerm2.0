@@ -1058,13 +1058,20 @@ export function LeftSidebar({
             className={`relative z-[1] flex w-full min-w-0 items-center py-1.5 pl-2 text-left text-[13.5px] ${
               hasPendingApproval
                 ? `sidebar-row-pending-trigger ${isTemporaryThread ? 'pr-24' : 'pr-20'}`
-                : 'pr-16'
+                : isTemporaryThread
+                  ? indicator
+                    ? 'sidebar-row-label sidebar-row-label-temporary-status'
+                    : 'sidebar-row-label sidebar-row-label-temporary'
+                  : indicator
+                    ? 'sidebar-row-label sidebar-row-label-status'
+                    : 'sidebar-row-label'
             }`}
           >
             <HoverScrollText
               text={thread.title}
               wheelScroll={false}
               autoScroll={isHovered}
+              showOverflowMask={isHovered}
               className={`min-w-0 flex-1 ${
                 thread.isUnread ? 'font-semibold text-[var(--ink-primary)]' : ''
               }`}
@@ -1240,8 +1247,12 @@ export function LeftSidebar({
                 event.currentTarget.closest<HTMLElement>('[data-sidebar-selectable="true"]')
               )
             }
-            className={`relative z-[1] flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 pr-16 text-left ${
-              !isExpanded && hasPendingApproval ? 'sidebar-row-pending-trigger' : ''
+            className={`relative z-[1] flex w-full min-w-0 items-center gap-2 py-1.5 pl-2 text-left ${
+              !isExpanded && hasPendingApproval
+                ? 'sidebar-row-pending-trigger pr-16'
+                : statusIndicator
+                  ? 'sidebar-row-label sidebar-row-label-status'
+                  : 'sidebar-row-label'
             }`}
           >
             {isExpanded ? (
@@ -1251,6 +1262,7 @@ export function LeftSidebar({
             )}
             <HoverScrollText
               text={project.name}
+              showOverflowMask={isHovered || isMenuOpen}
               className="min-w-0 flex-1 text-[13.5px]"
             />
           </button>

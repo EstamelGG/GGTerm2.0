@@ -3,6 +3,7 @@ import type { SlashCommandDef } from '@shared/composer-directives'
 import type { ChatMessage, MessagePart } from '@shared/types'
 import { collectExecShellSessions } from '../utils/exec-sessions'
 import { Collapse } from './Collapse'
+import { ChartBlock } from './ChartBlock'
 import { ContextCompactionNotice } from './ContextCompactionNotice'
 import { TopologyDiagram } from './TopologyDiagram'
 import { ActivityRingIcon, ChevronRightIcon, TerminalPromptIcon } from './Icons'
@@ -19,6 +20,7 @@ type TextPart = Extract<MessagePart, { type: 'text' }>
 type SubAgentPart = Extract<MessagePart, { type: 'subagent-summary' }>
 type UserChoicePart = Extract<MessagePart, { type: 'user-choice-request' }>
 type TopologyPart = Extract<MessagePart, { type: 'topology' }>
+type ChartPart = Extract<MessagePart, { type: 'chart' }>
 interface ProcessSegment {
   category: ProcessCategory
   count: number
@@ -40,12 +42,13 @@ type Step =
   | UserChoicePart
   | Extract<MessagePart, { type: 'context-compaction' }>
   | ProcessGroup
-type TimelineItem = Step | TopologyPart
+type TimelineItem = Step | TopologyPart | ChartPart
 
 /** Group only adjacent operations. A public update always starts a new section. */
 export function getTaskActivityLayout(parts: readonly MessagePart[]) {
   const steps: Step[] = []
   const topologies: TopologyPart[] = []
+  const charts: ChartPart[] = []
   const timeline: TimelineItem[] = []
   let answer: TextPart[] = []
   let failedCount = 0
@@ -90,6 +93,11 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
     }
     if (part.type === 'topology') {
       topologies.push(part)
+      timeline.push(part)
+      continue
+    }
+    if (part.type === 'chart') {
+      charts.push(part)
       timeline.push(part)
       continue
     }
@@ -149,7 +157,7 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
   // two parts makes the conversation jump vertically.
   else if (thinking) status = '正在思考问题'
   else if (!busy && timeline.length) status = '正在生成回复'
-  return { steps, answer, topologies, timeline, status, failedCount }
+  return { steps, answer, topologies, charts, timeline, status, failedCount }
 }
 
 export function formatTaskDuration(milliseconds: number): string {
@@ -320,7 +328,7 @@ export function TaskActivity({
   const [expanded, setExpanded] = useState(false)
   const [shellSessionsOpen, setShellSessionsOpen] = useState(false)
   const contentId = useId()
-  const { steps, answer, topologies, timeline, status, failedCount } = useMemo(
+  const { steps, answer, topologies, charts, timeline, status, failedCount } = useMemo(
     () => getTaskActivityLayout(parts),
     [parts]
   )
@@ -338,6 +346,9 @@ export function TaskActivity({
   const renderTimelineItem = (item: TimelineItem) => {
     if (item.type === 'topology') {
       return <TopologyDiagram key={item.id} part={item} />
+    }
+    if (item.type === 'chart') {
+      return <ChartBlock key={item.id} part={item} />
     }
     switch (item.type) {
       case 'text':
@@ -447,11 +458,23 @@ export function TaskActivity({
         </div>
       )}
       {steps.length === 0
-        ? topologies.map((part) => <TopologyDiagram key={part.id} part={part} />)
+        ? (
+            <>
+              {topologies.map((part) => (
+                <TopologyDiagram key={part.id} part={part} />
+              ))}
+              {charts.map((part) => (
+                <ChartBlock key={part.id} part={part} />
+              ))}
+            </>
+          )
         : !timelineVisible
           ? timeline.map((item) => {
               if (item.type === 'topology') {
                 return <TopologyDiagram key={item.id} part={item} />
+              }
+              if (item.type === 'chart') {
+                return <ChartBlock key={item.id} part={item} />
               }
               if (item.type === 'steering') return renderSteering(item)
               return null

@@ -26,6 +26,7 @@ import {
 } from '@shared/host-utils'
 import { RESOURCE_LINK_PROMPT_GUIDANCE } from '@shared/resource-links'
 import { summarizeTopologyForContext } from '@shared/topology'
+import { summarizeChartForContext } from '@shared/chart'
 import { computeCanonicalPrefixHash, estimateTextTokens } from '@shared/token-budget'
 import { USER_STOPPED_TEXT } from '@shared/streaming'
 import type {
@@ -95,6 +96,7 @@ Use exec_command for both remote SSH and local commands. hostId is mandatory: pa
 For every exec_command call, always provide summary as a concise one-line purpose for the user (for example "查看 PostgreSQL 主备状态").
 For TCP port forwarding, use list_port_forwards to inspect active mappings, create_port_forward to create one on an authorized SSH host, and close_port_forward to stop it. Confirm the direction, listener endpoint, and target endpoint. Default to 127.0.0.1 for the listener address; only bind 0.0.0.0 or another externally reachable interface when the user explicitly asks to expose the port.
 When the user asks to draw or visualize a network, host, service, or data-flow topology, use render_topology to render a structured inline diagram instead of ASCII art. Load the topology-diagram skill when available and keep node/edge facts grounded in the user's request or verified tool output.
+When the user asks to visualize quantitative data such as disk usage, capacity breakdown, network throughput, CPU/memory/GPU trends, or comparisons between hosts or directories, use render_chart to render a structured inline chart (line, area, bar, pie, or doughnut) instead of ASCII charts or tables alone. Load the chart-visualization skill when available. Only chart real numbers from the user or verified tool output, and use render_topology for topology diagrams instead.
 For the embedded browser, follow a strict structured-first workflow:
 1) Always start with browser_inspect to read the CDP accessibility tree (snapshot), viewport/scroll state, and stable element ref handles, then interact via browser_click/browser_type/browser_press_key using those refs. On large pages, pass selector (to scope to a container like "main" or "[role=dialog]") or filter (keyword filter) to browser_inspect, and call browser_inspect again after scrolling to read newly revealed content.
 2) Use browser_query for targeted DOM queries (attributes, bounding boxes, computed CSS styles) and browser_eval for one-shot read-only JavaScript extraction of complex tables, lists, or API documentation instead of guessing CSS selectors across many steps.
@@ -330,6 +332,10 @@ function formatMessagePartsForContext(parts: readonly MessagePart[]): string {
       }
       case 'topology': {
         sections.push(summarizeTopologyForContext(part))
+        break
+      }
+      case 'chart': {
+        sections.push(summarizeChartForContext(part))
         break
       }
       case 'context-compaction': {

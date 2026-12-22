@@ -523,7 +523,7 @@ export function CenterStage({
     if (!lastAssistantMessage?.isStreaming) return ''
     return lastAssistantMessage.parts
       .map((part) => {
-        if (part.type === 'topology') return ''
+        if (part.type === 'topology' || part.type === 'chart') return ''
         if (part.type === 'text' || part.type === 'reasoning') {
           return `${part.type}:${part.id}:${part.text.length}:${part.type === 'reasoning' ? Number(part.isComplete) : 0}`
         }
