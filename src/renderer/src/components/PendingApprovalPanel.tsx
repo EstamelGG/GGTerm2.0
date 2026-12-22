@@ -201,7 +201,6 @@ export function PendingApprovalPanel({
               </span>
               <div className="min-w-0 text-[13px] font-medium text-[var(--ink-primary)]">
                 {multiple ? `有 ${headerItems.length} 项操作等待审批` : '需要你的批准'}
-                {multiple && <p className="text-[11.5px] font-normal text-[var(--ink-secondary)]">批量批准后将并行执行</p>}
               </div>
               {collapsed && !multiple && collapsedHint && (
                 <span className="min-w-0 truncate text-[12px] text-[var(--ink-secondary)]" title={collapsedHint}>
@@ -210,13 +209,11 @@ export function PendingApprovalPanel({
               )}
             </div>
             <div className="flex shrink-0 items-center gap-1.5">
-              {(collapsed || (multiple && !rejecting.length)) && buttons(headerItems)}
               {collapseButton}
             </div>
           </div>
           <Collapse open={!collapsed} durationMs={220} className="min-h-0 flex-1">
             <div className="flex h-full min-h-0 flex-col">
-              {rejectionForm(batchReject)}
               <div
                 id={contentId}
                 className="min-h-0 flex-1 overflow-y-auto pr-1"
@@ -300,6 +297,22 @@ export function PendingApprovalPanel({
               )}
             </div>
           </Collapse>
+          {multiple && visible && (
+            <div className="mt-2 shrink-0 border-t border-[var(--border-hairline)] pt-2">
+              {batchReject ? (
+                rejectionForm(true)
+              ) : (
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <p className="text-[11.5px] font-normal text-[var(--ink-secondary)]">
+                    批量批准后将并行执行
+                  </p>
+                  <div className="ml-auto flex items-center gap-2">
+                    {buttons(headerItems)}
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </div>
       </div>
     </Collapse>
