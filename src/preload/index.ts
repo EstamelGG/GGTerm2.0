@@ -190,7 +190,6 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.EXEC_SESSION_VIEW_GET, sessionId, after),
   resizeShellSession: (input: ShellResizeInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_RESIZE, input),
-  windowStartDrag: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_START_DRAG),
   windowMinimize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_MINIMIZE),
   windowToggleMaximize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_TOGGLE_MAXIMIZE),
   windowClose: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_CLOSE),

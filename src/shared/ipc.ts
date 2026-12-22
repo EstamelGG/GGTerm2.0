@@ -121,7 +121,6 @@ export const IPC_CHANNELS = {
   PORT_FORWARD_CLOSE: 'ggterm:port-forward:close',
   PORT_FORWARD_UPDATE: 'ggterm:port-forward:update',
   EXEC_SESSION_VIEW_GET: 'ggterm:exec-session:view-get',
-  WINDOW_START_DRAG: 'ggterm:window:start-drag',
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'ggterm:window:toggle-maximize',
   WINDOW_CLOSE: 'ggterm:window:close',
@@ -752,7 +751,6 @@ export interface GGTermBridgeAPI {
   onPortForwardUpdate: (listener: (event: PortForwardUpdateEvent) => void) => () => void
   getExecSessionView: (sessionId: string, after?: number) => Promise<ExecSessionViewResult>
   resizeShellSession: (input: ShellResizeInput) => Promise<{ ok: boolean; error?: string }>
-  windowStartDrag: () => void
   windowMinimize: () => void
   windowToggleMaximize: () => void
   windowClose: () => void

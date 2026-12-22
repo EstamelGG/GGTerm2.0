@@ -7,7 +7,6 @@ import { app, BrowserWindow, Menu, nativeImage, nativeTheme, net, shell } from '
 import { IPC_CHANNELS } from '@shared/ipc'
 import { configureModelsDevCatalog } from '@shared/model-catalog'
 import type { AppSettings, ThemePreset } from '@shared/types'
-import { installMacWindowDrag } from './window-drag'
 import { installMacApplicationMenu } from './application-menu'
 import { AgentRuntime } from './agent/runtime'
 import { SubAgentManager } from './agent/subagent-manager'
@@ -114,10 +113,10 @@ function createMainWindow(
     autoHideMenuBar: true,
     ...(isMac
       ? {
-          transparent: true,
           backgroundColor: '#00000000',
           vibrancy: 'under-window' as const,
-          visualEffectState: 'active' as const
+          visualEffectState: 'active' as const,
+          acceptFirstMouse: true
         }
       : useWindowsAcrylic
         ? {
@@ -139,8 +138,6 @@ function createMainWindow(
       plugins: true
     }
   })
-
-  if (process.platform === 'darwin') installMacWindowDrag(win)
 
   win.on('ready-to-show', () => {
     win.show()

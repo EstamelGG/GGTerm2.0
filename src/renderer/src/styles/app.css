@@ -465,9 +465,40 @@
   user-select: none;
 }
 
-.mac-window .app-drag-region,
-.app-drag-region button,
-.app-no-drag {
+.app-drag-region :is(
+    button,
+    input,
+    textarea,
+    select,
+    a,
+    [role='tab'],
+    [role='button'],
+    [role='menuitem'],
+    [role='option'],
+    [role='dialog'],
+    [role='menu'],
+    [role='listbox'],
+    [contenteditable='true'],
+    .app-no-drag
+  ),
+.app-drag-region :is(
+    button,
+    input,
+    textarea,
+    select,
+    a,
+    [role='tab'],
+    [role='button'],
+    [role='menuitem'],
+    [role='option'],
+    [role='dialog'],
+    [role='menu'],
+    [role='listbox'],
+    [contenteditable='true'],
+    .app-no-drag
+  ) *,
+.app-no-drag,
+.app-no-drag * {
   -webkit-app-region: no-drag;
 }
 

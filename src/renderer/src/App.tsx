@@ -592,7 +592,6 @@ export function App() {
   const materializePromiseRef = useRef<{ sourceKey: string; promise: Promise<string> } | null>(
     null
   )
-
   const handleUpdateTabUrl = useCallback(
     (tabId: string, nextUrl: string, nextTitle: string, ownerSessionKey?: string) => {
       updateDrawerTabUrl(tabId, nextUrl, nextTitle, ownerSessionKey)
@@ -2534,14 +2533,7 @@ export function App() {
       onBeforeSideEffect={ensureDraftThreadForActivity}
     >
       <div
-        onPointerDown={isElectronDarwin ? (event) => {
-          if (event.button !== 0 || event.ctrlKey || !event.isPrimary) return
-          const region = windowDragRegion(event.target)
-          if (!region) return
-          region.setPointerCapture(event.pointerId)
-          bridge.windowStartDrag()
-        } : undefined}
-        onDoubleClick={(event) => {
+        onDoubleClick={isElectronDarwin ? undefined : (event) => {
           if (windowDragRegion(event.target)) bridge.windowToggleMaximize()
         }}
         className={`flex h-dvh w-screen flex-col overflow-hidden bg-[var(--sidebar-glass-bg)] text-[var(--ink-primary)] ${
