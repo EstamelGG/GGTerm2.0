@@ -10,6 +10,8 @@ export interface ShellRouteOption {
   kind: 'direct' | 'jump'
   targetId: string
   label: string
+  routeName: string
+  addressLabel: string
   detail: string
   sublabel: string
   address: HostAddress
@@ -41,6 +43,8 @@ export function buildShellRouteOptions(
       kind: 'direct' as const,
       targetId: addr.id,
       label: `直连 · ${addr.label || addr.hostname}`,
+      routeName: '直连',
+      addressLabel: addr.label || addr.hostname,
       detail: `${addr.hostname}:${addr.port}`,
       sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${addr.hostname}:${addr.port}`,
       address: addr,
@@ -59,6 +63,8 @@ export function buildShellRouteOptions(
       kind: 'jump' as const,
       targetId: chain.id,
       label: `${chain.name} (${hops || '直连'} → ${targetAddr.label || targetAddr.hostname})`,
+      routeName: chain.name.trim() || '跳板',
+      addressLabel: targetAddr.label || targetAddr.hostname,
       detail: routeDetail,
       sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${routeDetail}`,
       address: targetAddr,

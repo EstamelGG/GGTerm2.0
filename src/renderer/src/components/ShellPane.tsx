@@ -140,6 +140,7 @@ export function ShellPane({
       routeOptions.map((route) => ({
         value: route.id,
         label: route.label,
+        triggerLabel: route.routeName,
         sublabel: route.sublabel
       })),
     [routeOptions]
@@ -478,7 +479,7 @@ export function ShellPane({
       if (mode === 'remote' && activeHost && activeRoute) {
         const notice = connectionProgressRef.current?.start(
           attemptId,
-          `${activeHost.alias} · ${activeRoute.label}`
+          `${activeHost.alias} · ${activeRoute.addressLabel}(${activeRoute.hostname}:${activeRoute.port}) · ${activeRoute.routeName}`
         )
         if (notice) writeTerminalNotice(notice, '36')
       }
@@ -671,11 +672,39 @@ export function ShellPane({
           {mode === 'remote' && activeHost ? (
             <>
               <span
-                title={activeHost.alias}
+                title={
+                  activeRoute
+                    ? `${activeHost.alias} · ${activeRoute.addressLabel}(${activeRoute.hostname}:${activeRoute.port}) · ${activeRoute.routeName}`
+                    : activeHost.alias
+                }
                 className="inline-flex min-w-[56px] flex-1 items-center gap-1 font-mono font-medium text-[var(--term-ink)]"
               >
                 <HostNodeIcon size={12} className="shrink-0 text-[var(--term-muted)]" />
-                <span className="truncate">{activeHost.alias}</span>
+                <span className="min-w-0 truncate">
+                  {activeHost.alias}
+                  {activeRoute &&
+                    ` · ${activeRoute.addressLabel}(${activeRoute.hostname}:${activeRoute.port}) · `}
+                </span>
+                {routeOptions.length > 1 ? (
+                  <Select
+                    ariaLabel="连接链路"
+                    value={activeRoute?.id ?? ''}
+                    options={routeSelectOptions}
+                    onChange={handleSelectRoute}
+                    size="xs"
+                    variant="terminal"
+                    mono
+                    menuLayout="stacked"
+                    className="max-w-[160px] shrink-0"
+                    minMenuWidth={260}
+                  />
+                ) : (
+                  activeRoute && (
+                    <span className="shrink-0 text-[var(--term-muted)]">
+                      {activeRoute.routeName}
+                    </span>
+                  )
+                )}
               </span>
 
               {availableAccounts.length > 1 ? (
@@ -696,26 +725,6 @@ export function ShellPane({
                 </span>
               )}
 
-              {routeOptions.length > 1 ? (
-                <Select
-                  ariaLabel="连接链路"
-                  value={activeRoute?.id ?? ''}
-                  options={routeSelectOptions}
-                  onChange={handleSelectRoute}
-                  size="xs"
-                  variant="terminal"
-                  mono
-                  menuLayout="stacked"
-                  className="min-w-0 max-w-[180px] shrink"
-                  minMenuWidth={260}
-                />
-              ) : (
-                activeRoute && (
-                  <span className="min-w-0 truncate font-mono text-[12px] text-[var(--term-muted)]">
-                    {activeRoute.detail}
-                  </span>
-                )
-              )}
             </>
           ) : (
             <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[var(--term-ink)]">
