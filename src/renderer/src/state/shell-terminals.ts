@@ -35,15 +35,19 @@ function isLightRgb(color: string): boolean {
   return (r * 299 + g * 587 + b * 114) / 1000 > 150
 }
 
+function withAlpha(color: string, alpha: number): string {
+  const match = color.match(/rgba?\((\d+),\s*(\d+),\s*(\d+)/i)
+  if (!match) return color
+  return `rgba(${match[1]}, ${match[2]}, ${match[3]}, ${alpha})`
+}
+
 function readTerminalTheme(): ITheme {
   const background = resolveCssColor('--term-bg', 'rgb(20, 20, 23)')
   const foreground = resolveCssColor('--term-ink', 'rgb(229, 231, 235)')
   const accent = resolveCssColor('--term-prompt', 'rgb(96, 165, 250)')
   const light = isLightRgb(background)
-  const selectionBackground = light ? 'rgba(37, 99, 235, 0.22)' : 'rgba(96, 165, 250, 0.32)'
-  const selectionInactiveBackground = light
-    ? 'rgba(37, 99, 235, 0.12)'
-    : 'rgba(96, 165, 250, 0.18)'
+  const selectionBackground = withAlpha(accent, light ? 0.22 : 0.32)
+  const selectionInactiveBackground = withAlpha(accent, light ? 0.12 : 0.18)
 
   return {
     background,

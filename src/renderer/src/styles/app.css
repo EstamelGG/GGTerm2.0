@@ -367,6 +367,10 @@
     --sidebar-selected-ring: color-mix(in srgb, var(--ink-primary) 18%, transparent);
   }
 
+  ::selection {
+    background-color: color-mix(in srgb, var(--accent) 22%, transparent);
+  }
+
   html,
   body,
   #root {
