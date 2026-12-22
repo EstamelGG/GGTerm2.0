@@ -11,7 +11,7 @@ export function macDevExecutable(): string {
   const require = createRequire(resolve('package.json'))
   const { productName, build } = require('./package.json')
   const version = require('electron/package.json').version
-  const cache = resolve('node_modules/.cache/ggterm', `${version}-${process.arch}`)
+  const cache = resolve('node_modules/.cache/ggterm', `${version}-${process.arch}-uuid-v1`)
   const bundle = join(cache, `${productName}.app`)
   const executable = join(bundle, 'Contents/MacOS/Electron')
   if (existsSync(executable)) return executable
@@ -34,6 +34,9 @@ export function macDevExecutable(): string {
       execFileSync('plutil', ['-replace', key, '-string', value, plist])
     }
     copyFileSync(build.mac.icon, join(copy, 'Contents/Resources/electron.icns'))
+    execFileSync(process.execPath, [resolve('scripts/patch-mac-uuid.mjs'), copy], {
+      stdio: 'inherit'
+    })
     execFileSync('codesign', ['--force', '--deep', '--sign', '-', copy])
     renameSync(copy, bundle)
   } finally {
