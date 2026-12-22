@@ -45,7 +45,11 @@ import {
   createThreadRecord,
   normalizeProjectPrompt
 } from '@shared/records'
-import { getDescendantFolderIds } from '@shared/host-utils'
+import {
+  getDescendantFolderIds,
+  getHostNotesValidationError,
+  normalizeHostNotes
+} from '@shared/host-utils'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
@@ -415,10 +419,16 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     updateHost: async (hostId: string, patch: Partial<CreateHostInput>) => {
       let target: HostRecord | null = null
       const now = Date.now()
+      if (patch.notes !== undefined) {
+        const notesError = getHostNotesValidationError(patch.notes)
+        if (notesError) throw new Error(notesError)
+      }
       state = {
         ...state,
         hosts: state.hosts.map((h) => {
           if (h.id !== hostId) return h
+          const nextNotes =
+            patch.notes !== undefined ? normalizeHostNotes(patch.notes) : undefined
           target = {
             ...h,
             ...(patch.alias !== undefined ? { alias: patch.alias.trim() } : {}),
@@ -426,6 +436,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             ...(patch.port !== undefined ? { port: patch.port } : {}),
             ...(patch.username !== undefined ? { username: patch.username.trim() } : {}),
             ...(patch.folderId !== undefined ? { folderId: patch.folderId } : {}),
+            ...(patch.notes !== undefined ? { notes: nextNotes || undefined } : {}),
             ...(patch.authMethod !== undefined ? { authMethod: patch.authMethod } : {}),
             ...(patch.accounts !== undefined ? { accounts: patch.accounts } : {}),
             ...(patch.addresses !== undefined ? { addresses: patch.addresses } : {}),

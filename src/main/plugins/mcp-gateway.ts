@@ -389,7 +389,7 @@ export class McpGatewayServer {
       {
         title: 'List hosts',
         description:
-          'List configured SSH hosts with addresses, accounts (without secrets), jump chains, folders, and role metadata.',
+          'List configured SSH hosts with addresses, accounts (without secrets), jump chains, folders, notes, and role metadata.',
         inputSchema: {},
         annotations: { readOnlyHint: true }
       },

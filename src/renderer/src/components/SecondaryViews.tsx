@@ -901,6 +901,7 @@ export function SecondaryViews({
         host.alias.toLowerCase().includes(normalizedHostQuery) ||
         host.hostname.toLowerCase().includes(normalizedHostQuery) ||
         host.username.toLowerCase().includes(normalizedHostQuery) ||
+        (host.notes ?? '').toLowerCase().includes(normalizedHostQuery) ||
         folderPath.toLowerCase().includes(normalizedHostQuery)
       ) {
         matchedHosts.add(host.id)
@@ -1306,7 +1307,7 @@ export function SecondaryViews({
             })
           }}
           aria-selected={isSelected}
-          className={`group relative flex h-10 cursor-pointer select-none items-center gap-2 rounded-xl px-2 text-[13.5px] ${
+          className={`group relative flex min-h-10 cursor-pointer select-none items-center gap-2 rounded-xl px-2 py-1 text-[13.5px] ${
             isRoot ? 'mx-1.5' : 'mr-2'
           } ${
             isSelected
@@ -1324,49 +1325,59 @@ export function SecondaryViews({
           >
             <HostNodeIcon size={13} />
           </span>
-          <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-            <span
-              title={`${host.alias} (${addr})`}
-              className="min-w-0 truncate whitespace-nowrap font-mono font-medium text-[var(--ink-primary)]"
-            >
-              {host.alias}
-            </span>
-            {host.isPinned && (
-              <PinIcon size={10} className="shrink-0 text-[var(--ink-secondary)]" />
-            )}
-            {activeAgentCount > 0 && (
+          <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5 overflow-hidden">
+            <div className="flex min-w-0 items-center gap-1.5 overflow-hidden">
               <span
-                title={`${activeAgentCount} 个活跃 Agent 会话`}
-                aria-label={`${activeAgentCount} 个活跃 Agent 会话`}
-                className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums ${
-                  isSelected
-                    ? 'bg-[var(--bg-elevated)] text-[var(--accent-soft-ink)]'
-                    : 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
-                }`}
+                title={host.notes ? `${host.alias} (${addr})\n${host.notes}` : `${host.alias} (${addr})`}
+                className="min-w-0 truncate whitespace-nowrap font-mono font-medium text-[var(--ink-primary)]"
               >
-                <SubAgentTreeIcon size={11} />
-                <span>{activeAgentCount}</span>
-                <span className="hidden @[420px]:inline">Agent</span>
+                {host.alias}
               </span>
-            )}
-            {hostTestStatus[host.id] && (
+              {host.isPinned && (
+                <PinIcon size={10} className="shrink-0 text-[var(--ink-secondary)]" />
+              )}
+              {activeAgentCount > 0 && (
+                <span
+                  title={`${activeAgentCount} 个活跃 Agent 会话`}
+                  aria-label={`${activeAgentCount} 个活跃 Agent 会话`}
+                  className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums ${
+                    isSelected
+                      ? 'bg-[var(--bg-elevated)] text-[var(--accent-soft-ink)]'
+                      : 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                  }`}
+                >
+                  <SubAgentTreeIcon size={11} />
+                  <span>{activeAgentCount}</span>
+                  <span className="hidden @[420px]:inline">Agent</span>
+                </span>
+              )}
+              {hostTestStatus[host.id] && (
+                <span
+                  className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[11.5px] tabular-nums ${
+                    hostTestStatus[host.id]!.status === 'ok'
+                      ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
+                      : hostTestStatus[host.id]!.status === 'fail'
+                        ? 'bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
+                        : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                  }`}
+                >
+                  {hostTestStatus[host.id]!.status === 'testing' ? (
+                    <ActivityRingIcon size={10} />
+                  ) : hostTestStatus[host.id]!.status === 'ok' ? (
+                    <StatusIcon status="success" size={11} />
+                  ) : (
+                    <StatusIcon status="error" size={11} />
+                  )}
+                  <span>{hostTestStatus[host.id]!.label}</span>
+                </span>
+              )}
+            </div>
+            {host.notes && (
               <span
-                className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[11.5px] tabular-nums ${
-                  hostTestStatus[host.id]!.status === 'ok'
-                    ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
-                    : hostTestStatus[host.id]!.status === 'fail'
-                      ? 'bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
-                      : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
-                }`}
+                title={host.notes}
+                className="truncate whitespace-nowrap text-[11px] leading-4 text-[var(--ink-secondary)]"
               >
-                {hostTestStatus[host.id]!.status === 'testing' ? (
-                  <ActivityRingIcon size={10} />
-                ) : hostTestStatus[host.id]!.status === 'ok' ? (
-                  <StatusIcon status="success" size={11} />
-                ) : (
-                  <StatusIcon status="error" size={11} />
-                )}
-                <span>{hostTestStatus[host.id]!.label}</span>
+                {host.notes}
               </span>
             )}
           </div>

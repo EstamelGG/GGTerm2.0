@@ -34,7 +34,11 @@ import type {
 } from '@shared/ipc'
 import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
-import { normalizeAuthMethod } from '@shared/host-utils'
+import {
+  getHostNotesValidationError,
+  normalizeAuthMethod,
+  normalizeHostNotes
+} from '@shared/host-utils'
 import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
 import { normalizeProjectPrompt } from '@shared/records'
@@ -89,6 +93,12 @@ export class GGTermDatabase {
     mkdirSync(dirname(dbPath), { recursive: true })
     this.db = new DatabaseSync(dbPath)
     this.db.exec(SCHEMA_SQL)
+    const hostColumns = this.db.prepare('PRAGMA table_info(hosts)').all() as Array<{
+      name?: string
+    }>
+    if (!hostColumns.some((column) => column.name === 'notes_gzip')) {
+      this.db.exec('ALTER TABLE hosts ADD COLUMN notes_gzip BLOB')
+    }
   }
 
   close(): void {
@@ -628,7 +638,7 @@ export class GGTermDatabase {
   listHosts(): HostRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, alias, hostname, port, username, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, is_pinned, last_used_at, created_at, updated_at
+        `SELECT id, alias, hostname, port, username, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, notes_gzip, is_pinned, last_used_at, created_at, updated_at
          FROM hosts
          ORDER BY last_used_at DESC, updated_at DESC`
       )
@@ -642,6 +652,7 @@ export class GGTermDatabase {
       }))
       const addresses = JSON.parse(String(row.addresses_json || '[]')) as HostAddress[]
       const jumpChains = JSON.parse(String(row.jump_chains_json || '[]')) as JumpChain[]
+      const notes = this.decodeHostNotes(row.notes_gzip)
       return {
         id: String(row.id),
         alias: String(row.alias),
@@ -649,6 +660,7 @@ export class GGTermDatabase {
         port: Number(row.port),
         username: String(row.username),
         folderId: row.folder_id ? String(row.folder_id) : null,
+        ...(notes ? { notes } : {}),
         authMethod: normalizeAuthMethod(row.auth_method),
         accounts: accounts.length > 0 ? accounts : undefined,
         addresses: addresses.length > 0 ? addresses : undefined,
@@ -663,10 +675,13 @@ export class GGTermDatabase {
   }
 
   insertHost(host: HostRecord): HostRecord {
+    const notes = normalizeHostNotes(host.notes)
+    const notesError = getHostNotesValidationError(notes)
+    if (notesError) throw new Error(notesError)
     this.db
       .prepare(
-        `INSERT INTO hosts (id, alias, hostname, port, username, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, is_pinned, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO hosts (id, alias, hostname, port, username, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, notes_gzip, is_pinned, last_used_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         host.id,
@@ -679,6 +694,7 @@ export class GGTermDatabase {
         JSON.stringify(host.accounts ?? []),
         JSON.stringify(host.addresses ?? []),
         JSON.stringify(host.jumpChains ?? []),
+        notes ? gzipSync(Buffer.from(notes, 'utf8')) : null,
         host.isPinned ? 1 : 0,
         host.lastUsedAt,
         host.createdAt,
@@ -695,10 +711,12 @@ export class GGTermDatabase {
     const nextAddresses = patch.addresses !== undefined ? patch.addresses : existing.addresses
     const nextJumpChains = patch.jumpChains !== undefined ? patch.jumpChains : existing.jumpChains
     const nextFolderId = patch.folderId !== undefined ? patch.folderId : existing.folderId
+    const nextNotes =
+      patch.notes !== undefined ? normalizeHostNotes(patch.notes) : existing.notes ?? ''
     this.db
       .prepare(
         `UPDATE hosts
-         SET alias = ?, hostname = ?, port = ?, username = ?, folder_id = ?, auth_method = ?, accounts_json = ?, addresses_json = ?, jump_chains_json = ?, updated_at = ?
+         SET alias = ?, hostname = ?, port = ?, username = ?, folder_id = ?, auth_method = ?, accounts_json = ?, addresses_json = ?, jump_chains_json = ?, notes_gzip = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
@@ -711,10 +729,27 @@ export class GGTermDatabase {
         JSON.stringify(nextAccounts ?? []),
         JSON.stringify(nextAddresses ?? []),
         JSON.stringify(nextJumpChains ?? []),
+        this.encodeHostNotes(nextNotes),
         now,
         hostId
       )
     return this.listHosts().find((h) => h.id === hostId) ?? null
+  }
+
+  private decodeHostNotes(value: unknown): string {
+    if (!(value instanceof Uint8Array) || value.byteLength === 0) return ''
+    try {
+      return normalizeHostNotes(gunzipSync(Buffer.from(value)).toString('utf8'))
+    } catch {
+      return ''
+    }
+  }
+
+  private encodeHostNotes(value: string | null | undefined): Buffer | null {
+    const notes = normalizeHostNotes(value)
+    const notesError = getHostNotesValidationError(notes)
+    if (notesError) throw new Error(notesError)
+    return notes ? gzipSync(Buffer.from(notes, 'utf8')) : null
   }
 
   deleteHost(hostId: string): boolean {

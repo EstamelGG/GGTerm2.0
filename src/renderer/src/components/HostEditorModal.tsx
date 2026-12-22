@@ -11,7 +11,10 @@ import {
   getDefaultHostJumpChain,
   getHostAccounts,
   getHostAddresses,
-  getHostJumpChains
+  getHostJumpChains,
+  getHostNotesValidationError,
+  HOST_NOTES_MAX_LENGTH,
+  normalizeHostNotes
 } from '@shared/host-utils'
 import type {
   CreateHostInput,
@@ -117,6 +120,7 @@ export function HostEditorModal({
   const [view, setView] = useState<'basic' | 'jump-chains'>('basic')
   const [alias, setAlias] = useState('')
   const [folderId, setFolderId] = useState('')
+  const [notes, setNotes] = useState('')
   const [addresses, setAddresses] = useState<HostAddress[]>([])
   const [accounts, setAccounts] = useState<HostAccount[]>([])
   const [jumpChains, setJumpChains] = useState<JumpChain[]>([])
@@ -195,6 +199,7 @@ export function HostEditorModal({
       const defaultJumpChain = getDefaultHostJumpChain(host)
       setAlias(host.alias)
       setFolderId(host.folderId ?? '')
+      setNotes(host.notes ?? '')
       setAddresses(nextAddrs)
       setAccounts(nextAccs)
       setKeyEditingIds(
@@ -224,6 +229,7 @@ export function HostEditorModal({
       const initAccId = makeId('acc')
       setAlias('')
       setFolderId(defaultFolderId ?? '')
+      setNotes('')
       setAddresses([
         { id: initAddrId, label: '内网', hostname: '', port: 22, isDefault: true }
       ])
@@ -782,6 +788,10 @@ export function HostEditorModal({
     if (!alias.trim()) {
       badKeys.push('alias')
     }
+    const normalizedNotes = normalizeHostNotes(notes)
+    if (getHostNotesValidationError(normalizedNotes)) {
+      badKeys.push('notes')
+    }
     for (const addr of cleanAddresses) {
       if (!addr.hostname) badKeys.push(`addr-host-${addr.id}`)
       if (!Number.isInteger(addr.port) || addr.port < 1 || addr.port > 65535) {
@@ -827,6 +837,7 @@ export function HostEditorModal({
         username: defaultAcc.username,
         authMethod: defaultAcc.authMethod,
         folderId: targetFolderId,
+        notes: normalizedNotes,
         addresses: cleanAddresses,
         accounts: cleanAccounts,
         jumpChains: cleanChains
@@ -965,6 +976,34 @@ export function HostEditorModal({
                     minMenuWidth={220}
                   />
                 </div>
+              </div>
+
+              <div className="min-w-0">
+                <div className="mb-1.5 flex items-center justify-between gap-2">
+                  <label
+                    htmlFor="he-notes"
+                    className="block text-[13px] font-medium text-[var(--ink-secondary)]"
+                  >
+                    备注
+                  </label>
+                  <span className="font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
+                    {notes.length}/{HOST_NOTES_MAX_LENGTH}
+                  </span>
+                </div>
+                <textarea
+                  id="he-notes"
+                  data-field-key="notes"
+                  rows={3}
+                  maxLength={HOST_NOTES_MAX_LENGTH}
+                  aria-invalid={invalidKeys.has('notes') || undefined}
+                  value={notes}
+                  onChange={(e) => {
+                    setNotes(e.target.value)
+                    clearInvalid('notes')
+                  }}
+                  placeholder="记录主机用途、环境、登录提示等，最多 1000 字"
+                  className={`block min-h-[76px] w-full resize-y rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] leading-5 text-[var(--ink-primary)] transition-colors placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass('notes')}`}
+                />
               </div>
 
               {/* Multi-Address Section */}

@@ -2,6 +2,17 @@ import type { HostAccount, HostAddress, HostFolder, HostRecord, JumpChain } from
 import type { TestConnectionHopInput } from './ipc'
 
 export const LOCAL_EXECUTION_HOST_ID = '-1'
+export const HOST_NOTES_MAX_LENGTH = 1000
+
+export function normalizeHostNotes(value: string | null | undefined): string {
+  return typeof value === 'string' ? value.replace(/\r\n?/g, '\n').trim() : ''
+}
+
+export function getHostNotesValidationError(value: string | null | undefined): string | null {
+  return normalizeHostNotes(value).length > HOST_NOTES_MAX_LENGTH
+    ? `备注最多 ${HOST_NOTES_MAX_LENGTH} 字`
+    : null
+}
 
 export function normalizeAuthMethod(method: unknown): HostAccount['authMethod'] {
   return method === 'password' ? 'password' : 'key'
@@ -87,6 +98,7 @@ export function getAllowedHostAccounts(
 export interface AgentHostSummary {
   id: string
   alias: string
+  notes: string
   defaultAddressId: string
   defaultAccountId: string
   addresses: Array<{
@@ -132,6 +144,7 @@ export function describeHostForAgent(
   return {
     id: host.id,
     alias: host.alias,
+    notes: normalizeHostNotes(host.notes),
     defaultAddressId: defaultAddr.id,
     defaultAccountId: defaultAcc.id,
     addresses: addresses.map((a) => ({

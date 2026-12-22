@@ -26,6 +26,7 @@ CREATE TABLE IF NOT EXISTS hosts (
   accounts_json TEXT NOT NULL DEFAULT '[]',
   addresses_json TEXT NOT NULL DEFAULT '[]',
   jump_chains_json TEXT NOT NULL DEFAULT '[]',
+  notes_gzip BLOB,
   is_pinned INTEGER NOT NULL DEFAULT 0,
   last_used_at INTEGER NOT NULL DEFAULT 0,
   created_at INTEGER NOT NULL,

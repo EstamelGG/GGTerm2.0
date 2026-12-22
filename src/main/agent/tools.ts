@@ -10,9 +10,12 @@ import {
   getHostAddresses,
   getHostIdsWithJumpDependencies,
   getHostJumpChains,
+  getHostNotesValidationError,
   getDefaultHostAddress,
+  HOST_NOTES_MAX_LENGTH,
   LOCAL_EXECUTION_HOST_ID,
   normalizeAuthMethod,
+  normalizeHostNotes,
   resolveHostConnectionTarget
 } from '@shared/host-utils'
 import {
@@ -717,7 +720,7 @@ export function createAgentTools(
   const hostTools: ToolSet = {
     list_hosts: tool({
       description:
-        'List all configured hosts with addresses, accounts (without passwords), jump chains, and whether each host is currently authorized for remote execution in this conversation. Host aliases and group names are user-defined labels only, not evidence of host role or installed software. If a required host is not authorized, call request_resource_authorization before using it.',
+        'List all configured hosts with addresses, accounts (without passwords), jump chains, notes, and whether each host is currently authorized for remote execution in this conversation. Host aliases, notes, and group names are user-defined labels only, not evidence of host role or installed software. If a required host is not authorized, call request_resource_authorization before using it.',
       inputSchema: z.object({}),
       execute: async (_input, { toolCallId, abortSignal }) => {
         const result = await executor.runGated({
@@ -943,13 +946,18 @@ export function createAgentTools(
     }),
     create_host: tool({
       description:
-        'Create a new SSH host record, including addresses, login accounts, and optional jump chains. The new host must be authorized in the session or via request_resource_authorization before execution.',
+        'Create a new SSH host record, including addresses, login accounts, optional jump chains, and notes. The new host must be authorized in the session or via request_resource_authorization before execution.',
       inputSchema: z.object({
         alias: z.string().min(1),
         hostname: z.string().min(1),
         port: z.number().int().min(1).max(65535).optional(),
         username: z.string().optional(),
         folderId: z.string().nullable().optional(),
+        notes: z
+          .string()
+          .max(HOST_NOTES_MAX_LENGTH)
+          .optional()
+          .describe('Optional host notes, at most 1000 characters.'),
         authMethod: z.enum(['key', 'password']).optional(),
         accounts: z.array(hostAccountSchema).optional(),
         addresses: z.array(hostAddressSchema).optional(),
@@ -961,6 +969,9 @@ export function createAgentTools(
         const username = input.username?.trim() || 'root'
         const authMethod = input.authMethod ?? 'password'
         const folderId = input.folderId ?? null
+        const notes = normalizeHostNotes(input.notes)
+        const notesError = getHostNotesValidationError(notes)
+        if (notesError) return { ok: false, error: notesError } satisfies ToolFailure
         const action = `创建主机「${input.alias.trim()}」(${input.hostname.trim()}:${port})`
         return executor.runGated({
           toolName: 'create_host',
@@ -1000,6 +1011,7 @@ export function createAgentTools(
               port,
               username,
               folderId,
+              notes,
               authMethod,
               accounts,
               addresses,
@@ -1021,7 +1033,7 @@ export function createAgentTools(
     }),
     update_host: tool({
       description:
-        'Update an existing host record, including its alias, address, login accounts, addresses, and jump chains. Only fields provided are changed. This is local workspace management and does not require the host to be authorized for execution.',
+        'Update an existing host record, including its alias, address, login accounts, addresses, jump chains, and notes. Only fields provided are changed. Pass notes as an empty string to clear them. This is local workspace management and does not require the host to be authorized for execution.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         alias: z.string().min(1).optional(),
@@ -1029,6 +1041,11 @@ export function createAgentTools(
         port: z.number().int().min(1).max(65535).optional(),
         username: z.string().min(1).optional(),
         folderId: z.string().nullable().optional(),
+        notes: z
+          .string()
+          .max(HOST_NOTES_MAX_LENGTH)
+          .optional()
+          .describe('Host notes, at most 1000 characters. Pass an empty string to clear.'),
         authMethod: z.enum(['key', 'password']).optional(),
         accounts: z.array(hostAccountSchema).optional(),
         addresses: z.array(hostAddressSchema).optional(),
@@ -1039,6 +1056,10 @@ export function createAgentTools(
         const existing = executor.getHostAny(input.hostId)
         if (!existing) {
           return { ok: false, error: `未找到主机 ${input.hostId}` } satisfies ToolFailure
+        }
+        if (input.notes !== undefined) {
+          const notesError = getHostNotesValidationError(input.notes)
+          if (notesError) return { ok: false, error: notesError } satisfies ToolFailure
         }
         const nextAlias = input.alias?.trim() || existing.alias
         const action = `编辑主机「${nextAlias}」配置`
@@ -1064,6 +1085,7 @@ export function createAgentTools(
             if (input.port !== undefined) patch.port = input.port
             if (input.username !== undefined) patch.username = input.username.trim()
             if (input.folderId !== undefined) patch.folderId = input.folderId
+            if (input.notes !== undefined) patch.notes = normalizeHostNotes(input.notes)
             if (input.authMethod !== undefined) patch.authMethod = input.authMethod
 
             if (input.accounts !== undefined) {

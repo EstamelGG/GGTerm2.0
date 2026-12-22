@@ -1,4 +1,5 @@
 import type { CreateFolderInput, CreateHostInput, CreateProjectInput, CreateThreadInput } from './ipc'
+import { getHostNotesValidationError, normalizeHostNotes } from './host-utils'
 import { resolveReasoningEffortForModel } from './reasoning-effort'
 import type { AppSettings, HostFolder, HostRecord, ProjectRecord, ThreadRecord } from './types'
 
@@ -29,6 +30,9 @@ export function createProjectRecord(id: string, input: CreateProjectInput): Proj
 
 export function createHostRecord(id: string, input: CreateHostInput): HostRecord {
   const timestamps = recordTimestamps(id)
+  const notes = normalizeHostNotes(input.notes)
+  const notesError = getHostNotesValidationError(notes)
+  if (notesError) throw new Error(notesError)
   return {
     ...timestamps,
     alias: input.alias.trim(),
@@ -36,6 +40,7 @@ export function createHostRecord(id: string, input: CreateHostInput): HostRecord
     port: input.port || 22,
     username: input.username.trim() || 'root',
     folderId: input.folderId ?? null,
+    ...(notes ? { notes } : {}),
     authMethod: input.authMethod,
     accounts: input.accounts,
     addresses: input.addresses,

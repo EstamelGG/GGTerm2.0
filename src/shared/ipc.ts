@@ -397,6 +397,7 @@ export interface CreateHostInput {
   port: number
   username: string
   folderId?: string | null
+  notes?: string
   authMethod: 'key' | 'password'
   accounts?: HostAccount[]
   addresses?: HostAddress[]
