@@ -1128,6 +1128,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     allowBrowserCertificate: async () => false,
     listBrowserDownloads: async () => [],
     onBrowserDownloadUpdate: () => () => {},
+    onBrowserShortcut: () => () => {},
     onDataChanged: (_listener: (scope: DataChangedScope) => void) => () => {},
     onThreadTitleUpdated: (_listener: (thread: ThreadRecord) => void) => () => {},
     onOpenLocalPathRequest: (_listener: (event: LocalOpenRequestEvent) => void) => () => {},

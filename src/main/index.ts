@@ -5,6 +5,7 @@ import { release as osRelease } from 'node:os'
 import { gzipSync, gunzipSync } from 'node:zlib'
 import { app, BrowserWindow, Menu, nativeImage, nativeTheme, net, shell } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc'
+import { resolveBrowserShortcut } from '@shared/browser-shortcuts'
 import { configureModelsDevCatalog } from '@shared/model-catalog'
 import type { AppSettings, ThemePreset } from '@shared/types'
 import { installMacApplicationMenu } from './application-menu'
@@ -185,6 +186,28 @@ function createMainWindow(
     })
     guestContents.on('did-finish-load', blurIfUnfocusedOrLocked)
     guestContents.on('focus', blurIfUnfocusedOrLocked)
+    guestContents.on('before-input-event', (event, input) => {
+      if (input.type !== 'keyDown') return
+      if (browserController?.isContentsAgentLocked(guestContents.id)) return
+      const action = resolveBrowserShortcut(
+        {
+          key: input.key,
+          metaKey: input.meta,
+          ctrlKey: input.control,
+          altKey: input.alt,
+          shiftKey: input.shift
+        },
+        process.platform
+      )
+      if (!action) return
+      event.preventDefault()
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.BROWSER_SHORTCUT, {
+          webContentsId: guestContents.id,
+          action
+        })
+      }
+    })
   })
 
   const query: Record<string, string> = {

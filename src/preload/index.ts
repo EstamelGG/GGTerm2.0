@@ -165,6 +165,8 @@ const bridge: GGTermBridgeAPI = {
   listBrowserDownloads: () => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_DOWNLOADS_LIST),
   onBrowserDownloadUpdate: (listener) =>
     subscribe(IPC_CHANNELS.BROWSER_DOWNLOAD_UPDATE, listener),
+  onBrowserShortcut: (listener) =>
+    subscribe(IPC_CHANNELS.BROWSER_SHORTCUT, listener),
   onDataChanged: (listener) => subscribe(IPC_CHANNELS.DATA_CHANGED, listener),
   onThreadTitleUpdated: (listener) =>
     subscribe(IPC_CHANNELS.THREAD_TITLE_UPDATED, listener),

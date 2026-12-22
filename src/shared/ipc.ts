@@ -1,4 +1,5 @@
 import type { ComposerMode } from './composer-directives'
+import type { BrowserShortcutEvent } from './browser-shortcuts'
 import type { AiDebugRound, AiDebugRoundSummary } from './ai-debug'
 export type { AiDebugRound, AiDebugRoundSummary } from './ai-debug'
 import type {
@@ -110,6 +111,7 @@ export const IPC_CHANNELS = {
   BROWSER_DOWNLOADS_LIST: 'ggterm:browser:downloads-list',
   BROWSER_DOWNLOAD_UPDATE: 'ggterm:browser:download-update',
   BROWSER_ALLOW_CERTIFICATE: 'ggterm:browser:allow-certificate',
+  BROWSER_SHORTCUT: 'ggterm:browser:shortcut',
   LOCAL_OPEN_REQUEST: 'ggterm:local:open-request',
   SHELL_REMOTE_START: 'ggterm:shell:remote-start',
   SHELL_LOCAL_START: 'ggterm:shell:local-start',
@@ -744,6 +746,7 @@ export interface GGTermBridgeAPI {
   releaseBrowserAgentControl: (tabId: string) => Promise<boolean>
   listBrowserDownloads: () => Promise<BrowserDownloadEntry[]>
   onBrowserDownloadUpdate: (listener: (entry: BrowserDownloadEntry) => void) => () => void
+  onBrowserShortcut: (listener: (event: BrowserShortcutEvent) => void) => () => void
   allowBrowserCertificate: (tabId: string, url: string) => Promise<boolean>
   onDataChanged: (listener: (scope: DataChangedScope) => void) => () => void
   onThreadTitleUpdated: (listener: (thread: ThreadRecord) => void) => () => void

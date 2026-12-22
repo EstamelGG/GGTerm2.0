@@ -1,8 +1,20 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent as ReactKeyboardEvent
+} from 'react'
 import { FolderOpen, History, ShieldAlert, Star } from 'lucide-react'
 import { errorMessage } from '@shared/error-message'
 import { formatByteSize } from '@shared/local-file-format'
 import type { BrowserDownloadEntry } from '@shared/ipc'
+import {
+  resolveBrowserShortcut,
+  type BrowserShortcutAction
+} from '@shared/browser-shortcuts'
 import { getBridge } from '../state/bridge'
 import { useDismissable } from '../hooks/useDismissable'
 import {
@@ -48,6 +60,7 @@ interface BrowserPaneProps {
 interface WebviewElement extends HTMLElement {
   loadURL: (url: string) => Promise<void>
   reload: () => void
+  reloadIgnoringCache?: () => void
   getURL: () => string
   getWebContentsId: () => number
   canGoBack: () => boolean
@@ -55,6 +68,8 @@ interface WebviewElement extends HTMLElement {
   canGoForward: () => boolean
   goForward: () => void
   isLoading: () => boolean
+  getZoomFactor?: () => number
+  setZoomFactor?: (factor: number) => void
 }
 
 interface WebviewEvent extends Event {
@@ -153,6 +168,7 @@ export function BrowserPane({
   const [libraryNotice, setLibraryNotice] = useState<string | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
+  const addressInputRef = useRef<HTMLInputElement>(null)
   const lockOverlayRef = useRef<HTMLDivElement>(null)
   const webviewRef = useRef<WebviewElement | null>(null)
   const libraryButtonRef = useRef<HTMLButtonElement>(null)
@@ -166,6 +182,7 @@ export function BrowserPane({
   const isActiveRef = useRef(isActive)
   const agentLockedRef = useRef(agentControlled)
   const sessionKeyRef = useRef(sessionKey)
+  const shortcutActionRef = useRef<(action: BrowserShortcutAction) => void>(() => {})
   desiredUrlRef.current = normalizedUrl ?? ''
   onNavigateRef.current = onNavigate
   onBeforeSideEffectRef.current = onBeforeSideEffect
@@ -687,6 +704,103 @@ export function BrowserPane({
     if (activeUrl) setReloadNonce((value) => value + 1)
   }
 
+  const handleHardReload = () => {
+    if (agentLocked) return
+    triggerSideEffect()
+    if (isElectronRuntime) {
+      const webview = webviewRef.current
+      if (webview) {
+        if (webview.reloadIgnoringCache) webview.reloadIgnoringCache()
+        else webview.reload()
+        return
+      }
+    }
+    if (activeUrl) setReloadNonce((value) => value + 1)
+  }
+
+  const adjustZoom = (action: 'zoom-in' | 'zoom-out' | 'zoom-reset') => {
+    if (agentLocked || !isElectronRuntime) return
+    const webview = webviewRef.current
+    if (!webview?.setZoomFactor) return
+    let current = 1
+    try {
+      current = webview.getZoomFactor?.() ?? 1
+    } catch {
+      current = 1
+    }
+    const next =
+      action === 'zoom-reset'
+        ? 1
+        : Math.max(
+            0.5,
+            Math.min(3, Math.round((current + (action === 'zoom-in' ? 0.1 : -0.1)) * 100) / 100)
+          )
+    try {
+      webview.setZoomFactor(next)
+    } catch {
+      // Ignore zoom errors while the guest is detaching.
+    }
+  }
+
+  const handleBrowserShortcut = (action: BrowserShortcutAction) => {
+    if (agentLocked) return
+    switch (action) {
+      case 'focus-address':
+        addressInputRef.current?.focus()
+        addressInputRef.current?.select()
+        break
+      case 'reload':
+        handleReload()
+        break
+      case 'hard-reload':
+        handleHardReload()
+        break
+      case 'back':
+        handleBack()
+        break
+      case 'forward':
+        handleForward()
+        break
+      case 'zoom-in':
+      case 'zoom-out':
+      case 'zoom-reset':
+        adjustZoom(action)
+        break
+    }
+  }
+  shortcutActionRef.current = handleBrowserShortcut
+
+  const handleKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || event.nativeEvent.isComposing) return
+    const action = resolveBrowserShortcut(
+      {
+        key: event.key,
+        metaKey: event.metaKey,
+        ctrlKey: event.ctrlKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey
+      },
+      bridge.getPlatform()
+    )
+    if (!action) return
+    event.preventDefault()
+    event.stopPropagation()
+    handleBrowserShortcut(action)
+  }
+
+  useEffect(() => {
+    return bridge.onBrowserShortcut((event) => {
+      let ownWebContentsId = 0
+      try {
+        ownWebContentsId = webviewRef.current?.getWebContentsId() ?? 0
+      } catch {
+        ownWebContentsId = 0
+      }
+      if (!ownWebContentsId || event.webContentsId !== ownWebContentsId) return
+      shortcutActionRef.current(event.action)
+    })
+  }, [bridge])
+
   const handleContinueUnsafeCertificate = async () => {
     if (agentLocked || !certificateError) return
     const targetUrl = certificateError.url
@@ -730,7 +844,10 @@ export function BrowserPane({
   }
 
   return (
-    <div className="relative flex h-full flex-col bg-[var(--bg-canvas)]">
+    <div
+      className="relative flex h-full flex-col bg-[var(--bg-canvas)]"
+      onKeyDown={handleKeyDown}
+    >
       <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border-panel)] bg-[var(--bg-subtle)]/60 px-2">
         <button
           type="button"
@@ -765,6 +882,7 @@ export function BrowserPane({
             网址
           </label>
           <input
+            ref={addressInputRef}
             id={`browser-url-${tabId}`}
             type="text"
             value={addressInput}
@@ -1112,16 +1230,22 @@ export function BrowserPane({
       )}
 
       {loadError && (
-        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--border-hairline)] bg-[var(--status-err-bg)] px-3 py-2 text-[12px] text-[var(--status-err-ink)]">
-          <span className="min-w-0 flex-1 break-words">{loadError}</span>
-          <button
-            type="button"
-            onClick={() => setLoadError(null)}
-            aria-label="关闭错误提示"
-            className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-black/10"
+        <div className="pointer-events-none absolute inset-x-0 top-10 z-30 flex justify-center px-3">
+          <div
+            role="alert"
+            className="pointer-events-auto flex max-w-[min(560px,100%)] items-start gap-2 rounded-xl border border-[var(--status-err-dot)]/35 bg-[var(--status-err-bg)] px-3 py-2 text-[12px] leading-snug text-[var(--status-err-ink)]"
+            style={{ boxShadow: 'var(--shadow-popover)' }}
           >
-            <CloseIcon size={8} />
-          </button>
+            <span className="min-w-0 flex-1 break-words">{loadError}</span>
+            <button
+              type="button"
+              onClick={() => setLoadError(null)}
+              aria-label="关闭错误提示"
+              className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-black/10"
+            >
+              <CloseIcon size={8} />
+            </button>
+          </div>
         </div>
       )}
 
