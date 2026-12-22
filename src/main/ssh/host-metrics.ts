@@ -854,7 +854,11 @@ export class HostMetricsCollector {
       const now = Date.now()
       const coldStart = !prev || now - prev.sampledAtMs > COUNTER_FRESH_WINDOW_MS
       const command = buildHostMetricsProbeCommand(coldStart)
-      const res = await sshManager.execProbe(host, command, { ...options, timeoutMs: 9_000 })
+      const res = await sshManager.execProbe(host, command, {
+        ...options,
+        connectTimeoutMs: options.connectTimeoutMs ?? 20_000,
+        timeoutMs: 9_000
+      })
       if (!res.ok) {
         return { ok: false as const, error: res.error }
       }

@@ -1,4 +1,5 @@
-import { useEffect, useId, useMemo, useState } from 'react'
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type {
   MessagePart,
   TopologyGroupTone,
@@ -12,10 +13,13 @@ import {
   topologyLayoutKey,
   type RenderedTopologyLayout
 } from '../utils/topology-layout'
+import { isReducedMotion } from '../utils/motion'
 import {
   AuditShieldIcon,
   CloudIcon,
+  CloseIcon,
   DatabaseIcon,
+  ExpandIcon,
   GlobeIcon,
   HostNodeIcon,
   MetricsPulseIcon,
@@ -120,8 +124,21 @@ function edgeDashArray(style: TopologyPart['edges'][number]['style']): string | 
   return undefined
 }
 
-export function TopologyDiagram({ part }: { part: TopologyPart }) {
+function TopologyDiagramComponent({
+  part,
+  displayMode = 'inline',
+  scale = 1
+}: {
+  part: TopologyPart
+  displayMode?: 'inline' | 'modal'
+  scale?: number
+}) {
+  const isModal = displayMode === 'modal'
   const markerUid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
+  const [fullscreen, setFullscreen] = useState(false)
+  const [fullscreenClosing, setFullscreenClosing] = useState(false)
+  const [fullscreenZoom, setFullscreenZoom] = useState(1)
+  const fullscreenCloseTimerRef = useRef<number | null>(null)
   const groups = useMemo(() => part.groups ?? [], [part.groups])
   const fallbackLayout = useMemo(
     () => buildLocalTopologyRender(part.nodes, part.edges, groups),
@@ -204,230 +221,303 @@ export function TopologyDiagram({ part }: { part: TopologyPart }) {
     }
     return statuses
   }, [part.nodes, part.edges])
+  const fullscreenHost =
+    !isModal && fullscreen && typeof document !== 'undefined'
+      ? document.querySelector<HTMLElement>('[data-chat-fullscreen-host]')
+      : null
+
+  const openFullscreen = useCallback(() => {
+    if (fullscreenCloseTimerRef.current !== null) {
+      window.clearTimeout(fullscreenCloseTimerRef.current)
+      fullscreenCloseTimerRef.current = null
+    }
+    setFullscreenClosing(false)
+    setFullscreenZoom(1)
+    setFullscreen(true)
+  }, [])
+
+  const closeFullscreen = useCallback(() => {
+    if (!fullscreen || fullscreenClosing) return
+    setFullscreenClosing(true)
+    if (fullscreenCloseTimerRef.current !== null) {
+      window.clearTimeout(fullscreenCloseTimerRef.current)
+    }
+    fullscreenCloseTimerRef.current = window.setTimeout(() => {
+      fullscreenCloseTimerRef.current = null
+      setFullscreen(false)
+      setFullscreenClosing(false)
+    }, isReducedMotion() ? 0 : 180)
+  }, [fullscreen, fullscreenClosing])
+
+  useEffect(() => {
+    if (!fullscreen) return
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') closeFullscreen()
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [closeFullscreen, fullscreen])
+
+  useEffect(
+    () => () => {
+      if (fullscreenCloseTimerRef.current !== null) {
+        window.clearTimeout(fullscreenCloseTimerRef.current)
+      }
+    },
+    []
+  )
 
   if (layout.nodes.length === 0) return null
 
   return (
-    <section
-      aria-label={part.title ? `拓扑图：${part.title}` : '拓扑图'}
-      className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[var(--shadow-inline-card)]"
-    >
-      <header className="flex items-start gap-2.5 border-b border-[var(--border-hairline)] px-3.5 py-2.5">
-        <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-link)]">
-          <TopologyIcon size={15} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-            <h3 className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
-              {part.title || '拓扑图'}
-            </h3>
-            <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-              {part.nodes.length} 节点 · {part.edges.length} 连接
-            </span>
-          </div>
-          {part.caption && (
-            <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-              {part.caption}
-            </p>
-          )}
-        </div>
-      </header>
-
-      <div
-        className="overflow-auto bg-[var(--bg-canvas)]"
-        style={{ maxHeight: 540 }}
+    <>
+      <section
+        aria-label={part.title ? `拓扑图：${part.title}` : '拓扑图'}
+        className={
+          isModal
+            ? 'bg-[var(--bg-canvas)]'
+            : 'overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[var(--shadow-inline-card)]'
+        }
       >
-        <div
-          className="relative mx-auto"
-          style={{ width: layout.width, height: layout.height }}
-        >
-          {layout.groups.map(({ group, x, y, width, height }) => (
-            <div
-              key={group.id}
-              aria-hidden="true"
-              className={`pointer-events-none absolute z-0 rounded-2xl border border-dashed ${
-                GROUP_TONE_CLASSES[group.tone ?? 'neutral']
-              }`}
-              style={{ left: x, top: y, width, height }}
-            >
-              <span className="absolute left-2.5 top-1.5 max-w-[calc(100%-20px)] truncate text-[10.5px] font-medium">
-                {group.label}
-              </span>
+        {!isModal && (
+          <header className="flex items-start gap-2.5 border-b border-[var(--border-hairline)] px-3.5 py-2.5">
+            <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-link)]">
+              <TopologyIcon size={15} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                <h3 className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
+                  {part.title || '拓扑图'}
+                </h3>
+                <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                  {part.nodes.length} 节点 · {part.edges.length} 连接
+                </span>
+              </div>
+              {part.caption && (
+                <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                  {part.caption}
+                </p>
+              )}
             </div>
-          ))}
+            <button
+              type="button"
+              onClick={openFullscreen}
+              aria-label="全屏查看拓扑图"
+              title="全屏查看"
+              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <ExpandIcon size={13} />
+            </button>
+          </header>
+        )}
 
-          <svg
-            aria-hidden="true"
-            className="pointer-events-none absolute inset-0 z-[1]"
-            width={layout.width}
-            height={layout.height}
-            viewBox={`0 0 ${layout.width} ${layout.height}`}
+        <div
+          className={isModal ? '' : 'overflow-auto bg-[var(--bg-canvas)]'}
+          style={isModal ? undefined : { maxHeight: 540 }}
+        >
+          <div
+            className="relative mx-auto"
+            style={{ width: layout.width * scale, height: layout.height * scale }}
           >
-            <defs>
-              {(['neutral', ...STATUS_ORDER] as TopologyStatus[]).map((status) => (
-                <marker
-                  key={status}
-                  id={`${markerUid}-arrow-${status}`}
-                  viewBox="0 0 10 10"
-                  refX="8.5"
-                  refY="5"
-                  markerWidth="6.5"
-                  markerHeight="6.5"
-                  orient="auto-start-reverse"
-                  markerUnits="strokeWidth"
+            <div
+              className="relative"
+              style={{
+                width: layout.width,
+                height: layout.height,
+                transform: scale === 1 ? undefined : `scale(${scale})`,
+                transformOrigin: 'top left'
+              }}
+            >
+              {layout.groups.map(({ group, x, y, width, height }) => (
+                <div
+                  key={group.id}
+                  aria-hidden="true"
+                  className={`pointer-events-none absolute z-0 rounded-2xl border border-dashed ${
+                    GROUP_TONE_CLASSES[group.tone ?? 'neutral']
+                  }`}
+                  style={{ left: x, top: y, width, height }}
                 >
-                  <path
-                    d="M 0.5 1.2 L 9 5 L 0.5 8.8 Z"
-                    style={{
-                      fill: EDGE_STATUS_COLORS[status],
-                      fillOpacity: status === 'neutral' ? 0.65 : 0.95
-                    }}
-                  />
-                </marker>
+                  <span className="absolute left-2.5 top-1.5 max-w-[calc(100%-20px)] truncate text-[10.5px] font-medium">
+                    {group.label}
+                  </span>
+                </div>
               ))}
-            </defs>
-            {edgeRenderData.map(
-              ({ edge, index, path, labelX, labelY, label, labelMode, labelWidth }) => {
-              const status = edge.status ?? 'neutral'
-              const marker =
-                edge.direction === 'none'
-                  ? undefined
-                  : `url(#${markerUid}-arrow-${status})`
-              return (
-                <g key={edge.id ?? `${edge.from}-${edge.to}-${index}`}>
-                  <path
-                    d={path}
-                    fill="none"
-                    strokeLinecap="round"
-                    strokeWidth={status === 'neutral' ? 1.5 : 1.8}
-                    strokeDasharray={edgeDashArray(edge.style)}
-                    markerEnd={marker}
-                    markerStart={edge.direction === 'both' ? marker : undefined}
-                    style={{
-                      stroke: EDGE_STATUS_COLORS[status],
-                      strokeOpacity: status === 'neutral' ? 0.6 : 0.9
-                    }}
-                  />
-                  {label && labelMode === 'inline' && (
-                    <g>
-                      <rect
-                        x={labelX - labelWidth / 2}
-                        y={labelY - 8}
-                        width={labelWidth}
-                        height={16}
-                        rx={5}
-                        style={{
-                          fill: 'var(--bg-canvas)',
-                          stroke: 'var(--border-hairline)',
-                          strokeWidth: 0.6
-                        }}
-                      />
-                      <text
-                        x={labelX}
-                        y={labelY}
-                        textAnchor="middle"
-                        dominantBaseline="central"
-                        style={{
-                          fill: 'var(--ink-secondary)',
-                          fontSize: '10.5px',
-                          fontFamily: 'var(--font-family-ui)'
-                        }}
-                      >
-                        {label}
-                      </text>
-                    </g>
-                  )}
-                  {label && labelMode === 'note' && (
-                    <g>
-                      <circle
-                        cx={labelX}
-                        cy={labelY}
-                        r={8.5}
-                        style={{
-                          fill: 'var(--bg-canvas)',
-                          stroke: EDGE_STATUS_COLORS[status],
-                          strokeWidth: 1.1
-                        }}
-                      />
-                      <text
-                        x={labelX}
-                        y={labelY}
-                        textAnchor="middle"
-                        dominantBaseline="central"
+
+              <svg
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-[1]"
+                width={layout.width}
+                height={layout.height}
+                viewBox={`0 0 ${layout.width} ${layout.height}`}
+              >
+                <defs>
+                  {(['neutral', ...STATUS_ORDER] as TopologyStatus[]).map((status) => (
+                    <marker
+                      key={status}
+                      id={`${markerUid}-arrow-${status}`}
+                      viewBox="0 0 10 10"
+                      refX="8.5"
+                      refY="5"
+                      markerWidth="6.5"
+                      markerHeight="6.5"
+                      orient="auto-start-reverse"
+                      markerUnits="strokeWidth"
+                    >
+                      <path
+                        d="M 0.5 1.2 L 9 5 L 0.5 8.8 Z"
                         style={{
                           fill: EDGE_STATUS_COLORS[status],
-                          fontSize: '9.5px',
-                          fontWeight: 600,
-                          fontFamily: 'var(--font-family-ui)'
+                          fillOpacity: status === 'neutral' ? 0.65 : 0.95
                         }}
-                      >
-                        {index + 1}
-                      </text>
-                    </g>
-                  )}
-                </g>
-              )
-              }
-            )}
-          </svg>
-
-          {part.nodes.map((node) => {
-            const box = boxById.get(node.id)
-            if (!box) return null
-            const status = node.status ?? 'neutral'
-            const NodeIcon = KIND_ICONS[node.kind ?? 'custom']
-            return (
-              <div
-                key={node.id}
-                data-topology-node={node.id}
-                title={[
-                  node.label,
-                  node.detail,
-                  status !== 'neutral' ? STATUS_LABELS[status as Exclude<TopologyStatus, 'neutral'>] : ''
-                ]
-                  .filter(Boolean)
-                  .join(' · ')}
-                className={`absolute z-[2] flex items-center gap-2.5 overflow-hidden rounded-2xl border px-2.5 py-2 shadow-[var(--shadow-inline-card)] ${
-                  NODE_STATUS_CLASSES[status]
-                }`}
-                style={{
-                  left: box.x,
-                  top: box.y,
-                  width: box.width,
-                  height: box.height
-                }}
-              >
-                <span
-                  className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
-                    ICON_STATUS_CLASSES[status]
-                  }`}
-                >
-                  <NodeIcon size={15} />
-                </span>
-                <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-                  <div className="line-clamp-2 break-words text-[12px] font-semibold leading-[1.25] text-[var(--ink-primary)]">
-                    {node.label}
-                  </div>
-                  {node.detail && (
-                    <div className="truncate font-mono text-[10px] leading-[1.25] text-[var(--ink-secondary)]">
-                      {node.detail}
-                    </div>
-                  )}
-                </div>
-                {status !== 'neutral' && (
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT_CLASSES[status]}`}
-                  />
+                      />
+                    </marker>
+                  ))}
+                </defs>
+                {edgeRenderData.map(
+                  ({ edge, index, path, labelX, labelY, label, labelMode, labelWidth }) => {
+                    const status = edge.status ?? 'neutral'
+                    const marker =
+                      edge.direction === 'none'
+                        ? undefined
+                        : `url(#${markerUid}-arrow-${status})`
+                    return (
+                      <g key={edge.id ?? `${edge.from}-${edge.to}-${index}`}>
+                        <path
+                          d={path}
+                          fill="none"
+                          strokeLinecap="round"
+                          strokeWidth={status === 'neutral' ? 1.5 : 1.8}
+                          strokeDasharray={edgeDashArray(edge.style)}
+                          markerEnd={marker}
+                          markerStart={edge.direction === 'both' ? marker : undefined}
+                          style={{
+                            stroke: EDGE_STATUS_COLORS[status],
+                            strokeOpacity: status === 'neutral' ? 0.6 : 0.9
+                          }}
+                        />
+                        {label && labelMode === 'inline' && (
+                          <g>
+                            <rect
+                              x={labelX - labelWidth / 2}
+                              y={labelY - 8}
+                              width={labelWidth}
+                              height={16}
+                              rx={5}
+                              style={{
+                                fill: 'var(--bg-canvas)',
+                                stroke: 'var(--border-hairline)',
+                                strokeWidth: 0.6
+                              }}
+                            />
+                            <text
+                              x={labelX}
+                              y={labelY}
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              style={{
+                                fill: 'var(--ink-secondary)',
+                                fontSize: '10.5px',
+                                fontFamily: 'var(--font-family-ui)'
+                              }}
+                            >
+                              {label}
+                            </text>
+                          </g>
+                        )}
+                        {label && labelMode === 'note' && (
+                          <g>
+                            <circle
+                              cx={labelX}
+                              cy={labelY}
+                              r={8.5}
+                              style={{
+                                fill: 'var(--bg-canvas)',
+                                stroke: EDGE_STATUS_COLORS[status],
+                                strokeWidth: 1.1
+                              }}
+                            />
+                            <text
+                              x={labelX}
+                              y={labelY}
+                              textAnchor="middle"
+                              dominantBaseline="central"
+                              style={{
+                                fill: EDGE_STATUS_COLORS[status],
+                                fontSize: '9.5px',
+                                fontWeight: 600,
+                                fontFamily: 'var(--font-family-ui)'
+                              }}
+                            >
+                              {index + 1}
+                            </text>
+                          </g>
+                        )}
+                      </g>
+                    )
+                  }
                 )}
-              </div>
-            )
-          })}
-        </div>
-      </div>
+              </svg>
 
-      {(statusSet.size > 0 || edgeNotes.length > 0) && (
-        <footer className="border-t border-[var(--border-hairline)] px-3.5 py-2.5">
+              {part.nodes.map((node) => {
+                const box = boxById.get(node.id)
+                if (!box) return null
+                const status = node.status ?? 'neutral'
+                const NodeIcon = KIND_ICONS[node.kind ?? 'custom']
+                return (
+                  <div
+                    key={node.id}
+                    data-topology-node={node.id}
+                    title={[
+                      node.label,
+                      node.detail,
+                      status !== 'neutral'
+                        ? STATUS_LABELS[status as Exclude<TopologyStatus, 'neutral'>]
+                        : ''
+                    ]
+                      .filter(Boolean)
+                      .join(' · ')}
+                    className={`absolute z-[2] flex items-center gap-2.5 overflow-hidden rounded-2xl border px-2.5 py-2 shadow-[var(--shadow-inline-card)] ${
+                      NODE_STATUS_CLASSES[status]
+                    }`}
+                    style={{
+                      left: box.x,
+                      top: box.y,
+                      width: box.width,
+                      height: box.height
+                    }}
+                  >
+                    <span
+                      className={`inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-xl ${
+                        ICON_STATUS_CLASSES[status]
+                      }`}
+                    >
+                      <NodeIcon size={15} />
+                    </span>
+                    <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
+                      <div className="line-clamp-2 break-words text-[12px] font-semibold leading-[1.25] text-[var(--ink-primary)]">
+                        {node.label}
+                      </div>
+                      {node.detail && (
+                        <div className="truncate font-mono text-[10px] leading-[1.25] text-[var(--ink-secondary)]">
+                          {node.detail}
+                        </div>
+                      )}
+                    </div>
+                    {status !== 'neutral' && (
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 shrink-0 rounded-full ${STATUS_DOT_CLASSES[status]}`}
+                      />
+                    )}
+                  </div>
+                )
+              })}
+            </div>
+          </div>
+        </div>
+
+        {(statusSet.size > 0 || edgeNotes.length > 0) && (
+          <footer className="border-t border-[var(--border-hairline)] px-3.5 py-2.5">
           {edgeNotes.length > 0 && (
             <div>
               <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
@@ -487,6 +577,100 @@ export function TopologyDiagram({ part }: { part: TopologyPart }) {
           )}
         </footer>
       )}
-    </section>
+      </section>
+      {!isModal &&
+        fullscreen &&
+        createPortal(
+          <div
+            className={`topology-fullscreen-layer app-no-drag inset-0 isolate flex flex-col bg-[var(--bg-canvas)] ${
+              fullscreenHost ? 'absolute z-[100]' : 'fixed z-[200]'
+            } ${fullscreenClosing ? 'topology-fullscreen-exit' : 'topology-fullscreen-enter'}`}
+            role="dialog"
+            aria-modal="true"
+            aria-label={part.title ? `全屏查看拓扑图：${part.title}` : '全屏查看拓扑图'}
+          >
+            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3">
+              <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
+                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-link)]">
+                  <TopologyIcon size={16} />
+                </span>
+                <div className="min-w-0">
+                  <div className="flex min-w-0 items-center gap-1.5">
+                    <h2 className="truncate text-[15px] font-semibold text-[var(--ink-primary)]">
+                      {part.title || '拓扑图'}
+                    </h2>
+                    <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                      {part.nodes.length} 节点 · {part.edges.length} 连接
+                    </span>
+                  </div>
+                  {part.caption && (
+                    <p className="mt-0.5 truncate text-[12px] text-[var(--ink-secondary)]">
+                      {part.caption}
+                    </p>
+                  )}
+                </div>
+              </div>
+              <div className="relative z-10 flex shrink-0 items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFullscreenZoom((value) => Math.max(0.5, Math.round((value - 0.25) * 100) / 100))
+                  }
+                  disabled={fullscreenZoom <= 0.5}
+                  aria-label="缩小拓扑图"
+                  title="缩小"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-35"
+                >
+                  −
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setFullscreenZoom(1)}
+                  aria-label="重置缩放"
+                  title="重置缩放"
+                  className="inline-flex h-8 min-w-12 items-center justify-center rounded-lg px-2 font-mono text-[11.5px] tabular-nums text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  {Math.round(fullscreenZoom * 100)}%
+                </button>
+                <button
+                  type="button"
+                  onClick={() =>
+                    setFullscreenZoom((value) => Math.min(2.5, Math.round((value + 0.25) * 100) / 100))
+                  }
+                  disabled={fullscreenZoom >= 2.5}
+                  aria-label="放大拓扑图"
+                  title="放大"
+                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-35"
+                >
+                  +
+                </button>
+                <span
+                  aria-hidden="true"
+                  className="mx-1 h-5 w-px shrink-0 bg-[var(--border-hairline)]"
+                />
+                <button
+                  type="button"
+                  onClick={closeFullscreen}
+                  aria-label="关闭全屏拓扑图"
+                  title="关闭全屏 (Esc)"
+                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <CloseIcon size={15} />
+                </button>
+              </div>
+            </header>
+            <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)] p-6">
+              <div className="flex min-h-full w-max min-w-full items-center justify-center">
+                <div className="shrink-0">
+                  <TopologyDiagram part={part} displayMode="modal" scale={fullscreenZoom} />
+                </div>
+              </div>
+            </div>
+          </div>,
+          fullscreenHost ?? document.body
+        )}
+    </>
   )
 }
+
+export const TopologyDiagram = memo(TopologyDiagramComponent)

@@ -35,7 +35,10 @@ export interface SshSftpOptions {
   direct?: boolean
   /** All hosts available for resolving jump-chain hop records. */
   allHosts?: HostRecord[]
+  /** Total connection budget across retries for this operation. */
+  connectTimeoutMs?: number
   timeoutMs?: number
+  operationTimeoutMs?: number
 }
 
 export interface SshFileEntry {
@@ -127,6 +130,78 @@ interface SshUnifiedExecOptions extends SshSftpOptions, ExecOptions {
 const MAX_SFTP_LIST_ENTRIES = 500
 const MAX_SFTP_READ_BYTES = 4 * 1024 * 1024
 const SSH_POOL_IDLE_TTL_MS = 180_000
+export const SSH_CONNECT_ATTEMPT_TIMEOUTS_MS = [5_000, 15_000, 30_000] as const
+export const DEFAULT_SSH_CONNECT_TIMEOUT_MS = 50_000
+export const MIN_SSH_CONNECT_TIMEOUT_MS = 1_000
+export const MAX_SSH_CONNECT_TIMEOUT_MS = 60_000
+
+export function clampSshConnectTimeout(value: number | undefined): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    return DEFAULT_SSH_CONNECT_TIMEOUT_MS
+  }
+  return Math.max(
+    MIN_SSH_CONNECT_TIMEOUT_MS,
+    Math.min(MAX_SSH_CONNECT_TIMEOUT_MS, Math.round(value))
+  )
+}
+
+export function buildSshConnectAttemptTimeouts(totalTimeoutMs?: number): number[] {
+  let remaining = clampSshConnectTimeout(totalTimeoutMs)
+  const attempts: number[] = []
+  for (const cap of SSH_CONNECT_ATTEMPT_TIMEOUTS_MS) {
+    if (remaining <= 0) break
+    const timeout = Math.min(cap, remaining)
+    attempts.push(timeout)
+    remaining -= timeout
+  }
+  if (remaining > 0 && attempts.length > 0) {
+    attempts[attempts.length - 1] = (attempts[attempts.length - 1] ?? 0) + remaining
+  }
+  return attempts
+}
+
+export function isRetryableSshConnectError(error: unknown): boolean {
+  const raw = errorMessage(error).trim()
+  if (!raw) return false
+  const lower = raw.toLowerCase()
+  if (
+    /auth|password|passphrase|private key|permission denied|host key|verification|enotfound|econnrefused|invalid|not found|认证|密码|私钥|权限|不存在|无效|拒绝|域名|解析/.test(
+      lower
+    )
+  ) {
+    return false
+  }
+  return /timeout|timed out|连接超时|etimedout|econnreset|econnaborted|ehostunreach|enetunreach|connection lost|handshake|reset by peer|不可达/.test(
+    lower
+  )
+}
+
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
+  if (!Number.isFinite(timeoutMs) || timeoutMs <= 0) return promise
+  return new Promise<T>((resolve, reject) => {
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      reject(new Error(message))
+    }, timeoutMs)
+    timer.unref?.()
+    promise.then(
+      (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(value)
+      },
+      (error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        reject(error)
+      }
+    )
+  })
+}
 
 function hashSecret(value?: string): string {
   if (!value) return ''
@@ -284,7 +359,7 @@ export class SshManager extends ShellSessionManager {
   private async acquirePooledChain(
     host: HostRecord,
     opts: SshSftpOptions,
-    timeoutMs = 12_000
+    timeoutMs = DEFAULT_SSH_CONNECT_TIMEOUT_MS
   ): Promise<AcquirePoolResult> {
     const key = this.buildPoolKey(host, opts)
     if (!key) {
@@ -347,7 +422,8 @@ export class SshManager extends ShellSessionManager {
     options: SshSftpOptions & { timeoutMs?: number } = {}
   ): Promise<{ ok: true; stdout: string; stderr: string; exitCode: number } | { ok: false; error: string }> {
     const timeoutMs = Math.max(2_000, Math.min(15_000, options.timeoutMs ?? 8_000))
-    const acquired = await this.acquirePooledChain(host, options, timeoutMs)
+    const connectTimeoutMs = clampSshConnectTimeout(options.connectTimeoutMs)
+    const acquired = await this.acquirePooledChain(host, options, connectTimeoutMs)
     if (!acquired.ok) return { ok: false, error: acquired.error }
     const { lease } = acquired
 
@@ -409,7 +485,7 @@ export class SshManager extends ShellSessionManager {
   ): Promise<UnifiedExecResult> {
     const started = Date.now()
     const tty = options.tty ?? false
-    const connectTimeout = Math.max(3_000, Math.min(20_000, options.timeoutMs ?? 12_000))
+    const connectTimeout = clampSshConnectTimeout(options.connectTimeoutMs ?? options.timeoutMs)
     const finalCommand = options.cwd?.trim()
       ? `cd ${quoteRemoteShellPath(options.cwd)} && ${command}`
       : command
@@ -504,7 +580,28 @@ export class SshManager extends ShellSessionManager {
   private async openChain(
     host: HostRecord,
     opts: SshSftpOptions,
-    timeoutMs = 12_000
+    totalTimeoutMs = DEFAULT_SSH_CONNECT_TIMEOUT_MS
+  ): Promise<OpenChainResult> {
+    const attempts = buildSshConnectAttemptTimeouts(totalTimeoutMs)
+    let lastError = '连接超时'
+    for (let index = 0; index < attempts.length; index += 1) {
+      const result = await this.openChainAttempt(host, opts, attempts[index]!)
+      if (result.ok) return result
+      lastError = result.error
+      if (index === attempts.length - 1 || !isRetryableSshConnectError(result.error)) {
+        return {
+          ok: false,
+          error: index > 0 ? `${lastError}（已重试 ${index} 次）` : lastError
+        }
+      }
+    }
+    return { ok: false, error: lastError }
+  }
+
+  private async openChainAttempt(
+    host: HostRecord,
+    opts: SshSftpOptions,
+    timeoutMs: number
   ): Promise<OpenChainResult> {
     if (opts.addressId && !getHostAddresses(host).some((item) => item.id === opts.addressId)) {
       return { ok: false, error: `地址不存在：${opts.addressId}` }
@@ -568,14 +665,24 @@ export class SshManager extends ShellSessionManager {
       openedClients.length = 0
     }
 
-    const connectTimeout = Math.min(8000, Math.max(1500, timeoutMs))
+    const deadline = Date.now() + timeoutMs
     let previousClient: Client | null = null
     for (let index = 0; index < chain.length; index += 1) {
       const { hop } = chain[index]!
       let tunnelSock: Duplex | undefined
       if (previousClient) {
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) {
+          cleanup()
+          return { ok: false, error: '连接超时' }
+        }
         try {
-          tunnelSock = await this.forwardHop(previousClient, hop.hostname.trim(), hop.port)
+          tunnelSock = await this.forwardHop(
+            previousClient,
+            hop.hostname.trim(),
+            hop.port,
+            remaining
+          )
           tunnels.push(tunnelSock)
         } catch (error) {
           cleanup()
@@ -583,13 +690,18 @@ export class SshManager extends ShellSessionManager {
         }
       }
 
-      const built = this.buildConnectConfig(hop, connectTimeout, tunnelSock)
+      const remaining = deadline - Date.now()
+      if (remaining <= 0) {
+        cleanup()
+        return { ok: false, error: '连接超时' }
+      }
+      const built = this.buildConnectConfig(hop, remaining, tunnelSock)
       if (!built.config) {
         cleanup()
         return { ok: false, error: built.error ?? 'Invalid SSH connection config' }
       }
       try {
-        const nextClient = await this.connectClient(built.config, connectTimeout)
+        const nextClient = await this.connectClient(built.config, remaining)
         openedClients.push(nextClient)
         this.activeClients.add(nextClient)
         previousClient = nextClient
@@ -704,9 +816,31 @@ export class SshManager extends ShellSessionManager {
     })
   }
 
-  private forwardHop(client: Client, dstHost: string, dstPort: number): Promise<Duplex> {
+  private forwardHop(
+    client: Client,
+    dstHost: string,
+    dstPort: number,
+    timeoutMs = DEFAULT_SSH_CONNECT_TIMEOUT_MS
+  ): Promise<Duplex> {
     return new Promise((resolve, reject) => {
+      let settled = false
+      const timer = setTimeout(() => {
+        if (settled) return
+        settled = true
+        reject(new Error('连接超时'))
+      }, Math.max(1, timeoutMs))
+      timer.unref?.()
       client.forwardOut('127.0.0.1', 0, dstHost, dstPort, (error, stream) => {
+        if (settled) {
+          try {
+            stream?.destroy()
+          } catch {
+            // Ignore teardown errors for late streams.
+          }
+          return
+        }
+        settled = true
+        clearTimeout(timer)
         if (error) {
           reject(error)
           return
@@ -745,13 +879,22 @@ export class SshManager extends ShellSessionManager {
     opts: SshSftpOptions,
     operation: (sftp: SFTPWrapper) => Promise<T>
   ): Promise<{ ok: true; value: T } | { ok: false; error: string; code?: string }> {
-    const acquired = await this.acquirePooledChain(host, opts, opts.timeoutMs ?? 15_000)
+    const connectTimeoutMs = clampSshConnectTimeout(opts.connectTimeoutMs ?? opts.timeoutMs)
+    const acquired = await this.acquirePooledChain(host, opts, connectTimeoutMs)
     if (!acquired.ok) return acquired
     let sftp: SFTPWrapper | null = null
     let failed = false
     try {
-      sftp = await this.getSftp(acquired.lease.targetClient)
-      const value = await operation(sftp)
+      sftp = await withTimeout(
+        this.getSftp(acquired.lease.targetClient),
+        15_000,
+        '打开 SFTP 会话超时'
+      )
+      const operationTimeoutMs = Math.max(
+        1_000,
+        Math.min(600_000, Math.round(opts.operationTimeoutMs ?? 300_000))
+      )
+      const value = await withTimeout(operation(sftp), operationTimeoutMs, 'SFTP 操作超时')
       return { ok: true, value }
     } catch (error) {
       failed = true
@@ -1124,7 +1267,7 @@ export class SshManager extends ShellSessionManager {
     host: HostRecord,
     options: SshShellStartOptions = {}
   ): Promise<ManagedShellSession> {
-    const timeoutMs = options.timeoutMs ?? 15_000
+    const timeoutMs = clampSshConnectTimeout(options.connectTimeoutMs ?? options.timeoutMs)
     const acquired = await this.acquirePooledChain(host, options, timeoutMs)
     if (!acquired.ok) {
       throw new Error(acquired.error)
@@ -1137,12 +1280,16 @@ export class SshManager extends ShellSessionManager {
 
     let stream: ClientChannel
     try {
-      stream = await new Promise<ClientChannel>((resolve, reject) => {
-        targetClient.shell({ term, cols, rows, width: 0, height: 0 }, (error, channel) => {
-          if (error) reject(error)
-          else resolve(channel)
-        })
-      })
+      stream = await withTimeout(
+        new Promise<ClientChannel>((resolve, reject) => {
+          targetClient.shell({ term, cols, rows, width: 0, height: 0 }, (error, channel) => {
+            if (error) reject(error)
+            else resolve(channel)
+          })
+        }),
+        Math.max(1_000, Math.min(15_000, timeoutMs)),
+        '打开远程 Shell 超时'
+      )
     } catch (error) {
       lease.invalidate()
       throw new Error(this.formatSshError(error))
@@ -1247,9 +1394,12 @@ export class SshManager extends ShellSessionManager {
   async openDedicatedClient(
     host: HostRecord,
     options: SshSftpOptions = {},
-    timeoutMs = 12_000
+    timeoutMs?: number
   ): Promise<SshDedicatedClientResult> {
-    const opened = await this.openChain(host, options, timeoutMs)
+    const connectTimeoutMs = clampSshConnectTimeout(
+      timeoutMs ?? options.connectTimeoutMs ?? options.timeoutMs
+    )
+    const opened = await this.openChain(host, options, connectTimeoutMs)
     if (!opened.ok) return opened
     let closed = false
     return {
@@ -1265,7 +1415,44 @@ export class SshManager extends ShellSessionManager {
 
   async testConnection(input: TestHostConnectionInput): Promise<TestHostConnectionResult> {
     const startedAt = Date.now()
-    const timeoutMs = input.timeoutMs ?? 6000
+    const attempts = buildSshConnectAttemptTimeouts(input.timeoutMs)
+    let lastResult: TestHostConnectionResult | null = null
+    for (let index = 0; index < attempts.length; index += 1) {
+      const result = await this.testConnectionAttempt(input, attempts[index]!)
+      lastResult = result
+      const totalMs = Date.now() - startedAt
+      if (result.ok) {
+        return {
+          ...result,
+          totalMs,
+          summary:
+            index > 0
+              ? `连通 · ${totalMs}ms（第 ${index + 1} 次尝试）`
+              : `连通 · ${totalMs}ms`
+        }
+      }
+      const lastStepError = result.steps.at(-1)?.error ?? result.summary
+      if (index === attempts.length - 1 || !isRetryableSshConnectError(lastStepError)) {
+        return {
+          ...result,
+          totalMs,
+          summary: index > 0 ? `${result.summary}（已重试 ${index} 次）` : result.summary
+        }
+      }
+    }
+    return lastResult ?? {
+      ok: false,
+      totalMs: Date.now() - startedAt,
+      steps: [],
+      summary: '连接失败'
+    }
+  }
+
+  private async testConnectionAttempt(
+    input: TestHostConnectionInput,
+    timeoutMs: number
+  ): Promise<TestHostConnectionResult> {
+    const startedAt = Date.now()
     const hops = input.hops ?? []
     const chain: Array<{ role: 'hop' | 'target'; hop: TestConnectionHopInput }> = [
       ...hops.map((hop) => ({ role: 'hop' as const, hop })),
@@ -1301,6 +1488,7 @@ export class SshManager extends ShellSessionManager {
     }
 
     try {
+      const deadline = Date.now() + timeoutMs
       let prevClient: Client | null = null
       for (let i = 0; i < chain.length; i += 1) {
         const { role, hop } = chain[i]!
@@ -1309,20 +1497,33 @@ export class SshManager extends ShellSessionManager {
 
         let tunnelSock: Duplex | undefined
         if (prevClient) {
+          const remaining = deadline - Date.now()
+          if (remaining <= 0) {
+            return failStep(i, role, hop, endpoint, stepStart, '连接超时')
+          }
           try {
-            tunnelSock = await this.forwardHop(prevClient, hop.hostname.trim(), hop.port)
+            tunnelSock = await this.forwardHop(
+              prevClient,
+              hop.hostname.trim(),
+              hop.port,
+              remaining
+            )
           } catch (error) {
             return failStep(i, role, hop, endpoint, stepStart, this.formatSshError(error))
           }
         }
 
-        const built = this.buildConnectConfig(hop, timeoutMs, tunnelSock)
+        const remaining = deadline - Date.now()
+        if (remaining <= 0) {
+          return failStep(i, role, hop, endpoint, stepStart, '连接超时')
+        }
+        const built = this.buildConnectConfig(hop, remaining, tunnelSock)
         if (!built.config) {
           return failStep(i, role, hop, endpoint, stepStart, built.error ?? '配置无效')
         }
 
         try {
-          const client = await this.connectClient(built.config, timeoutMs)
+          const client = await this.connectClient(built.config, remaining)
           openedClients.push(client)
           this.activeClients.add(client)
           prevClient = client

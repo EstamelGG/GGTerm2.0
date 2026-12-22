@@ -852,20 +852,59 @@
 @keyframes ggterm-user-message-enter {
   0% {
     opacity: 0;
-    transform: translateY(10px) scale(0.97);
+    transform: translate3d(0, 16px, 0) scale(0.93);
+    filter: blur(3px);
   }
-  60% {
+  55% {
     opacity: 1;
+    filter: blur(0);
   }
   100% {
     opacity: 1;
-    transform: translateY(0) scale(1);
+    transform: translate3d(0, 0, 0) scale(1);
+    filter: blur(0);
   }
 }
 
 .user-message-enter {
   transform-origin: right bottom;
-  animation: ggterm-user-message-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: ggterm-user-message-enter 360ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  will-change: transform, opacity, filter;
+}
+
+@keyframes ggterm-topology-fullscreen-in {
+  0% {
+    opacity: 0;
+    transform: scale(0.975);
+  }
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+}
+
+@keyframes ggterm-topology-fullscreen-out {
+  0% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  100% {
+    opacity: 0;
+    transform: scale(0.985);
+  }
+}
+
+.topology-fullscreen-layer {
+  transform-origin: center;
+  will-change: opacity, transform;
+}
+
+.topology-fullscreen-enter {
+  animation: ggterm-topology-fullscreen-in 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.topology-fullscreen-exit {
+  animation: ggterm-topology-fullscreen-out 180ms ease-in both;
 }
 
 @keyframes ggterm-scroll-bottom-enter {
@@ -953,6 +992,8 @@
   .field-shake,
   .conversation-card-enter,
   .user-message-enter,
+  .topology-fullscreen-enter,
+  .topology-fullscreen-exit,
   .scroll-bottom-button-enter,
   .stream-char-enter,
   .setting-flash,
@@ -973,6 +1014,8 @@
 :root[data-reduce-motion='true'] .field-shake,
 :root[data-reduce-motion='true'] .conversation-card-enter,
 :root[data-reduce-motion='true'] .user-message-enter,
+:root[data-reduce-motion='true'] .topology-fullscreen-enter,
+:root[data-reduce-motion='true'] .topology-fullscreen-exit,
 :root[data-reduce-motion='true'] .scroll-bottom-button-enter,
 :root[data-reduce-motion='true'] .stream-char-enter,
 :root[data-reduce-motion='true'] .setting-flash,

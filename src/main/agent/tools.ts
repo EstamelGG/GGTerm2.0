@@ -115,7 +115,14 @@ const remoteTargetSchema = {
   direct: z
     .boolean()
     .optional()
-    .describe('Force a direct connection and bypass the default jump chain.')
+    .describe('Force a direct connection and bypass the default jump chain.'),
+  connectTimeoutMs: z
+    .number()
+    .int()
+    .min(1_000)
+    .max(60_000)
+    .optional()
+    .describe('Total connection budget in milliseconds, including retries (default 50000).')
 }
 
 const accountScopeSchema = z.record(z.string(), z.array(z.string()))
@@ -549,6 +556,7 @@ function remoteOptions(executor: AgentToolExecutor, input: {
   accountId?: string
   jumpChainId?: string
   direct?: boolean
+  connectTimeoutMs?: number
 }) {
   return {
     ...input,
@@ -1258,10 +1266,18 @@ export function createAgentTools(
     }),
     test_host_connection: tool({
       description:
-        'Test SSH connectivity and authentication for a configured host, optionally using a specific address, account, or jump chain.',
+        'Test SSH connectivity and authentication for a configured host, optionally using a specific address, account, or jump chain. Connection attempts use safe retries (5s/15s/30s) within timeoutMs/connectTimeoutMs.',
       inputSchema: z.object({
         hostId: z.string().min(1),
-        timeoutMs: z.number().int().min(1000).max(30_000).optional(),
+        timeoutMs: z
+          .number()
+          .int()
+          .min(1000)
+          .max(60_000)
+          .optional()
+          .describe(
+            'Connection budget in milliseconds, including safe retries (default 50000). connectTimeoutMs is preferred when both are provided.'
+          ),
         reason: z.string().min(1),
         ...remoteTargetSchema
       }),
@@ -1320,7 +1336,7 @@ export function createAgentTools(
                 account: target.account
               }),
               hops,
-              timeoutMs: input.timeoutMs
+              timeoutMs: input.connectTimeoutMs ?? input.timeoutMs
             })
           },
           summarize: (value) =>
@@ -2256,6 +2272,15 @@ export function createAgentTools(
           .max(60_000)
           .optional()
           .describe('Max wait time in ms before yielding a running sessionId (default 8000).'),
+        execTimeoutMs: z
+          .number()
+          .int()
+          .min(1_000)
+          .max(300_000)
+          .optional()
+          .describe(
+            'Optional hard timeout in ms for command execution. Omit for no execution timeout; yieldMs only yields a running session.'
+          ),
         maxChars: z
           .number()
           .int()
@@ -2312,6 +2337,7 @@ export function createAgentTools(
                 cwd: input.cwd,
                 tty: input.tty,
                 yieldMs: input.yieldMs,
+                execTimeoutMs: input.execTimeoutMs,
                 maxChars: input.maxChars,
                 ownerThreadId: executor.deps.threadId,
                 onOutput,
@@ -2336,6 +2362,7 @@ export function createAgentTools(
               cwd,
               tty: input.tty,
               yieldMs: input.yieldMs,
+              execTimeoutMs: input.execTimeoutMs,
               maxChars: input.maxChars,
               shell: input.shell as ShellLaunchKind | undefined,
               ownerThreadId: executor.deps.threadId,
@@ -4466,7 +4493,8 @@ export function createAgentTools(
                 ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
                 ...(input.direct !== undefined ? { direct: input.direct } : {})
               },
-              executor.listAllHosts()
+              executor.listAllHosts(),
+              input.connectTimeoutMs
             ),
           summarize: (result) =>
             result.ok && 'forward' in result && result.forward

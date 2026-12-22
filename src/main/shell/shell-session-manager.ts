@@ -41,6 +41,7 @@ export interface ExecOptions extends OutputOptions {
   tty?: boolean
   cols?: number
   rows?: number
+  execTimeoutMs?: number
   ownerThreadId?: string
 }
 
@@ -99,6 +100,12 @@ export abstract class ShellSessionManager {
     const { abortSignal } = options
     const yieldMs = Math.max(200, Math.min(60_000, options.yieldMs ?? 8_000))
     const maxChars = options.maxChars ?? 12_000
+    const execTimeoutMs =
+      typeof options.execTimeoutMs === 'number' &&
+      Number.isFinite(options.execTimeoutMs) &&
+      options.execTimeoutMs > 0
+        ? Math.max(100, Math.min(300_000, Math.round(options.execTimeoutMs)))
+        : undefined
     const session: BaseExecSession = {
       id: process.id,
       kind: this.kind,
@@ -126,6 +133,13 @@ export abstract class ShellSessionManager {
         finish(null, undefined, 'terminated', 'aborted')
       }
     }
+    let execTimeoutTimer: ReturnType<typeof setTimeout> | undefined
+
+    const clearExecTimeout = () => {
+      if (!execTimeoutTimer) return
+      clearTimeout(execTimeoutTimer)
+      execTimeoutTimer = undefined
+    }
 
     const finish = (
       code: number | null,
@@ -134,6 +148,7 @@ export abstract class ShellSessionManager {
       errorKind?: ExecErrorKind
     ) => {
       if (session.closed) return
+      clearExecTimeout()
       abortSignal?.removeEventListener('abort', session.close)
       if (error) {
         session.transcript.append(error)
@@ -162,6 +177,21 @@ export abstract class ShellSessionManager {
 
     if (abortSignal?.aborted) session.close()
     else abortSignal?.addEventListener('abort', session.close, { once: true })
+    if (execTimeoutMs && !session.closed) {
+      execTimeoutTimer = setTimeout(() => {
+        if (session.closed) return
+        try {
+          process.terminate()
+        } catch {
+          // The process may already have exited while the timeout fires.
+        }
+        const seconds = execTimeoutMs % 1000 === 0
+          ? `${execTimeoutMs / 1000}`
+          : (execTimeoutMs / 1000).toFixed(1)
+        finish(null, `命令执行超时（>${seconds} 秒）`, 'failed', 'timeout')
+      }, execTimeoutMs)
+      execTimeoutTimer.unref?.()
+    }
 
     const append = (stream: 'stdout' | 'stderr', text: string) => {
       session.lastActivityAt = Date.now()

@@ -32,6 +32,7 @@ interface VirtualMessageListProps<T> {
   className?: string
   contentClassName?: string
   pinToBottomSignal?: number
+  followStreamingSignal?: string
 }
 
 /**
@@ -50,7 +51,8 @@ export function VirtualMessageList<T>({
   paddingBottom = 24,
   className = '',
   contentClassName = '',
-  pinToBottomSignal
+  pinToBottomSignal,
+  followStreamingSignal
 }: VirtualMessageListProps<T>) {
   const containerRef = useRef<HTMLDivElement>(null)
   const heightsRef = useRef<Map<string, number>>(new Map())
@@ -65,6 +67,9 @@ export function VirtualMessageList<T>({
   const lastPinAtRef = useRef(0)
   const ignoreStickUntilRef = useRef(0)
   const prevPinSignalRef = useRef(pinToBottomSignal)
+  const prevFollowStreamingRef = useRef(followStreamingSignal)
+  const pendingFollowRef = useRef(false)
+  const followRafRef = useRef<number | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
   const [viewportHeight, setViewportHeight] = useState(640)
   const [, bumpTick] = useState(0)
@@ -95,6 +100,7 @@ export function VirtualMessageList<T>({
       if (bottomAnimationRef.current !== null) {
         cancelAnimationFrame(bottomAnimationRef.current)
       }
+      if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current)
     }
   }, [])
 
@@ -215,11 +221,54 @@ export function VirtualMessageList<T>({
     animateToBottom(340)
   }, [animateToBottom, pinToBottomSignal])
 
-  // Keep the viewport pinned to the bottom after layout/measurement updates
-  // until the user scrolls away from the bottom.
+  useLayoutEffect(() => {
+    if (
+      followStreamingSignal === undefined ||
+      followStreamingSignal === prevFollowStreamingRef.current
+    ) {
+      return
+    }
+    prevFollowStreamingRef.current = followStreamingSignal
+    if (!followStreamingSignal || !stickBottomRef.current || bottomAnimationRef.current !== null) {
+      return
+    }
+    pendingFollowRef.current = true
+    const el = containerRef.current
+    if (el) {
+      el.scrollTop = el.scrollHeight
+      lastScrollTopRef.current = el.scrollTop
+      setScrollTop(el.scrollTop)
+    }
+    if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current)
+    followRafRef.current = requestAnimationFrame(() => {
+      followRafRef.current = null
+      if (!stickBottomRef.current) {
+        pendingFollowRef.current = false
+        return
+      }
+      const node = containerRef.current
+      if (node) {
+        node.scrollTop = node.scrollHeight
+        lastScrollTopRef.current = node.scrollTop
+        setScrollTop(node.scrollTop)
+      }
+      pendingFollowRef.current = false
+    })
+  }, [followStreamingSignal])
+
+  // Layout measurements may arrive after streaming text was appended. Follow
+  // those measurements only while a recent streaming update requested it, so
+  // diagram/canvas resizes never pull the viewport back to the bottom.
   useLayoutEffect(() => {
     const el = containerRef.current
-    if (!el || !stickBottomRef.current || bottomAnimationRef.current !== null) return
+    if (
+      !el ||
+      !pendingFollowRef.current ||
+      !stickBottomRef.current ||
+      bottomAnimationRef.current !== null
+    ) {
+      return
+    }
     el.scrollTop = el.scrollHeight
     const nextTop = el.scrollTop
     lastScrollTopRef.current = nextTop

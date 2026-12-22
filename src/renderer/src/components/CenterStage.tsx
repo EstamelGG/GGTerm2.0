@@ -519,6 +519,25 @@ export function CenterStage({
         .filter(Boolean)
         .join('\n')
     : ''
+  const followStreamingSignal = useMemo(() => {
+    if (!lastAssistantMessage?.isStreaming) return ''
+    return lastAssistantMessage.parts
+      .map((part) => {
+        if (part.type === 'topology') return ''
+        if (part.type === 'text' || part.type === 'reasoning') {
+          return `${part.type}:${part.id}:${part.text.length}:${part.type === 'reasoning' ? Number(part.isComplete) : 0}`
+        }
+        if (part.type === 'execution-badge') {
+          return `${part.type}:${part.id}:${part.status}:${part.liveOutput?.length ?? 0}`
+        }
+        if (part.type === 'approval-request') {
+          return `${part.type}:${part.id}:${part.status}`
+        }
+        return `${part.type}:${part.id}`
+      })
+      .filter(Boolean)
+      .join('|')
+  }, [lastAssistantMessage])
   const hasActiveSubAgent = subAgents.some(isSubAgentActive)
   const predictionContextKey =
     activeThread?.id &&
@@ -1624,6 +1643,10 @@ export function CenterStage({
         </div>
       </header>
 
+      <div
+        className="relative flex min-h-0 flex-1 flex-col"
+        data-chat-fullscreen-host="true"
+      >
       {messages.length === 0 ? (
         <div className="flex-1 overflow-y-auto px-3.5 @[480px]:px-6">
           <div className="mx-auto flex min-h-full max-w-[700px] flex-col items-center justify-center py-10 text-center">
@@ -1683,6 +1706,7 @@ export function CenterStage({
               paddingTop={18}
               paddingBottom={28}
               pinToBottomSignal={pinToBottomSignal}
+              followStreamingSignal={followStreamingSignal}
               renderOverlay={(context) => (
                 <>
                   <ConversationScrollbar
@@ -1902,6 +1926,7 @@ export function CenterStage({
               }}
             />
       )}
+      </div>
 
       <PendingApprovalPanel
         key={`approvals-${activeThread?.id}`}

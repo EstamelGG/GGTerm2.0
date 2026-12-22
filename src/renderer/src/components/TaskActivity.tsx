@@ -40,17 +40,25 @@ type Step =
   | UserChoicePart
   | Extract<MessagePart, { type: 'context-compaction' }>
   | ProcessGroup
+type TimelineItem = Step | TopologyPart
 
 /** Group only adjacent operations. A public update always starts a new section. */
 export function getTaskActivityLayout(parts: readonly MessagePart[]) {
   const steps: Step[] = []
   const topologies: TopologyPart[] = []
+  const timeline: TimelineItem[] = []
   let answer: TextPart[] = []
   let failedCount = 0
   let pendingApproval = false
   let pendingChoice = false
   let busy = false
   let thinking = true
+  const flushAnswer = () => {
+    if (!answer.length) return
+    steps.push(...answer)
+    timeline.push(...answer)
+    answer = []
+  }
   for (const part of parts) {
     if (part.type === 'image') continue
     if (part.type === 'reasoning') {
@@ -60,34 +68,34 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
     if (part.type === 'text') {
       if (!part.text.trim()) continue
       // A reasoning break can separate two public messages without a tool call.
-      if (thinking && answer.length) {
-        steps.push(...answer)
-        answer = []
-      }
+      if (thinking && answer.length) flushAnswer()
       answer.push(part)
       thinking = false
       continue
     }
 
-    steps.push(...answer)
-    answer = []
+    flushAnswer()
     thinking = true
     if (part.type === 'steering') {
       steps.push(part)
+      timeline.push(part)
       continue
     }
     if (part.type === 'subagent-summary' || part.type === 'context-compaction') {
       steps.push(part)
+      timeline.push(part)
       if (part.type === 'context-compaction' && part.status === 'failed') failedCount++
       busy ||= part.type === 'subagent-summary' ? part.runningCount > 0 : part.status === 'running'
       continue
     }
     if (part.type === 'topology') {
       topologies.push(part)
+      timeline.push(part)
       continue
     }
     if (part.type === 'user-choice-request') {
       steps.push(part)
+      timeline.push(part)
       if (part.status === 'pending') {
         pendingChoice = true
         busy = true
@@ -105,7 +113,7 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
     const running = part.status === 'running' || part.status === 'approved'
     busy ||= running
     if (part.status === 'failed' || part.status === 'rejected') failedCount++
-    const previous = steps.at(-1)
+    const previous = timeline.at(-1)
     if (previous?.type === 'process') {
       previous.entries.push(entry)
       if (running) previous.running++
@@ -121,14 +129,16 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
         })
       }
     } else {
-      steps.push({
+      const group: ProcessGroup = {
         type: 'process',
         id: part.id,
         category,
         entries: [entry],
         running: Number(running),
         segments: [{ category, count: 1, running: Number(running) }]
-      })
+      }
+      steps.push(group)
+      timeline.push(group)
     }
   }
   let status: string | null = null
@@ -138,8 +148,8 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
   // calls are part of the model's current turn, and removing this row between
   // two parts makes the conversation jump vertically.
   else if (thinking) status = '正在思考问题'
-  else if (!busy && steps.length) status = '正在生成回复'
-  return { steps, answer, topologies, status, failedCount }
+  else if (!busy && timeline.length) status = '正在生成回复'
+  return { steps, answer, topologies, timeline, status, failedCount }
 }
 
 export function formatTaskDuration(milliseconds: number): string {
@@ -310,7 +320,7 @@ export function TaskActivity({
   const [expanded, setExpanded] = useState(false)
   const [shellSessionsOpen, setShellSessionsOpen] = useState(false)
   const contentId = useId()
-  const { steps, answer, topologies, status, failedCount } = useMemo(
+  const { steps, answer, topologies, timeline, status, failedCount } = useMemo(
     () => getTaskActivityLayout(parts),
     [parts]
   )
@@ -324,6 +334,33 @@ export function TaskActivity({
       onSelectCommand={onSelectCommand}
     />
   )
+  const timelineVisible = isStreaming || expanded
+  const renderTimelineItem = (item: TimelineItem) => {
+    if (item.type === 'topology') {
+      return <TopologyDiagram key={item.id} part={item} />
+    }
+    switch (item.type) {
+      case 'text':
+        return renderText(item)
+      case 'steering':
+        return renderSteering(item)
+      case 'subagent-summary':
+        return renderSubAgents(item)
+      case 'user-choice-request':
+        return renderUserChoice(item)
+      case 'context-compaction':
+        return <ContextCompactionNotice key={item.id} part={item} />
+      case 'process':
+        return (
+          <ProcessGroupRow
+            key={item.id}
+            group={item}
+            onOpenAuditDrawer={onOpenAuditDrawer}
+            onOpenExecSessionView={onOpenExecSessionView}
+          />
+        )
+    }
+  }
 
   return (
     <>
@@ -347,31 +384,9 @@ export function TaskActivity({
               />
             </button>
           )}
-          <Collapse open={Boolean(isStreaming) || expanded} lightweight unmountWhenClosed>
+          <Collapse open={timelineVisible} lightweight unmountWhenClosed>
             <div id={contentId} className={`space-y-3 ${isStreaming ? '' : 'pt-3'}`}>
-              {steps.map((step) => {
-                switch (step.type) {
-                  case 'text':
-                    return renderText(step)
-                  case 'steering':
-                    return renderSteering(step)
-                  case 'subagent-summary':
-                    return renderSubAgents(step)
-                  case 'user-choice-request':
-                    return renderUserChoice(step)
-                  case 'context-compaction':
-                    return <ContextCompactionNotice key={step.id} part={step} />
-                  case 'process':
-                    return (
-                      <ProcessGroupRow
-                        key={step.id}
-                        group={step}
-                        onOpenAuditDrawer={onOpenAuditDrawer}
-                        onOpenExecSessionView={onOpenExecSessionView}
-                      />
-                    )
-                }
-              })}
+              {timeline.map(renderTimelineItem)}
               {interactiveShellSessions.length > 0 && (
                 <div>
                   <button
@@ -431,10 +446,17 @@ export function TaskActivity({
           </Collapse>
         </div>
       )}
-      {!isStreaming && !expanded && steps.map(step => step.type === 'steering' ? renderSteering(step) : null)}
-      {topologies.map((part) => (
-        <TopologyDiagram key={part.id} part={part} />
-      ))}
+      {steps.length === 0
+        ? topologies.map((part) => <TopologyDiagram key={part.id} part={part} />)
+        : !timelineVisible
+          ? timeline.map((item) => {
+              if (item.type === 'topology') {
+                return <TopologyDiagram key={item.id} part={item} />
+              }
+              if (item.type === 'steering') return renderSteering(item)
+              return null
+            })
+          : null}
       {answer.map(renderText)}
       {isStreaming && status && (
         <div role="status" className="inline-flex max-w-full items-center gap-1.5 py-0.5 text-[13px] text-[var(--ink-secondary)]">

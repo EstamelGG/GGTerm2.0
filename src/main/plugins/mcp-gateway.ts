@@ -524,7 +524,9 @@ export class McpGatewayServer {
           command: z.string().min(1),
           tty: z.boolean().optional().describe('Default false. Keep false for python3 -i code submissions.'),
           cwd: z.string().optional(),
-          yieldMs: z.number().int().min(200).max(60_000).optional()
+          yieldMs: z.number().int().min(200).max(60_000).optional(),
+          connectTimeoutMs: z.number().int().min(1_000).max(60_000).optional(),
+          execTimeoutMs: z.number().int().min(1_000).max(300_000).optional()
         },
         annotations: { readOnlyHint: false }
       },
@@ -537,6 +539,8 @@ export class McpGatewayServer {
             tty: input.tty,
             cwd: input.cwd,
             yieldMs: input.yieldMs ?? 15_000,
+            connectTimeoutMs: input.connectTimeoutMs,
+            execTimeoutMs: input.execTimeoutMs,
             maxChars: MAX_GATEWAY_OUTPUT_CHARS,
             allHosts
           })
@@ -608,7 +612,8 @@ export class McpGatewayServer {
         description: 'List a remote directory over SFTP on a configured host.',
         inputSchema: {
           hostId: z.string().min(1),
-          path: z.string().min(1)
+          path: z.string().min(1),
+          connectTimeoutMs: z.number().int().min(1_000).max(60_000).optional()
         },
         annotations: { readOnlyHint: true }
       },
@@ -617,7 +622,10 @@ export class McpGatewayServer {
           const allHosts = db.listHosts()
           const host = findHost(allHosts, input.hostId)
           if (!host) return errorResult(`主机不存在：${input.hostId}`)
-          const result = await sshManager.listDirectory(host, input.path, { allHosts })
+          const result = await sshManager.listDirectory(host, input.path, {
+            allHosts,
+            connectTimeoutMs: input.connectTimeoutMs
+          })
           return jsonResult(result)
         } catch (error) {
           return errorResult(error)
@@ -633,7 +641,8 @@ export class McpGatewayServer {
         inputSchema: {
           hostId: z.string().min(1),
           path: z.string().min(1),
-          maxBytes: z.number().int().min(1024).max(4 * 1024 * 1024).optional()
+          maxBytes: z.number().int().min(1024).max(4 * 1024 * 1024).optional(),
+          connectTimeoutMs: z.number().int().min(1_000).max(60_000).optional()
         },
         annotations: { readOnlyHint: true }
       },
@@ -644,6 +653,7 @@ export class McpGatewayServer {
           if (!host) return errorResult(`主机不存在：${input.hostId}`)
           const result = await sshManager.readFile(host, input.path, 'auto', {
             allHosts,
+            connectTimeoutMs: input.connectTimeoutMs,
             maxBytes: input.maxBytes ?? 512 * 1024
           })
           return jsonResult(result)

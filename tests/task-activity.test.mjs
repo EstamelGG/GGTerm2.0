@@ -80,3 +80,37 @@ test('provider reuse of text and reasoning IDs across steps cannot merge the ans
   assert.deepEqual(parts.map(part => part.text ?? part.command), ['one', 'before', 'uptime', 'two', 'after!'])
   assert.equal(new Set(parts.map(part => part.id)).size, parts.length)
 })
+
+test('topology diagrams stay in chronological order without merging process groups across them', async t => {
+  const load = await loadModules(t)
+  const { getTaskActivityLayout: layout } = await load(
+    '/src/renderer/src/components/TaskActivity.tsx'
+  )
+  const topology = {
+    type: 'topology',
+    id: 'topo',
+    title: '拓扑',
+    nodes: [{ id: 'a', label: 'A' }],
+    edges: []
+  }
+  const parts = [
+    text('before'),
+    command('first', 'completed'),
+    topology,
+    command('second', 'completed'),
+    text('after')
+  ]
+  const result = layout(parts)
+  assert.deepEqual(
+    result.timeline.map((step) => step.type),
+    ['text', 'process', 'topology', 'process']
+  )
+  assert.deepEqual(
+    result.steps.map((step) => step.type),
+    ['text', 'process', 'process']
+  )
+  assert.equal(result.steps[1].entries.length, 1)
+  assert.equal(result.steps[2].entries.length, 1)
+  assert.deepEqual(result.answer, [text('after')])
+  assert.deepEqual(result.topologies, [topology])
+})

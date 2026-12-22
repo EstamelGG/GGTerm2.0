@@ -26,7 +26,7 @@ export type ExecState =
   | 'failed'
   | 'unknown'
 
-export type ExecErrorKind = 'start' | 'transport' | 'write' | 'aborted' | 'unknown'
+export type ExecErrorKind = 'start' | 'transport' | 'write' | 'aborted' | 'timeout' | 'unknown'
 
 export interface UnifiedExecResult {
   /** Whether the exec API returned a usable result. True for running or normally exited processes, including non-zero exit codes. */

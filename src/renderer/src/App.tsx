@@ -2101,7 +2101,7 @@ export function App() {
           setEnteringMessageId((current) =>
             current === edited.userMessage.id ? null : current
           )
-        }, 320)
+        }, 420)
         setMessagesByThread((prev) => ({
           ...prev,
           [edited.thread.id]: edited.messages
@@ -2172,7 +2172,7 @@ export function App() {
       setEnteringMessageId(userMessage.id)
       window.setTimeout(() => {
         setEnteringMessageId((current) => (current === userMessage.id ? null : current))
-      }, 320)
+      }, 420)
     } finally {
       setIsSending(false)
     }

@@ -120,7 +120,8 @@ export class PortForwardManager {
   async create(
     host: HostRecord,
     input: CreatePortForwardInput,
-    allHosts: HostRecord[] = []
+    allHosts: HostRecord[] = [],
+    connectTimeoutMs?: number
   ): Promise<PortForwardCreateResult> {
     const normalized = normalizePortForwardInput(input)
     if (!normalized.ok) return { ok: false, error: normalized.error }
@@ -160,7 +161,10 @@ export class PortForwardManager {
       ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
       ...(input.direct !== undefined ? { direct: input.direct } : {}),
       allHosts,
-      timeoutMs: 15_000
+      timeoutMs:
+        typeof connectTimeoutMs === 'number' && Number.isFinite(connectTimeoutMs)
+          ? Math.max(1_000, Math.min(60_000, Math.round(connectTimeoutMs)))
+          : 30_000
     })
     if (!opened.ok) {
       this.removeForward(id)
