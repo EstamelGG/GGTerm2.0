@@ -1406,12 +1406,16 @@ export function LeftSidebar({
       }`}
     >
       <div className="flex items-center justify-between px-3 pb-1.5 pt-2.5">
-        <div className="flex items-center gap-2 px-1">
-          <BrandMarkIcon size={19} />
+        <div className="brand-lockup flex items-center gap-2 px-1">
+          <span className="brand-icon-ring">
+            <BrandMarkIcon size={19} />
+          </span>
           <span className="text-[18px] font-semibold leading-none tracking-[-0.02em] text-[var(--ink-primary)]">
             {appDisplayName.startsWith('GG') ? (
               <>
-                <span className="text-[var(--accent)]">GG</span>
+                <span className="brand-gg" data-text="GG">
+                  GG
+                </span>
                 {appDisplayName.slice(2)}
               </>
             ) : (
