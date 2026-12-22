@@ -82,7 +82,9 @@ export function Collapse({
         style={motionStyle}
         className={`min-h-0 min-w-0 ${innerOverflow} ${
           lightweight
-            ? '[contain:layout_style]'
+            ? innerOverflow === 'overflow-visible'
+              ? ''
+              : '[contain:layout_style]'
             : `origin-top transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
                 open ? 'translate-y-0' : collapseDown ? 'translate-y-3' : '-translate-y-1'
               }`

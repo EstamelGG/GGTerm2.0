@@ -282,27 +282,35 @@ function ProcessGroupRow({
   const Icon = getProcessCategoryIcon(getPrimaryProcessCategory(group.segments))
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => setOpen(!open)}
-        aria-expanded={open}
-        className="inline-flex max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+      <div
+        className={
+          open
+            ? 'sticky top-0 z-[21] -mx-1 flex bg-[var(--bg-canvas)] px-1'
+            : 'flex'
+        }
       >
-        <Icon size={14} strokeWidth={1.75} className="shrink-0" />
-        <span className="tabular-nums">
-          {group.segments.map((segment, index) => (
-            <span key={`${group.id}-${segment.category}`}>
-              {index > 0 && '，'}
-              <ProcessSegmentLabel segment={segment} />
-            </span>
-          ))}
-        </span>
-        <ChevronRightIcon
-          size={12}
-          className={`transition-transform ${open ? 'rotate-90' : ''}`}
-        />
-      </button>
-      <Collapse open={open} lightweight unmountWhenClosed>
+        <button
+          type="button"
+          onClick={() => setOpen(!open)}
+          aria-expanded={open}
+          className="inline-flex max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+        >
+          <Icon size={14} strokeWidth={1.75} className="shrink-0" />
+          <span className="tabular-nums">
+            {group.segments.map((segment, index) => (
+              <span key={`${group.id}-${segment.category}`}>
+                {index > 0 && '，'}
+                <ProcessSegmentLabel segment={segment} />
+              </span>
+            ))}
+          </span>
+          <ChevronRightIcon
+            size={12}
+            className={`transition-transform ${open ? 'rotate-90' : ''}`}
+          />
+        </button>
+      </div>
+      <Collapse open={open} lightweight unmountWhenClosed allowOverflowWhenOpen>
         <div className="pt-1 pl-5">
           <ProcessTrace
             entries={group.entries}
@@ -378,50 +386,76 @@ export function TaskActivity({
       {steps.length > 0 && (
         <div className="task-activity min-w-0">
           {!isStreaming && (
-            <button
-              type="button"
-              onClick={() => setExpanded(!expanded)}
-              aria-expanded={expanded}
-              aria-controls={contentId}
-              className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+            <div
+              className={
+                expanded
+                  ? 'sticky top-0 z-[20] -mx-1 flex bg-[var(--bg-canvas)] px-1'
+                  : 'flex'
+              }
             >
-              <span className="tabular-nums">
-                {duration}{failedCount > 0 ? ` · ${failedCount} 项失败` : ''}
-              </span>
-              <ChevronRightIcon
-                size={12}
-                strokeWidth={1.9}
-                className={`shrink-0 transition-transform duration-300 ${expanded ? 'rotate-90' : ''}`}
-              />
-            </button>
+              <button
+                type="button"
+                onClick={() => setExpanded(!expanded)}
+                aria-expanded={expanded}
+                aria-controls={contentId}
+                className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+              >
+                <span className="tabular-nums">
+                  {duration}{failedCount > 0 ? ` · ${failedCount} 项失败` : ''}
+                </span>
+                <ChevronRightIcon
+                  size={12}
+                  strokeWidth={1.9}
+                  className={`shrink-0 transition-transform duration-300 ${expanded ? 'rotate-90' : ''}`}
+                />
+              </button>
+            </div>
           )}
-          <Collapse open={timelineVisible} lightweight unmountWhenClosed>
+          <Collapse
+            open={timelineVisible}
+            lightweight
+            unmountWhenClosed
+            allowOverflowWhenOpen
+          >
             <div id={contentId} className={`space-y-3 ${isStreaming ? '' : 'pt-3'}`}>
               {timeline.map(renderTimelineItem)}
               {interactiveShellSessions.length > 0 && (
                 <div>
-                  <button
-                    type="button"
-                    onClick={() => setShellSessionsOpen((previous) => !previous)}
-                    aria-expanded={shellSessionsOpen}
-                    className="flex w-full items-center gap-2 rounded-md py-1 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                  <div
+                    className={
+                      shellSessionsOpen
+                        ? 'sticky top-0 z-[21] -mx-1 flex bg-[var(--bg-canvas)] px-1'
+                        : 'flex'
+                    }
                   >
-                    <TerminalPromptIcon
-                      size={13}
-                      strokeWidth={1.75}
-                      className="shrink-0 text-[var(--ink-secondary)]"
-                    />
-                    <span className="min-w-0 truncate tabular-nums">
-                      交互式 Shell · {interactiveShellSessions.length} 个会话
-                    </span>
-                    <ChevronRightIcon
-                      size={11}
-                      className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                        shellSessionsOpen ? 'rotate-90' : ''
-                      }`}
-                    />
-                  </button>
-                  <Collapse open={shellSessionsOpen} lightweight unmountWhenClosed>
+                    <button
+                      type="button"
+                      onClick={() => setShellSessionsOpen((previous) => !previous)}
+                      aria-expanded={shellSessionsOpen}
+                      className="flex w-full items-center gap-2 rounded-md py-1 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+                    >
+                      <TerminalPromptIcon
+                        size={13}
+                        strokeWidth={1.75}
+                        className="shrink-0 text-[var(--ink-secondary)]"
+                      />
+                      <span className="min-w-0 truncate tabular-nums">
+                        交互式 Shell · {interactiveShellSessions.length} 个会话
+                      </span>
+                      <ChevronRightIcon
+                        size={11}
+                        className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                          shellSessionsOpen ? 'rotate-90' : ''
+                        }`}
+                      />
+                    </button>
+                  </div>
+                  <Collapse
+                    open={shellSessionsOpen}
+                    lightweight
+                    unmountWhenClosed
+                    allowOverflowWhenOpen
+                  >
                     <div className="space-y-0.5 pb-1 pl-5">
                       {interactiveShellSessions.map((session) => (
                         <button

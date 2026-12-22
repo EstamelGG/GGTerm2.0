@@ -484,53 +484,61 @@ function ProcessEntryRow({
 
   return (
     <div>
-      <button
-        type="button"
-        onClick={() => setExpanded((open) => !open)}
-        aria-expanded={expanded}
-        aria-controls={contentId}
-        className="group flex w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left transition-colors"
+      <div
+        className={
+          expanded
+            ? 'sticky top-0 z-[22] -mx-1 flex bg-[var(--bg-canvas)] px-1'
+            : 'flex'
+        }
       >
-        <span
-          className={`relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center ${
-            status === 'failed'
-              ? 'text-[var(--status-err-ink)]'
-              : 'text-[var(--ink-secondary)]'
-          }`}
+        <button
+          type="button"
+          onClick={() => setExpanded((open) => !open)}
+          aria-expanded={expanded}
+          aria-controls={contentId}
+          className="group flex w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left transition-colors"
         >
-          <CategoryIcon size={11} strokeWidth={1.8} aria-hidden="true" />
-        </span>
-        <span className="flex min-w-0 items-center gap-1.5 text-[13px]">
           <span
-            className={`shrink-0 tabular-nums ${
+            className={`relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center ${
               status === 'failed'
                 ? 'text-[var(--status-err-ink)]'
-                : status === 'running'
-                  ? 'text-[var(--ink-primary)]'
                 : 'text-[var(--ink-secondary)]'
             }`}
           >
-            {displayVerb}
-            {elapsedLabel && (
-              <span className="text-[12px] text-[var(--ink-secondary)]">{elapsedLabel}</span>
-            )}
+            <CategoryIcon size={11} strokeWidth={1.8} aria-hidden="true" />
           </span>
-          <span
-            title={itemLabel}
-            className="min-w-0 truncate text-[12.5px] text-[var(--ink-secondary)]"
-          >
-            {itemLabel}
+          <span className="flex min-w-0 items-center gap-1.5 text-[13px]">
+            <span
+              className={`shrink-0 tabular-nums ${
+                status === 'failed'
+                  ? 'text-[var(--status-err-ink)]'
+                  : status === 'running'
+                    ? 'text-[var(--ink-primary)]'
+                  : 'text-[var(--ink-secondary)]'
+              }`}
+            >
+              {displayVerb}
+              {elapsedLabel && (
+                <span className="text-[12px] text-[var(--ink-secondary)]">{elapsedLabel}</span>
+              )}
+            </span>
+            <span
+              title={itemLabel}
+              className="min-w-0 truncate text-[12.5px] text-[var(--ink-secondary)]"
+            >
+              {itemLabel}
+            </span>
+            <ChevronRightIcon
+              size={12}
+              className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                expanded ? 'rotate-90' : ''
+              }`}
+            />
           </span>
-          <ChevronRightIcon
-            size={12}
-            className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-              expanded ? 'rotate-90' : ''
-            }`}
-          />
-        </span>
-      </button>
+        </button>
+      </div>
 
-      <Collapse open={expanded} lightweight unmountWhenClosed>
+      <Collapse open={expanded} lightweight unmountWhenClosed allowOverflowWhenOpen>
         <div id={contentId} className="ml-7 pt-2">
           <div
             className={`overflow-hidden rounded-xl border bg-[var(--bg-subtle)] ${
@@ -559,10 +567,10 @@ function ProcessEntryRow({
               </div>
             )}
 
-            <div className="group/cmd relative">
+            <div className="group/cmd relative mx-3 mb-2 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--ink-secondary)_22%,transparent)] bg-[var(--bg-canvas)]">
               <div
                 title={part.command}
-                className="command-line-scroll overflow-x-auto whitespace-pre pb-3 pl-3 pr-10 pt-1.5 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-primary)]"
+                className="command-line-scroll overflow-x-auto whitespace-pre pb-2.5 pl-3 pr-10 pt-2 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-primary)]"
               >
                 <span className="select-none text-[var(--ink-secondary)]">$ </span>
                 {part.command}
@@ -584,7 +592,7 @@ function ProcessEntryRow({
             </div>
 
             {displayOutput ? (
-              <div className="group/output relative">
+              <div className="group/output relative mx-3 mb-2 overflow-hidden rounded-lg border border-[color-mix(in_srgb,var(--ink-secondary)_22%,transparent)] bg-[var(--bg-canvas)]">
                 <div className="relative">
                   <pre
                     ref={outputRef}
@@ -598,13 +606,13 @@ function ProcessEntryRow({
                   {outputFade.top && (
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute left-0 right-3 top-0 h-4 bg-gradient-to-b from-[var(--bg-subtle)] to-transparent"
+                      className="pointer-events-none absolute left-0 right-3 top-0 h-4 bg-gradient-to-b from-[var(--bg-canvas)] to-transparent"
                     />
                   )}
                   {outputFade.bottom && (
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute bottom-0 left-0 right-3 h-4 bg-gradient-to-t from-[var(--bg-subtle)] to-transparent"
+                      className="pointer-events-none absolute bottom-0 left-0 right-3 h-4 bg-gradient-to-t from-[var(--bg-canvas)] to-transparent"
                     />
                   )}
                 </div>
@@ -650,7 +658,7 @@ function ProcessEntryRow({
                 )}
               </div>
             ) : status === 'running' ? (
-              <div className="px-3 py-2 text-[12.5px] text-[var(--ink-secondary)]">
+              <div className="mx-3 mb-2 rounded-lg border border-[color-mix(in_srgb,var(--ink-secondary)_22%,transparent)] bg-[var(--bg-canvas)] px-3 py-2 text-[12.5px] text-[var(--ink-secondary)]">
                 命令正在执行中…
               </div>
             ) : null}

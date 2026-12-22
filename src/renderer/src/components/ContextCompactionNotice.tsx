@@ -56,7 +56,15 @@ export function ContextCompactionNotice({ part }: ContextCompactionNoticeProps) 
     <div
       className={`context-compaction-notice ${part.status === 'failed' ? 'text-[var(--status-err-ink)]' : 'text-[var(--ink-secondary)]'}`}
     >
-      <div role="status" aria-atomic="true">
+      <div
+        role="status"
+        aria-atomic="true"
+        className={
+          expanded
+            ? 'sticky top-0 z-[21] -mx-1 flex bg-[var(--bg-canvas)] px-1'
+            : 'flex'
+        }
+      >
         {hasDetails ? (
           <button
             type="button"
@@ -78,7 +86,12 @@ export function ContextCompactionNotice({ part }: ContextCompactionNoticeProps) 
       </div>
 
       {hasDetails && (
-        <Collapse open={expanded} lightweight unmountWhenClosed>
+        <Collapse
+          open={expanded}
+          lightweight
+          unmountWhenClosed
+          allowOverflowWhenOpen
+        >
           <div id={contentId} className="ml-5 pt-1.5">
             <div className="space-y-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
               {(hasTokenDelta || count) && (
