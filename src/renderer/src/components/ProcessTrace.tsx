@@ -257,7 +257,7 @@ function ProcessEntryRow({
 }) {
   const [expanded, setExpanded] = useState(false)
   const [now, setNow] = useState(() => Date.now())
-  const [outputOverflowing, setOutputOverflowing] = useState(false)
+  const [outputFade, setOutputFade] = useState({ top: false, bottom: false })
   const [copiedField, setCopiedField] = useState<'command' | 'output' | null>(null)
   const contentId = useId()
   const outputRef = useRef<HTMLPreElement | null>(null)
@@ -341,13 +341,23 @@ function ProcessEntryRow({
 
   useEffect(() => {
     if (!expanded) {
-      setOutputOverflowing(false)
+      setOutputFade({ top: false, bottom: false })
       return
     }
     const node = outputRef.current
     if (!node) {
-      setOutputOverflowing(false)
+      setOutputFade({ top: false, bottom: false })
       return
+    }
+    const syncFade = () => {
+      const overflow = node.scrollHeight > node.clientHeight + 1
+      const top = overflow && node.scrollTop > 1
+      const bottom = overflow && node.scrollTop + node.clientHeight < node.scrollHeight - 1
+      setOutputFade((previous) =>
+        previous.top === top && previous.bottom === bottom
+          ? previous
+          : { top, bottom }
+      )
     }
     const sync = () => {
       const keepTop =
@@ -355,11 +365,15 @@ function ProcessEntryRow({
         part.toolName === 'browser_query' ||
         part.toolName === 'browser_eval'
       node.scrollTop = keepTop ? 0 : node.scrollHeight
-      setOutputOverflowing(node.scrollHeight > node.clientHeight + 1)
+      syncFade()
     }
     sync()
     const frame = requestAnimationFrame(sync)
-    return () => cancelAnimationFrame(frame)
+    node.addEventListener('scroll', syncFade, { passive: true })
+    return () => {
+      cancelAnimationFrame(frame)
+      node.removeEventListener('scroll', syncFade)
+    }
   }, [expanded, status, rawLiveOutput, displayOutput, part.toolName])
 
   return (
@@ -442,7 +456,7 @@ function ProcessEntryRow({
             <div className="group/cmd relative">
               <div
                 title={part.command}
-                className="no-scrollbar overflow-x-auto whitespace-pre py-1.5 pl-3 pr-10 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-primary)]"
+                className="command-line-scroll overflow-x-auto whitespace-pre pb-3 pl-3 pr-10 pt-1.5 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-primary)]"
               >
                 <span className="select-none text-[var(--ink-secondary)]">$ </span>
                 {part.command}
@@ -467,24 +481,24 @@ function ProcessEntryRow({
               <div className="group/output relative">
                 <pre
                   ref={outputRef}
-                  className="command-output-scroll overflow-auto whitespace-pre py-2 pl-3 pr-10 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]"
+                  className="command-output-scroll overflow-auto whitespace-pre pb-3 pl-3 pr-10 pt-2 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]"
                   style={{
                     maxHeight: `calc(${OUTPUT_PREVIEW_LINES_BELOW_COMMAND} * 1.65em + 16px)`
                   }}
                 >
                   {displayOutput}
                 </pre>
-                {outputOverflowing && (
-                  <>
+                {outputFade.top && (
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-0 top-0 h-4 bg-gradient-to-b from-[var(--bg-subtle)] to-transparent"
+                      className="pointer-events-none absolute left-0 right-3 top-0 h-4 bg-gradient-to-b from-[var(--bg-subtle)] to-transparent"
                     />
+                )}
+                {outputFade.bottom && (
                     <div
                       aria-hidden="true"
-                      className="pointer-events-none absolute inset-x-0 bottom-2 h-4 bg-gradient-to-t from-[var(--bg-subtle)] to-transparent"
+                      className="pointer-events-none absolute bottom-3 left-0 right-3 h-4 bg-gradient-to-t from-[var(--bg-subtle)] to-transparent"
                     />
-                  </>
                 )}
                 <button
                   type="button"
