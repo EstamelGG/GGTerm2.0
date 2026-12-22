@@ -516,7 +516,7 @@ export function SessionSummaryButton({
                       setOpen(false)
                       onOpenAudit()
                     }}
-                    className="ml-5 flex w-[calc(100%-1.25rem)] items-center justify-between rounded-lg py-1.5 pl-2 pr-2 text-left text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                    className="ml-5 flex w-[calc(100%-1.25rem)] items-center gap-1 rounded-lg py-1.5 pl-2 pr-2 text-left text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <span>显示另外{summary.commandCount - summary.recentCommands.length}条</span>
                     <ChevronRightIcon size={11} className="shrink-0" />

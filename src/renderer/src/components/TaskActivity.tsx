@@ -268,7 +268,7 @@ function ProcessGroupRow({
         type="button"
         onClick={() => setOpen(!open)}
         aria-expanded={open}
-        className="group/step inline-flex max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
+        className="inline-flex max-w-full items-center gap-2 rounded-md py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
       >
         <Icon size={14} strokeWidth={1.75} className="shrink-0" />
         <span className="tabular-nums">
@@ -281,7 +281,7 @@ function ProcessGroupRow({
         </span>
         <ChevronRightIcon
           size={12}
-          className={`transition-transform ${open ? 'rotate-90' : 'opacity-0 group-hover/step:opacity-100 group-focus-visible/step:opacity-100'}`}
+          className={`transition-transform ${open ? 'rotate-90' : ''}`}
         />
       </button>
       <Collapse open={open} lightweight unmountWhenClosed>

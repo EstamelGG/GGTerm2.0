@@ -63,13 +63,13 @@ export function ContextCompactionNotice({ part }: ContextCompactionNoticeProps) 
             onClick={() => setExpanded((open) => !open)}
             aria-expanded={expanded}
             aria-controls={contentId}
-            className={`${row} group/compact rounded-md transition-colors hover:text-[var(--ink-primary)]`}
+            className={`${row} rounded-md transition-colors hover:text-[var(--ink-primary)]`}
           >
             {header}
             <ChevronRight
               size={12}
               aria-hidden="true"
-              className={`shrink-0 transition-transform ${expanded ? 'rotate-90' : 'opacity-0 group-hover/compact:opacity-100 group-focus-visible/compact:opacity-100'}`}
+              className={`shrink-0 transition-transform ${expanded ? 'rotate-90' : ''}`}
             />
           </button>
         ) : (

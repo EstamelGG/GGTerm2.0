@@ -380,7 +380,7 @@ function ProcessEntryRow({
         >
           <CategoryIcon size={11} strokeWidth={1.8} aria-hidden="true" />
         </span>
-        <span className="flex min-w-0 flex-1 items-center gap-1.5 text-[13px]">
+        <span className="flex min-w-0 items-center gap-1.5 text-[13px]">
           <span
             className={`shrink-0 tabular-nums ${
               status === 'failed'
@@ -397,7 +397,7 @@ function ProcessEntryRow({
           </span>
           <span
             title={itemLabel}
-            className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-secondary)]"
+            className="min-w-0 truncate text-[12.5px] text-[var(--ink-secondary)]"
           >
             {itemLabel}
           </span>
