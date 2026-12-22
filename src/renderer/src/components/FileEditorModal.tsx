@@ -4,6 +4,7 @@ import type { ReadLocalFileResult, WriteLocalFileResult } from '@shared/ipc'
 import { formatByteSize } from '@shared/local-file-format'
 import { getPathDisplayName } from '@shared/local-path'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { ConfirmDialog } from './ConfirmDialog'
 import {
   AlertCircleIcon,
@@ -78,6 +79,7 @@ export function FileEditorModal({
   const panelRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const gutterRef = useRef<HTMLPreElement>(null)
+  const overlayZIndex = useOverlayZIndex(true)
 
   const displayPath = target.initial.path ?? target.path
   const fileName = getPathDisplayName(displayPath)
@@ -230,10 +232,13 @@ export function FileEditorModal({
               : '目录不会载入文件查看器，请在系统文件管理器中查看。'
             : target.initial.error ?? '读取文件失败'
 
+  if (overlayZIndex === null) return null
+
   const modal = createPortal(
     <>
       <div
-        className="fixed inset-0 z-[75] flex items-center justify-center bg-black/35 p-3 backdrop-blur-[2px]"
+        className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/35 p-3 backdrop-blur-[2px]"
+        style={{ zIndex: overlayZIndex }}
         onMouseDown={(event) => {
           if (event.target === event.currentTarget) requestClose()
         }}

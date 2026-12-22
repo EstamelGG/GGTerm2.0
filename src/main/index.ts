@@ -1,5 +1,5 @@
 import { join } from 'node:path'
-import { existsSync } from 'node:fs'
+import { existsSync, mkdirSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { release as osRelease } from 'node:os'
 import { gzipSync, gunzipSync } from 'node:zlib'
@@ -17,12 +17,29 @@ import { GGTermDatabase } from './db/database'
 import { registerIpcHandlers } from './ipc/handlers'
 import { LocalShellManager } from './local/local-shell-manager'
 import { runStorageMaintenance } from './local/storage-maintenance'
+import {
+  migrateCurrentUserData,
+  recordEmptyTargetDatabaseBaseline
+} from './local/user-data-migration'
 import { McpClientManager } from './plugins/mcp-client-manager'
 import { McpGatewayServer } from './plugins/mcp-gateway'
 import { seedBuiltinSkills } from './plugins/skills'
 import type { UnifiedExecSessionView } from './shell/types'
 import { PortForwardManager } from './ssh/port-forward-manager'
 import { SshManager } from './ssh/ssh-manager'
+
+const APP_NAME = 'GGTerm2'
+const APP_ID = 'com.estamelgg.ggterm2'
+const applicationDataDir = app.getPath('appData')
+const userDataRoot = join(applicationDataDir, APP_NAME)
+
+mkdirSync(userDataRoot, { recursive: true })
+process.title = APP_NAME
+app.setName(APP_NAME)
+app.setPath('userData', userDataRoot)
+if (process.platform === 'win32') {
+  app.setAppUserModelId(APP_ID)
+}
 
 let mainWindow: BrowserWindow | null = null
 let db: GGTermDatabase | null = null
@@ -48,13 +65,6 @@ const mergedFeatures = Array.from(
 )
 if (mergedFeatures.length > 0) {
   app.commandLine.appendSwitch('enable-features', mergedFeatures.join(','))
-}
-
-if (process.platform === 'darwin') {
-  process.title = 'GGTerm'
-  const userDataPath = app.getPath('userData')
-  app.setName('GGTerm')
-  app.setPath('userData', userDataPath)
 }
 
 function resolveAppIconPath(): string | null {
@@ -109,7 +119,7 @@ function createMainWindow(
     minWidth: 480,
     minHeight: 560,
     show: false,
-    title: 'GGTerm2.0',
+    title: APP_NAME,
     icon: process.platform === 'darwin' ? undefined : (iconPath ?? undefined),
     autoHideMenuBar: true,
     ...(isMac
@@ -230,6 +240,16 @@ function createMainWindow(
 }
 
 app.whenReady().then(async () => {
+  try {
+    await migrateCurrentUserData({
+      appDataDir: applicationDataDir,
+      targetDir: userDataRoot,
+      now: () => new Date()
+    })
+  } catch (error) {
+    console.error('[user-data-migration] Unexpected migration failure:', error)
+  }
+
   if (app.isPackaged && process.platform !== 'darwin') {
     Menu.setApplicationMenu(null)
   }
@@ -269,6 +289,7 @@ app.whenReady().then(async () => {
       }
     }
   })
+  const targetDbExistedBeforeOpen = existsSync(dbPath)
   db = new GGTermDatabase(dbPath)
   const legacyAssetDbPath = join(app.getPath('userData'), 'ggterm2.db')
   if (legacyAssetDbPath !== dbPath) {
@@ -325,6 +346,9 @@ app.whenReady().then(async () => {
   sshManager.setExecSessionObserver(persistExecSession)
   localShellManager.setExecSessionObserver(persistExecSession)
   await seedBuiltinSkills(db)
+  if (!targetDbExistedBeforeOpen) {
+    recordEmptyTargetDatabaseBaseline({ targetDir: app.getPath('userData') })
+  }
   browserController = new BrowserController(() => mainWindow)
   mcpClientManager = new McpClientManager(() => db!.getSettings().mcpClients)
   subAgentManager = new SubAgentManager(db, mcpClientManager)

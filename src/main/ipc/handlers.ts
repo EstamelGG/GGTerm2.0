@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
+import { statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
-import { join } from 'node:path'
+import { extname, join, resolve } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage } from 'electron'
 import { rejectionSummary } from '@shared/approval-policy'
@@ -32,9 +33,13 @@ import {
   type EditAction,
   type ExecSessionViewResult,
   type FetchUrlTitleResult,
+  type HostAssetsEncryptedImportInput,
+  type HostAssetsEncryptedImportResult,
   type HostAssetsExportInput,
   type HostAssetsExportResult,
+  type HostAssetsPickEncryptedResult,
   type LocalOpenRequestEvent,
+  type MoveHostsToFolderInput,
   type PortForwardCloseResult,
   type PortForwardCreateResult,
   type MoveThreadsToProjectInput,
@@ -129,6 +134,11 @@ import {
   createEncryptedHostAssetsFile,
   HOST_ASSETS_EXPORT_VERSION
 } from '../local/host-assets-export'
+import {
+  HOST_ASSETS_IMPORT_EXTENSION,
+  hostAssetsImportFileKey,
+  readEncryptedHostAssetsFile
+} from '../local/host-assets-import'
 import type { ManagedShellSession, ShellSessionOutput } from '../shell/types'
 import { sanitizeTerminalOutput } from '../shell/session-buffer'
 import {
@@ -381,7 +391,7 @@ export function registerIpcHandlers(
     const body = status === 'completed'
       ? task.name
       : `${task.name}${error ? `：${error}` : ''}`
-    new Notification({ title: 'GGTerm · ' + title, body }).show()
+    new Notification({ title: 'GGTerm2 · ' + title, body }).show()
   }
 
   const sendStreamDone = (event: StreamDoneEvent): void => {
@@ -407,6 +417,25 @@ export function registerIpcHandlers(
 
   const sendDataChanged = (scope: DataChangedScope): void =>
     sendToWindow(IPC_CHANNELS.DATA_CHANGED, scope)
+
+  const allowedEncryptedHostAssetFiles = new Set<string>()
+  const acceptEncryptedHostAssetFile = (
+    filePath: string
+  ): HostAssetsPickEncryptedResult => {
+    const resolvedPath = resolve(filePath)
+    if (extname(resolvedPath).toLowerCase() !== HOST_ASSETS_IMPORT_EXTENSION) {
+      return { ok: false, error: '仅支持 .ggterm 加密资产文件' }
+    }
+    try {
+      if (!statSync(resolvedPath).isFile()) {
+        return { ok: false, error: '加密资产文件路径不是文件' }
+      }
+    } catch {
+      return { ok: false, error: '无法读取加密资产文件' }
+    }
+    allowedEncryptedHostAssetFiles.add(hostAssetsImportFileKey(resolvedPath))
+    return { ok: true, filePath: resolvedPath }
+  }
 
   const sendThreadTitleUpdated = (thread: ThreadRecord): void =>
     sendToWindow(IPC_CHANNELS.THREAD_TITLE_UPDATED, thread)
@@ -1150,6 +1179,59 @@ export function registerIpcHandlers(
   })
 
   ipcMain.handle(
+    IPC_CHANNELS.HOST_ASSETS_PICK_ENCRYPTED,
+    async (): Promise<HostAssetsPickEncryptedResult> => {
+      const win = getWindow()
+      const options: Electron.OpenDialogOptions = {
+        title: '选择加密资产文件',
+        properties: ['openFile'],
+        filters: [{ name: 'GGTerm2 加密资产 (*.ggterm)', extensions: ['ggterm'] }]
+      }
+      const selected = win
+        ? await dialog.showOpenDialog(win, options)
+        : await dialog.showOpenDialog(options)
+      const filePath = selected.filePaths[0]
+      if (selected.canceled || !filePath) return { ok: false, canceled: true }
+      return acceptEncryptedHostAssetFile(filePath)
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.HOST_ASSETS_ACCEPT_DROPPED,
+    (_event, file: unknown): HostAssetsPickEncryptedResult => {
+      if (typeof file !== 'string' || !file.trim()) {
+        return { ok: false, error: '无法读取拖入文件的本机路径，请改用“选择文件”' }
+      }
+      return acceptEncryptedHostAssetFile(file)
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.HOST_ASSETS_IMPORT_ENCRYPTED,
+    async (
+      _event,
+      input: HostAssetsEncryptedImportInput
+    ): Promise<HostAssetsEncryptedImportResult> => {
+      const filePath = typeof input?.filePath === 'string' ? input.filePath : ''
+      const password = typeof input?.password === 'string' ? input.password : ''
+      if (!filePath.trim()) return { ok: false, error: '请先选择加密资产文件' }
+      if (!password) return { ok: false, error: '请输入文件密码' }
+      const resolvedPath = resolve(filePath)
+      if (!allowedEncryptedHostAssetFiles.has(hostAssetsImportFileKey(resolvedPath))) {
+        return { ok: false, error: '请先通过文件选择器选择或拖入 .ggterm 加密资产文件' }
+      }
+      try {
+        const parsed = readEncryptedHostAssetsFile(resolvedPath, password)
+        const result = db.importEncryptedHostAssets(parsed.payload)
+        sendDataChanged('all')
+        return { ...result, warnings: [...parsed.warnings, ...result.warnings] }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) || '导入加密资产文件失败' }
+      }
+    }
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.FILE_LIST_DIRECTORY,
     (_event, targetPath: string, baseDir?: string) => listLocalDirectory(targetPath, baseDir)
   )
@@ -1314,12 +1396,13 @@ export function registerIpcHandlers(
 
   ipcMain.handle(
     IPC_CHANNELS.SHELL_REMOTE_START,
-    async (_event, input: ShellRemoteStartInput): Promise<ShellStartResult> => {
+    async (event, input: ShellRemoteStartInput): Promise<ShellStartResult> => {
       const allHosts = db.listHosts()
       const host = allHosts.find((item) => item.id === input.hostId)
       if (!host) {
         return { ok: false, error: `主机不存在：${input.hostId}` }
       }
+      const attemptId = typeof input.attemptId === 'string' ? input.attemptId.trim() : ''
 
       try {
         const session = await sshManager.startShellSession(host, {
@@ -1330,7 +1413,16 @@ export function registerIpcHandlers(
           allHosts,
           cols: input.cols,
           rows: input.rows,
-          term: input.term
+          term: input.term,
+          onConnectRetry: (attempt, totalAttempts) => {
+            if (!attemptId || event.sender.isDestroyed()) return
+            event.sender.send(IPC_CHANNELS.SHELL_REMOTE_PROGRESS, {
+              attemptId,
+              hostId: host.id,
+              attempt,
+              totalAttempts
+            })
+          }
         })
         return { ok: true, sessionId: session.id, label: session.label }
       } catch (error) {
@@ -1465,6 +1557,18 @@ export function registerIpcHandlers(
     }
   )
 
+  ipcMain.handle(
+    IPC_CHANNELS.HOST_MOVE_TO_FOLDER,
+    (_event, input: MoveHostsToFolderInput) => {
+      if (!input || typeof input !== 'object' || !Array.isArray(input.hostIds)) return null
+      if (input.folderId !== null && typeof input.folderId !== 'string') return null
+      if (input.hostIds.some((id) => typeof id !== 'string')) return null
+      const result = db.moveHostsToFolder(input.hostIds, input.folderId)
+      if (result) sendDataChanged('hosts')
+      return result
+    }
+  )
+
   ipcMain.handle(IPC_CHANNELS.HOST_DELETE, (_event, hostId: string) => {
     portForwardManager.closeForHost(hostId)
     const deleted = db.deleteHost(hostId)
@@ -1516,8 +1620,8 @@ export function registerIpcHandlers(
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
       const options: Electron.SaveDialogOptions = {
         title: '导出加密主机资产',
-        defaultPath: join(app.getPath('documents'), `GGTerm-hosts-${stamp}.ggterm`),
-        filters: [{ name: 'GGTerm 加密资产', extensions: ['ggterm'] }]
+        defaultPath: join(app.getPath('documents'), `GGTerm2-hosts-${stamp}.ggterm`),
+        filters: [{ name: 'GGTerm2 加密资产', extensions: ['ggterm'] }]
       }
       const win = getWindow()
       const result = win

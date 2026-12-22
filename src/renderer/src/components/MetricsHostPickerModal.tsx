@@ -2,6 +2,7 @@ import { useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { HostRecord } from '@shared/types'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { CheckIcon, CloseIcon, HostNodeIcon, SearchIcon } from './Icons'
 
 interface MetricsHostPickerModalProps {
@@ -24,6 +25,7 @@ export function MetricsHostPickerModal({
   const searchRef = useRef<HTMLInputElement>(null)
   const titleId = useId()
   const searchId = useId()
+  const overlayZIndex = useOverlayZIndex(open)
 
   useDismissable({
     open,
@@ -75,11 +77,12 @@ export function MetricsHostPickerModal({
     }
   }
 
-  if (!open) return null
+  if (!open || overlayZIndex === null) return null
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[85] flex items-center justify-center bg-black/30 p-4"
+      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4"
+      style={{ zIndex: overlayZIndex }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}

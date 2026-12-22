@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { ReadOnlyTerminal } from './ReadOnlyTerminal'
 
 interface ExecSessionViewerModalProps {
@@ -11,6 +12,8 @@ export function ExecSessionViewerModal({
   sessionId,
   onClose
 }: ExecSessionViewerModalProps) {
+  const overlayZIndex = useOverlayZIndex(Boolean(sessionId))
+
   useEffect(() => {
     if (!sessionId) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -20,11 +23,12 @@ export function ExecSessionViewerModal({
     return () => document.removeEventListener('keydown', onKeyDown)
   }, [onClose, sessionId])
 
-  if (!sessionId) return null
+  if (!sessionId || overlayZIndex === null) return null
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[125] flex items-center justify-center bg-black/30 p-4"
+      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4"
+      style={{ zIndex: overlayZIndex }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onClose()
       }}

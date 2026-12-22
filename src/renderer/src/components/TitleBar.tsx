@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { ExternalLink } from 'lucide-react'
 import { getBridge } from '../state/bridge'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { appVersion, buildTime } from '../utils/app-metadata'
 import {
   BrandMarkIcon,
@@ -91,6 +92,7 @@ export function TitleBar({
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null)
   const [isMaximized, setIsMaximized] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
+  const aboutOverlayZIndex = useOverlayZIndex(aboutOpen)
   const menuBarRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -184,7 +186,7 @@ export function TitleBar({
     {
       key: 'help',
       label: '帮助',
-      items: [{ label: '关于 GGTerm2.0', action: () => setAboutOpen(true) }]
+      items: [{ label: '关于 GGTerm2', action: () => setAboutOpen(true) }]
     }
   ]
 
@@ -329,9 +331,11 @@ export function TitleBar({
       </header>
 
       {aboutOpen &&
+        aboutOverlayZIndex !== null &&
         createPortal(
           <div
-            className="fixed inset-0 z-[130] flex items-center justify-center bg-black/25 p-4"
+            className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
+            style={{ zIndex: aboutOverlayZIndex }}
             onMouseDown={(event) => {
               if (event.target === event.currentTarget) setAboutOpen(false)
             }}
@@ -350,7 +354,7 @@ export function TitleBar({
                   id="about-title"
                   className="text-[16.5px] font-semibold text-[var(--ink-primary)]"
                 >
-                  关于 GGTerm2.0
+                  关于 GGTerm2
                 </h2>
               </div>
               <button

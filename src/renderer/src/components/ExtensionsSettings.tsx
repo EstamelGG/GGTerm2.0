@@ -32,6 +32,7 @@ import {
 import { StatusIcon, type StatusIconStatus } from './StatusIcon'
 import { SectionHeader, SettingGroup, ToggleSwitch } from './SettingsPage'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 
 interface ExtensionsSettingsProps {
   settings: AppSettings
@@ -356,6 +357,7 @@ export function ExtensionsSettings({
   const [skillEditorBusy, setSkillEditorBusy] = useState(false)
   const [skillEditorError, setSkillEditorError] = useState<string | null>(null)
   const skillEditorPanelRef = useRef<HTMLDivElement>(null)
+  const skillEditorOverlayZIndex = useOverlayZIndex(skillEditor !== null)
   const closeSkillEditor = () => {
     if (skillEditorBusy) return
     setSkillEditor(null)
@@ -839,7 +841,7 @@ export function ExtensionsSettings({
     <>
       <SectionHeader
         title="MCP和Skills"
-        description="把 GGTerm 能力通过 MCP 提供给外部 Agent，也可接入外部 MCP 工具和本地技能目录。"
+        description="把 GGTerm2 能力通过 MCP 提供给外部 Agent，也可接入外部 MCP 工具和本地技能目录。"
       />
 
       <SettingGroup label="对外 MCP 服务">
@@ -1458,7 +1460,7 @@ export function ExtensionsSettings({
       >
         <div className="space-y-3 border-b border-[var(--border-hairline)] py-4">
           <p className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-            可在应用内新建和编辑 GGTerm 本地技能；同时自动扫描 Codex、Claude、Agents、Cursor、OpenCode 的 skills 目录，外部技能按原路径实时读取。
+            可在应用内新建和编辑 GGTerm2 本地技能；同时自动扫描 Codex、Claude、Agents、Cursor、OpenCode 的 skills 目录，外部技能按原路径实时读取。
           </p>
 
           {settings.skillDirectories.length > 0 && (
@@ -1636,9 +1638,11 @@ export function ExtensionsSettings({
         </div>
       </SettingGroup>
       {skillEditor &&
+        skillEditorOverlayZIndex !== null &&
         createPortal(
           <div
-            className="fixed inset-0 z-[90] flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
+            className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
+            style={{ zIndex: skillEditorOverlayZIndex }}
             onMouseDown={(event) => {
               if (event.target === event.currentTarget) closeSkillEditor()
             }}

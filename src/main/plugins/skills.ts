@@ -49,7 +49,7 @@ const SOURCE_LABELS: Record<SkillSourceKind, string> = {
   agents: 'Agents',
   cursor: 'Cursor',
   opencode: 'OpenCode',
-  ggterm: 'GGTerm',
+  ggterm: 'GGTerm2',
   builtin: '内置',
   custom: '自定义',
   imported: '已引用'

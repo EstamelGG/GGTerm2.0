@@ -18,8 +18,12 @@ import {
   type EditAndResendMessageInput,
   type EditAction,
   type GGTermBridgeAPI,
+  type HostAssetsEncryptedImportInput,
+  type HostAssetsEncryptedImportResult,
   type HostAssetsExportInput,
   type HostAssetsExportResult,
+  type HostAssetsPickEncryptedResult,
+  type MoveHostsToFolderInput,
   type PortForwardCloseResult,
   type PortForwardCreateResult,
   type ReadRemoteFileInput,
@@ -87,11 +91,30 @@ const bridge: GGTermBridgeAPI = {
   createHost: (input: CreateHostInput) => ipcRenderer.invoke(IPC_CHANNELS.HOST_CREATE, input),
   updateHost: (hostId: string, patch: Partial<CreateHostInput>) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOST_UPDATE, hostId, patch),
+  moveHostsToFolder: (input: MoveHostsToFolderInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.HOST_MOVE_TO_FOLDER, input),
   deleteHost: (hostId: string) => ipcRenderer.invoke(IPC_CHANNELS.HOST_DELETE, hostId),
   toggleHostPin: (hostId: string) => ipcRenderer.invoke(IPC_CHANNELS.HOST_TOGGLE_PIN, hostId),
   touchHost: (hostId: string) => ipcRenderer.invoke(IPC_CHANNELS.HOST_TOUCH, hostId),
   exportHostAssets: (input: HostAssetsExportInput): Promise<HostAssetsExportResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.HOST_ASSETS_EXPORT, input),
+  pickEncryptedHostAssetsFile: (): Promise<HostAssetsPickEncryptedResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.HOST_ASSETS_PICK_ENCRYPTED),
+  acceptDroppedEncryptedHostAssetsFile: (file: unknown): Promise<HostAssetsPickEncryptedResult> => {
+    let filePath = ''
+    try {
+      filePath = webUtils.getPathForFile(
+        file as Parameters<typeof webUtils.getPathForFile>[0]
+      )
+    } catch {
+      filePath = ''
+    }
+    return ipcRenderer.invoke(IPC_CHANNELS.HOST_ASSETS_ACCEPT_DROPPED, filePath)
+  },
+  importEncryptedHostAssets: (
+    input: HostAssetsEncryptedImportInput
+  ): Promise<HostAssetsEncryptedImportResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.HOST_ASSETS_IMPORT_ENCRYPTED, input),
   testHostConnection: (input: TestHostConnectionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOST_TEST_CONNECTION, input),
   sampleHostMetrics: (hostId: string) =>
@@ -173,6 +196,8 @@ const bridge: GGTermBridgeAPI = {
   onOpenLocalPathRequest: (listener) => subscribe(IPC_CHANNELS.LOCAL_OPEN_REQUEST, listener),
   startRemoteShell: (input: ShellRemoteStartInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_REMOTE_START, input),
+  onShellRemoteProgress: (listener) =>
+    subscribe(IPC_CHANNELS.SHELL_REMOTE_PROGRESS, listener),
   startLocalShell: (input: ShellLocalStartInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_LOCAL_START, input),
   writeShellSession: (input: ShellWriteInput) =>

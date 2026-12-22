@@ -22,6 +22,7 @@ import {
 } from '@shared/local-path'
 import type { HostRecord } from '@shared/types'
 import { getBridge } from '../state/bridge'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { FileEditorModal, type FileEditorTarget } from './FileEditorModal'
 import { CloseIcon } from './Icons'
 
@@ -121,6 +122,7 @@ export function LocalFileActionsProvider({
   const [editorTarget, setEditorTarget] = useState<FileEditorTarget | null>(null)
   const [toasts, setToasts] = useState<FileToast[]>([])
   const toastTimersRef = useRef<Map<string, number>>(new Map())
+  const toastOverlayZIndex = useOverlayZIndex(toasts.length > 0)
 
   const dismissToast = useCallback((id: string) => {
     const timer = toastTimersRef.current.get(id)
@@ -445,9 +447,12 @@ export function LocalFileActionsProvider({
   )
 
   const toastPortal =
-    typeof document !== 'undefined'
+    typeof document !== 'undefined' && toasts.length > 0 && toastOverlayZIndex !== null
       ? createPortal(
-          <div className="pointer-events-none fixed bottom-5 right-5 z-[95] flex max-w-[min(380px,calc(100vw-32px))] flex-col items-end gap-2">
+          <div
+            className="pointer-events-none fixed bottom-5 right-5 flex max-w-[min(380px,calc(100vw-32px))] flex-col items-end gap-2"
+            style={{ zIndex: toastOverlayZIndex }}
+          >
             {toasts.map((toast) => (
               <div
                 key={toast.id}

@@ -10,6 +10,7 @@ import {
 } from 'react'
 import { createPortal } from 'react-dom'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { CheckIcon, ChevronDownIcon } from './Icons'
 
 export interface SelectOption {
@@ -106,6 +107,7 @@ export function Select({
   const [open, setOpen] = useState(false)
   const [activeIndex, setActiveIndex] = useState(-1)
   const [menuPos, setMenuPos] = useState<MenuPosition | null>(null)
+  const overlayZIndex = useOverlayZIndex(open)
 
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -330,14 +332,16 @@ export function Select({
 
       {open &&
         menuPos &&
+        overlayZIndex !== null &&
         createPortal(
           <div
             ref={menuRef}
             role="listbox"
             aria-label={ariaLabel}
             onMouseDown={(e) => e.stopPropagation()}
-            className="fixed z-[90] overflow-x-hidden overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[var(--ink-primary)]"
+            className="fixed overflow-x-hidden overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[var(--ink-primary)]"
             style={{
+              zIndex: overlayZIndex,
               left: menuPos.left,
               width: menuPos.width,
               top: menuPos.top,

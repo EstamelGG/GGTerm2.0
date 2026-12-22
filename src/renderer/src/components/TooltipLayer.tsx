@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 
 interface ActiveTooltip {
   el: HTMLElement
@@ -32,6 +33,7 @@ export function TooltipLayer() {
   const activeElRef = useRef<HTMLElement | null>(null)
   const suppressedTitlesRef = useRef<Array<{ el: HTMLElement; title: string }>>([])
   const timerRef = useRef<number | null>(null)
+  const overlayZIndex = useOverlayZIndex(Boolean(active))
 
   const clearTimer = useCallback(() => {
     if (timerRef.current !== null) {
@@ -175,18 +177,19 @@ export function TooltipLayer() {
     setPosition({ top, left })
   }, [active])
 
-  if (!active) return null
+  if (!active || overlayZIndex === null) return null
 
   return createPortal(
     <div
       ref={bubbleRef}
       role="tooltip"
       style={{
+        zIndex: overlayZIndex,
         top: position?.top ?? -9999,
         left: position?.left ?? -9999,
         boxShadow: 'var(--shadow-popover)'
       }}
-      className={`pointer-events-none fixed z-[120] w-max max-w-[280px] select-none break-words rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-left text-[12.5px] font-medium leading-snug text-[var(--ink-primary)] transition-[opacity,transform] duration-150 ease-out ${
+      className={`pointer-events-none fixed w-max max-w-[280px] select-none break-words rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1.5 text-left text-[12.5px] font-medium leading-snug text-[var(--ink-primary)] transition-[opacity,transform] duration-150 ease-out ${
         position ? 'translate-y-0 opacity-100' : 'translate-y-0.5 opacity-0'
       }`}
     >

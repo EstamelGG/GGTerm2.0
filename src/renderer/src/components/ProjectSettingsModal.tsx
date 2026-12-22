@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
+import { createPortal } from 'react-dom'
 import type { DeleteProjectResult } from '@shared/ipc'
 import { getHostAccounts } from '@shared/host-utils'
 import type { HostRecord, ProjectRecord } from '@shared/types'
@@ -13,6 +14,7 @@ import {
 } from './Icons'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 
 interface ProjectSettingsModalProps {
   open: boolean
@@ -87,6 +89,7 @@ export function ProjectSettingsModal({
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const nameInputRef = useRef<HTMLInputElement>(null)
   const shakeTimerRef = useRef<number | null>(null)
+  const overlayZIndex = useOverlayZIndex(open)
 
   const triggerNameInvalid = () => {
     setNameInvalid(true)
@@ -158,7 +161,7 @@ export function ProjectSettingsModal({
       .filter((item): item is HostRecord => Boolean(item))
   }, [hosts, selectedHostIds])
 
-  if (!open) return null
+  if (!open || overlayZIndex === null) return null
 
   const isCreateMode = project === null
 
@@ -272,9 +275,10 @@ export function ProjectSettingsModal({
 
   const hasPrompt = prompt.trim().length > 0
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/25 p-4"
+      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
+      style={{ zIndex: overlayZIndex }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -779,6 +783,7 @@ export function ProjectSettingsModal({
           </div>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

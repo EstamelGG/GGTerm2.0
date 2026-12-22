@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
 import {
@@ -30,13 +30,16 @@ import type {
   AuditLogListQuery,
   CreateHostInput,
   CreateProjectInput,
+  HostAssetsEncryptedImportResult,
   UpdateThreadPatch
 } from '@shared/ipc'
 import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
+import { makeUniqueEntityName, normalizeEntityNameKey } from '@shared/entity-names'
 import {
   getHostNotesValidationError,
   normalizeAuthMethod,
+  normalizeHostDefaultConnectionMode,
   normalizeHostNotes
 } from '@shared/host-utils'
 import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
@@ -48,11 +51,192 @@ import {
   resourceScopesEqual
 } from '@shared/resource-scope'
 import { SCHEMA_SQL } from './schema'
-import { getSessionArtifactsDir, getSessionResourceDir } from '../local/resource-library'
+import { DbFieldCipher, resolveDatabaseEncryptionKey } from './db-crypto'
+import type { HostAssetsExportPayload } from '../local/host-assets-export'
+import {
+  getResourceSessionsRoot,
+  getSessionArtifactsDir,
+  getSessionResourceDir
+} from '../local/resource-library'
 
 export const MESSAGE_COMPRESSION_THRESHOLD_BYTES = 4096
 export const AUDIT_OUTPUT_EXTERNALIZE_THRESHOLD_BYTES = 64 * 1024
 const LEGACY_ASSET_MIGRATION_KEY = 'legacy_asset_migration_v1'
+const DATA_ENCRYPTION_VERSION = 1
+const ENCRYPTED_STRING_COLUMNS: ReadonlyArray<{
+  table: string
+  idColumn: string
+  columns: readonly string[]
+}> = [
+  { table: 'host_folders', idColumn: 'id', columns: ['name'] },
+  {
+    table: 'hosts',
+    idColumn: 'id',
+    columns: [
+      'alias',
+      'hostname',
+      'username',
+      'accounts_json',
+      'addresses_json',
+      'jump_chains_json'
+    ]
+  },
+  {
+    table: 'projects',
+    idColumn: 'id',
+    columns: [
+      'name',
+      'prompt',
+      'local_dirs_json',
+      'local_files_json',
+      'host_ids_json',
+      'host_account_scope_json'
+    ]
+  },
+  {
+    table: 'threads',
+    idColumn: 'id',
+    columns: [
+      'title',
+      'local_dirs_json',
+      'local_files_json',
+      'host_ids_json',
+      'host_account_scope_json'
+    ]
+  },
+  { table: 'thread_project_scopes', idColumn: 'thread_id', columns: ['project_name'] },
+  {
+    table: 'subagent_runs',
+    idColumn: 'id',
+    columns: [
+      'title',
+      'role',
+      'host_alias',
+      'model_label',
+      'steps_json',
+      'result_summary',
+      'messages_json'
+    ]
+  },
+  {
+    table: 'audit_logs',
+    idColumn: 'id',
+    columns: ['host_alias', 'command', 'summary', 'output_preview']
+  },
+  {
+    table: 'exec_sessions',
+    idColumn: 'session_id',
+    columns: ['host_alias', 'command', 'cwd', 'transcript']
+  },
+  { table: 'messages', idColumn: 'id', columns: ['parts_json'] },
+  { table: 'context_summaries', idColumn: 'thread_id', columns: ['summary_text'] },
+  { table: 'app_settings', idColumn: 'key', columns: ['value_json'] }
+]
+const ENCRYPTED_BLOB_COLUMNS: ReadonlyArray<{
+  table: string
+  idColumn: string
+  columns: readonly string[]
+}> = [
+  { table: 'hosts', idColumn: 'id', columns: ['notes_gzip'] },
+  { table: 'messages', idColumn: 'id', columns: ['parts_blob'] },
+  { table: 'audit_logs', idColumn: 'id', columns: ['output_gzip'] }
+]
+function encryptExistingLegacyColumns(db: DatabaseSync, cipher: DbFieldCipher): void {
+  const tableColumns = new Map<string, Set<string>>()
+  const tables = new Set<string>([
+    ...ENCRYPTED_STRING_COLUMNS.map((spec) => spec.table),
+    ...ENCRYPTED_BLOB_COLUMNS.map((spec) => spec.table)
+  ])
+  for (const table of tables) {
+    const exists = db
+      .prepare("SELECT 1 AS present FROM sqlite_master WHERE type = 'table' AND name = ? LIMIT 1")
+      .get(table)
+    if (!exists) continue
+    const columns = db.prepare(`PRAGMA table_info(${table})`).all() as Array<{ name?: string }>
+    tableColumns.set(table, new Set(columns.map((column) => String(column.name ?? ''))))
+  }
+
+  const encryptTable = (
+    table: string,
+    idColumn: string,
+    wantedColumns: readonly string[],
+    kind: 'string' | 'blob'
+  ): void => {
+    const existing = tableColumns.get(table)
+    if (!existing || !existing.has(idColumn)) return
+    const columns = wantedColumns.filter((column) => existing.has(column))
+    if (columns.length === 0) return
+    const rows = db
+      .prepare(`SELECT ${idColumn} AS row_id, ${columns.join(', ')} FROM ${table}`)
+      .all() as Array<Record<string, unknown>>
+    if (rows.length === 0) return
+    const updates = columns.map((column) =>
+      db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${idColumn} = ?`)
+    )
+    for (const row of rows) {
+      const rowId = row.row_id as string
+      columns.forEach((column, index) => {
+        const value = row[column]
+        const context = `${table}.${column}`
+        if (kind === 'string') {
+          if (typeof value !== 'string' || value.length === 0) return
+          if (cipher.isEncryptedString(value)) return
+          updates[index]!.run(cipher.encryptString(value, context), rowId)
+          return
+        }
+        if (!(value instanceof Uint8Array) || value.byteLength === 0) return
+        if (cipher.isEncryptedBuffer(value)) return
+        updates[index]!.run(cipher.encryptBuffer(value, context), rowId)
+      })
+    }
+  }
+
+  for (const spec of ENCRYPTED_STRING_COLUMNS) {
+    encryptTable(spec.table, spec.idColumn, spec.columns, 'string')
+  }
+  for (const spec of ENCRYPTED_BLOB_COLUMNS) {
+    encryptTable(spec.table, spec.idColumn, spec.columns, 'blob')
+  }
+}
+
+function encryptLegacyPlaintextDatabase(dbPath: string): void {
+  if (!dbPath || !existsSync(dbPath)) return
+  const db = new DatabaseSync(dbPath)
+  try {
+    const versionRow = db.prepare('PRAGMA user_version').get() as
+      | { user_version?: number | bigint }
+      | undefined
+    if (Number(versionRow?.user_version ?? 0) >= DATA_ENCRYPTION_VERSION) return
+    const cipher = new DbFieldCipher(resolveDatabaseEncryptionKey(dbPath))
+    db.exec('PRAGMA busy_timeout = 5000')
+    db.exec('PRAGMA secure_delete = ON')
+    db.exec('BEGIN IMMEDIATE')
+    try {
+      encryptExistingLegacyColumns(db, cipher)
+      db.exec(`PRAGMA user_version = ${DATA_ENCRYPTION_VERSION}`)
+      db.exec('COMMIT')
+    } catch (error) {
+      db.exec('ROLLBACK')
+      throw error
+    }
+    try {
+      db.exec('VACUUM')
+    } catch {
+      // VACUUM is best-effort; every sensitive field is already rewritten.
+    }
+    try {
+      db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    } catch {
+      // WAL checkpoint is best-effort.
+    }
+  } finally {
+    db.close()
+  }
+}
+
+export interface GGTermDatabaseOptions {
+  encryptionKey?: Uint8Array
+}
 
 export interface LegacyAssetMigrationResult {
   skipped: boolean
@@ -88,8 +272,12 @@ export interface ExecSessionSnapshotRecord {
 
 export class GGTermDatabase {
   private readonly db: DatabaseSync
+  private readonly cipher: DbFieldCipher
 
-  constructor(dbPath: string) {
+  constructor(dbPath: string, options?: GGTermDatabaseOptions) {
+    this.cipher = new DbFieldCipher(
+      resolveDatabaseEncryptionKey(dbPath, options?.encryptionKey)
+    )
     mkdirSync(dirname(dbPath), { recursive: true })
     this.db = new DatabaseSync(dbPath)
     this.db.exec(SCHEMA_SQL)
@@ -99,15 +287,172 @@ export class GGTermDatabase {
     if (!hostColumns.some((column) => column.name === 'notes_gzip')) {
       this.db.exec('ALTER TABLE hosts ADD COLUMN notes_gzip BLOB')
     }
+    if (!hostColumns.some((column) => column.name === 'default_connection_mode')) {
+      this.db.exec('ALTER TABLE hosts ADD COLUMN default_connection_mode TEXT')
+    }
+    this.encryptStoredDataIfNeeded()
   }
 
   close(): void {
     this.db.close()
   }
 
+  private encString(table: string, column: string, value: string): string {
+    return this.cipher.encryptString(value, `${table}.${column}`)
+  }
+
+  private decString(table: string, column: string, value: string): string {
+    return this.cipher.decryptString(value, `${table}.${column}`)
+  }
+
+  private encBlob(table: string, column: string, value: Uint8Array): Buffer {
+    return this.cipher.encryptBuffer(value, `${table}.${column}`)
+  }
+
+  private decBlob(table: string, column: string, value: Uint8Array): Buffer {
+    return this.cipher.decryptBuffer(value, `${table}.${column}`)
+  }
+
+  private encryptStoredDataIfNeeded(): void {
+    const versionRow = this.db.prepare('PRAGMA user_version').get() as
+      | { user_version?: number | bigint }
+      | undefined
+    if (Number(versionRow?.user_version ?? 0) >= DATA_ENCRYPTION_VERSION) return
+
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      for (const spec of ENCRYPTED_STRING_COLUMNS) {
+        this.encryptTableStrings(spec.table, spec.idColumn, spec.columns)
+      }
+      for (const spec of ENCRYPTED_BLOB_COLUMNS) {
+        this.encryptTableBlobs(spec.table, spec.idColumn, spec.columns)
+      }
+      this.db.exec('COMMIT')
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+
+    this.encryptExternalAuditFiles()
+    try {
+      this.db.exec('VACUUM')
+    } catch {
+      // VACUUM is best-effort; every sensitive field is already rewritten.
+    }
+    try {
+      this.db.exec('PRAGMA wal_checkpoint(TRUNCATE)')
+    } catch {
+      // WAL checkpoint is best-effort.
+    }
+    this.db.exec(`PRAGMA user_version = ${DATA_ENCRYPTION_VERSION}`)
+  }
+
+  private encryptTableStrings(
+    table: string,
+    idColumn: string,
+    columns: readonly string[]
+  ): boolean {
+    const rows = this.db
+      .prepare(`SELECT ${idColumn} AS row_id, ${columns.join(', ')} FROM ${table}`)
+      .all() as Array<Record<string, unknown>>
+    if (rows.length === 0) return false
+    const updates = columns.map((column) =>
+      this.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${idColumn} = ?`)
+    )
+    let changed = false
+    for (const row of rows) {
+      const rowId = row.row_id as string
+      columns.forEach((column, index) => {
+        const value = row[column]
+        if (typeof value !== 'string' || value.length === 0) return
+        if (this.cipher.isEncryptedString(value)) return
+        updates[index]!.run(this.encString(table, column, value), rowId)
+        changed = true
+      })
+    }
+    return changed
+  }
+
+  private encryptTableBlobs(
+    table: string,
+    idColumn: string,
+    columns: readonly string[]
+  ): boolean {
+    const rows = this.db
+      .prepare(`SELECT ${idColumn} AS row_id, ${columns.join(', ')} FROM ${table}`)
+      .all() as Array<Record<string, unknown>>
+    if (rows.length === 0) return false
+    const updates = columns.map((column) =>
+      this.db.prepare(`UPDATE ${table} SET ${column} = ? WHERE ${idColumn} = ?`)
+    )
+    let changed = false
+    for (const row of rows) {
+      const rowId = row.row_id as string
+      columns.forEach((column, index) => {
+        const value = row[column]
+        if (!(value instanceof Uint8Array) || value.byteLength === 0) return
+        if (this.cipher.isEncryptedBuffer(value)) return
+        updates[index]!.run(this.encBlob(table, column, value), rowId)
+        changed = true
+      })
+    }
+    return changed
+  }
+
+  private encryptExternalAuditFiles(): void {
+    const candidates = new Set<string>()
+    const rows = this.db
+      .prepare(
+        `SELECT thread_id, output_path FROM audit_logs
+         WHERE output_path IS NOT NULL AND output_path <> '' AND thread_id IS NOT NULL`
+      )
+      .all() as Array<{ thread_id?: string; output_path?: string }>
+    for (const row of rows) {
+      if (!row.thread_id || !row.output_path) continue
+      try {
+        candidates.add(join(getSessionResourceDir(row.thread_id), row.output_path))
+      } catch {
+        // Ignore unreachable session directories while scanning legacy artifacts.
+      }
+    }
+    try {
+      const sessionsRoot = getResourceSessionsRoot()
+      for (const sessionEntry of readdirSync(sessionsRoot, { withFileTypes: true })) {
+        if (!sessionEntry.isDirectory()) continue
+        const auditDir = join(sessionsRoot, sessionEntry.name, 'artifacts', 'audit')
+        if (!existsSync(auditDir)) continue
+        for (const fileEntry of readdirSync(auditDir, { withFileTypes: true })) {
+          if (fileEntry.isFile() && fileEntry.name.endsWith('.gz')) {
+            candidates.add(join(auditDir, fileEntry.name))
+          }
+        }
+      }
+    } catch {
+      // Orphan scan is best-effort; DB-referenced audit files are still handled.
+    }
+    for (const filePath of candidates) {
+      try {
+        if (!existsSync(filePath)) continue
+        const raw = readFileSync(filePath)
+        if (this.cipher.isEncryptedBuffer(raw)) continue
+        writeFileSync(
+          filePath,
+          this.cipher.encryptBuffer(raw, 'audit_logs.output_file')
+        )
+      } catch {
+        // Leave unreadable legacy artifacts untouched; they are still gated by DB metadata.
+      }
+    }
+  }
+
   migrateLegacyAssetsIfNeeded(legacyDbPath: string): LegacyAssetMigrationResult {
     const empty = { skipped: true, folders: 0, hosts: 0, projects: 0 }
     if (this.getSecret(LEGACY_ASSET_MIGRATION_KEY)) {
+      try {
+        encryptLegacyPlaintextDatabase(legacyDbPath)
+      } catch {
+        // Legacy cleanup is best-effort; assets are already stored in the current database.
+      }
       return { ...empty, reason: 'already-migrated' }
     }
     if (!legacyDbPath || !existsSync(legacyDbPath)) {
@@ -117,6 +462,17 @@ export class GGTermDatabase {
     let legacy: DatabaseSync | null = null
     try {
       legacy = new DatabaseSync(legacyDbPath, { readOnly: true })
+      const legacyVersion = legacy.prepare('PRAGMA user_version').get() as
+        | { user_version?: number | bigint }
+        | undefined
+      const legacyCipher =
+        Number(legacyVersion?.user_version ?? 0) >= DATA_ENCRYPTION_VERSION
+          ? new DbFieldCipher(resolveDatabaseEncryptionKey(legacyDbPath))
+          : null
+      const legacyText = (table: string, column: string, value: unknown): string => {
+        const text = String(value ?? '')
+        return legacyCipher ? legacyCipher.decryptString(text, `${table}.${column}`) : text
+      }
       const hasTable = (name: string): boolean =>
         Boolean(
           legacy!
@@ -190,6 +546,7 @@ export class GGTermDatabase {
              ${col(hostColumns, 'accounts_json', "'[]'")} AS accounts_json,
              ${col(hostColumns, 'addresses_json', "'[]'")} AS addresses_json,
              ${col(hostColumns, 'jump_chains_json', "'[]'")} AS jump_chains_json,
+             ${col(hostColumns, 'default_connection_mode', 'NULL')} AS default_connection_mode,
              ${col(hostColumns, 'is_pinned', '0')} AS is_pinned,
              ${col(hostColumns, 'last_used_at', '0')} AS last_used_at,
              ${col(hostColumns, 'created_at', '0')} AS created_at,
@@ -236,7 +593,11 @@ export class GGTermDatabase {
           if (!id) continue
           const result = insertFolder.run(
             id,
-            String(row.name ?? '未分组'),
+            this.encString(
+              'host_folders',
+              'name',
+              legacyText('host_folders', 'name', row.name ?? '未分组')
+            ),
             row.parent_id ? String(row.parent_id) : null,
             numberOr(row.created_at, Date.now()),
             numberOr(row.updated_at, numberOr(row.created_at, Date.now()))
@@ -248,9 +609,9 @@ export class GGTermDatabase {
         const insertHost = this.db.prepare(
           `INSERT OR IGNORE INTO hosts (
              id, alias, hostname, port, username, folder_id, auth_method,
-             accounts_json, addresses_json, jump_chains_json, is_pinned,
+             accounts_json, addresses_json, jump_chains_json, default_connection_mode, is_pinned,
              last_used_at, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         for (const row of hostRows) {
           const id = row.id ? String(row.id) : ''
@@ -260,15 +621,40 @@ export class GGTermDatabase {
           const updatedAt = numberOr(row.updated_at, createdAt)
           const result = insertHost.run(
             id,
-            String(row.alias ?? '未命名主机'),
-            String(row.hostname ?? ''),
+            this.encString(
+              'hosts',
+              'alias',
+              legacyText('hosts', 'alias', row.alias ?? '未命名主机')
+            ),
+            this.encString(
+              'hosts',
+              'hostname',
+              legacyText('hosts', 'hostname', row.hostname ?? '')
+            ),
             numberOr(row.port, 22),
-            String(row.username ?? 'root'),
+            this.encString(
+              'hosts',
+              'username',
+              legacyText('hosts', 'username', row.username ?? 'root')
+            ),
             folderId && validFolderIds.has(folderId) ? folderId : null,
             normalizeAuthMethod(row.auth_method),
-            arrayJson(row.accounts_json),
-            arrayJson(row.addresses_json),
-            arrayJson(row.jump_chains_json),
+            this.encString(
+              'hosts',
+              'accounts_json',
+              arrayJson(legacyText('hosts', 'accounts_json', row.accounts_json))
+            ),
+            this.encString(
+              'hosts',
+              'addresses_json',
+              arrayJson(legacyText('hosts', 'addresses_json', row.addresses_json))
+            ),
+            this.encString(
+              'hosts',
+              'jump_chains_json',
+              arrayJson(legacyText('hosts', 'jump_chains_json', row.jump_chains_json))
+            ),
+            normalizeHostDefaultConnectionMode(row.default_connection_mode) ?? null,
             Number(row.is_pinned ?? 0) ? 1 : 0,
             numberOr(row.last_used_at, updatedAt),
             createdAt,
@@ -289,12 +675,42 @@ export class GGTermDatabase {
           const createdAt = numberOr(row.created_at, Date.now())
           const result = insertProject.run(
             id,
-            String(row.name ?? '未命名项目'),
-            String(row.prompt ?? ''),
-            arrayJson(row.local_dirs_json),
-            arrayJson(row.local_files_json),
-            arrayJson(row.host_ids_json),
-            objectJson(row.host_account_scope_json),
+            this.encString(
+              'projects',
+              'name',
+              legacyText('projects', 'name', row.name ?? '未命名项目')
+            ),
+            this.encString(
+              'projects',
+              'prompt',
+              legacyText('projects', 'prompt', row.prompt ?? '')
+            ),
+            this.encString(
+              'projects',
+              'local_dirs_json',
+              arrayJson(legacyText('projects', 'local_dirs_json', row.local_dirs_json))
+            ),
+            this.encString(
+              'projects',
+              'local_files_json',
+              arrayJson(legacyText('projects', 'local_files_json', row.local_files_json))
+            ),
+            this.encString(
+              'projects',
+              'host_ids_json',
+              arrayJson(legacyText('projects', 'host_ids_json', row.host_ids_json))
+            ),
+            this.encString(
+              'projects',
+              'host_account_scope_json',
+              objectJson(
+                legacyText(
+                  'projects',
+                  'host_account_scope_json',
+                  row.host_account_scope_json
+                )
+              )
+            ),
             Number(row.is_pinned ?? 0) ? 1 : 0,
             Number(row.is_archived ?? 0) ? 1 : 0,
             createdAt,
@@ -318,6 +734,17 @@ export class GGTermDatabase {
           projects
         })
       )
+      try {
+        legacy.close()
+      } catch {
+        // Ignore close errors; protection below can retry.
+      }
+      legacy = null
+      try {
+        encryptLegacyPlaintextDatabase(legacyDbPath)
+      } catch {
+        // Retry on the next startup; assets are already stored in the current database.
+      }
       return { skipped: false, folders, hosts, projects }
     } catch (error) {
       return {
@@ -333,6 +760,360 @@ export class GGTermDatabase {
     }
   }
 
+  importEncryptedHostAssets(
+    payload: HostAssetsExportPayload
+  ): Extract<HostAssetsEncryptedImportResult, { ok: true }> {
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      const now = Date.now()
+      const existingFolders = this.listFolders()
+      const existingHosts = this.listHosts()
+      const folderIdMap = new Map<string, string>()
+      const usedFolderNamesByParent = new Map<string | null, Set<string>>()
+      for (const existing of existingFolders) {
+        const siblings = usedFolderNamesByParent.get(existing.parentId) ?? new Set<string>()
+        siblings.add(normalizeEntityNameKey(existing.name))
+        usedFolderNamesByParent.set(existing.parentId, siblings)
+      }
+      const insertFolder = this.db.prepare(
+        `INSERT INTO host_folders (id, name, parent_id, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?)`
+      )
+      let importedFolders = 0
+      let renamedFolders = 0
+      for (const folder of payload.folders) {
+        if (!folder || typeof folder.id !== 'string' || !folder.id.trim()) continue
+        const oldFolderId = folder.id
+        if (folderIdMap.has(oldFolderId)) continue
+        const newFolderId = randomUUID()
+        const parentNewId =
+          typeof folder.parentId === 'string' && folder.parentId
+            ? folderIdMap.get(folder.parentId) ?? null
+            : null
+        const siblings = usedFolderNamesByParent.get(parentNewId) ?? new Set<string>()
+        const baseName =
+          typeof folder.name === 'string' && folder.name.trim()
+            ? folder.name.trim()
+            : '未命名目录'
+        const folderName = makeUniqueEntityName(baseName, (key) => siblings.has(key))
+        if (folderName !== baseName) renamedFolders += 1
+        const createdAt =
+          Number.isFinite(folder.createdAt) && folder.createdAt > 0 ? folder.createdAt : now
+        const updatedAt =
+          Number.isFinite(folder.updatedAt) && folder.updatedAt > 0
+            ? folder.updatedAt
+            : createdAt
+        insertFolder.run(
+          newFolderId,
+          this.encString('host_folders', 'name', folderName),
+          parentNewId,
+          createdAt,
+          updatedAt
+        )
+        siblings.add(normalizeEntityNameKey(folderName))
+        usedFolderNamesByParent.set(parentNewId, siblings)
+        folderIdMap.set(oldFolderId, newFolderId)
+        importedFolders += 1
+      }
+
+      const hostIdMap = new Map<string, string>()
+      for (const host of payload.hosts) {
+        if (!host || typeof host.id !== 'string' || !host.id.trim()) continue
+        if (typeof host.hostname !== 'string' || !host.hostname.trim()) continue
+        if (hostIdMap.has(host.id)) continue
+        hostIdMap.set(host.id, randomUUID())
+      }
+
+      const usedHostNameKeys = new Set(
+        existingHosts.map((existing) => normalizeEntityNameKey(existing.alias))
+      )
+      const accountIdMapsByHost = new Map<string, Map<string, string>>()
+      let importedHosts = 0
+      let importedCredentialHosts = 0
+      let renamedHosts = 0
+
+      for (const host of payload.hosts) {
+        if (!host || typeof host.id !== 'string') continue
+        const newHostId = hostIdMap.get(host.id)
+        if (!newHostId) continue
+        const hostname = typeof host.hostname === 'string' ? host.hostname.trim() : ''
+        if (!hostname) continue
+        const folderId =
+          typeof host.folderId === 'string' && host.folderId
+            ? folderIdMap.get(host.folderId) ?? null
+            : null
+        const username =
+          typeof host.username === 'string' && host.username.trim()
+            ? host.username.trim()
+            : 'root'
+        const authMethod = normalizeAuthMethod(host.authMethod)
+        const port =
+          typeof host.port === 'number' &&
+          Number.isInteger(host.port) &&
+          host.port >= 1 &&
+          host.port <= 65535
+            ? host.port
+            : 22
+
+        const sourceAccounts: HostAccount[] =
+          Array.isArray(host.accounts) && host.accounts.length > 0
+            ? host.accounts
+            : [
+                {
+                  id: `${host.id}:default-account`,
+                  username,
+                  authMethod,
+                  isDefault: true
+                }
+              ]
+        const defaultAccountIndex = Math.max(
+          0,
+          sourceAccounts.findIndex((account) => account.isDefault)
+        )
+        const accountIdMap = new Map<string, string>()
+        const accounts: HostAccount[] = sourceAccounts.map((account, index) => {
+          const newAccountId = randomUUID()
+          if (account && typeof account.id === 'string' && account.id) {
+            accountIdMap.set(account.id, newAccountId)
+          }
+          const accountUsername =
+            account && typeof account.username === 'string' && account.username.trim()
+              ? account.username.trim()
+              : username
+          const accountAuthMethod = normalizeAuthMethod(account?.authMethod ?? authMethod)
+          const label =
+            account && typeof account.label === 'string' && account.label.trim()
+              ? account.label.trim()
+              : undefined
+          const password =
+            account && typeof account.password === 'string' && account.password.length > 0
+              ? account.password
+              : undefined
+          const privateKey =
+            account && typeof account.privateKey === 'string' && account.privateKey.length > 0
+              ? account.privateKey
+              : undefined
+          const privateKeyPath =
+            account &&
+            typeof account.privateKeyPath === 'string' &&
+            account.privateKeyPath.trim()
+              ? account.privateKeyPath
+              : undefined
+          return {
+            id: newAccountId,
+            ...(label ? { label } : {}),
+            username: accountUsername,
+            authMethod: accountAuthMethod,
+            ...(password !== undefined ? { password } : {}),
+            ...(privateKey !== undefined ? { privateKey } : {}),
+            ...(privateKeyPath ? { privateKeyPath } : {}),
+            isDefault: index === defaultAccountIndex
+          }
+        })
+        accountIdMapsByHost.set(host.id, accountIdMap)
+        if (
+          accounts.some(
+            (account) => Boolean(account.password || account.privateKey || account.privateKeyPath)
+          )
+        ) {
+          importedCredentialHosts += 1
+        }
+
+        const sourceAddresses: HostAddress[] =
+          Array.isArray(host.addresses) && host.addresses.length > 0
+            ? host.addresses
+            : [{ id: `${host.id}:default-address`, hostname, port, isDefault: true }]
+        const defaultAddressIndex = Math.max(
+          0,
+          sourceAddresses.findIndex((address) => address.isDefault)
+        )
+        const addressIdMap = new Map<string, string>()
+        const addresses: HostAddress[] = sourceAddresses.map((address, index) => {
+          const newAddressId = randomUUID()
+          if (address && typeof address.id === 'string' && address.id) {
+            addressIdMap.set(address.id, newAddressId)
+          }
+          const addressHostname =
+            address && typeof address.hostname === 'string' && address.hostname.trim()
+              ? address.hostname.trim()
+              : hostname
+          const addressPort =
+            address &&
+            typeof address.port === 'number' &&
+            Number.isInteger(address.port) &&
+            address.port >= 1 &&
+            address.port <= 65535
+              ? address.port
+              : port
+          const label =
+            address && typeof address.label === 'string' && address.label.trim()
+              ? address.label.trim()
+              : undefined
+          return {
+            id: newAddressId,
+            ...(label ? { label } : {}),
+            hostname: addressHostname,
+            port: addressPort,
+            isDefault: index === defaultAddressIndex
+          }
+        })
+
+        const jumpChains: JumpChain[] = []
+        for (const chain of Array.isArray(host.jumpChains) ? host.jumpChains : []) {
+          if (!chain || typeof chain !== 'object') continue
+          const addressId =
+            typeof chain.addressId === 'string' ? addressIdMap.get(chain.addressId) : undefined
+          if (!addressId) continue
+          const hopHostIds: string[] = []
+          for (const oldHopHostId of Array.isArray(chain.hopHostIds) ? chain.hopHostIds : []) {
+            const mapped =
+              typeof oldHopHostId === 'string' ? hostIdMap.get(oldHopHostId) : undefined
+            if (!mapped || mapped === newHostId || hopHostIds.includes(mapped)) continue
+            hopHostIds.push(mapped)
+          }
+          if (hopHostIds.length === 0) continue
+          const chainName =
+            typeof chain.name === 'string' && chain.name.trim()
+              ? chain.name.trim()
+              : `跳板链 ${jumpChains.length + 1}`
+          jumpChains.push({
+            id: randomUUID(),
+            name: chainName,
+            addressId,
+            hopHostIds,
+            ...(typeof chain.isDefault === 'boolean' ? { isDefault: chain.isDefault } : {})
+          })
+        }
+
+        const baseAlias =
+          typeof host.alias === 'string' && host.alias.trim() ? host.alias.trim() : hostname
+        const alias = makeUniqueEntityName(baseAlias, (key) => usedHostNameKeys.has(key))
+        if (alias !== baseAlias) renamedHosts += 1
+        usedHostNameKeys.add(normalizeEntityNameKey(alias))
+
+        const createdAt =
+          Number.isFinite(host.createdAt) && host.createdAt > 0 ? host.createdAt : now
+        const updatedAt =
+          Number.isFinite(host.updatedAt) && host.updatedAt > 0 ? host.updatedAt : createdAt
+        const lastUsedAt =
+          Number.isFinite(host.lastUsedAt) && host.lastUsedAt > 0
+            ? host.lastUsedAt
+            : updatedAt
+        const notes = normalizeHostNotes(host.notes ?? '')
+        const defaultConnectionMode = normalizeHostDefaultConnectionMode(
+          host.defaultConnectionMode
+        )
+        const record: HostRecord = {
+          id: newHostId,
+          alias,
+          hostname,
+          port,
+          username,
+          folderId,
+          ...(notes ? { notes } : {}),
+          authMethod,
+          accounts,
+          addresses,
+          ...(jumpChains.length > 0 ? { jumpChains } : {}),
+          ...(defaultConnectionMode ? { defaultConnectionMode } : {}),
+          isPinned: Boolean(host.isPinned),
+          activeSubAgentCount: 0,
+          lastUsedAt,
+          createdAt,
+          updatedAt
+        }
+        this.insertHost(record)
+        importedHosts += 1
+      }
+
+      let importedProjects = 0
+      for (const project of payload.projects) {
+        if (!project || typeof project.id !== 'string' || !project.id.trim()) continue
+        const hostIds: string[] = []
+        for (const oldHostId of Array.isArray(project.hostIds) ? project.hostIds : []) {
+          const mapped = typeof oldHostId === 'string' ? hostIdMap.get(oldHostId) : undefined
+          if (!mapped || hostIds.includes(mapped)) continue
+          hostIds.push(mapped)
+        }
+        let hostAccountScope: Record<string, string[]> | undefined
+        if (
+          project.hostAccountScope &&
+          typeof project.hostAccountScope === 'object' &&
+          !Array.isArray(project.hostAccountScope)
+        ) {
+          const scope: Record<string, string[]> = {}
+          for (const [oldHostId, oldAccountIds] of Object.entries(project.hostAccountScope)) {
+            const mappedHostId = hostIdMap.get(oldHostId)
+            const accountMap = accountIdMapsByHost.get(oldHostId)
+            if (!mappedHostId || !accountMap || !Array.isArray(oldAccountIds)) continue
+            const accountIds: string[] = []
+            for (const oldAccountId of oldAccountIds) {
+              if (typeof oldAccountId !== 'string') continue
+              const mapped = accountMap.get(oldAccountId)
+              if (!mapped || accountIds.includes(mapped)) continue
+              accountIds.push(mapped)
+            }
+            if (accountIds.length > 0) scope[mappedHostId] = accountIds
+          }
+          if (Object.keys(scope).length > 0) hostAccountScope = scope
+        }
+        const prompt = normalizeProjectPrompt(project.prompt)
+        const createdAt =
+          Number.isFinite(project.createdAt) && project.createdAt > 0 ? project.createdAt : now
+        const updatedAt =
+          Number.isFinite(project.updatedAt) && project.updatedAt > 0
+            ? project.updatedAt
+            : createdAt
+        const record: ProjectRecord = {
+          id: randomUUID(),
+          name:
+            typeof project.name === 'string' && project.name.trim()
+              ? project.name.trim()
+              : '未命名项目',
+          ...(prompt !== undefined ? { prompt } : {}),
+          localDirs: Array.isArray(project.localDirs)
+            ? project.localDirs.filter((item): item is string => typeof item === 'string' && item.length > 0)
+            : [],
+          localFiles: Array.isArray(project.localFiles)
+            ? project.localFiles.filter((item): item is string => typeof item === 'string' && item.length > 0)
+            : [],
+          hostIds,
+          ...(hostAccountScope ? { hostAccountScope } : {}),
+          isPinned: Boolean(project.isPinned),
+          isArchived: Boolean(project.isArchived),
+          activeSubAgentCount: 0,
+          createdAt,
+          updatedAt
+        }
+        this.insertProject(record)
+        importedProjects += 1
+      }
+
+      this.db.exec('COMMIT')
+
+      const warnings: string[] = []
+      const renamedParts: string[] = []
+      if (renamedHosts > 0) renamedParts.push(`${renamedHosts} 台主机`)
+      if (renamedFolders > 0) renamedParts.push(`${renamedFolders} 个目录`)
+      if (renamedParts.length > 0) {
+        warnings.push(
+          `导入时发现重名，已自动为 ${renamedParts.join('、')}追加编号（如 (1)、(2)）`
+        )
+      }
+      return {
+        ok: true,
+        importedHosts,
+        importedFolders,
+        importedProjects,
+        importedCredentialHosts,
+        warnings
+      }
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   listProjects(): ProjectRecord[] {
     const rows = this.db
       .prepare(
@@ -343,20 +1124,27 @@ export class GGTermDatabase {
       .all() as Array<Record<string, unknown>>
 
     return rows.map((row) => {
-      const scope = JSON.parse(String(row.host_account_scope_json || '{}')) as Record<
-        string,
-        string[]
-      >
+      const scope = JSON.parse(
+        this.decString('projects', 'host_account_scope_json', String(row.host_account_scope_json || '{}'))
+      ) as Record<string, string[]>
       const prompt = normalizeProjectPrompt(
-        typeof row.prompt === 'string' ? row.prompt : undefined
+        typeof row.prompt === 'string'
+          ? this.decString('projects', 'prompt', row.prompt)
+          : undefined
       )
       return {
         id: String(row.id),
-        name: String(row.name),
+        name: this.decString('projects', 'name', String(row.name)),
         ...(prompt !== undefined ? { prompt } : {}),
-        localDirs: JSON.parse(String(row.local_dirs_json)) as string[],
-        localFiles: JSON.parse(String(row.local_files_json || '[]')) as string[],
-        hostIds: JSON.parse(String(row.host_ids_json)) as string[],
+        localDirs: JSON.parse(
+          this.decString('projects', 'local_dirs_json', String(row.local_dirs_json))
+        ) as string[],
+        localFiles: JSON.parse(
+          this.decString('projects', 'local_files_json', String(row.local_files_json || '[]'))
+        ) as string[],
+        hostIds: JSON.parse(
+          this.decString('projects', 'host_ids_json', String(row.host_ids_json))
+        ) as string[],
         hostAccountScope: Object.keys(scope).length > 0 ? scope : undefined,
         isPinned: Boolean(row.is_pinned),
         isArchived: Boolean(row.is_archived),
@@ -376,12 +1164,20 @@ export class GGTermDatabase {
       )
       .run(
         project.id,
-        project.name,
-        prompt ?? '',
-        JSON.stringify(project.localDirs),
-        JSON.stringify(project.localFiles ?? []),
-        JSON.stringify(project.hostIds),
-        JSON.stringify(project.hostAccountScope ?? {}),
+        this.encString('projects', 'name', project.name),
+        this.encString('projects', 'prompt', prompt ?? ''),
+        this.encString('projects', 'local_dirs_json', JSON.stringify(project.localDirs)),
+        this.encString(
+          'projects',
+          'local_files_json',
+          JSON.stringify(project.localFiles ?? [])
+        ),
+        this.encString('projects', 'host_ids_json', JSON.stringify(project.hostIds)),
+        this.encString(
+          'projects',
+          'host_account_scope_json',
+          JSON.stringify(project.hostAccountScope ?? {})
+        ),
         project.isPinned ? 1 : 0,
         project.createdAt,
         project.updatedAt
@@ -416,12 +1212,16 @@ export class GGTermDatabase {
         `UPDATE projects SET name = ?, prompt = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, updated_at = ? WHERE id = ?`
       )
       .run(
-        updated.name,
-        updated.prompt ?? '',
-        JSON.stringify(updated.localDirs),
-        JSON.stringify(updated.localFiles),
-        JSON.stringify(updated.hostIds),
-        JSON.stringify(updated.hostAccountScope ?? {}),
+        this.encString('projects', 'name', updated.name),
+        this.encString('projects', 'prompt', updated.prompt ?? ''),
+        this.encString('projects', 'local_dirs_json', JSON.stringify(updated.localDirs)),
+        this.encString('projects', 'local_files_json', JSON.stringify(updated.localFiles)),
+        this.encString('projects', 'host_ids_json', JSON.stringify(updated.hostIds)),
+        this.encString(
+          'projects',
+          'host_account_scope_json',
+          JSON.stringify(updated.hostAccountScope ?? {})
+        ),
         updated.updatedAt,
         projectId
       )
@@ -444,10 +1244,22 @@ export class GGTermDatabase {
            WHERE project_id = ?`
         )
         .run(
-          JSON.stringify(updated.localDirs),
-          JSON.stringify(updated.localFiles),
-          JSON.stringify(updated.hostIds),
-          JSON.stringify(updated.hostAccountScope ?? {}),
+          this.encString(
+            'threads',
+            'local_dirs_json',
+            JSON.stringify(updated.localDirs)
+          ),
+          this.encString(
+            'threads',
+            'local_files_json',
+            JSON.stringify(updated.localFiles)
+          ),
+          this.encString('threads', 'host_ids_json', JSON.stringify(updated.hostIds)),
+          this.encString(
+            'threads',
+            'host_account_scope_json',
+            JSON.stringify(updated.hostAccountScope ?? {})
+          ),
           projectId
         )
     }
@@ -591,42 +1403,75 @@ export class GGTermDatabase {
     const rows = this.db
       .prepare(
         `SELECT id, name, parent_id, created_at, updated_at
-         FROM host_folders
-         ORDER BY name ASC`
+         FROM host_folders`
       )
       .all() as Array<Record<string, unknown>>
 
-    return rows.map((row) => ({
-      id: String(row.id),
-      name: String(row.name),
-      parentId: row.parent_id ? String(row.parent_id) : null,
-      createdAt: Number(row.created_at),
-      updatedAt: Number(row.updated_at)
-    }))
+    return rows
+      .map((row) => ({
+        id: String(row.id),
+        name: this.decString('host_folders', 'name', String(row.name)),
+        parentId: row.parent_id ? String(row.parent_id) : null,
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at)
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name))
   }
 
   insertFolder(folder: HostFolder): HostFolder {
+    const name = folder.name.trim()
+    if (!name) throw new Error('目录名称不能为空')
+    const nameKey = normalizeEntityNameKey(name)
+    const duplicate = this.listFolders().some(
+      (existing) =>
+        existing.parentId === folder.parentId && normalizeEntityNameKey(existing.name) === nameKey
+    )
+    if (duplicate) throw new Error(`同一父目录下已存在同名目录「${name}」`)
+    const normalized = { ...folder, name }
     this.db
       .prepare(
         `INSERT INTO host_folders (id, name, parent_id, created_at, updated_at)
          VALUES (?, ?, ?, ?, ?)`
       )
-      .run(folder.id, folder.name, folder.parentId, folder.createdAt, folder.updatedAt)
-    return folder
+      .run(
+        normalized.id,
+        this.encString('host_folders', 'name', normalized.name),
+        normalized.parentId,
+        normalized.createdAt,
+        normalized.updatedAt
+      )
+    return normalized
   }
 
   updateFolder(
     folderId: string,
     patch: { name?: string; parentId?: string | null }
   ): HostFolder | null {
-    const existing = this.listFolders().find((folder) => folder.id === folderId)
+    const allFolders = this.listFolders()
+    const existing = allFolders.find((folder) => folder.id === folderId)
     if (!existing) return null
     const nextName = patch.name !== undefined ? patch.name.trim() || existing.name : existing.name
     const nextParentId = patch.parentId !== undefined ? patch.parentId : existing.parentId
+    const nameChanged = normalizeEntityNameKey(nextName) !== normalizeEntityNameKey(existing.name)
+    if (nameChanged || nextParentId !== existing.parentId) {
+      const nextNameKey = normalizeEntityNameKey(nextName)
+      const duplicate = allFolders.some(
+        (folder) =>
+          folder.id !== folderId &&
+          folder.parentId === nextParentId &&
+          normalizeEntityNameKey(folder.name) === nextNameKey
+      )
+      if (duplicate) throw new Error(`同一父目录下已存在同名目录「${nextName}」`)
+    }
     const updatedAt = Date.now()
     this.db
       .prepare('UPDATE host_folders SET name = ?, parent_id = ?, updated_at = ? WHERE id = ?')
-      .run(nextName, nextParentId, updatedAt, folderId)
+      .run(
+        this.encString('host_folders', 'name', nextName),
+        nextParentId,
+        updatedAt,
+        folderId
+      )
     return this.listFolders().find((folder) => folder.id === folderId) ?? null
   }
 
@@ -638,33 +1483,41 @@ export class GGTermDatabase {
   listHosts(): HostRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, alias, hostname, port, username, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, notes_gzip, is_pinned, last_used_at, created_at, updated_at
+        `SELECT id, alias, hostname, port, username, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, default_connection_mode, notes_gzip, is_pinned, last_used_at, created_at, updated_at
          FROM hosts
          ORDER BY last_used_at DESC, updated_at DESC`
       )
       .all() as Array<Record<string, unknown>>
 
     return rows.map((row) => {
-      const rawAccounts = JSON.parse(String(row.accounts_json || '[]')) as HostAccount[]
+      const rawAccounts = JSON.parse(
+        this.decString('hosts', 'accounts_json', String(row.accounts_json || '[]'))
+      ) as HostAccount[]
       const accounts = rawAccounts.map((acc) => ({
         ...acc,
         authMethod: normalizeAuthMethod(acc.authMethod)
       }))
-      const addresses = JSON.parse(String(row.addresses_json || '[]')) as HostAddress[]
-      const jumpChains = JSON.parse(String(row.jump_chains_json || '[]')) as JumpChain[]
+      const addresses = JSON.parse(
+        this.decString('hosts', 'addresses_json', String(row.addresses_json || '[]'))
+      ) as HostAddress[]
+      const jumpChains = JSON.parse(
+        this.decString('hosts', 'jump_chains_json', String(row.jump_chains_json || '[]'))
+      ) as JumpChain[]
+      const defaultConnectionMode = normalizeHostDefaultConnectionMode(row.default_connection_mode)
       const notes = this.decodeHostNotes(row.notes_gzip)
       return {
         id: String(row.id),
-        alias: String(row.alias),
-        hostname: String(row.hostname),
+        alias: this.decString('hosts', 'alias', String(row.alias)),
+        hostname: this.decString('hosts', 'hostname', String(row.hostname)),
         port: Number(row.port),
-        username: String(row.username),
+        username: this.decString('hosts', 'username', String(row.username)),
         folderId: row.folder_id ? String(row.folder_id) : null,
         ...(notes ? { notes } : {}),
         authMethod: normalizeAuthMethod(row.auth_method),
         accounts: accounts.length > 0 ? accounts : undefined,
         addresses: addresses.length > 0 ? addresses : undefined,
         jumpChains: jumpChains.length > 0 ? jumpChains : undefined,
+        ...(defaultConnectionMode ? { defaultConnectionMode } : {}),
         isPinned: Boolean(row.is_pinned),
         activeSubAgentCount: 0,
         lastUsedAt: Number(row.last_used_at || row.updated_at),
@@ -678,57 +1531,103 @@ export class GGTermDatabase {
     const notes = normalizeHostNotes(host.notes)
     const notesError = getHostNotesValidationError(notes)
     if (notesError) throw new Error(notesError)
+    const alias = host.alias.trim()
+    if (!alias) throw new Error('主机名称不能为空')
+    const aliasKey = normalizeEntityNameKey(alias)
+    const duplicate = this.listHosts().some(
+      (existing) => normalizeEntityNameKey(existing.alias) === aliasKey
+    )
+    if (duplicate) throw new Error(`已存在同名主机「${alias}」`)
+    const defaultConnectionMode = normalizeHostDefaultConnectionMode(host.defaultConnectionMode)
+    const normalized = { ...host, alias }
+    if (defaultConnectionMode) normalized.defaultConnectionMode = defaultConnectionMode
+    else delete normalized.defaultConnectionMode
     this.db
       .prepare(
-        `INSERT INTO hosts (id, alias, hostname, port, username, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, notes_gzip, is_pinned, last_used_at, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO hosts (id, alias, hostname, port, username, folder_id, auth_method, accounts_json, addresses_json, jump_chains_json, default_connection_mode, notes_gzip, is_pinned, last_used_at, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
-        host.id,
-        host.alias,
-        host.hostname,
-        host.port,
-        host.username,
-        host.folderId,
-        host.authMethod,
-        JSON.stringify(host.accounts ?? []),
-        JSON.stringify(host.addresses ?? []),
-        JSON.stringify(host.jumpChains ?? []),
-        notes ? gzipSync(Buffer.from(notes, 'utf8')) : null,
-        host.isPinned ? 1 : 0,
-        host.lastUsedAt,
-        host.createdAt,
-        host.updatedAt
+        normalized.id,
+        this.encString('hosts', 'alias', normalized.alias),
+        this.encString('hosts', 'hostname', normalized.hostname),
+        normalized.port,
+        this.encString('hosts', 'username', normalized.username),
+        normalized.folderId,
+        normalized.authMethod,
+        this.encString('hosts', 'accounts_json', JSON.stringify(normalized.accounts ?? [])),
+        this.encString('hosts', 'addresses_json', JSON.stringify(normalized.addresses ?? [])),
+        this.encString(
+          'hosts',
+          'jump_chains_json',
+          JSON.stringify(normalized.jumpChains ?? [])
+        ),
+        defaultConnectionMode ?? null,
+        this.encodeHostNotes(notes),
+        normalized.isPinned ? 1 : 0,
+        normalized.lastUsedAt,
+        normalized.createdAt,
+        normalized.updatedAt
       )
-    return host
+    return normalized
   }
 
   updateHost(hostId: string, patch: Partial<CreateHostInput>): HostRecord | null {
-    const existing = this.listHosts().find((h) => h.id === hostId)
+    const allHosts = this.listHosts()
+    const existing = allHosts.find((h) => h.id === hostId)
     if (!existing) return null
     const now = Date.now()
+    const nextAlias = patch.alias !== undefined ? patch.alias.trim() : existing.alias
+    if (!nextAlias) throw new Error('主机名称不能为空')
+    if (
+      patch.alias !== undefined &&
+      normalizeEntityNameKey(nextAlias) !== normalizeEntityNameKey(existing.alias)
+    ) {
+      const nextAliasKey = normalizeEntityNameKey(nextAlias)
+      const duplicate = allHosts.some(
+        (host) => host.id !== hostId && normalizeEntityNameKey(host.alias) === nextAliasKey
+      )
+      if (duplicate) throw new Error(`已存在同名主机「${nextAlias}」`)
+    }
     const nextAccounts = patch.accounts !== undefined ? patch.accounts : existing.accounts
     const nextAddresses = patch.addresses !== undefined ? patch.addresses : existing.addresses
     const nextJumpChains = patch.jumpChains !== undefined ? patch.jumpChains : existing.jumpChains
+    const nextDefaultConnectionMode =
+      patch.defaultConnectionMode !== undefined
+        ? normalizeHostDefaultConnectionMode(patch.defaultConnectionMode)
+        : normalizeHostDefaultConnectionMode(existing.defaultConnectionMode)
     const nextFolderId = patch.folderId !== undefined ? patch.folderId : existing.folderId
     const nextNotes =
       patch.notes !== undefined ? normalizeHostNotes(patch.notes) : existing.notes ?? ''
     this.db
       .prepare(
         `UPDATE hosts
-         SET alias = ?, hostname = ?, port = ?, username = ?, folder_id = ?, auth_method = ?, accounts_json = ?, addresses_json = ?, jump_chains_json = ?, notes_gzip = ?, updated_at = ?
+         SET alias = ?, hostname = ?, port = ?, username = ?, folder_id = ?, auth_method = ?, accounts_json = ?, addresses_json = ?, jump_chains_json = ?, default_connection_mode = ?, notes_gzip = ?, updated_at = ?
          WHERE id = ?`
       )
       .run(
-        patch.alias !== undefined ? patch.alias : existing.alias,
-        patch.hostname !== undefined ? patch.hostname : existing.hostname,
+        this.encString('hosts', 'alias', nextAlias),
+        this.encString(
+          'hosts',
+          'hostname',
+          patch.hostname !== undefined ? patch.hostname : existing.hostname
+        ),
         patch.port !== undefined ? patch.port : existing.port,
-        patch.username !== undefined ? patch.username : existing.username,
+        this.encString(
+          'hosts',
+          'username',
+          patch.username !== undefined ? patch.username : existing.username
+        ),
         nextFolderId,
         patch.authMethod !== undefined ? patch.authMethod : existing.authMethod,
-        JSON.stringify(nextAccounts ?? []),
-        JSON.stringify(nextAddresses ?? []),
-        JSON.stringify(nextJumpChains ?? []),
+        this.encString('hosts', 'accounts_json', JSON.stringify(nextAccounts ?? [])),
+        this.encString('hosts', 'addresses_json', JSON.stringify(nextAddresses ?? [])),
+        this.encString(
+          'hosts',
+          'jump_chains_json',
+          JSON.stringify(nextJumpChains ?? [])
+        ),
+        nextDefaultConnectionMode ?? null,
         this.encodeHostNotes(nextNotes),
         now,
         hostId
@@ -739,7 +1638,8 @@ export class GGTermDatabase {
   private decodeHostNotes(value: unknown): string {
     if (!(value instanceof Uint8Array) || value.byteLength === 0) return ''
     try {
-      return normalizeHostNotes(gunzipSync(Buffer.from(value)).toString('utf8'))
+      const decrypted = this.decBlob('hosts', 'notes_gzip', value)
+      return normalizeHostNotes(gunzipSync(decrypted).toString('utf8'))
     } catch {
       return ''
     }
@@ -749,7 +1649,9 @@ export class GGTermDatabase {
     const notes = normalizeHostNotes(value)
     const notesError = getHostNotesValidationError(notes)
     if (notesError) throw new Error(notesError)
-    return notes ? gzipSync(Buffer.from(notes, 'utf8')) : null
+    return notes
+      ? this.encBlob('hosts', 'notes_gzip', gzipSync(Buffer.from(notes, 'utf8')))
+      : null
   }
 
   deleteHost(hostId: string): boolean {
@@ -779,6 +1681,47 @@ export class GGTermDatabase {
     return this.listHosts().find((h) => h.id === hostId) ?? null
   }
 
+  moveHostsToFolder(
+    hostIds: readonly string[],
+    targetFolderId: string | null
+  ): { hosts: HostRecord[]; folders: HostFolder[] } | null {
+    const ids = new Set(hostIds)
+    this.db.exec('BEGIN IMMEDIATE')
+    try {
+      if (
+        targetFolderId !== null &&
+        !this.listFolders().some((folder) => folder.id === targetFolderId)
+      ) {
+        this.db.exec('ROLLBACK')
+        return null
+      }
+
+      const allHosts = this.listHosts()
+      const byId = new Map(allHosts.map((host) => [host.id, host]))
+      const selectedHosts = Array.from(ids, (id) => byId.get(id))
+        .filter((host): host is HostRecord => Boolean(host))
+      const moving = selectedHosts.filter((host) => host.folderId !== targetFolderId)
+      if (moving.length > 0) {
+        const now = Date.now()
+        const updateFolderId = this.db.prepare(
+          'UPDATE hosts SET folder_id = ?, updated_at = ? WHERE id = ?'
+        )
+        for (const host of moving) {
+          updateFolderId.run(targetFolderId, now, host.id)
+        }
+      }
+      this.db.exec('COMMIT')
+
+      return {
+        hosts: this.listHosts().filter((host) => ids.has(host.id)),
+        folders: []
+      }
+    } catch (error) {
+      this.db.exec('ROLLBACK')
+      throw error
+    }
+  }
+
   listThreads(): ThreadRecord[] {
     const rows = this.db
       .prepare(
@@ -789,17 +1732,26 @@ export class GGTermDatabase {
       .all() as Array<Record<string, unknown>>
 
     return rows.map((row) => {
-      const scope = JSON.parse(String(row.host_account_scope_json || '{}')) as Record<
-        string,
-        string[]
-      >
+      const scope = JSON.parse(
+        this.decString(
+          'threads',
+          'host_account_scope_json',
+          String(row.host_account_scope_json || '{}')
+        )
+      ) as Record<string, string[]>
       return {
         id: String(row.id),
-        title: String(row.title),
+        title: this.decString('threads', 'title', String(row.title)),
         projectId: row.project_id ? String(row.project_id) : null,
-        localDirs: JSON.parse(String(row.local_dirs_json || '[]')) as string[],
-        localFiles: JSON.parse(String(row.local_files_json || '[]')) as string[],
-        hostIds: JSON.parse(String(row.host_ids_json)) as string[],
+        localDirs: JSON.parse(
+          this.decString('threads', 'local_dirs_json', String(row.local_dirs_json || '[]'))
+        ) as string[],
+        localFiles: JSON.parse(
+          this.decString('threads', 'local_files_json', String(row.local_files_json || '[]'))
+        ) as string[],
+        hostIds: JSON.parse(
+          this.decString('threads', 'host_ids_json', String(row.host_ids_json))
+        ) as string[],
         hostAccountScope: Object.keys(scope).length > 0 ? scope : undefined,
         ...(row.model_id ? { modelId: String(row.model_id) } : {}),
         modelChanges: JSON.parse(String(row.model_changes_json)),
@@ -837,12 +1789,20 @@ export class GGTermDatabase {
       )
       .run(
         thread.id,
-        thread.title,
+        this.encString('threads', 'title', thread.title),
         thread.projectId,
-        JSON.stringify(thread.localDirs),
-        JSON.stringify(thread.localFiles ?? []),
-        JSON.stringify(thread.hostIds),
-        JSON.stringify(thread.hostAccountScope ?? {}),
+        this.encString('threads', 'local_dirs_json', JSON.stringify(thread.localDirs)),
+        this.encString(
+          'threads',
+          'local_files_json',
+          JSON.stringify(thread.localFiles ?? [])
+        ),
+        this.encString('threads', 'host_ids_json', JSON.stringify(thread.hostIds)),
+        this.encString(
+          'threads',
+          'host_account_scope_json',
+          JSON.stringify(thread.hostAccountScope ?? {})
+        ),
         thread.modelId ?? null,
         thread.reasoningEffort ? normalizeReasoningEffort(thread.reasoningEffort) : null,
         JSON.stringify(thread.modelChanges ?? []),
@@ -931,12 +1891,16 @@ export class GGTermDatabase {
            WHERE id = ?`
         )
         .run(
-          nextTitle,
+          this.encString('threads', 'title', nextTitle),
           nextProjectId,
-          JSON.stringify(nextLocalDirs),
-          JSON.stringify(nextLocalFiles),
-          JSON.stringify(nextHostIds),
-          JSON.stringify(nextHostAccountScope ?? {}),
+          this.encString('threads', 'local_dirs_json', JSON.stringify(nextLocalDirs)),
+          this.encString('threads', 'local_files_json', JSON.stringify(nextLocalFiles)),
+          this.encString('threads', 'host_ids_json', JSON.stringify(nextHostIds)),
+          this.encString(
+            'threads',
+            'host_account_scope_json',
+            JSON.stringify(nextHostAccountScope ?? {})
+          ),
           nextModelId ?? null,
           nextReasoningEffort ?? null,
           JSON.stringify(modelChanges),
@@ -1018,13 +1982,15 @@ export class GGTermDatabase {
         snapshot.threadId ?? null,
         snapshot.kind,
         snapshot.hostId,
-        snapshot.hostAlias,
-        snapshot.command,
-        snapshot.cwd ?? null,
+        this.encString('exec_sessions', 'host_alias', snapshot.hostAlias),
+        this.encString('exec_sessions', 'command', snapshot.command),
+        snapshot.cwd !== undefined && snapshot.cwd !== null
+          ? this.encString('exec_sessions', 'cwd', snapshot.cwd)
+          : null,
         snapshot.tty ? 1 : 0,
         snapshot.running ? 1 : 0,
         snapshot.exitCode,
-        snapshot.transcript,
+        this.encString('exec_sessions', 'transcript', snapshot.transcript),
         snapshot.createdAt,
         snapshot.lastActivityAt
       )
@@ -1055,16 +2021,22 @@ export class GGTermDatabase {
       threadId: row.thread_id ? String(row.thread_id) : null,
       kind: row.kind === 'local' ? 'local' : 'remote',
       hostId: String(row.host_id || ''),
-      hostAlias: String(row.host_alias || ''),
-      command: String(row.command || ''),
-      cwd: row.cwd ? String(row.cwd) : undefined,
+      hostAlias: this.decString('exec_sessions', 'host_alias', String(row.host_alias || '')),
+      command: this.decString('exec_sessions', 'command', String(row.command || '')),
+      cwd: row.cwd
+        ? this.decString('exec_sessions', 'cwd', String(row.cwd))
+        : undefined,
       tty: Boolean(row.tty),
       running: Boolean(row.running),
       exitCode:
         row.exit_code === null || row.exit_code === undefined
           ? null
           : Number(row.exit_code),
-      transcript: Buffer.from(row.transcript as Uint8Array).toString('utf8'),
+      transcript: this.decString(
+        'exec_sessions',
+        'transcript',
+        Buffer.from(row.transcript as Uint8Array).toString('utf8')
+      ),
       createdAt: Number(row.created_at),
       lastActivityAt: Number(row.last_activity_at)
     }
@@ -1073,7 +2045,7 @@ export class GGTermDatabase {
   setThreadAutoTitle(threadId: string, title: string, round: number): ThreadRecord | null {
     const res = this.db
       .prepare('UPDATE threads SET title = ?, title_auto_round = ? WHERE id = ?')
-      .run(title, round, threadId)
+      .run(this.encString('threads', 'title', title), round, threadId)
     if (Number(res.changes) === 0) return null
     return this.listThreads().find((t) => t.id === threadId) ?? null
   }
@@ -1107,7 +2079,15 @@ export class GGTermDatabase {
     if (!row) return null
     return {
       projectId: row.project_id ?? null,
-      ...(row.project_name ? { projectName: row.project_name } : {}),
+      ...(row.project_name
+        ? {
+            projectName: this.decString(
+              'thread_project_scopes',
+              'project_name',
+              row.project_name
+            )
+          }
+        : {}),
       ...(row.prompt_hash ? { promptHash: row.prompt_hash } : {})
     }
   }
@@ -1126,7 +2106,9 @@ export class GGTermDatabase {
       .run(
         threadId,
         scope.projectId,
-        scope.projectName ?? null,
+        scope.projectName !== undefined
+          ? this.encString('thread_project_scopes', 'project_name', scope.projectName)
+          : null,
         scope.promptHash ?? null,
         Date.now()
       )
@@ -1291,11 +2273,12 @@ export class GGTermDatabase {
     const codec = String(row.parts_codec ?? 'json')
     if (codec === 'zstd') {
       if (!(row.parts_blob instanceof Uint8Array)) return []
+      const compressed = this.decBlob('messages', 'parts_blob', row.parts_blob)
       return JSON.parse(
-        zstdDecompressSync(Buffer.from(row.parts_blob)).toString('utf8')
+        zstdDecompressSync(compressed).toString('utf8')
       ) as MessagePart[]
     }
-    const json = String(row.parts_json ?? '')
+    const json = this.decString('messages', 'parts_json', String(row.parts_json ?? ''))
     return json ? (JSON.parse(json) as MessagePart[]) : []
   }
 
@@ -1317,7 +2300,7 @@ export class GGTermDatabase {
         message.id,
         message.threadId,
         message.role,
-        JSON.stringify(message.parts),
+        this.encString('messages', 'parts_json', JSON.stringify(message.parts)),
         message.createdAt,
         message.completedAt ?? null,
         message.isStreaming ? 1 : 0,
@@ -1348,9 +2331,13 @@ export class GGTermDatabase {
     for (const row of rows) {
       if (String(row.parts_codec ?? 'json') === 'zstd') continue
       if (Number(row.is_streaming ?? 0) === 1) continue
-      const json = String(row.parts_json ?? '')
+      const json = this.decString('messages', 'parts_json', String(row.parts_json ?? ''))
       if (Buffer.byteLength(json, 'utf8') < minBytes) continue
-      const blob = zstdCompressSync(Buffer.from(json, 'utf8'))
+      const blob = this.encBlob(
+        'messages',
+        'parts_blob',
+        zstdCompressSync(Buffer.from(json, 'utf8'))
+      )
       update.run(blob, String(row.id))
       compressed += 1
     }
@@ -1396,17 +2383,39 @@ export class GGTermDatabase {
     return rows.map((row) => ({
       id: String(row.id),
       threadId: String(row.thread_id),
-      title: String(row.title),
-      ...(row.role ? { role: String(row.role) } : {}),
+      title: this.decString('subagent_runs', 'title', String(row.title)),
+      ...(row.role
+        ? { role: this.decString('subagent_runs', 'role', String(row.role)) }
+        : {}),
       hostId: String(row.host_id),
-      hostAlias: String(row.host_alias),
+      hostAlias: this.decString('subagent_runs', 'host_alias', String(row.host_alias)),
       ...(row.model_id ? { modelId: String(row.model_id) } : {}),
-      ...(row.model_label ? { modelLabel: String(row.model_label) } : {}),
+      ...(row.model_label
+        ? {
+            modelLabel: this.decString(
+              'subagent_runs',
+              'model_label',
+              String(row.model_label)
+            )
+          }
+        : {}),
       status: row.status as SubAgentRun['status'],
-      steps: JSON.parse(String(row.steps_json)) as SubAgentStep[],
-      ...(row.result_summary ? { resultSummary: String(row.result_summary) } : {}),
+      steps: JSON.parse(
+        this.decString('subagent_runs', 'steps_json', String(row.steps_json))
+      ) as SubAgentStep[],
+      ...(row.result_summary
+        ? {
+            resultSummary: this.decString(
+              'subagent_runs',
+              'result_summary',
+              String(row.result_summary)
+            )
+          }
+        : {}),
       messages: row.messages_json
-        ? (JSON.parse(String(row.messages_json)) as SubAgentMessage[])
+        ? (JSON.parse(
+            this.decString('subagent_runs', 'messages_json', String(row.messages_json))
+          ) as SubAgentMessage[])
         : [],
       startedAt: Number(row.started_at),
       updatedAt: Number(row.updated_at)
@@ -1432,16 +2441,26 @@ export class GGTermDatabase {
       .run(
         run.id,
         run.threadId,
-        run.title,
-        run.role ?? null,
+        this.encString('subagent_runs', 'title', run.title),
+        run.role !== undefined
+          ? this.encString('subagent_runs', 'role', run.role)
+          : null,
         run.hostId,
-        run.hostAlias,
+        this.encString('subagent_runs', 'host_alias', run.hostAlias),
         run.modelId ?? null,
-        run.modelLabel ?? null,
+        run.modelLabel !== undefined
+          ? this.encString('subagent_runs', 'model_label', run.modelLabel)
+          : null,
         run.status,
-        JSON.stringify(run.steps),
-        run.resultSummary ?? null,
-        JSON.stringify(run.messages ?? []),
+        this.encString('subagent_runs', 'steps_json', JSON.stringify(run.steps)),
+        run.resultSummary !== undefined
+          ? this.encString('subagent_runs', 'result_summary', run.resultSummary)
+          : null,
+        this.encString(
+          'subagent_runs',
+          'messages_json',
+          JSON.stringify(run.messages ?? [])
+        ),
         run.startedAt,
         run.updatedAt
       )
@@ -1454,14 +2473,16 @@ export class GGTermDatabase {
       messageId: row.message_id ? String(row.message_id) : undefined,
       toolCallId: row.tool_call_id ? String(row.tool_call_id) : undefined,
       hostId: String(row.host_id),
-      hostAlias: String(row.host_alias),
+      hostAlias: this.decString('audit_logs', 'host_alias', String(row.host_alias)),
       timestamp: String(row.timestamp_label),
-      command: String(row.command),
-      summary: String(row.summary),
+      command: this.decString('audit_logs', 'command', String(row.command)),
+      summary: this.decString('audit_logs', 'summary', String(row.summary)),
       category: row.category as AuditLogEntry['category'],
       status: row.status as AuditLogEntry['status'],
       sessionId: row.session_id ? String(row.session_id) : undefined,
-      outputPreview: row.output_preview ? String(row.output_preview) : undefined,
+      outputPreview: row.output_preview
+        ? this.decString('audit_logs', 'output_preview', String(row.output_preview))
+        : undefined,
       outputSize:
         row.output_size !== null && row.output_size !== undefined
           ? Number(row.output_size)
@@ -1482,19 +2503,26 @@ export class GGTermDatabase {
     if (outputPath && threadId) {
       try {
         const filePath = join(getSessionResourceDir(threadId), outputPath)
-        return gunzipSync(readFileSync(filePath)).toString('utf8')
+        const decrypted = this.cipher.decryptBuffer(
+          readFileSync(filePath),
+          'audit_logs.output_file'
+        )
+        return gunzipSync(decrypted).toString('utf8')
       } catch {
         // Fall through to inline output/preview when an externalized file is missing.
       }
     }
     if (row.output_gzip instanceof Uint8Array) {
       try {
-        return gunzipSync(Buffer.from(row.output_gzip)).toString('utf8')
+        const decrypted = this.decBlob('audit_logs', 'output_gzip', row.output_gzip)
+        return gunzipSync(decrypted).toString('utf8')
       } catch {
         // Fall through to the preview when no inline output is stored.
       }
     }
-    return row.output_preview ? String(row.output_preview) : null
+    return row.output_preview
+      ? this.decString('audit_logs', 'output_preview', String(row.output_preview))
+      : null
   }
 
   private buildAuditLogWhere(
@@ -1567,7 +2595,11 @@ export class GGTermDatabase {
       )
       .all(...whereParams) as Array<Record<string, unknown>>
     const matchedRows = rows.filter((row) => {
-      const metadata = [row.host_alias, row.command, row.summary]
+      const metadata = [
+        this.decString('audit_logs', 'host_alias', String(row.host_alias ?? '')),
+        this.decString('audit_logs', 'command', String(row.command ?? '')),
+        this.decString('audit_logs', 'summary', String(row.summary ?? ''))
+      ]
         .map((value) => (value === null || value === undefined ? '' : String(value).toLowerCase()))
         .join('\n')
       if (metadata.includes(query)) return true
@@ -1664,6 +2696,8 @@ export class GGTermDatabase {
       (entry.output !== undefined ? entry.output.length : undefined)
     let outputPath: string | null = null
     let storedOutput = compressedOutput
+      ? this.encBlob('audit_logs', 'output_gzip', compressedOutput)
+      : null
     if (
       entry.threadId &&
       compressedOutput &&
@@ -1673,11 +2707,14 @@ export class GGTermDatabase {
         const auditArtifactsDir = join(getSessionArtifactsDir(entry.threadId), 'audit')
         mkdirSync(auditArtifactsDir, { recursive: true, mode: 0o700 })
         outputPath = `artifacts/audit/${entry.id}.gz`
-        writeFileSync(join(getSessionResourceDir(entry.threadId), outputPath), compressedOutput)
+        writeFileSync(
+          join(getSessionResourceDir(entry.threadId), outputPath),
+          this.cipher.encryptBuffer(compressedOutput, 'audit_logs.output_file')
+        )
         storedOutput = null
       } catch {
         outputPath = null
-        storedOutput = compressedOutput
+        storedOutput = this.encBlob('audit_logs', 'output_gzip', compressedOutput)
       }
     }
 
@@ -1713,14 +2750,16 @@ export class GGTermDatabase {
         entry.messageId ?? null,
         entry.toolCallId ?? null,
         entry.hostId,
-        entry.hostAlias,
+        this.encString('audit_logs', 'host_alias', entry.hostAlias),
         entry.timestamp,
-        entry.command,
-        entry.summary,
+        this.encString('audit_logs', 'command', entry.command),
+        this.encString('audit_logs', 'summary', entry.summary),
         entry.category,
         entry.status,
         entry.sessionId ?? null,
-        entry.outputPreview ?? null,
+        entry.outputPreview !== undefined
+          ? this.encString('audit_logs', 'output_preview', entry.outputPreview)
+          : null,
         storedOutput,
         outputPath,
         outputSize ?? null,
@@ -1747,7 +2786,7 @@ export class GGTermDatabase {
          VALUES (?, ?, ?)
          ON CONFLICT(key) DO UPDATE SET value_json = excluded.value_json, updated_at = excluded.updated_at`
       )
-      .run(key, valueJson, Date.now())
+      .run(key, this.encString('app_settings', 'value_json', valueJson), Date.now())
   }
 
   getSettings(): AppSettings {
@@ -1758,7 +2797,9 @@ export class GGTermDatabase {
     if (!row?.value_json) {
       return { ...DEFAULT_APP_SETTINGS }
     }
-    const stored = JSON.parse(row.value_json) as Partial<AppSettings>
+    const stored = JSON.parse(
+      this.decString('app_settings', 'value_json', row.value_json)
+    ) as Partial<AppSettings>
     const merged: AppSettings = {
       ...DEFAULT_APP_SETTINGS,
       ...stored
@@ -1790,7 +2831,9 @@ export class GGTermDatabase {
     const row = this.db
       .prepare('SELECT value_json FROM app_settings WHERE key = ?')
       .get(key) as { value_json?: string } | undefined
-    return row?.value_json ?? null
+    return row?.value_json
+      ? this.decString('app_settings', 'value_json', row.value_json)
+      : null
   }
 
   saveSecret(key: string, value: string | null): void {
@@ -1820,7 +2863,11 @@ export class GGTermDatabase {
     if (!row?.prefix_hash || !row.summary_text) return null
     return {
       prefixHash: String(row.prefix_hash),
-      summaryText: String(row.summary_text),
+      summaryText: this.decString(
+        'context_summaries',
+        'summary_text',
+        String(row.summary_text)
+      ),
       compactedMessageCount: Number(row.compacted_message_count ?? 0),
       estimatedTokens: Number(row.estimated_tokens ?? 0),
       updatedAt: Number(row.updated_at ?? 0)
@@ -1845,6 +2892,13 @@ export class GGTermDatabase {
            estimated_tokens = excluded.estimated_tokens,
            updated_at = excluded.updated_at`
       )
-      .run(threadId, prefixHash, summaryText, compactedMessageCount, estimatedTokens, Date.now())
+      .run(
+        threadId,
+        prefixHash,
+        this.encString('context_summaries', 'summary_text', summaryText),
+        compactedMessageCount,
+        estimatedTokens,
+        Date.now()
+      )
   }
 }

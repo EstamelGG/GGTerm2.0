@@ -1,0 +1,47 @@
+import type { ShellRemoteProgressEvent } from '@shared/ipc'
+
+let nextShellConnectionAttemptSequence = 0
+
+export function createShellConnectionAttemptId(paneKey: string): string {
+  nextShellConnectionAttemptSequence += 1
+  return `${paneKey}:${Date.now().toString(36)}:${nextShellConnectionAttemptSequence.toString(36)}`
+}
+
+export class ShellConnectionProgressTracker {
+  private activeAttempt: { attemptId: string; targetLabel: string } | null = null
+  private readonly emitted = new Set<string>()
+
+  start(attemptId: string, targetLabel: string): string | null {
+    if (!attemptId) return null
+    if (this.activeAttempt?.attemptId === attemptId) return null
+    this.activeAttempt = { attemptId, targetLabel }
+    this.emitted.clear()
+    const key = `${attemptId}:start`
+    if (this.emitted.has(key)) return null
+    this.emitted.add(key)
+    return `正在连接 ${targetLabel}`
+  }
+
+  retry(event: ShellRemoteProgressEvent): string | null {
+    const active = this.activeAttempt
+    if (!active || active.attemptId !== event.attemptId) return null
+    if (
+      !Number.isInteger(event.attempt) ||
+      !Number.isInteger(event.totalAttempts) ||
+      event.attempt < 2 ||
+      event.totalAttempts < event.attempt
+    ) {
+      return null
+    }
+    const key = `${event.attemptId}:retry:${event.attempt}`
+    if (this.emitted.has(key)) return null
+    this.emitted.add(key)
+    return `正在重试连接 ${active.targetLabel}（第 ${event.attempt}/${event.totalAttempts} 次尝试）`
+  }
+
+  clear(attemptId: string): void {
+    if (this.activeAttempt?.attemptId !== attemptId) return
+    this.activeAttempt = null
+    this.emitted.clear()
+  }
+}

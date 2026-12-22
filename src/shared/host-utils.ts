@@ -1,4 +1,11 @@
-import type { HostAccount, HostAddress, HostFolder, HostRecord, JumpChain } from './types'
+import type {
+  HostAccount,
+  HostAddress,
+  HostDefaultConnectionMode,
+  HostFolder,
+  HostRecord,
+  JumpChain
+} from './types'
 import type { TestConnectionHopInput } from './ipc'
 
 export const LOCAL_EXECUTION_HOST_ID = '-1'
@@ -49,7 +56,16 @@ export function getHostJumpChains(host: HostRecord): JumpChain[] {
   return host.jumpChains ?? []
 }
 
+export function normalizeHostDefaultConnectionMode(
+  value: unknown
+): HostDefaultConnectionMode | undefined {
+  return value === 'direct' || value === 'jump' ? value : undefined
+}
+
 export function getDefaultHostJumpChain(host: HostRecord): JumpChain | undefined {
+  if (normalizeHostDefaultConnectionMode(host.defaultConnectionMode) === 'direct') {
+    return undefined
+  }
   const usableChains = getHostJumpChains(host).filter((chain) => chain.hopHostIds.length > 0)
   return usableChains.find((chain) => chain.isDefault) ?? usableChains[0]
 }
@@ -99,6 +115,7 @@ export interface AgentHostSummary {
   id: string
   alias: string
   notes: string
+  defaultConnectionMode: HostDefaultConnectionMode
   defaultAddressId: string
   defaultAccountId: string
   addresses: Array<{
@@ -145,6 +162,7 @@ export function describeHostForAgent(
     id: host.id,
     alias: host.alias,
     notes: normalizeHostNotes(host.notes),
+    defaultConnectionMode: defaultJumpChain ? 'jump' : 'direct',
     defaultAddressId: defaultAddr.id,
     defaultAccountId: defaultAcc.id,
     addresses: addresses.map((a) => ({

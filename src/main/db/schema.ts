@@ -5,6 +5,7 @@ PRAGMA foreign_keys = ON;
 PRAGMA busy_timeout = 5000;
 PRAGMA auto_vacuum = INCREMENTAL;
 PRAGMA journal_size_limit = 67108864;
+PRAGMA secure_delete = ON;
 
 CREATE TABLE IF NOT EXISTS host_folders (
   id TEXT PRIMARY KEY,
@@ -26,6 +27,7 @@ CREATE TABLE IF NOT EXISTS hosts (
   accounts_json TEXT NOT NULL DEFAULT '[]',
   addresses_json TEXT NOT NULL DEFAULT '[]',
   jump_chains_json TEXT NOT NULL DEFAULT '[]',
+  default_connection_mode TEXT,
   notes_gzip BLOB,
   is_pinned INTEGER NOT NULL DEFAULT 0,
   last_used_at INTEGER NOT NULL DEFAULT 0,

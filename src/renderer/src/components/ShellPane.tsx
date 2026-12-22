@@ -2,11 +2,9 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   getHostAccounts,
   getDefaultHostJumpChain,
-  getDefaultHostAddress,
-  getHostAddresses,
-  getHostJumpChains
+  getDefaultHostAddress
 } from '@shared/host-utils'
-import type { HostAddress, HostFolder, HostRecord } from '@shared/types'
+import type { HostFolder, HostRecord } from '@shared/types'
 import { getBridge } from '../state/bridge'
 import {
   getShellPaneSnapshot,
@@ -21,22 +19,15 @@ import {
   observeTerminal,
   type CachedShellTerminal
 } from '../state/shell-terminals'
+import {
+  createShellConnectionAttemptId,
+  ShellConnectionProgressTracker
+} from '../utils/shell-connection-progress'
+import { buildShellRouteOptions, type ShellRouteOption } from '../utils/shell-routes'
 import { ActivityRingIcon, HostNodeIcon, TerminalPromptIcon } from './Icons'
 import { RemoteShellQuickConnect } from './RemoteShellQuickConnect'
 import { Select, type SelectOption } from './Select'
-
-interface ShellRouteOption {
-  id: string
-  kind: 'direct' | 'jump'
-  targetId: string
-  label: string
-  detail: string
-  sublabel: string
-  address: HostAddress
-  hopHostIds: string[]
-  hostname: string
-  port: number
-}
+import { ShellErrorToast } from './ShellErrorToast'
 
 interface ShellPaneProps {
   paneKey: string
@@ -126,48 +117,13 @@ export function ShellPane({
     [activeHost?.id]
   )
 
-  const routeOptions = useMemo<ShellRouteOption[]>(() => {
-    if (!activeHost) return []
-    const hostMap = new Map((allHosts.length > 0 ? allHosts : hosts).map((h) => [h.id, h.alias]))
-    const addrs = getHostAddresses(activeHost)
-    const defaultAddr = getDefaultHostAddress(activeHost)
-    const orderedAddrs = [defaultAddr, ...addrs.filter((a) => a.id !== defaultAddr.id)]
-    const addrMap = new Map(addrs.map((a) => [a.id, a]))
-    const list: ShellRouteOption[] = orderedAddrs.map((addr) => {
-      const routeId = `direct:${addr.id}`
-      return {
-        id: routeId,
-        kind: 'direct' as const,
-        targetId: addr.id,
-        label: `直连 · ${addr.label || addr.hostname}`,
-        detail: `${addr.hostname}:${addr.port}`,
-        sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${addr.hostname}:${addr.port}`,
-        address: addr,
-        hopHostIds: [],
-        hostname: addr.hostname,
-        port: addr.port
-      }
-    })
-    for (const chain of getHostJumpChains(activeHost)) {
-      const targetAddr = addrMap.get(chain.addressId) ?? defaultAddr
-      const hops = chain.hopHostIds.map((id) => hostMap.get(id) ?? id).join(' → ')
-      const routeDetail = `${hops ? `${hops} → ` : ''}${targetAddr.hostname}:${targetAddr.port}`
-      const routeId = `jump:${chain.id}`
-      list.push({
-        id: routeId,
-        kind: 'jump' as const,
-        targetId: chain.id,
-        label: `${chain.name} (${hops || '直连'} → ${targetAddr.label || targetAddr.hostname})`,
-        detail: routeDetail,
-        sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${routeDetail}`,
-        address: targetAddr,
-        hopHostIds: chain.hopHostIds,
-        hostname: targetAddr.hostname,
-        port: targetAddr.port
-      })
-    }
-    return list
-  }, [activeHost, allHosts, hosts, defaultRouteId])
+  const routeOptions = useMemo<ShellRouteOption[]>(
+    () =>
+      activeHost
+        ? buildShellRouteOptions(activeHost, allHosts, hosts, defaultRouteId)
+        : [],
+    [activeHost, allHosts, hosts, defaultRouteId]
+  )
 
   const accountSelectOptions = useMemo<SelectOption[]>(
     () =>
@@ -220,6 +176,10 @@ export function ShellPane({
   const sessionIdRef = useRef<string | null>(cachedSnapshot?.sessionId ?? null)
   const mountedRef = useRef(true)
   const connectGenerationRef = useRef(0)
+  const connectionProgressRef = useRef<ShellConnectionProgressTracker | null>(null)
+  if (!connectionProgressRef.current) {
+    connectionProgressRef.current = new ShellConnectionProgressTracker()
+  }
   const lastTargetKeyRef = useRef<string | null>(cachedSnapshot?.targetKey ?? null)
   const lastPushedSizeRef = useRef('')
   const onBeforeUserInputRef = useRef(onBeforeUserInput)
@@ -272,6 +232,12 @@ export function ShellPane({
     routeOptions.find((r) => r.id === defaultRouteId) ??
     routeOptions[0] ??
     null
+
+  const handleSelectRoute = (routeId: string) => {
+    setSelectedRouteId(routeId)
+    setSessionError(null)
+    if (activeHost) rememberRoute(activeHost.id, routeId)
+  }
 
   const fallbackRoute = useMemo(() => {
     if (!activeHost || !activeRoute) return null
@@ -457,6 +423,14 @@ export function ShellPane({
   }, [bridge, isElectronRuntime, paneKey, hasTerminalSurface])
 
   useEffect(() => {
+    if (!isElectronRuntime) return
+    return bridge.onShellRemoteProgress((event) => {
+      const notice = connectionProgressRef.current?.retry(event)
+      if (notice) writeTerminalNotice(notice, '33')
+    })
+  }, [bridge, isElectronRuntime])
+
+  useEffect(() => {
     const targetChanged =
       lastTargetKeyRef.current !== null && lastTargetKeyRef.current !== targetKey
     lastTargetKeyRef.current = targetKey
@@ -492,16 +466,23 @@ export function ShellPane({
     }
 
     let cancelled = false
+    let startTimer: number | null = null
     const generation = ++connectGenerationRef.current
+    const attemptId = createShellConnectionAttemptId(paneKey)
     setSessionError(null)
     setSessionStatus('connecting')
     setSessionId(null)
-    if (mode === 'remote' && activeHost && activeRoute) {
-      writeTerminalNotice(`正在连接 ${activeHost.alias} · ${activeRoute.label}`, '36')
-    }
-    const size = currentTerminalSize()
 
     const connect = async () => {
+      if (cancelled || generation !== connectGenerationRef.current) return
+      if (mode === 'remote' && activeHost && activeRoute) {
+        const notice = connectionProgressRef.current?.start(
+          attemptId,
+          `${activeHost.alias} · ${activeRoute.label}`
+        )
+        if (notice) writeTerminalNotice(notice, '36')
+      }
+      const size = currentTerminalSize()
       try {
         const result =
           mode === 'remote' && activeHost && activeAccount && activeRoute
@@ -511,6 +492,7 @@ export function ShellPane({
                 accountId: activeAccount.id,
                 jumpChainId: activeRoute.kind === 'jump' ? activeRoute.targetId : undefined,
                 direct: activeRoute.kind === 'direct',
+                attemptId,
                 cols: size.cols,
                 rows: size.rows
               })
@@ -521,6 +503,7 @@ export function ShellPane({
               })
 
         if (cancelled || generation !== connectGenerationRef.current) {
+          connectionProgressRef.current?.clear(attemptId)
           if (result.ok && result.sessionId) {
             if (!mountedRef.current && !isShellPaneClosed(paneKey)) {
               updateShellPaneSnapshot(paneKey, {
@@ -543,6 +526,7 @@ export function ShellPane({
           return
         }
         if (!result.ok || !result.sessionId) {
+          connectionProgressRef.current?.clear(attemptId)
           const message = result.error ?? '无法启动终端会话'
           setSessionStatus('error')
           setSessionError(message)
@@ -550,6 +534,7 @@ export function ShellPane({
           return
         }
 
+        connectionProgressRef.current?.clear(attemptId)
         sessionIdRef.current = result.sessionId
         lastPushedSizeRef.current = ''
         setSessionId(result.sessionId)
@@ -567,6 +552,7 @@ export function ShellPane({
             .catch(() => {})
         }
       } catch (error) {
+        connectionProgressRef.current?.clear(attemptId)
         if (cancelled || generation !== connectGenerationRef.current) return
         const message = error instanceof Error ? error.message : '无法启动终端会话'
         setSessionStatus('error')
@@ -575,10 +561,18 @@ export function ShellPane({
       }
     }
 
-    void connect()
+    startTimer = window.setTimeout(() => {
+      startTimer = null
+      void connect()
+    }, 0)
 
     return () => {
       cancelled = true
+      if (startTimer !== null) {
+        window.clearTimeout(startTimer)
+        startTimer = null
+      }
+      connectionProgressRef.current?.clear(attemptId)
     }
   }, [bridge, isElectronRuntime, mode, targetKey])
 
@@ -707,7 +701,7 @@ export function ShellPane({
                   ariaLabel="连接链路"
                   value={activeRoute?.id ?? ''}
                   options={routeSelectOptions}
-                  onChange={setSelectedRouteId}
+                  onChange={handleSelectRoute}
                   size="xs"
                   variant="terminal"
                   mono
@@ -781,19 +775,15 @@ export function ShellPane({
       </div>
 
       {sessionError && (
-        <div className="flex shrink-0 items-start gap-2 border-b border-[var(--term-border)] bg-[var(--status-err-bg)] px-3 py-1.5 text-[12px] text-[var(--status-err-ink)]">
-          <span className="min-w-0 flex-1 break-words">{sessionError}</span>
-          {fallbackRoute && (
-            <button
-              type="button"
-              onClick={() => setSelectedRouteId(fallbackRoute.id)}
-              title={`切换到 ${fallbackRoute.label}`}
-              className="shrink-0 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 py-0.5 text-[11.5px] font-medium text-[var(--term-ink)] transition-colors hover:bg-[var(--bg-hover)]"
-            >
-              {fallbackRoute.kind === 'jump' ? '尝试跳板' : '尝试直连'}
-            </button>
-          )}
-        </div>
+        <ShellErrorToast
+          message={sessionError}
+          actionLabel={
+            fallbackRoute ? (fallbackRoute.kind === 'jump' ? '尝试跳板' : '尝试直连') : undefined
+          }
+          actionTitle={fallbackRoute ? `切换到 ${fallbackRoute.label}` : undefined}
+          onAction={fallbackRoute ? () => handleSelectRoute(fallbackRoute.id) : undefined}
+          onDismiss={() => setSessionError(null)}
+        />
       )}
 
       {isElectronRuntime ? (

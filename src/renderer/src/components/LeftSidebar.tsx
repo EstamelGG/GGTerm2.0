@@ -49,6 +49,7 @@ import {
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
 import { HoverScrollText } from './HoverScroll'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { appDisplayName } from '../utils/app-metadata'
 import type { ThreadContextMenuState } from './ThreadContextMenu'
 import {
@@ -57,6 +58,15 @@ import {
   orderByConversation
 } from '../utils/activity-groups'
 import { isReducedMotion } from '../utils/motion'
+import {
+  buildThreadDragIds,
+  getMovableThreadIds,
+  hasThreadDragType,
+  parseThreadDragPayload,
+  serializeThreadDragIds,
+  THREAD_DRAG_ID_MIME,
+  THREAD_DRAG_IDS_MIME
+} from '../utils/thread-drag'
 
 const ThreadContextMenu = lazy(() =>
   import('./ThreadContextMenu').then((m) => ({ default: m.ThreadContextMenu }))
@@ -194,8 +204,8 @@ export function LeftSidebar({
   )
   const [confirmDeleteProjects, setConfirmDeleteProjects] = useState<ProjectRecord[] | null>(null)
   const [confirmDeleteThreads, setConfirmDeleteThreads] = useState<ThreadRecord[] | null>(null)
-  const [confirmMoveThread, setConfirmMoveThread] = useState<{
-    thread: ThreadRecord
+  const [confirmMoveThreads, setConfirmMoveThreads] = useState<{
+    threads: ThreadRecord[]
     project: ProjectRecord
   } | null>(null)
   const [dragOverProjectId, setDragOverProjectId] = useState<string | null>(null)
@@ -211,6 +221,9 @@ export function LeftSidebar({
     top: number
   } | null>(null)
   const [hoveredRowKey, setHoveredRowKey] = useState<string | null>(null)
+  const projectMenuZIndex = useOverlayZIndex(Boolean(projectMenu))
+  const threadCardZIndex = useOverlayZIndex(Boolean(hoveredThreadCard))
+  const projectCardZIndex = useOverlayZIndex(Boolean(hoveredProjectCard))
 
   const sidebarRef = useRef<HTMLElement>(null)
   const listContainerRef = useRef<HTMLDivElement>(null)
@@ -220,6 +233,7 @@ export function LeftSidebar({
   const animTimersRef = useRef<number[]>([])
   const hoverCardTimerRef = useRef<number | null>(null)
   const hoverCardDismissTimerRef = useRef<number | null>(null)
+  const projectDragLeaveTimerRef = useRef<number | null>(null)
   const hoverCardTargetRef = useRef<{
     kind: 'thread' | 'project'
     id: string
@@ -245,6 +259,10 @@ export function LeftSidebar({
         window.clearTimeout(hoverCardDismissTimerRef.current)
         hoverCardDismissTimerRef.current = null
       }
+      if (projectDragLeaveTimerRef.current !== null) {
+        window.clearTimeout(projectDragLeaveTimerRef.current)
+        projectDragLeaveTimerRef.current = null
+      }
     }
   }, [])
 
@@ -262,6 +280,17 @@ export function LeftSidebar({
     }
     setHoveredThreadCard(null)
     setHoveredProjectCard(null)
+  }
+
+  const cancelPendingProjectDragLeave = () => {
+    if (projectDragLeaveTimerRef.current === null) return
+    window.clearTimeout(projectDragLeaveTimerRef.current)
+    projectDragLeaveTimerRef.current = null
+  }
+
+  const clearProjectDropTarget = () => {
+    cancelPendingProjectDragLeave()
+    setDragOverProjectId(null)
   }
 
   const cancelHoverCardDismiss = () => {
@@ -622,6 +651,18 @@ export function LeftSidebar({
   }, [contextMenu, projectMenu, selection.size])
 
   useEffect(() => {
+    const clearDropTarget = () => clearProjectDropTarget()
+    window.addEventListener('dragend', clearDropTarget)
+    window.addEventListener('drop', clearDropTarget)
+    window.addEventListener('blur', clearDropTarget)
+    return () => {
+      window.removeEventListener('dragend', clearDropTarget)
+      window.removeEventListener('drop', clearDropTarget)
+      window.removeEventListener('blur', clearDropTarget)
+    }
+  }, [])
+
+  useEffect(() => {
     if (!projectMenu) return
     const onPointerDown = (event: MouseEvent) => {
       const target = event.target as HTMLElement | null
@@ -960,7 +1001,11 @@ export function LeftSidebar({
     return null
   }
 
-  const renderThreadRow = (thread: ThreadRecord, keyPrefix: string) => {
+  const renderThreadRow = (
+    thread: ThreadRecord,
+    keyPrefix: string,
+    suppressSurface = false
+  ) => {
     const isActive = activeNav === 'chat' && activeThreadId === thread.id
     const isContextTarget = contextMenu?.thread.id === thread.id
     const isSelected = selection.has(threadSelectionKey(thread.id))
@@ -1025,23 +1070,32 @@ export function LeftSidebar({
             scheduleHoverCardDismiss('thread', thread.id)
           }}
           onDragStart={(e) => {
+            clearProjectDropTarget()
             clearThreadInfoCard()
-            e.dataTransfer.setData('text/ggterm-thread-id', thread.id)
+            const dragIds = buildThreadDragIds(selection, thread.id)
+            if (dragIds.length === 0) {
+              e.preventDefault()
+              return
+            }
+            e.dataTransfer.setData(THREAD_DRAG_IDS_MIME, serializeThreadDragIds(dragIds))
+            e.dataTransfer.setData(THREAD_DRAG_ID_MIME, thread.id)
             e.dataTransfer.effectAllowed = 'move'
           }}
-          onDragEnd={() => setDragOverProjectId(null)}
+          onDragEnd={clearProjectDropTarget}
           onContextMenu={(e) => {
             clearThreadInfoCard()
             handleThreadContextMenu(e, thread)
           }}
           className={`sidebar-row-hit group relative flex min-w-0 cursor-grab items-center rounded-lg active:cursor-grabbing ${
-            isSelected
-              ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
-              : isActive
+            suppressSurface
+              ? 'text-[var(--ink-primary)]'
+              : isSelected
                 ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
-              : isContextTarget
-                ? 'bg-[var(--sidebar-hover-bg)] text-[var(--ink-primary)]'
-                : 'text-[var(--ink-primary)] hover:bg-[var(--sidebar-hover-bg)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
+                : isActive
+                  ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
+                  : isContextTarget
+                    ? 'bg-[var(--sidebar-hover-bg)] text-[var(--ink-primary)]'
+                    : 'text-[var(--ink-primary)] hover:bg-[var(--sidebar-hover-bg)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
           }`}
         >
           <button
@@ -1186,7 +1240,65 @@ export function LeftSidebar({
         lightweight
         durationMs={180}
       >
-        <div data-flip-id={`project:${project.id}`} className="min-w-0">
+        <div
+          data-flip-id={`project:${project.id}`}
+          data-project-drop-zone={project.id}
+          data-drop-active={isDragOver ? 'true' : undefined}
+          onDragOver={(e) => {
+            if (!hasThreadDragType(e.dataTransfer.types)) return
+            e.preventDefault()
+            e.dataTransfer.dropEffect = 'move'
+            cancelPendingProjectDragLeave()
+            if (dragOverProjectId !== project.id) setDragOverProjectId(project.id)
+          }}
+          onDragLeave={(e) => {
+            const relatedTarget = e.relatedTarget as Node | null
+            if (relatedTarget && e.currentTarget.contains(relatedTarget)) return
+            const rect = e.currentTarget.getBoundingClientRect()
+            if (
+              e.clientX >= rect.left &&
+              e.clientX <= rect.right &&
+              e.clientY >= rect.top &&
+              e.clientY <= rect.bottom
+            ) {
+              return
+            }
+            cancelPendingProjectDragLeave()
+            projectDragLeaveTimerRef.current = window.setTimeout(() => {
+              projectDragLeaveTimerRef.current = null
+              setDragOverProjectId((current) => (current === project.id ? null : current))
+            }, 100)
+          }}
+          onDrop={(e) => {
+            if (!hasThreadDragType(e.dataTransfer.types)) return
+            e.preventDefault()
+            clearProjectDropTarget()
+            const targetProject = projects.find((item) => item.id === project.id)
+            if (!targetProject) return
+            const candidateIds = parseThreadDragPayload(
+              e.dataTransfer.getData(THREAD_DRAG_IDS_MIME),
+              e.dataTransfer.getData(THREAD_DRAG_ID_MIME)
+            )
+            if (candidateIds.length === 0) return
+            const movableIds = getMovableThreadIds(threads, candidateIds, targetProject.id)
+            if (movableIds.length === 0) return
+            const threadsById = new Map(threads.map((thread) => [thread.id, thread]))
+            const movableThreads = movableIds
+              .map((id) => threadsById.get(id))
+              .filter((thread): thread is ThreadRecord => Boolean(thread))
+            if (movableThreads.length === 0) return
+            setConfirmMoveThreads({ threads: movableThreads, project: targetProject })
+          }}
+          className={`relative min-w-0 rounded-xl transition-colors ${
+            isDragOver ? 'bg-[var(--accent-soft-bg)]' : ''
+          }`}
+        >
+          {isDragOver && (
+            <div
+              aria-hidden="true"
+              className="pointer-events-none absolute inset-0 z-20 rounded-xl border border-dashed border-[var(--accent)]"
+            />
+          )}
           <div
             data-project-menu="true"
             data-sidebar-selectable="true"
@@ -1203,25 +1315,6 @@ export function LeftSidebar({
               clearRowHovered(projectRowKey)
               scheduleHoverCardDismiss('project', project.id)
             }}
-            onDragOver={(e) => {
-              if (!e.dataTransfer.types.includes('text/ggterm-thread-id')) return
-              e.preventDefault()
-              e.dataTransfer.dropEffect = 'move'
-              if (dragOverProjectId !== project.id) setDragOverProjectId(project.id)
-            }}
-            onDragLeave={(e) => {
-              if (e.currentTarget.contains(e.relatedTarget as Node | null)) return
-              setDragOverProjectId((cur) => (cur === project.id ? null : cur))
-            }}
-            onDrop={(e) => {
-              e.preventDefault()
-              setDragOverProjectId(null)
-              const threadId = e.dataTransfer.getData('text/ggterm-thread-id')
-              if (!threadId) return
-              const found = threads.find((t) => t.id === threadId)
-              if (!found || found.projectId === project.id) return
-              setConfirmMoveThread({ thread: found, project })
-            }}
             onContextMenu={(event) => {
               clearThreadInfoCard()
               event.preventDefault()
@@ -1229,7 +1322,7 @@ export function LeftSidebar({
             }}
             className={`sidebar-row-hit group relative flex min-w-0 items-center rounded-lg text-[var(--ink-primary)] ${
               isDragOver
-                ? 'bg-[var(--accent-soft-bg)] ring-1 ring-[var(--accent)]'
+                ? 'text-[var(--ink-primary)]'
                 : isSelected
                   ? 'bg-[var(--sidebar-selected-bg)] font-medium ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
                   : isMenuOpen
@@ -1334,11 +1427,19 @@ export function LeftSidebar({
           <div className="ml-[14px] mt-0.5 border-l border-[var(--border-hairline)] pb-1 pl-2.5">
             <div className="space-y-0.5">
               {isComposingDraft && (
-                <div className="flex items-center rounded-lg bg-[var(--sidebar-selected-bg)] px-2 py-1.5 text-[13.5px] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]">
+                <div
+                  className={`flex items-center rounded-lg px-2 py-1.5 text-[13.5px] text-[var(--ink-primary)] ${
+                    isDragOver
+                      ? ''
+                      : 'bg-[var(--sidebar-selected-bg)] font-medium ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
+                  }`}
+                >
                   <span className="truncate">新对话</span>
                 </div>
               )}
-              {projectThreads.map((thread) => renderThreadRow(thread, `proj-${project.id}`))}
+              {projectThreads.map((thread) =>
+                renderThreadRow(thread, `proj-${project.id}`, isDragOver)
+              )}
             </div>
             <Collapse
               open={showProjectEmpty}
@@ -1366,6 +1467,16 @@ export function LeftSidebar({
     pinnedThreads.some((t) => pendingApprovalThreadIds.has(t.id))
   const singleDeletingThread =
     confirmDeleteThreads && confirmDeleteThreads.length === 1 ? confirmDeleteThreads[0] : null
+  const movingThreadCount = confirmMoveThreads?.threads.length ?? 0
+  const singleMovingThread =
+    movingThreadCount === 1 ? (confirmMoveThreads?.threads[0] ?? null) : null
+  const movingThreadPreview =
+    confirmMoveThreads && movingThreadCount > 1
+      ? confirmMoveThreads.threads
+          .slice(0, 3)
+          .map((thread) => thread.title || '未命名会话')
+          .join('、')
+      : ''
   const archiveProjectChatCount = confirmArchiveProjects
     ? confirmArchiveProjects.reduce(
         (sum, project) => sum + activeThreads.filter((t) => t.projectId === project.id).length,
@@ -1422,17 +1533,23 @@ export function LeftSidebar({
           <span className="brand-icon-ring">
             <BrandMarkIcon size={19} />
           </span>
-          <span className="text-[18px] font-semibold leading-none tracking-[-0.02em] text-[var(--ink-primary)]">
-            {appDisplayName.startsWith('GG') ? (
-              <>
-                <span className="brand-gg" data-text="GG">
-                  GG
-                </span>
-                {appDisplayName.slice(2)}
-              </>
-            ) : (
-              appDisplayName
-            )}
+          <span
+            className="brand-wordmark text-[18px] font-semibold leading-none tracking-[-0.02em] text-[var(--ink-primary)]"
+            role="img"
+            aria-label={appDisplayName}
+          >
+            <span className="brand-accent" data-text="GG" aria-hidden="true">
+              GG
+            </span>
+            <span aria-hidden="true">Term</span>
+            <span className="brand-accent" data-text="2" aria-hidden="true">
+              2
+            </span>
+            {appDisplayName.startsWith('GGTerm2') && appDisplayName.length > 7 ? (
+              <span className="brand-dev" aria-hidden="true">
+                {appDisplayName.slice(7).trimStart()}
+              </span>
+            ) : null}
           </span>
         </div>
 
@@ -1951,45 +2068,96 @@ export function LeftSidebar({
       />
 
       <ConfirmDialog
-        open={Boolean(confirmMoveThread)}
-        title="是否将会话："
+        open={Boolean(confirmMoveThreads)}
+        title={
+          confirmMoveThreads
+            ? singleMovingThread
+              ? '是否将会话：'
+              : `移动 ${movingThreadCount} 个会话？`
+            : ''
+        }
         description={
-          confirmMoveThread ? (
-            <div className="space-y-2.5">
-              <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
-                <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
-                <span className="font-medium">{confirmMoveThread.thread.title}</span>
-                <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
+          confirmMoveThreads ? (
+            singleMovingThread ? (
+              <div className="space-y-2.5">
+                <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
+                  <span className="font-medium">{singleMovingThread.title}</span>
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
+                </div>
+                <div className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-[var(--ink-secondary)]">
+                  <FolderMoveIcon size={14} className="shrink-0 text-[var(--accent)]" />
+                  <span>移至项目：</span>
+                </div>
+                <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
+                  <span className="font-medium">{confirmMoveThreads.project.name}</span>
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
+                </div>
               </div>
-              <div className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-[var(--ink-secondary)]">
-                <FolderMoveIcon size={14} className="shrink-0 text-[var(--accent)]" />
-                <span>移至项目：</span>
+            ) : (
+              <div className="space-y-2.5">
+                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
+                  <div className="font-medium text-[var(--ink-primary)]">
+                    共 {movingThreadCount} 个会话
+                  </div>
+                  <div className="mt-1 break-words text-[12.5px] text-[var(--ink-secondary)]">
+                    {movingThreadPreview}
+                    {movingThreadCount > 3 ? ` 等 ${movingThreadCount} 个会话` : ''}
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-[var(--ink-secondary)]">
+                  <FolderMoveIcon size={14} className="shrink-0 text-[var(--accent)]" />
+                  <span>移至项目：</span>
+                </div>
+                <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
+                  <span className="font-medium">{confirmMoveThreads.project.name}</span>
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
+                </div>
               </div>
-              <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
-                <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
-                <span className="font-medium">{confirmMoveThread.project.name}</span>
-                <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
-              </div>
-            </div>
+            )
           ) : (
             ''
           )
         }
-        confirmLabel="移动"
+        confirmLabel={movingThreadCount > 1 ? `移动 ${movingThreadCount} 个会话` : '移动'}
         tone="primary"
-        onCancel={() => setConfirmMoveThread(null)}
+        onCancel={() => setConfirmMoveThreads(null)}
         onConfirm={() => {
-          const target = confirmMoveThread
-          setConfirmMoveThread(null)
-          if (target) {
+          const pending = confirmMoveThreads
+          setConfirmMoveThreads(null)
+          if (!pending) return
+          const targetProject = projects.find((project) => project.id === pending.project.id)
+          if (!targetProject) return
+          const candidateIds = getMovableThreadIds(
+            threads,
+            pending.threads.map((thread) => thread.id),
+            targetProject.id
+          )
+          const threadsById = new Map(threads.map((thread) => [thread.id, thread]))
+          const targetThreads = candidateIds
+            .map((id) => threadsById.get(id))
+            .filter((thread): thread is ThreadRecord => Boolean(thread))
+          if (targetThreads.length === 0) return
+          if (targetThreads.length === 1 && targetThreads[0]) {
             setProjectsOpen(true)
-            setExpandedProjectIds((prev) => ({ ...prev, [target.project.id]: true }))
-            triggerThreadMoveProject(target.thread, target.project.id)
+            setExpandedProjectIds((prev) => ({ ...prev, [targetProject.id]: true }))
+            triggerThreadMoveProject(targetThreads[0], targetProject.id)
+          } else {
+            onMoveThreadsToProject(
+              targetThreads.map((thread) => thread.id),
+              targetProject.id
+            )
+            setProjectsOpen(true)
+            setExpandedProjectIds((prev) => ({ ...prev, [targetProject.id]: true }))
           }
+          clearSelection()
         }}
       />
 
       {projectMenu &&
+        projectMenuZIndex !== null &&
         createPortal(
           <div
             role="menu"
@@ -2001,8 +2169,9 @@ export function LeftSidebar({
             data-project-context-menu="true"
             onMouseDown={(event) => event.stopPropagation()}
             onContextMenu={(event) => event.preventDefault()}
-            className="fixed z-[95] flex w-44 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
+            className="fixed flex w-44 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
             style={{
+              zIndex: projectMenuZIndex,
               left: projectMenu.x,
               top: projectMenu.y,
               boxShadow: 'var(--shadow-popover)'
@@ -2109,14 +2278,16 @@ export function LeftSidebar({
         !hoveredProjectCard &&
         !contextMenu &&
         !renamingThreadId &&
+        threadCardZIndex !== null &&
         createPortal(
           <div
             role="tooltip"
             aria-label={`${hoveredCardThread.title || '未命名会话'} 会话信息`}
             onMouseEnter={cancelHoverCardDismiss}
             onMouseLeave={scheduleHoverCardClose}
-            className="thread-info-card-enter fixed z-[85] w-[296px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[var(--ink-primary)] select-none"
+            className="thread-info-card-enter fixed w-[296px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[var(--ink-primary)] select-none"
             style={{
+              zIndex: threadCardZIndex,
               left: hoveredThreadCard.left,
               top: hoveredThreadCard.top,
               boxShadow: 'var(--shadow-popover)'
@@ -2153,7 +2324,15 @@ export function LeftSidebar({
         !hoveredThreadCard &&
         (() => {
           const project = projects.find((item) => item.id === hoveredProjectCard.projectId)
-          if (!project || projectMenu || contextMenu || renamingThreadId) return null
+          if (
+            !project ||
+            projectMenu ||
+            contextMenu ||
+            renamingThreadId ||
+            projectCardZIndex === null
+          ) {
+            return null
+          }
           const projectThreads = threads.filter(
             (thread) => thread.projectId === project.id && !thread.isArchived
           )
@@ -2183,8 +2362,9 @@ export function LeftSidebar({
               aria-label={`${project.name} 项目信息`}
               onMouseEnter={cancelHoverCardDismiss}
               onMouseLeave={scheduleHoverCardClose}
-              className="thread-info-card-enter fixed z-[85] w-[296px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] select-none"
+              className="thread-info-card-enter fixed w-[296px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] select-none"
               style={{
+                zIndex: projectCardZIndex,
                 left: hoveredProjectCard.left,
                 top: hoveredProjectCard.top,
                 boxShadow: 'var(--shadow-popover)'

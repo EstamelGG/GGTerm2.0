@@ -1,6 +1,6 @@
 {
-  "name": "ggterm",
-  "productName": "GGTerm",
+  "name": "ggterm2",
+  "productName": "GGTerm2",
   "version": "2.0.0",
   "description": "GGTerm2.0: Conversation-first SSH infrastructure operations desktop workspace",
   "author": "EstamelGG",
@@ -11,7 +11,8 @@
     "dev": "electron-vite dev",
     "dev:web": "vite --config vite.renderer.config.ts",
     "build": "electron-vite build",
-    "dist:mac": "pnpm build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir --arm64 -c.electronDist=node_modules/electron/dist -c.electronVersion=45.8.0 && codesign --force --deep --sign \"${GGTERM_MAC_SIGN_IDENTITY:-Apple Development: Zhongxu Ji (APC4742JQU)}\" dist/mac-arm64/GGTerm.app && ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm.app dist/GGTerm-$npm_package_version-arm64-mac.zip",
+    "dist:mac": "pnpm build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir --arm64 -c.electronDist=node_modules/electron/dist -c.electronVersion=45.8.0 && codesign --force --deep --sign \"${GGTERM_MAC_SIGN_IDENTITY:-Apple Development: Zhongxu Ji (APC4742JQU)}\" dist/mac-arm64/GGTerm2.app && ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm2.app dist/GGTerm2-$npm_package_version-arm64-mac.zip",
+    "dist:win": "pnpm build && electron-builder --win --x64",
     "release:local": "node scripts/release-local.mjs",
     "preview": "electron-vite preview",
     "postinstall": "node scripts/ensure-pty-permissions.mjs",
@@ -53,8 +54,8 @@
     "vite": "^8.4.4"
   },
   "build": {
-    "appId": "com.estamelgg.ggterm",
-    "productName": "GGTerm",
+    "appId": "com.estamelgg.ggterm2",
+    "productName": "GGTerm2",
     "directories": {
       "output": "dist",
       "buildResources": "build"
@@ -84,8 +85,7 @@
       "!node_modules/node-pty/scripts/**",
       "!node_modules/node-pty/lib/*.test.js",
       "!node_modules/node-pty/prebuilds/darwin-x64/**",
-      "!node_modules/node-pty/prebuilds/win32-arm64/**",
-      "!node_modules/node-pty/prebuilds/win32-x64/**"
+      "!node_modules/node-pty/prebuilds/*/*.pdb"
     ],
     "asar": true,
     "asarUnpack": [
@@ -109,13 +109,35 @@
         }
       ],
       "extendInfo": {
-        "CFBundleDisplayName": "GGTerm",
+        "CFBundleDisplayName": "GGTerm2",
         "NSAppTransportSecurity": {
           "NSAllowsArbitraryLoads": true,
           "NSAllowsLocalNetworking": true
         },
-        "NSLocalNetworkUsageDescription": "GGTerm needs local network access to connect to hosts on your LAN, including local virtual machines."
+        "NSLocalNetworkUsageDescription": "GGTerm2 needs local network access to connect to hosts on your LAN, including local virtual machines."
       }
+    },
+    "win": {
+      "executableName": "GGTerm2",
+      "icon": "build/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        }
+      ],
+      "artifactName": "GGTerm2-${version}-x64-setup.${ext}"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "GGTerm2",
+      "uninstallDisplayName": "GGTerm2"
     }
   }
 }

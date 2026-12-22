@@ -86,6 +86,12 @@ import {
   serializeMetricsSelectionStore,
   shouldChooseMetricCards
 } from '../utils/metrics-card-selection'
+import {
+  canAttemptHostMetricsSample,
+  HOST_METRICS_POLL_INTERVAL_MS,
+  recordHostMetricsFailure,
+  type HostMetricsBackoffState
+} from '../utils/metrics-poll-backoff'
 
 const BrowserPane = lazy(() =>
   import('./BrowserPane').then((m) => ({ default: m.BrowserPane }))
@@ -878,6 +884,7 @@ export function RightDrawer({
   >(() => loadMetricSelectionStore())
   const [metricHostPickerOpen, setMetricHostPickerOpen] = useState(false)
   const samplingHostIdsRef = useRef<Set<string>>(new Set())
+  const metricBackoffRef = useRef<Map<string, HostMetricsBackoffState>>(new Map())
 
   const requiresMetricSelection = shouldChooseMetricCards(contextMode, metricHosts.length)
   const selectedMetricHostIds =
@@ -893,6 +900,9 @@ export function RightDrawer({
     [visibleMetricHosts]
   )
   const visibleMetricHostIdsKey = visibleMetricHostIds.join(',')
+  const hasVisibleMetricFailure = visibleMetricHosts.some((host) =>
+    Boolean(metricErrorsByHost[host.id])
+  )
 
   useEffect(() => {
     persistMetricSelectionStore(metricSelectionsBySession)
@@ -954,12 +964,25 @@ export function RightDrawer({
   }, [requiresMetricSelection])
 
   const sampleHostMetric = useCallback(
-    async (hostId: string) => {
+    async (hostId: string, options: { manual?: boolean } = {}) => {
       if (!onSampleHostMetrics || samplingHostIdsRef.current.has(hostId)) return
+      if (
+        !canAttemptHostMetricsSample(metricBackoffRef.current.get(hostId), Date.now(), options)
+      ) {
+        return
+      }
       samplingHostIdsRef.current.add(hostId)
       setSamplingHostIds(new Set(samplingHostIdsRef.current))
       try {
         const result = await onSampleHostMetrics(hostId)
+        if (result.ok) {
+          metricBackoffRef.current.delete(hostId)
+        } else {
+          metricBackoffRef.current.set(
+            hostId,
+            recordHostMetricsFailure(metricBackoffRef.current.get(hostId), Date.now())
+          )
+        }
         setMetricErrorsByHost((prev) => {
           if (result.ok) {
             if (!(hostId in prev)) return prev
@@ -970,6 +993,10 @@ export function RightDrawer({
           return { ...prev, [hostId]: result.error || '采样失败' }
         })
       } catch (error) {
+        metricBackoffRef.current.set(
+          hostId,
+          recordHostMetricsFailure(metricBackoffRef.current.get(hostId), Date.now())
+        )
         setMetricErrorsByHost((prev) => ({
           ...prev,
           [hostId]: error instanceof Error ? error.message : '采样失败'
@@ -987,7 +1014,8 @@ export function RightDrawer({
       !isOpen ||
       activeTab?.kind !== 'metrics' ||
       !onSampleHostMetrics ||
-      visibleMetricHosts.length === 0
+      visibleMetricHosts.length === 0 ||
+      metricsPaused
     ) {
       return
     }
@@ -998,8 +1026,7 @@ export function RightDrawer({
       }
     }
     sampleVisibleHosts()
-    if (metricsPaused) return
-    const timer = window.setInterval(sampleVisibleHosts, 5_000)
+    const timer = window.setInterval(sampleVisibleHosts, HOST_METRICS_POLL_INTERVAL_MS)
     return () => window.clearInterval(timer)
   }, [
     activeTab?.kind,
@@ -2195,12 +2222,20 @@ export function RightDrawer({
                             : 'bg-[var(--status-ok-dot)]'
                       }`}
                     />
-                    <span>
+                    <span
+                      title={
+                        hasVisibleMetricFailure
+                          ? '采样成功的主机每 5 秒刷新；连接失败后自动降频为每 30 秒重试，也可点击重试立即刷新。'
+                          : undefined
+                      }
+                    >
                       {visibleMetricHosts.length === 0
                         ? '未选择展示主机'
                         : metricsPaused
                           ? '采样已暂停'
-                          : '实时采样 · 5s'}
+                          : hasVisibleMetricFailure
+                            ? '实时采样 · 5s（失败降为 30s）'
+                            : '实时采样 · 5s'}
                     </span>
                   </span>
                   <div className="flex items-center gap-1">
@@ -2231,7 +2266,7 @@ export function RightDrawer({
                           type="button"
                           onClick={() => {
                             for (const host of visibleMetricHosts) {
-                              void sampleHostMetric(host.id)
+                              void sampleHostMetric(host.id, { manual: true })
                             }
                           }}
                           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
@@ -2337,7 +2372,7 @@ export function RightDrawer({
                           <button
                             type="button"
                             disabled={isSampling}
-                            onClick={() => void sampleHostMetric(host.id)}
+                            onClick={() => void sampleHostMetric(host.id, { manual: true })}
                             aria-label={`刷新 ${host.alias} 性能指标`}
                             title="立即采样"
                             className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
@@ -2381,7 +2416,7 @@ export function RightDrawer({
                           <button
                             type="button"
                             disabled={isSampling}
-                            onClick={() => void sampleHostMetric(host.id)}
+                            onClick={() => void sampleHostMetric(host.id, { manual: true })}
                             className="shrink-0 font-medium underline-offset-2 hover:underline disabled:opacity-50"
                           >
                             重试

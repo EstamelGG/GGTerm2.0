@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ProjectRecord, ThreadRecord } from '@shared/types'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import {
   ArchiveIcon,
   ArchiveRestoreIcon,
@@ -58,6 +59,7 @@ export function ThreadContextMenu({
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const [submenu, setSubmenu] = useState<'move' | 'copy' | null>(null)
   const [openLeft, setOpenLeft] = useState(false)
+  const overlayZIndex = useOverlayZIndex(state !== null)
 
   useLayoutEffect(() => {
     if (!state) {
@@ -122,7 +124,7 @@ export function ThreadContextMenu({
     }
   }, [state, onClose, onRename, onSetPinned, onSetUnread, onSetArchived])
 
-  if (!state || !pos) return null
+  if (!state || !pos || overlayZIndex === null) return null
 
   const { thread } = state
   const targets = state.threads?.length ? state.threads : [thread]
@@ -147,11 +149,12 @@ export function ThreadContextMenu({
       onMouseDown={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
       style={{
+        zIndex: overlayZIndex,
         left: pos.left,
         top: pos.top,
         boxShadow: 'var(--shadow-popover)'
       }}
-      className="fixed z-[90] flex w-[216px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[14px] text-[var(--ink-primary)] select-none"
+      className="fixed flex w-[216px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[14px] text-[var(--ink-primary)] select-none"
     >
       {isMulti && (
         <div className="px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-secondary)]">

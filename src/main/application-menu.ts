@@ -8,9 +8,9 @@ export function installMacApplicationMenu(
 ): void {
   const template: MenuItemConstructorOptions[] = [
     {
-      label: 'GGTerm',
+      label: 'GGTerm2',
       submenu: [
-        { label: '关于 GGTerm2.0', click: () => sendAction('about') },
+        { label: '关于 GGTerm2', click: () => sendAction('about') },
         { type: 'separator' },
         {
           label: '设置…',
@@ -20,11 +20,11 @@ export function installMacApplicationMenu(
         { type: 'separator' },
         { role: 'services', label: '服务' },
         { type: 'separator' },
-        { role: 'hide', label: '隐藏 GGTerm' },
+        { role: 'hide', label: '隐藏 GGTerm2' },
         { role: 'hideOthers', label: '隐藏其他' },
         { role: 'unhide', label: '全部显示' },
         { type: 'separator' },
-        { role: 'quit', label: '退出 GGTerm' }
+        { role: 'quit', label: '退出 GGTerm2' }
       ]
     },
     {
@@ -90,7 +90,7 @@ export function installMacApplicationMenu(
       label: '帮助',
       submenu: [
         {
-          label: 'GGTerm2.0 项目主页',
+          label: 'GGTerm2 项目主页',
           click: () => void shell.openExternal(PROJECT_URL)
         }
       ]

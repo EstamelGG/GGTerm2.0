@@ -49,7 +49,7 @@ import { DraftSessionDialog } from './components/DraftSessionDialog'
 import { LeftSidebar } from './components/LeftSidebar'
 import { LocalFileActionsProvider } from './components/LocalFileActions'
 import { RightDrawer, type AuditFocusRequest } from './components/RightDrawer'
-import { SecondaryViews } from './components/SecondaryViews'
+import { SecondaryViews, type MoveHostsToFolderOutcome } from './components/SecondaryViews'
 import {
   SettingsContent,
   SettingsSidebar,
@@ -1679,6 +1679,47 @@ export function App() {
     )
   }
 
+  const handleMoveHostsToFolder = async (
+    hostIds: string[],
+    folderId: string | null
+  ): Promise<MoveHostsToFolderOutcome> => {
+    if (hostIds.length === 0) return { ok: true, movedHostIds: [] }
+    try {
+      const result = await bridge.moveHostsToFolder({ hostIds, folderId })
+      if (!result) {
+        return { ok: false, error: '移动主机失败：目标目录不存在或已被删除。' }
+      }
+      if (result.hosts.length > 0) {
+        const updatedHosts = new Map(result.hosts.map((host) => [host.id, host]))
+        setHosts((prev) => prev.map((host) => updatedHosts.get(host.id) ?? host))
+      }
+      if (result.folders.length > 0) {
+        const updatedFolders = new Map(result.folders.map((folder) => [folder.id, folder]))
+        setFolders((prev) => {
+          const existingIds = new Set(prev.map((folder) => folder.id))
+          const next = prev.map((folder) => updatedFolders.get(folder.id) ?? folder)
+          const additions = result.folders.filter((folder) => !existingIds.has(folder.id))
+          return additions.length > 0 ? [...next, ...additions] : next
+        })
+      }
+      return {
+        ok: true,
+        movedHostIds: Array.from(
+          new Set(
+            result.hosts
+              .filter((host) => host.folderId === folderId)
+              .map((host) => host.id)
+          )
+        )
+      }
+    } catch (error) {
+      return {
+        ok: false,
+        error: `移动主机失败：${error instanceof Error && error.message ? error.message : '未知错误'}`
+      }
+    }
+  }
+
   const touchHosts = useCallback(
     async (hostIds: string[]) => {
       const updatedMap = new Map<string, HostRecord>()
@@ -2837,6 +2878,7 @@ export function App() {
               onToggleHostPin={handleToggleHostPin}
               onCreateFolder={handleCreateFolder}
               onDeleteFolder={handleDeleteFolder}
+              onMoveHostsToFolder={handleMoveHostsToFolder}
               onDecideAuditApproval={handleDecideAuditApproval}
               onUpdateScheduledTasks={handleUpdateScheduledTasks}
               onRunScheduledTask={(id) => bridge.runScheduledTask(id)}

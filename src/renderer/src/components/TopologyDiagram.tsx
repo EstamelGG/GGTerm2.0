@@ -14,6 +14,7 @@ import {
   type RenderedTopologyLayout
 } from '../utils/topology-layout'
 import { isReducedMotion } from '../utils/motion'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import {
   AuditShieldIcon,
   CloudIcon,
@@ -225,6 +226,9 @@ function TopologyDiagramComponent({
     !isModal && fullscreen && typeof document !== 'undefined'
       ? document.querySelector<HTMLElement>('[data-chat-fullscreen-host]')
       : null
+  const overlayZIndex = useOverlayZIndex(
+    !isModal && fullscreen && !fullscreenHost && typeof document !== 'undefined'
+  )
 
   const openFullscreen = useCallback(() => {
     if (fullscreenCloseTimerRef.current !== null) {
@@ -580,11 +584,13 @@ function TopologyDiagramComponent({
       </section>
       {!isModal &&
         fullscreen &&
+        (fullscreenHost || overlayZIndex !== null) &&
         createPortal(
           <div
             className={`topology-fullscreen-layer app-no-drag inset-0 isolate flex flex-col bg-[var(--bg-canvas)] ${
-              fullscreenHost ? 'absolute z-[100]' : 'fixed z-[200]'
+              fullscreenHost ? 'absolute z-[100]' : 'fixed'
             } ${fullscreenClosing ? 'topology-fullscreen-exit' : 'topology-fullscreen-enter'}`}
+            style={fullscreenHost ? undefined : { zIndex: overlayZIndex ?? undefined }}
             role="dialog"
             aria-modal="true"
             aria-label={part.title ? `全屏查看拓扑图：${part.title}` : '全屏查看拓扑图'}

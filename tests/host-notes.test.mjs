@@ -15,11 +15,12 @@ const baseHostInput = {
   authMethod: 'password'
 }
 
-test('host notes are compressed in SQLite, normalized, and can be cleared', async t => {
+test('host notes are compressed and encrypted in SQLite, normalized, and can be cleared', async t => {
   const load = await loadModules(t)
   const { GGTermDatabase } = await load('/src/main/db/database.ts')
   const { createHostRecord } = await load('/src/shared/records.ts')
   const { normalizeHostNotes } = await load('/src/shared/host-utils.ts')
+  const { resolveDatabaseEncryptionKey, DbFieldCipher } = await load('/src/main/db/db-crypto.ts')
   const dir = mkdtempSync(join(tmpdir(), 'ggterm-host-notes-'))
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const dbPath = join(dir, 'ggterm.db')
@@ -38,7 +39,10 @@ test('host notes are compressed in SQLite, normalized, and can be cleared', asyn
   assert.equal(row.storage_type, 'blob')
   assert.ok(row.notes_gzip instanceof Uint8Array)
   assert.ok(row.notes_gzip.byteLength < Buffer.byteLength(notes, 'utf8'))
-  assert.equal(gunzipSync(Buffer.from(row.notes_gzip)).toString('utf8'), notes)
+  assert.equal(Buffer.from(row.notes_gzip).subarray(0, 11).toString('ascii'), 'GGTERM2ENC1')
+  const cipher = new DbFieldCipher(resolveDatabaseEncryptionKey(dbPath))
+  const decrypted = cipher.decryptBuffer(row.notes_gzip, 'hosts.notes_gzip')
+  assert.equal(gunzipSync(decrypted).toString('utf8'), notes)
 
   assert.equal(db.updateHost('host-notes', { notes: '  新备注\n第二行  ' }).notes, '新备注\n第二行')
   assert.equal(db.listHosts().find(host => host.id === 'host-notes').notes, '新备注\n第二行')

@@ -15,6 +15,7 @@ import {
   HOST_NOTES_MAX_LENGTH,
   LOCAL_EXECUTION_HOST_ID,
   normalizeAuthMethod,
+  normalizeHostDefaultConnectionMode,
   normalizeHostNotes,
   resolveHostConnectionTarget
 } from '@shared/host-utils'
@@ -971,6 +972,10 @@ export function createAgentTools(
         accounts: z.array(hostAccountSchema).optional(),
         addresses: z.array(hostAddressSchema).optional(),
         jumpChains: z.array(jumpChainSchema).optional(),
+        defaultConnectionMode: z
+          .enum(['direct', 'jump'])
+          .optional()
+          .describe('Default connection mode. Use direct to bypass jump chains.'),
         reason: z.string().min(1).describe('Why this host is being created')
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -1003,6 +1008,9 @@ export function createAgentTools(
               port
             )
             const jumpChains = normalizeJumpChains(input.jumpChains)
+            const defaultConnectionMode = normalizeHostDefaultConnectionMode(
+              input.defaultConnectionMode
+            )
             const invalidChain = jumpChains.find(
               (chain) => !addresses.some((address) => address.id === chain.addressId)
             )
@@ -1024,7 +1032,8 @@ export function createAgentTools(
               authMethod,
               accounts,
               addresses,
-              jumpChains
+              jumpChains,
+              defaultConnectionMode
             })
             const created = executor.deps.db.insertHost(host)
             executor.notifyDataChanged('hosts')
@@ -1059,6 +1068,10 @@ export function createAgentTools(
         accounts: z.array(hostAccountSchema).optional(),
         addresses: z.array(hostAddressSchema).optional(),
         jumpChains: z.array(jumpChainSchema).optional(),
+        defaultConnectionMode: z
+          .enum(['direct', 'jump'])
+          .optional()
+          .describe('Default connection mode. Use direct to bypass jump chains.'),
         reason: z.string().min(1).describe('Why this host is being updated')
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
@@ -1115,6 +1128,11 @@ export function createAgentTools(
             }
             if (input.jumpChains !== undefined) {
               patch.jumpChains = normalizeJumpChains(input.jumpChains)
+            }
+            if (input.defaultConnectionMode !== undefined) {
+              patch.defaultConnectionMode = normalizeHostDefaultConnectionMode(
+                input.defaultConnectionMode
+              )
             }
             if (input.addresses !== undefined || input.jumpChains !== undefined) {
               const nextAddresses = patch.addresses ?? getHostAddresses(existing)
@@ -3994,7 +4012,7 @@ export function createAgentTools(
       ? {
           list_available_models: tool({
             description:
-              'List available LLM models configured in GGTerm2.0 so you can choose an appropriate modelId and reasoningEffort when spawning or messaging a subagent.',
+              'List available LLM models configured in GGTerm2 so you can choose an appropriate modelId and reasoningEffort when spawning or messaging a subagent.',
             inputSchema: z.object({}),
             execute: async () => {
               const parentCtx = executor.getSubAgentParentContext()
@@ -4231,7 +4249,7 @@ export function createAgentTools(
     }),
     skill_write: tool({
       description:
-        'Create or update a concise local GGTerm skill. Use when the user asks to create, edit, or turn a repeatable workflow into a skill. Keep it short and operational: provide a clear one-line description, brief purpose, concrete trigger conditions, 3-8 short steps, and only essential guardrails. The tool writes a concise SKILL.md in the app-managed skills directory, generates frontmatter automatically, and enables newly created skills. For edits, call skill_list or skill_read first and pass the existing managed skill directory as path.',
+        'Create or update a concise local GGTerm2 skill. Use when the user asks to create, edit, or turn a repeatable workflow into a skill. Keep it short and operational: provide a clear one-line description, brief purpose, concrete trigger conditions, 3-8 short steps, and only essential guardrails. The tool writes a concise SKILL.md in the app-managed skills directory, generates frontmatter automatically, and enables newly created skills. For edits, call skill_list or skill_read first and pass the existing managed skill directory as path.',
       inputSchema: z.object({
         name: z.string().trim().min(1).max(80).describe('Concise skill name'),
         description: z
@@ -4390,7 +4408,7 @@ export function createAgentTools(
   const portForwardTools: ToolSet = {
     list_port_forwards: tool({
       description:
-        'List active or failed TCP port forwarding mappings in GGTerm. Only mappings belonging to hosts authorized in the current session are returned. Pass hostId to filter a specific authorized host.',
+        'List active or failed TCP port forwarding mappings in GGTerm2. Only mappings belonging to hosts authorized in the current session are returned. Pass hostId to filter a specific authorized host.',
       inputSchema: z.object({
         hostId: z.string().trim().min(1).optional()
       }),
@@ -4506,7 +4524,7 @@ export function createAgentTools(
     }),
     close_port_forward: tool({
       description:
-        'Stop and remove a TCP port forwarding mapping created in GGTerm. Requires the mapping ID returned by list_port_forwards or create_port_forward.',
+        'Stop and remove a TCP port forwarding mapping created in GGTerm2. Requires the mapping ID returned by list_port_forwards or create_port_forward.',
       inputSchema: z.object({
         forwardId: z.string().min(1),
         reason: z.string().min(1)

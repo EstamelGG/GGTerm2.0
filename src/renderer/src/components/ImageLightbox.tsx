@@ -1,5 +1,6 @@
 import { useEffect } from 'react'
 import { createPortal } from 'react-dom'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { CloseIcon } from './Icons'
 
 export interface ImageLightboxSource {
@@ -13,6 +14,8 @@ interface ImageLightboxProps {
 }
 
 export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
+  const overlayZIndex = useOverlayZIndex(Boolean(image))
+
   useEffect(() => {
     if (!image) return
     const onKeyDown = (event: KeyboardEvent) => {
@@ -22,11 +25,12 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
     return () => window.removeEventListener('keydown', onKeyDown)
   }, [image, onClose])
 
-  if (!image) return null
+  if (!image || overlayZIndex === null) return null
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[120] flex items-center justify-center bg-black/80 p-4 backdrop-blur-[2px]"
+      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/80 p-4 backdrop-blur-[2px]"
+      style={{ zIndex: overlayZIndex }}
       role="dialog"
       aria-modal="true"
       aria-label="查看大图"

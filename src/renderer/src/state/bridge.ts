@@ -16,9 +16,13 @@ import type {
   EditAndResendMessageInput,
   EditAction,
   GGTermBridgeAPI,
+  HostAssetsEncryptedImportInput,
+  HostAssetsEncryptedImportResult,
   HostAssetsExportInput,
   HostAssetsExportResult,
+  HostAssetsPickEncryptedResult,
   LocalOpenRequestEvent,
+  MoveHostsToFolderInput,
   PortForwardCloseResult,
   PortForwardCreateResult,
   PortForwardUpdateEvent,
@@ -48,8 +52,10 @@ import {
 import {
   getDescendantFolderIds,
   getHostNotesValidationError,
+  normalizeHostDefaultConnectionMode,
   normalizeHostNotes
 } from '@shared/host-utils'
+import { normalizeEntityNameKey } from '@shared/entity-names'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
@@ -73,6 +79,7 @@ import type {
   BootstrapPayload,
   ChatMessage,
   DiscoverModelsInput,
+  HostFolder,
   HostRecord,
   McpServerConfig,
   MessagePart,
@@ -218,6 +225,37 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     return {
       threads: state.threads.filter((thread) => ids.has(thread.id)),
       projects: Array.from(changedProjects.values())
+    }
+  }
+
+  const moveHostsToFolderInternal = (
+    hostIds: readonly string[],
+    targetFolderId: string | null
+  ): { hosts: HostRecord[]; folders: HostFolder[] } | null => {
+    const ids = new Set(hostIds)
+    if (
+      targetFolderId !== null &&
+      !state.folders.some((folder) => folder.id === targetFolderId)
+    ) {
+      return null
+    }
+    const selected = state.hosts.filter((host) => ids.has(host.id))
+    const moving = selected.filter((host) => host.folderId !== targetFolderId)
+    if (moving.length === 0) return { hosts: selected, folders: [] }
+
+    const movingIds = new Set(moving.map((host) => host.id))
+    const now = Date.now()
+    state = {
+      ...state,
+      hosts: state.hosts.map((host) =>
+        movingIds.has(host.id)
+          ? { ...host, folderId: targetFolderId, updatedAt: now }
+          : host
+      )
+    }
+    return {
+      hosts: state.hosts.filter((host) => ids.has(host.id)),
+      folders: []
     }
   }
 
@@ -412,6 +450,12 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     pickLocalFiles: async () => [],
     createHost: async (input: CreateHostInput) => {
+      const alias = input.alias.trim()
+      if (!alias) throw new Error('主机名称不能为空')
+      const aliasKey = normalizeEntityNameKey(alias)
+      if (state.hosts.some((host) => normalizeEntityNameKey(host.alias) === aliasKey)) {
+        throw new Error(`已存在同名主机「${alias}」`)
+      }
       const host = createHostRecord(`host-${Math.random().toString(36).slice(2, 10)}`, input)
       state = { ...state, hosts: [host, ...state.hosts] }
       return host
@@ -419,6 +463,20 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     updateHost: async (hostId: string, patch: Partial<CreateHostInput>) => {
       let target: HostRecord | null = null
       const now = Date.now()
+      if (patch.alias !== undefined) {
+        const nextAlias = patch.alias.trim()
+        if (!nextAlias) throw new Error('主机名称不能为空')
+        const nextAliasKey = normalizeEntityNameKey(nextAlias)
+        const existing = state.hosts.find((host) => host.id === hostId)
+        if (
+          (!existing || nextAliasKey !== normalizeEntityNameKey(existing.alias)) &&
+          state.hosts.some(
+            (host) => host.id !== hostId && normalizeEntityNameKey(host.alias) === nextAliasKey
+          )
+        ) {
+          throw new Error(`已存在同名主机「${nextAlias}」`)
+        }
+      }
       if (patch.notes !== undefined) {
         const notesError = getHostNotesValidationError(patch.notes)
         if (notesError) throw new Error(notesError)
@@ -441,12 +499,22 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             ...(patch.accounts !== undefined ? { accounts: patch.accounts } : {}),
             ...(patch.addresses !== undefined ? { addresses: patch.addresses } : {}),
             ...(patch.jumpChains !== undefined ? { jumpChains: patch.jumpChains } : {}),
+            ...(patch.defaultConnectionMode !== undefined
+              ? {
+                  defaultConnectionMode: normalizeHostDefaultConnectionMode(
+                    patch.defaultConnectionMode
+                  )
+                }
+              : {}),
             updatedAt: now
           }
           return target
         })
       }
       return target
+    },
+    moveHostsToFolder: async (input: MoveHostsToFolderInput) => {
+      return moveHostsToFolderInternal(input.hostIds, input.folderId)
     },
     deleteHost: async (hostId: string) => {
       state = { ...state, hosts: state.hosts.filter((h) => h.id !== hostId) }
@@ -483,6 +551,20 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       error: '浏览器预览模式不支持导出主机资产，请使用桌面端'
     }),
+    pickEncryptedHostAssetsFile: async (): Promise<HostAssetsPickEncryptedResult> => ({
+      ok: false,
+      error: '浏览器预览模式无法选择加密资产文件，请使用桌面端'
+    }),
+    acceptDroppedEncryptedHostAssetsFile: async (): Promise<HostAssetsPickEncryptedResult> => ({
+      ok: false,
+      error: '浏览器预览模式不支持拖放加密资产文件，请使用桌面端'
+    }),
+    importEncryptedHostAssets: async (
+      _input: HostAssetsEncryptedImportInput
+    ): Promise<HostAssetsEncryptedImportResult> => ({
+      ok: false,
+      error: '浏览器预览模式不支持从加密文件导入主机资产，请使用桌面端'
+    }),
     testHostConnection: async (input: TestHostConnectionInput): Promise<TestHostConnectionResult> =>
       runSimulatedConnectionTest(input),
     sampleHostMetrics: async () => ({
@@ -490,6 +572,17 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       error: '浏览器预览模式不支持 SSH 实时采样'
     }),
     createFolder: async (input: CreateFolderInput) => {
+      const name = input.name.trim()
+      if (!name) throw new Error('目录名称不能为空')
+      const nameKey = normalizeEntityNameKey(name)
+      if (
+        state.folders.some(
+          (folder) =>
+            folder.parentId === input.parentId && normalizeEntityNameKey(folder.name) === nameKey
+        )
+      ) {
+        throw new Error(`同一父目录下已存在同名目录「${name}」`)
+      }
       const folder = createFolderRecord(`folder-${Math.random().toString(36).slice(2, 10)}`, input)
       state = { ...state, folders: [...state.folders, folder] }
       return folder
@@ -1136,6 +1229,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       error: '浏览器预览模式无法启动远程 Shell，请使用桌面端'
     }),
+    onShellRemoteProgress: () => () => {},
     startLocalShell: async (_input: ShellLocalStartInput) => ({
       ok: false,
       error: '浏览器预览模式无法启动本地 Shell，请使用桌面端'

@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
 import type { HostFolder, HostRecord } from '@shared/types'
 import {
   ChevronRightIcon,
@@ -10,18 +11,20 @@ import {
 } from './Icons'
 import { Collapse } from './Collapse'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 
 interface HostPickerModalProps {
   open: boolean
   hosts: HostRecord[]
   folders: HostFolder[]
   initialSelectedHostIds: string[]
+  title?: string
   hostEditorOpen?: boolean
   newlyCreatedHostId?: string | null
   onConsumeNewlyCreatedHostId?: () => void
   onClose: () => void
   onConfirm: (hostIds: string[]) => void
-  onOpenCreateHost: () => void
+  onOpenCreateHost?: () => void
 }
 
 type FolderScope = 'all' | 'selected' | 'ungrouped' | string
@@ -58,6 +61,7 @@ export function HostPickerModal({
   hosts,
   folders,
   initialSelectedHostIds,
+  title = '选择主机',
   hostEditorOpen = false,
   newlyCreatedHostId = null,
   onConsumeNewlyCreatedHostId,
@@ -73,6 +77,7 @@ export function HostPickerModal({
   })
   const [query, setQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
+  const overlayZIndex = useOverlayZIndex(open)
 
   useEffect(() => {
     if (!open) return
@@ -248,7 +253,7 @@ export function HostPickerModal({
     })
   }
 
-  if (!open) return null
+  if (!open || overlayZIndex === null) return null
 
   const currentScopeLabel =
     scope === 'all'
@@ -259,9 +264,10 @@ export function HostPickerModal({
           ? '未分组'
           : getFolderPath(folders, scope)
 
-  return (
+  return createPortal(
     <div
-      className="fixed inset-0 z-[60] flex items-center justify-center bg-black/30 p-3 sm:p-5"
+      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-3 sm:p-5"
+      style={{ zIndex: overlayZIndex }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onClose()
       }}
@@ -280,7 +286,7 @@ export function HostPickerModal({
               id="host-picker-title"
               className="whitespace-nowrap text-[15px] font-semibold text-[var(--ink-primary)]"
             >
-              选择主机
+              {title}
             </h2>
             <span className="whitespace-nowrap font-mono text-[13px] tabular-nums text-[var(--ink-secondary)]">
               已选 {draftIds.length} / {hosts.length}
@@ -316,13 +322,15 @@ export function HostPickerModal({
               className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
             />
           </div>
-          <button
-            type="button"
-            onClick={onOpenCreateHost}
-            className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
-          >
-            + 新主机
-          </button>
+          {onOpenCreateHost && (
+            <button
+              type="button"
+              onClick={onOpenCreateHost}
+              className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+            >
+              + 新主机
+            </button>
+          )}
         </div>
 
         {/* Two-pane folder tree + host checklist */}
@@ -488,6 +496,7 @@ export function HostPickerModal({
           </button>
         </div>
       </div>
-    </div>
+    </div>,
+    document.body
   )
 }

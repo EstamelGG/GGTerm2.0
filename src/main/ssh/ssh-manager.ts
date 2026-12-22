@@ -39,6 +39,7 @@ export interface SshSftpOptions {
   connectTimeoutMs?: number
   timeoutMs?: number
   operationTimeoutMs?: number
+  onConnectRetry?: (attempt: number, totalAttempts: number) => void
 }
 
 export interface SshFileEntry {
@@ -585,6 +586,11 @@ export class SshManager extends ShellSessionManager {
     const attempts = buildSshConnectAttemptTimeouts(totalTimeoutMs)
     let lastError = '连接超时'
     for (let index = 0; index < attempts.length; index += 1) {
+      if (index > 0) {
+        try {
+          opts.onConnectRetry?.(index + 1, attempts.length)
+        } catch {}
+      }
       const result = await this.openChainAttempt(host, opts, attempts[index]!)
       if (result.ok) return result
       lastError = result.error

@@ -2,6 +2,7 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { Check, Eye, EyeOff, Lock, ShieldAlert } from 'lucide-react'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { getBridge } from '../state/bridge'
 import { CloseIcon } from './Icons'
 
@@ -36,6 +37,7 @@ export function HostAssetsExportDialog({
   const passwordRef = useRef<HTMLInputElement>(null)
   const passwordId = useId()
   const confirmId = useId()
+  const overlayZIndex = useOverlayZIndex(open)
 
   useDismissable({
     open,
@@ -61,7 +63,7 @@ export function HostAssetsExportDialog({
     return () => window.clearTimeout(timer)
   }, [open])
 
-  if (!open) return null
+  if (!open || overlayZIndex === null) return null
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -101,7 +103,8 @@ export function HostAssetsExportDialog({
 
   return createPortal(
     <div
-      className="fixed inset-0 z-[140] flex items-center justify-center bg-black/30 p-4"
+      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4"
+      style={{ zIndex: overlayZIndex }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget && !exporting) onClose()
       }}

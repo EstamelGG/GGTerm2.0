@@ -1,6 +1,7 @@
 import { useRef, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { CloseIcon } from './Icons'
 
 interface ConfirmDialogProps {
@@ -25,6 +26,7 @@ export function ConfirmDialog({
   onConfirm
 }: ConfirmDialogProps) {
   const panelRef = useRef<HTMLDivElement>(null)
+  const overlayZIndex = useOverlayZIndex(open)
 
   useDismissable({
     open,
@@ -34,12 +36,13 @@ export function ConfirmDialog({
     restoreFocus: true
   })
 
-  if (!open) return null
+  if (!open || overlayZIndex === null) return null
 
   const titleId = `confirm-title-${tone}`
   return createPortal(
     <div
-      className="fixed inset-0 z-[80] flex items-center justify-center bg-black/25 p-4"
+      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
+      style={{ zIndex: overlayZIndex }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel()
       }}

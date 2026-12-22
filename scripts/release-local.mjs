@@ -10,10 +10,10 @@ if (process.platform !== 'darwin') {
 }
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '..')
-const installedApp = '/Applications/GGTerm.app'
-const builtApp = join(root, 'dist', 'mac-arm64', 'GGTerm.app')
-const { version } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
-const zipPath = join(root, 'dist', `GGTerm-${version}-arm64-mac.zip`)
+const { version, productName } = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'))
+const installedApp = `/Applications/${productName}.app`
+const builtApp = join(root, 'dist', 'mac-arm64', `${productName}.app`)
+const zipPath = join(root, 'dist', `${productName}-${version}-arm64-mac.zip`)
 
 const sleep = ms => new Promise(resolveSleep => setTimeout(resolveSleep, ms))
 const run = (command, args, options = {}) => {
@@ -30,15 +30,16 @@ if (!existsSync(builtApp)) {
   process.exit(1)
 }
 
-spawnSync('osascript', ['-e', 'tell application "GGTerm" to quit'], { stdio: 'ignore' })
+spawnSync('osascript', ['-e', `tell application "${productName}" to quit`], { stdio: 'ignore' })
 const isRunning = () =>
-  spawnSync('pgrep', ['-f', `${installedApp}/Contents/MacOS/GGTerm`], { stdio: 'ignore' }).status === 0
+  spawnSync('pgrep', ['-f', `${installedApp}/Contents/MacOS/${productName}`], { stdio: 'ignore' })
+    .status === 0
 
 for (let attempt = 0; attempt < 20 && isRunning(); attempt += 1) {
   await sleep(250)
 }
 if (isRunning()) {
-  spawnSync('pkill', ['-f', `${installedApp}/Contents/MacOS/GGTerm`], { stdio: 'ignore' })
+  spawnSync('pkill', ['-f', `${installedApp}/Contents/MacOS/${productName}`], { stdio: 'ignore' })
   await sleep(500)
 }
 
@@ -46,7 +47,7 @@ if (existsSync(installedApp)) {
   const trash = join(homedir(), '.Trash')
   mkdirSync(trash, { recursive: true })
   const stamp = new Date().toISOString().replace(/[-:.TZ]/g, '')
-  renameSync(installedApp, join(trash, `GGTerm-old-${stamp}.app`))
+  renameSync(installedApp, join(trash, `${productName}-old-${stamp}.app`))
 }
 
 execFileSync('ditto', [builtApp, installedApp], { stdio: 'inherit' })

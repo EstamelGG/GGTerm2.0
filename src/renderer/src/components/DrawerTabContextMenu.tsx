@@ -2,6 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DrawerTab } from '@shared/types'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { CloseIcon } from './Icons'
 
 export interface DrawerTabContextMenuState {
@@ -31,6 +32,7 @@ export function DrawerTabContextMenu({
 }: DrawerTabContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
+  const overlayZIndex = useOverlayZIndex(state !== null)
 
   const targetIndex = state
     ? tabs.findIndex((tab) => tab.id === state.tab.id)
@@ -87,7 +89,7 @@ export function DrawerTabContextMenu({
     }
   }, [state, canCloseOtherTabs, onClose, onCloseTab, onCloseOtherTabs])
 
-  if (!state || !pos) return null
+  if (!state || !pos || overlayZIndex === null) return null
 
   const tabId = state.tab.id
   const actionClass =
@@ -101,11 +103,12 @@ export function DrawerTabContextMenu({
       onMouseDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
       style={{
+        zIndex: overlayZIndex,
         left: pos.left,
         top: pos.top,
         boxShadow: 'var(--shadow-popover)'
       }}
-      className="fixed z-[90] flex w-[196px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[13.5px] text-[var(--ink-primary)] select-none"
+      className="fixed flex w-[196px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[13.5px] text-[var(--ink-primary)] select-none"
     >
       <button
         type="button"

@@ -118,6 +118,8 @@ export interface JumpChain {
   isDefault?: boolean
 }
 
+export type HostDefaultConnectionMode = 'direct' | 'jump'
+
 export interface HostRecord {
   id: string
   alias: string
@@ -130,6 +132,7 @@ export interface HostRecord {
   accounts?: HostAccount[]
   addresses?: HostAddress[]
   jumpChains?: JumpChain[]
+  defaultConnectionMode?: HostDefaultConnectionMode
   isPinned: boolean
   activeSubAgentCount: number
   lastUsedAt: number

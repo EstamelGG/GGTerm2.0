@@ -1,5 +1,6 @@
 import { useMemo, useState } from 'react'
 import { createPortal } from 'react-dom'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import type {
   ApprovalPolicy,
   HostRecord,
@@ -184,6 +185,7 @@ export function ScheduledTasksView({
   onSave, onRun, onOpenThread, onOpenHostPicker
 }: ScheduledTasksViewProps) {
   const [draft, setDraft] = useState<Draft | null>(null)
+  const draftOverlayZIndex = useOverlayZIndex(draft !== null)
   const [saving, setSaving] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
   const [filter, setFilter] = useState<'all' | 'enabled' | 'running'>('all')
@@ -343,9 +345,10 @@ export function ScheduledTasksView({
         })}
       </div>
       {runError && <div className="rounded-lg bg-[var(--status-err-bg)] px-3 py-2 text-[12.5px] text-[var(--status-err-ink)]">{runError}</div>}
-      {draft && createPortal(
+      {draft && draftOverlayZIndex !== null && createPortal(
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1px]"
+          className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1px]"
+          style={{ zIndex: draftOverlayZIndex }}
           onMouseDown={(event) => {
             if (event.target === event.currentTarget && !saving) setDraft(null)
           }}

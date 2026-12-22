@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  type DragEvent as ReactDragEvent,
   type FormEvent,
   type MouseEvent as ReactMouseEvent,
   type UIEvent
@@ -20,6 +21,7 @@ import {
   getDefaultHostAddress,
   resolveHostConnectionTarget
 } from '@shared/host-utils'
+import { normalizeEntityNameKey } from '@shared/entity-names'
 import type { CreateFolderInput } from '@shared/ipc'
 import type {
   AuditLogEntry,
@@ -34,8 +36,10 @@ import type {
   ViewLoadState
 } from '@shared/types'
 import { getBridge } from '../state/bridge'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import {
   ActivityRingIcon,
+  ArchiveRestoreIcon,
   CheckIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -62,6 +66,7 @@ import { RejectionForm } from './RejectionForm'
 import { Collapse } from './Collapse'
 import { ConfirmDialog } from './ConfirmDialog'
 import { HostAssetsExportDialog } from './HostAssetsExportDialog'
+import { HostAssetsImportDialog } from './HostAssetsImportDialog'
 import { ScheduledTasksView } from './ScheduledTasksView'
 import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
 import { StatusIcon } from './StatusIcon'
@@ -71,6 +76,16 @@ import {
   type AuditGroupMode
 } from '../utils/audit-groups'
 import { formatCommandDuration } from '../utils/format-duration'
+import {
+  buildHostDragIds,
+  getMovableHostIds,
+  hasHostDragType,
+  HOST_DRAG_ID_MIME,
+  HOST_DRAG_IDS_MIME,
+  isPointInsideDropRect,
+  parseHostDragPayload,
+  serializeHostDragIds
+} from '../utils/host-drag'
 
 const AUDIT_RENDER_STEP = 20
 const AUDIT_FETCH_PAGE_SIZE = 50
@@ -84,6 +99,10 @@ function auditEntryMatchesQuery(entry: AuditLogEntry, query: string): boolean {
     Boolean(entry.outputPreview?.toLowerCase().includes(query))
   )
 }
+
+export type MoveHostsToFolderOutcome =
+  | { ok: true; movedHostIds: string[] }
+  | { ok: false; error: string }
 
 interface SecondaryViewsProps {
   integratedTitleBar?: boolean
@@ -119,6 +138,10 @@ interface SecondaryViewsProps {
   onToggleHostPin: (hostId: string) => Promise<void>
   onCreateFolder: (input: CreateFolderInput) => Promise<HostFolder>
   onDeleteFolder: (folderId: string) => Promise<void>
+  onMoveHostsToFolder: (
+    hostIds: string[],
+    folderId: string | null
+  ) => Promise<MoveHostsToFolderOutcome>
   onDecideAuditApproval: (entry: AuditLogEntry, decision: 'approve' | 'reject', reason?: string) => Promise<void>
   onUpdateScheduledTasks: (tasks: ScheduledTask[]) => Promise<void>
   onRunScheduledTask: (taskId: string) => Promise<{ ok: boolean; error?: string; threadId?: string }>
@@ -523,6 +546,7 @@ export function SecondaryViews({
   onToggleHostPin,
   onCreateFolder,
   onDeleteFolder,
+  onMoveHostsToFolder,
   onDecideAuditApproval,
   onUpdateScheduledTasks,
   onRunScheduledTask,
@@ -542,23 +566,32 @@ export function SecondaryViews({
     x: number
     y: number
   } | null>(null)
+  const hostContextMenuZIndex = useOverlayZIndex(hostContextMenu !== null)
   const [hostTestStatus, setHostTestStatus] = useState<
     Record<string, { status: 'testing' | 'ok' | 'fail'; label: string }>
   >({})
   const [leavingHostIds, setLeavingHostIds] = useState<Set<string>>(() => new Set())
   const [selectedHostIds, setSelectedHostIds] = useState<Set<string>>(() => new Set())
+  const [dragOverFolderId, setDragOverFolderId] = useState<string | null | undefined>(
+    undefined
+  )
+  const [hostMoveError, setHostMoveError] = useState<string | null>(null)
+  const [moveTargetsExpanded, setMoveTargetsExpanded] = useState(false)
   const [confirmDeleteHosts, setConfirmDeleteHosts] = useState<HostRecord[] | null>(null)
   const [confirmDeleteFolder, setConfirmDeleteFolder] = useState<HostFolder | null>(null)
   const [hostAssetsExportOpen, setHostAssetsExportOpen] = useState(false)
+  const [hostAssetsImportOpen, setHostAssetsImportOpen] = useState(false)
   const copiedHostIpTimerRef = useRef<number | null>(null)
   const hostRangeAnchorRef = useRef<HTMLElement | null>(null)
   const hostListRef = useRef<HTMLDivElement>(null)
+  const hostMoveInFlightRef = useRef(false)
 
   const [creatingFolderParent, setCreatingFolderParent] = useState<string | null | undefined>(
     undefined
   )
   const [newFolderName, setNewFolderName] = useState('')
   const [folderNameInvalid, setFolderNameInvalid] = useState(false)
+  const [folderNameError, setFolderNameError] = useState<string | null>(null)
   const [folderNameShaking, setFolderNameShaking] = useState(false)
   const folderInputRef = useRef<HTMLInputElement>(null)
   const folderShakeTimerRef = useRef<number | null>(null)
@@ -571,6 +604,23 @@ export function SecondaryViews({
       if (copiedHostIpTimerRef.current !== null) {
         window.clearTimeout(copiedHostIpTimerRef.current)
       }
+    }
+  }, [])
+
+  useEffect(() => {
+    const clearAssetDropTarget = () => setDragOverFolderId(undefined)
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') clearAssetDropTarget()
+    }
+    window.addEventListener('dragend', clearAssetDropTarget)
+    window.addEventListener('drop', clearAssetDropTarget)
+    window.addEventListener('blur', clearAssetDropTarget)
+    window.addEventListener('keydown', onKeyDown)
+    return () => {
+      window.removeEventListener('dragend', clearAssetDropTarget)
+      window.removeEventListener('drop', clearAssetDropTarget)
+      window.removeEventListener('blur', clearAssetDropTarget)
+      window.removeEventListener('keydown', onKeyDown)
     }
   }, [])
 
@@ -785,25 +835,34 @@ export function SecondaryViews({
         setHostContextMenu(null)
       }
     }
-    const onDismiss = () => {
+    const onScroll = (event: Event) => {
+      const target = event.target as HTMLElement | null
+      if (target?.closest?.('[data-host-context-menu="true"]')) return
       setHostContextMenu(null)
     }
+    const onDismiss = () => setHostContextMenu(null)
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
-    window.addEventListener('scroll', onDismiss, true)
+    window.addEventListener('scroll', onScroll, true)
     window.addEventListener('resize', onDismiss)
     return () => {
       document.removeEventListener('mousedown', onPointerDown)
       document.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('scroll', onDismiss, true)
+      window.removeEventListener('scroll', onScroll, true)
       window.removeEventListener('resize', onDismiss)
     }
+  }, [hostContextMenu])
+
+  useEffect(() => {
+    setMoveTargetsExpanded(false)
   }, [hostContextMenu])
 
   useEffect(() => {
     if (activeNav !== 'hosts') {
       hostRangeAnchorRef.current = null
       setSelectedHostIds((prev) => (prev.size > 0 ? new Set() : prev))
+      setDragOverFolderId(undefined)
+      setHostMoveError(null)
       return
     }
     const validIds = new Set(hosts.map((host) => host.id))
@@ -1046,6 +1105,64 @@ export function SecondaryViews({
     setHostContextMenu(null)
   }
 
+  const handleMoveHostsToFolder = async (
+    candidateHostIds: string[],
+    targetFolderId: string | null
+  ) => {
+    if (hostMoveInFlightRef.current) return
+    setHostMoveError(null)
+    const movableIds = getMovableHostIds(hosts, candidateHostIds, targetFolderId)
+    if (movableIds.length === 0) return
+    hostMoveInFlightRef.current = true
+    try {
+      const result = await onMoveHostsToFolder(movableIds, targetFolderId)
+      if (!result.ok) {
+        setHostMoveError(result.error)
+        return
+      }
+      const movedIds = new Set(result.movedHostIds)
+      if (movedIds.size > 0) {
+        setSelectedHostIds((prev) => {
+          if (prev.size === 0) return prev
+          let changed = false
+          const next = new Set<string>()
+          for (const id of prev) {
+            if (movedIds.has(id)) {
+              changed = true
+              continue
+            }
+            next.add(id)
+          }
+          return changed ? next : prev
+        })
+        const anchorId = hostRangeAnchorRef.current?.dataset.hostId
+        if (anchorId && movedIds.has(anchorId)) hostRangeAnchorRef.current = null
+      }
+      if (targetFolderId !== null) {
+        const ancestorIds = getAncestorFolderIds(folders, targetFolderId)
+        if (ancestorIds.length > 0) {
+          setExpandedAssetFolders((prev) => {
+            let changed = false
+            const next = { ...prev }
+            for (const id of ancestorIds) {
+              if (!next[id]) {
+                next[id] = true
+                changed = true
+              }
+            }
+            return changed ? next : prev
+          })
+        }
+      }
+    } catch (error) {
+      setHostMoveError(
+        `移动主机失败：${error instanceof Error && error.message ? error.message : '未知错误'}`
+      )
+    } finally {
+      hostMoveInFlightRef.current = false
+    }
+  }
+
   const handleCopyHostIp = async (host: HostRecord) => {
     try {
       await navigator.clipboard.writeText(host.hostname)
@@ -1060,6 +1177,70 @@ export function SecondaryViews({
     } catch {
       // Clipboard permission may be unavailable.
     }
+  }
+
+  const renderHostMoveMenuItems = (targets: HostRecord[]) => {
+    const targetIds = targets.map((host) => host.id)
+    const renderTarget = (folderId: string | null, label: string) => {
+      const allInTarget = targets.every((host) => host.folderId === folderId)
+      return (
+        <button
+          key={folderId ?? '__root__'}
+          type="button"
+          role="menuitem"
+          disabled={allInTarget}
+          title={label}
+          onClick={() => {
+            closeHostMenus()
+            void handleMoveHostsToFolder(targetIds, folderId)
+          }}
+          className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-default disabled:opacity-45 disabled:hover:bg-transparent"
+        >
+          <FolderIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
+          <span className="min-w-0 flex-1 truncate">{label}</span>
+          {allInTarget && (
+            <CheckIcon size={11} className="shrink-0 text-[var(--status-ok-ink)]" />
+          )}
+        </button>
+      )
+    }
+
+    return (
+      <>
+        <button
+          type="button"
+          role="menuitem"
+          aria-haspopup="menu"
+          aria-expanded={moveTargetsExpanded}
+          onClick={() => setMoveTargetsExpanded((prev) => !prev)}
+          className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+        >
+          <FolderOpenIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+          <span className="flex-1">移动到目录</span>
+          <ChevronRightIcon
+            size={11}
+            className={`shrink-0 text-[var(--ink-secondary)] transition-transform ${
+              moveTargetsExpanded ? 'rotate-90' : ''
+            }`}
+          />
+        </button>
+        {moveTargetsExpanded && (
+          <div
+            role="menu"
+            aria-label="移动到目录"
+            className="ml-2 flex max-h-56 flex-col gap-0.5 overflow-y-auto border-l border-[var(--border-hairline)] pl-1"
+          >
+            {renderTarget(null, '未分组（根）')}
+            {folders.map((folder) =>
+              renderTarget(
+                folder.id,
+                buildFolderPath(folders, folder.id, folder.name) || folder.name
+              )
+            )}
+          </div>
+        )}
+      </>
+    )
   }
 
   const renderHostMenuItems = (host: HostRecord) => (
@@ -1112,6 +1293,7 @@ export function SecondaryViews({
         <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
         <span>编辑</span>
       </button>
+      {renderHostMoveMenuItems([host])}
       <button
         type="button"
         role="menuitem"
@@ -1195,6 +1377,7 @@ export function SecondaryViews({
           <MetricsPulseIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
           <span>测试所选连接</span>
         </button>
+        {renderHostMoveMenuItems(targets)}
         <div className="my-1 border-t border-[var(--border-hairline)]" />
         <button
           type="button"
@@ -1222,8 +1405,9 @@ export function SecondaryViews({
     }
   }
 
-  const triggerFolderNameInvalid = () => {
+  const triggerFolderNameInvalid = (message: string | null = null) => {
     setFolderNameInvalid(true)
+    setFolderNameError(message)
     setFolderNameShaking(false)
     if (folderShakeTimerRef.current !== null) {
       window.clearTimeout(folderShakeTimerRef.current)
@@ -1241,15 +1425,32 @@ export function SecondaryViews({
   const handleSubmitFolder = async (e: FormEvent) => {
     e.preventDefault()
     if (creatingFolderParent === undefined) return
-    if (!newFolderName.trim()) {
-      triggerFolderNameInvalid()
+    const targetParent = creatingFolderParent
+    const trimmedName = newFolderName.trim()
+    if (!trimmedName) {
+      triggerFolderNameInvalid('请输入目录名称')
       return
     }
-    const targetParent = creatingFolderParent
-    await onCreateFolder({
-      name: newFolderName.trim(),
-      parentId: targetParent
-    })
+    const duplicate = folders.some(
+      (folder) =>
+        folder.parentId === targetParent &&
+        normalizeEntityNameKey(folder.name) === normalizeEntityNameKey(trimmedName)
+    )
+    if (duplicate) {
+      triggerFolderNameInvalid(`同一父目录下已存在同名目录「${trimmedName}」`)
+      return
+    }
+    try {
+      await onCreateFolder({
+        name: trimmedName,
+        parentId: targetParent
+      })
+    } catch (error) {
+      triggerFolderNameInvalid(
+        error instanceof Error && error.message ? error.message : '创建目录失败'
+      )
+      return
+    }
     if (targetParent) {
       const ancestors = getAncestorFolderIds(folders, targetParent)
       setExpandedAssetFolders((prev) => {
@@ -1260,6 +1461,7 @@ export function SecondaryViews({
     }
     setNewFolderName('')
     setFolderNameInvalid(false)
+    setFolderNameError(null)
     setCreatingFolderParent(undefined)
   }
 
@@ -1267,6 +1469,59 @@ export function SecondaryViews({
     tasks: '计划任务',
     hosts: '主机资产',
     audit: '操作审计'
+  }
+
+  const isDragOverDropTarget = (folderId: string | null) =>
+    dragOverFolderId !== undefined && dragOverFolderId === folderId
+
+  const handleAssetDropDragOver = (
+    event: ReactDragEvent<HTMLDivElement>,
+    targetFolderId: string | null
+  ) => {
+    if (!hasHostDragType(Array.from(event.dataTransfer.types))) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.dataTransfer.dropEffect = 'move'
+    setDragOverFolderId((prev) => (prev === targetFolderId ? prev : targetFolderId))
+  }
+
+  const handleAssetDropDragLeave = (
+    event: ReactDragEvent<HTMLDivElement>,
+    targetFolderId: string | null
+  ) => {
+    const relatedTarget = event.relatedTarget
+    if (
+      relatedTarget instanceof Node &&
+      event.currentTarget.contains(relatedTarget)
+    ) {
+      return
+    }
+    if (
+      isPointInsideDropRect(
+        event.currentTarget.getBoundingClientRect(),
+        event.clientX,
+        event.clientY
+      )
+    ) {
+      return
+    }
+    setDragOverFolderId((prev) => (prev === targetFolderId ? undefined : prev))
+  }
+
+  const handleAssetDrop = (
+    event: ReactDragEvent<HTMLDivElement>,
+    targetFolderId: string | null
+  ) => {
+    if (!hasHostDragType(Array.from(event.dataTransfer.types))) return
+    event.preventDefault()
+    event.stopPropagation()
+    setDragOverFolderId(undefined)
+    const candidateIds = parseHostDragPayload(
+      event.dataTransfer.getData(HOST_DRAG_IDS_MIME),
+      event.dataTransfer.getData(HOST_DRAG_ID_MIME)
+    )
+    if (candidateIds.length === 0) return
+    void handleMoveHostsToFolder(candidateIds, targetFolderId)
   }
 
   const renderHostRow = (host: HostRecord, depth: number) => {
@@ -1283,6 +1538,20 @@ export function SecondaryViews({
         <div
           data-host-selectable="true"
           data-host-id={host.id}
+          draggable={!isLeaving}
+          onDragStart={(event) => {
+            const dragIds = buildHostDragIds(selectedHostIds, host.id)
+            if (dragIds.length === 0) {
+              event.preventDefault()
+              return
+            }
+            event.dataTransfer.setData(HOST_DRAG_IDS_MIME, serializeHostDragIds(dragIds))
+            event.dataTransfer.setData(HOST_DRAG_ID_MIME, host.id)
+            event.dataTransfer.effectAllowed = 'move'
+            setHostContextMenu(null)
+            setDragOverFolderId(undefined)
+          }}
+          onDragEnd={() => setDragOverFolderId(undefined)}
           onClick={(event) => handleHostRowClick(event, host, event.currentTarget)}
           onContextMenu={(event) => {
             event.preventDefault()
@@ -1301,7 +1570,7 @@ export function SecondaryViews({
               hosts: targets,
               x: Math.max(
                 8,
-                Math.min(event.clientX, window.innerWidth - (targets.length > 1 ? 200 : 156))
+                Math.min(event.clientX, window.innerWidth - (targets.length > 1 ? 216 : 168))
               ),
               y: Math.max(8, Math.min(event.clientY, window.innerHeight - 268))
             })
@@ -1442,8 +1711,8 @@ export function SecondaryViews({
                   x: Math.max(
                     8,
                     Math.min(
-                      rect.right - (targets.length > 1 ? 192 : 144),
-                      window.innerWidth - (targets.length > 1 ? 200 : 152)
+                      rect.right - (targets.length > 1 ? 208 : 160),
+                      window.innerWidth - (targets.length > 1 ? 216 : 168)
                     )
                   ),
                   y: Math.max(
@@ -1493,22 +1762,36 @@ export function SecondaryViews({
           const subFolderCount = folders.filter((f) => f.parentId === folder.id).length
           const isExpanded = Boolean(searchFilter) || Boolean(expandedAssetFolders[folder.id])
           const isFolderRoot = depth === 0
+          const isDragOver = isDragOverDropTarget(folder.id)
 
           return (
             <div
               key={folder.id}
-              className={
+              onDragOver={(event) => handleAssetDropDragOver(event, folder.id)}
+              onDragLeave={(event) => handleAssetDropDragLeave(event, folder.id)}
+              onDrop={(event) => handleAssetDrop(event, folder.id)}
+              className={`relative rounded-2xl transition-colors [contain:layout_style] ${
                 isFolderRoot
-                  ? 'border-b border-[var(--border-hairline)] last:border-b-0 [contain:layout_style]'
-                  : '[contain:layout_style]'
-              }
+                  ? isDragOver
+                    ? 'border-b border-transparent last:border-b-0'
+                    : 'border-b border-[var(--border-hairline)] last:border-b-0'
+                  : ''
+              } ${isDragOver ? 'bg-[var(--accent-soft-bg)]' : ''}`}
             >
+              {isDragOver && (
+                <span
+                  aria-hidden="true"
+                  className="pointer-events-none absolute inset-0 z-20 rounded-2xl border border-dashed border-[var(--accent)]"
+                />
+              )}
               <div
-                className={`group relative flex items-center transition-colors ${
+                className={`group relative flex items-center rounded-xl px-2 transition-colors ${
+                  isFolderRoot ? 'mx-1.5 h-11' : 'mr-2 h-10'
+                } ${isDragOver ? '' : (
                   isFolderRoot
-                    ? 'mx-1.5 h-11 rounded-xl px-2 hover:bg-[var(--bg-subtle)]/55'
-                    : 'mr-2 h-10 rounded-xl px-2 hover:bg-[var(--bg-subtle)]/65'
-                }`}
+                    ? 'hover:bg-[var(--bg-subtle)]/55'
+                    : 'hover:bg-[var(--bg-subtle)]/65'
+                )}`}
               >
                 <button
                   type="button"
@@ -1569,6 +1852,8 @@ export function SecondaryViews({
                     onClick={() => {
                       setCreatingFolderParent(folder.id)
                       setNewFolderName('')
+                      setFolderNameInvalid(false)
+                      setFolderNameError(null)
                     }}
                     aria-label={`在 ${folder.name} 下新建子目录`}
                     title="新目录"
@@ -1606,26 +1891,47 @@ export function SecondaryViews({
           )
         })}
 
-        {directHosts.length > 0 &&
-          (isRoot ? (
-            <div className="last:border-b-0">
-              {childFolders.length > 0 && (
-                <div className="flex h-9 items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/30 px-4 text-[12px] font-medium text-[var(--ink-secondary)]">
-                  <span>未分组</span>
-                  <span className="font-mono text-[11.5px] tabular-nums opacity-80">
-                    {directHosts.length} 台
-                  </span>
-                </div>
-              )}
+        {isRoot ? (
+          <div
+            onDragOver={(event) => handleAssetDropDragOver(event, null)}
+            onDragLeave={(event) => handleAssetDropDragLeave(event, null)}
+            onDrop={(event) => handleAssetDrop(event, null)}
+            className={`relative rounded-2xl transition-colors ${
+              isDragOverDropTarget(null) ? 'bg-[var(--accent-soft-bg)]' : ''
+            }`}
+          >
+            {isDragOverDropTarget(null) && (
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute inset-0 z-20 rounded-2xl border border-dashed border-[var(--accent)]"
+              />
+            )}
+            <div
+              className={`flex h-9 items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 text-[12px] font-medium text-[var(--ink-secondary)] ${
+                isDragOverDropTarget(null) ? 'bg-transparent' : 'bg-[var(--bg-subtle)]/30'
+              }`}
+            >
+              <span className="inline-flex min-w-0 items-center gap-2">
+                <span>未分组</span>
+                <span className="font-mono text-[11.5px] tabular-nums opacity-80">
+                  {directHosts.length} 台
+                </span>
+              </span>
+              <span className="hidden truncate text-[11px] font-normal opacity-70 @[460px]:inline">
+                {isDragOverDropTarget(null) ? '释放以移至未分组' : '拖放主机至此可移出目录'}
+              </span>
+            </div>
+            {directHosts.length > 0 && (
               <div className="space-y-1 py-1.5">
                 {directHosts.map((host) => renderHostRow(host, depth))}
               </div>
-            </div>
-          ) : (
-            <div className="space-y-1">
-              {directHosts.map((host) => renderHostRow(host, depth))}
-            </div>
-          ))}
+            )}
+          </div>
+        ) : directHosts.length > 0 ? (
+          <div className="space-y-1">
+            {directHosts.map((host) => renderHostRow(host, depth))}
+          </div>
+        ) : null}
       </>
     )
   }
@@ -1658,6 +1964,16 @@ export function SecondaryViews({
             <>
               <button
                 type="button"
+                aria-label="导入资产"
+                title="从加密文件导入主机资产"
+                onClick={() => setHostAssetsImportOpen(true)}
+                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)] @[460px]:px-2.5"
+              >
+                <ArchiveRestoreIcon size={12} />
+                <span className="hidden @[600px]:inline">导入资产</span>
+              </button>
+              <button
+                type="button"
                 aria-label="导出主机资产"
                 title="导出加密主机资产"
                 onClick={() => setHostAssetsExportOpen(true)}
@@ -1673,6 +1989,8 @@ export function SecondaryViews({
                 onClick={() => {
                   setCreatingFolderParent(null)
                   setNewFolderName('')
+                  setFolderNameInvalid(false)
+                  setFolderNameError(null)
                 }}
                 className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)] @[460px]:px-2.5"
               >
@@ -1764,6 +2082,27 @@ export function SecondaryViews({
             </div>
           </div>
 
+          {hostMoveError && (
+            <div
+              role="alert"
+              className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-2 text-[12.5px]"
+              style={{
+                backgroundColor: 'var(--status-err-bg)',
+                color: 'var(--status-err-ink)'
+              }}
+            >
+              <span className="min-w-0 break-words">{hostMoveError}</span>
+              <button
+                type="button"
+                onClick={() => setHostMoveError(null)}
+                aria-label="关闭移动主机错误提示"
+                className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                <CloseIcon size={11} />
+              </button>
+            </div>
+          )}
+
           <div
             ref={hostListRef}
             className="@container flex-1 overflow-y-auto px-4 py-3 [overflow-anchor:none] [scrollbar-gutter:stable]"
@@ -1791,6 +2130,7 @@ export function SecondaryViews({
                       onChange={(e) => {
                         setNewFolderName(e.target.value)
                         if (folderNameInvalid) setFolderNameInvalid(false)
+                        if (folderNameError) setFolderNameError(null)
                       }}
                       placeholder={
                         creatingFolderParent
@@ -1813,6 +2153,7 @@ export function SecondaryViews({
                       type="button"
                       onClick={() => {
                         setFolderNameInvalid(false)
+                        setFolderNameError(null)
                         setCreatingFolderParent(undefined)
                       }}
                       className="h-8 whitespace-nowrap rounded-md px-2.5 text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
@@ -1826,6 +2167,14 @@ export function SecondaryViews({
                       创建
                     </button>
                   </div>
+                  {folderNameError && (
+                    <div
+                      role="alert"
+                      className="w-full pl-5 text-[11.5px] leading-relaxed text-[var(--status-err-ink)]"
+                    >
+                      {folderNameError}
+                    </div>
+                  )}
                 </form>
               )}
 
@@ -2104,6 +2453,7 @@ export function SecondaryViews({
       )}
 
       {hostContextMenu &&
+        hostContextMenuZIndex !== null &&
         createPortal(
           <div
             role="menu"
@@ -2118,12 +2468,14 @@ export function SecondaryViews({
               event.preventDefault()
               event.stopPropagation()
             }}
-            className={`fixed z-[95] flex flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none ${
-              hostContextMenu.hosts.length > 1 ? 'w-48' : 'w-36'
+            className={`fixed flex flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none ${
+              hostContextMenu.hosts.length > 1 ? 'w-52' : 'w-40'
             }`}
             style={{
+              zIndex: hostContextMenuZIndex,
               left: `${hostContextMenu.x}px`,
               top: `${hostContextMenu.y}px`,
+              maxHeight: `calc(100vh - ${hostContextMenu.y + 8}px)`,
               boxShadow: 'var(--shadow-popover)'
             }}
           >
@@ -2209,6 +2561,11 @@ export function SecondaryViews({
         folderCount={folders.length}
         projectCount={projects.length}
         onClose={() => setHostAssetsExportOpen(false)}
+      />
+
+      <HostAssetsImportDialog
+        open={hostAssetsImportOpen}
+        onClose={() => setHostAssetsImportOpen(false)}
       />
     </main>
   )

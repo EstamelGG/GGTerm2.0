@@ -16,6 +16,7 @@ import type {
   AiDebugRoundSummary
 } from '@shared/ai-debug'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { getBridge } from '../state/bridge'
 import { CloseIcon } from './Icons'
 
@@ -418,6 +419,7 @@ export function AiDebugTool({
 }) {
   const bridge = useMemo(() => getBridge(), [])
   const [open, setOpen] = useState(false)
+  const overlayZIndex = useOverlayZIndex(open)
   const [filter, setFilter] = useState<DebugFilter>('all')
   const [summaries, setSummaries] = useState<AiDebugRoundSummary[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -530,9 +532,11 @@ export function AiDebugTool({
       </button>
 
       {open &&
+        overlayZIndex !== null &&
         createPortal(
           <div
-            className="fixed inset-0 z-[140] flex items-center justify-center bg-black/30 p-3 sm:p-5"
+            className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-3 sm:p-5"
+            style={{ zIndex: overlayZIndex }}
             onMouseDown={(event) => {
               if (event.target === event.currentTarget) setOpen(false)
             }}

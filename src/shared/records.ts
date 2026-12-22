@@ -1,5 +1,9 @@
 import type { CreateFolderInput, CreateHostInput, CreateProjectInput, CreateThreadInput } from './ipc'
-import { getHostNotesValidationError, normalizeHostNotes } from './host-utils'
+import {
+  getHostNotesValidationError,
+  normalizeHostDefaultConnectionMode,
+  normalizeHostNotes
+} from './host-utils'
 import { resolveReasoningEffortForModel } from './reasoning-effort'
 import type { AppSettings, HostFolder, HostRecord, ProjectRecord, ThreadRecord } from './types'
 
@@ -33,6 +37,7 @@ export function createHostRecord(id: string, input: CreateHostInput): HostRecord
   const notes = normalizeHostNotes(input.notes)
   const notesError = getHostNotesValidationError(notes)
   if (notesError) throw new Error(notesError)
+  const defaultConnectionMode = normalizeHostDefaultConnectionMode(input.defaultConnectionMode)
   return {
     ...timestamps,
     alias: input.alias.trim(),
@@ -45,6 +50,7 @@ export function createHostRecord(id: string, input: CreateHostInput): HostRecord
     accounts: input.accounts,
     addresses: input.addresses,
     jumpChains: input.jumpChains,
+    ...(defaultConnectionMode ? { defaultConnectionMode } : {}),
     isPinned: false,
     activeSubAgentCount: 0,
     lastUsedAt: timestamps.createdAt

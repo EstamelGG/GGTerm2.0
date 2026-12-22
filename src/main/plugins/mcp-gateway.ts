@@ -414,7 +414,7 @@ export class McpGatewayServer {
       'list_projects',
       {
         title: 'List projects',
-        description: 'List GGTerm workspace projects and their attached resources.',
+        description: 'List GGTerm2 workspace projects and their attached resources.',
         inputSchema: {},
         annotations: { readOnlyHint: true }
       },
@@ -431,7 +431,7 @@ export class McpGatewayServer {
       'list_threads',
       {
         title: 'List threads',
-        description: 'List GGTerm conversation threads with basic metadata.',
+        description: 'List GGTerm2 conversation threads with basic metadata.',
         inputSchema: {
           projectId: z.string().optional(),
           limit: z.number().int().min(1).max(200).optional()
@@ -468,7 +468,7 @@ export class McpGatewayServer {
       {
         title: 'Get thread',
         description:
-          'Read a GGTerm conversation thread and its recent text messages.',
+          'Read a GGTerm2 conversation thread and its recent text messages.',
         inputSchema: {
           threadId: z.string().min(1),
           messageLimit: z.number().int().min(1).max(100).optional()
@@ -667,7 +667,7 @@ export class McpGatewayServer {
       'list_skills',
       {
         title: 'List enabled skills',
-        description: 'List skills enabled in GGTerm.',
+        description: 'List skills enabled in GGTerm2.',
         inputSchema: {},
         annotations: { readOnlyHint: true }
       },

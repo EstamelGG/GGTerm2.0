@@ -36,6 +36,54 @@ test('SSH connection retry schedule uses 5s, 15s, and 30s within a total budget'
   assert.equal(isRetryableSshConnectError('域名解析失败'), false)
 })
 
+test('SSH connection reports each real retry attempt once and stays silent for non-retryable failures', async t => {
+  const load = await loadModules(t)
+  const { SshManager } = await load('/src/main/ssh/ssh-manager.ts')
+  const { createHostRecord } = await load('/src/shared/records.ts')
+  const host = createHostRecord('host-shell-retry', hostInput)
+
+  const manager = new SshManager()
+  const retries = []
+  let calls = 0
+  manager.connectClient = async () => {
+    calls += 1
+    if (calls < 3) throw new Error('连接超时')
+    return { end() {} }
+  }
+  const result = await manager.openDedicatedClient(
+    host,
+    {
+      allHosts: [host],
+      onConnectRetry: (attempt, totalAttempts) => retries.push([attempt, totalAttempts])
+    },
+    50_000
+  )
+  assert.equal(result.ok, true)
+  assert.equal(calls, 3)
+  assert.deepEqual(retries, [
+    [2, 3],
+    [3, 3]
+  ])
+  result.close()
+
+  const authManager = new SshManager()
+  const authRetries = []
+  authManager.connectClient = async () => {
+    throw new Error('All configured authentication methods failed')
+  }
+  const authResult = await authManager.openDedicatedClient(
+    host,
+    {
+      allHosts: [host],
+      onConnectRetry: (attempt, totalAttempts) => authRetries.push([attempt, totalAttempts])
+    },
+    50_000
+  )
+  assert.equal(authResult.ok, false)
+  assert.match(authResult.error, /认证失败/)
+  assert.deepEqual(authRetries, [])
+})
+
 test('SSH connection retries only retryable failures within the requested budget', async t => {
   const load = await loadModules(t)
   const { SshManager } = await load('/src/main/ssh/ssh-manager.ts')

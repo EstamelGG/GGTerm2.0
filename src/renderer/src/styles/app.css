@@ -506,7 +506,50 @@
   -webkit-app-region: no-drag;
 }
 
-.brand-gg {
+body:has([role='dialog'][aria-modal='true']) .app-drag-region,
+body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
+  -webkit-app-region: no-drag;
+}
+
+@property --brand-shine-x {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 100%;
+}
+
+@property --brand-shine-y {
+  syntax: '<percentage>';
+  inherits: true;
+  initial-value: 0%;
+}
+
+@property --brand-shine-opacity {
+  syntax: '<number>';
+  inherits: true;
+  initial-value: 0;
+}
+
+.brand-lockup {
+  --brand-shine-x: 100%;
+  --brand-shine-y: 0%;
+  --brand-shine-opacity: 0;
+}
+
+.brand-wordmark {
+  display: inline-flex;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+.brand-dev {
+  margin-left: 3px;
+  color: var(--ink-secondary);
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0;
+}
+
+.brand-accent {
   position: relative;
   display: inline-block;
   color: var(--accent);
@@ -524,7 +567,7 @@
   background: color-mix(in srgb, var(--bg-elevated) 55%, transparent);
 }
 
-.brand-gg::after {
+.brand-accent::after {
   content: attr(data-text);
   position: absolute;
   inset: 0;
@@ -533,48 +576,50 @@
   background-image: linear-gradient(
     45deg,
     transparent 32%,
-    color-mix(in srgb, var(--accent) 45%, #ffffff) 44%,
-    #ffffff 50%,
-    color-mix(in srgb, var(--accent) 45%, #ffffff) 56%,
+    color-mix(in srgb, var(--accent-ink) 42%, var(--accent)) 44%,
+    color-mix(in srgb, var(--accent-ink) 88%, var(--accent)) 50%,
+    color-mix(in srgb, var(--accent-ink) 42%, var(--accent)) 56%,
     transparent 68%
   );
   background-repeat: no-repeat;
   background-size: 260% 260%;
-  background-position: 100% 0%;
+  background-position: var(--brand-shine-x) var(--brand-shine-y);
   -webkit-background-clip: text;
   background-clip: text;
-  opacity: 0;
+  opacity: var(--brand-shine-opacity);
   pointer-events: none;
 }
 
-.brand-lockup:hover .brand-gg::after {
-  animation: ggterm-brand-gg-shine 500ms ease-in-out 2;
+.brand-lockup:hover {
+  animation: ggterm-brand-shine 720ms ease-in-out 1;
 }
 
-@keyframes ggterm-brand-gg-shine {
+@keyframes ggterm-brand-shine {
   0% {
-    background-position: 100% 0%;
-    opacity: 0;
+    --brand-shine-x: 100%;
+    --brand-shine-y: 0%;
+    --brand-shine-opacity: 0;
   }
-  14% {
-    opacity: 1;
+  16% {
+    --brand-shine-opacity: 1;
   }
-  76% {
-    opacity: 1;
+  74% {
+    --brand-shine-opacity: 1;
   }
   100% {
-    background-position: 0% 100%;
-    opacity: 0;
+    --brand-shine-x: 0%;
+    --brand-shine-y: 100%;
+    --brand-shine-opacity: 0;
   }
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .brand-lockup:hover .brand-gg::after {
+  .brand-lockup:hover {
     animation: none;
   }
 }
 
-:root[data-reduce-motion='true'] .brand-lockup:hover .brand-gg::after {
+:root[data-reduce-motion='true'] .brand-lockup:hover {
   animation: none !important;
 }
 

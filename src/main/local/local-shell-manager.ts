@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 import * as pty from 'node-pty'
 import { expandHomePath } from './local-files'
+import { resolveLocalShellCandidates } from './local-shell-command'
 import { errorMessage } from '@shared/error-message'
 import type { ShellLaunchKind } from '@shared/ipc'
 import { execStartFailure, ShellSessionManager, type ExecOptions } from '../shell/shell-session-manager'
@@ -89,54 +90,6 @@ function spawnLocalPty(
   })
 }
 
-function resolveUnixShell(shell: ShellLaunchKind): string {
-  if (shell === 'sh') return '/bin/sh'
-  if (shell === 'auto') {
-    const preferred = process.env.SHELL?.trim() ||
-      (process.platform === 'darwin' ? os.userInfo().shell : undefined)
-    if (preferred) return preferred
-  }
-  return fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh'
-}
-
-function buildOneShotCommand(
-  command: string,
-  shell: ShellLaunchKind
-): { file: string; args: string[] } {
-  if (process.platform === 'win32') {
-    if (shell === 'cmd') {
-      return { file: 'cmd.exe', args: ['/d', '/s', '/c', command] }
-    }
-    if (shell === 'bash') {
-      return { file: 'bash.exe', args: ['-lc', command] }
-    }
-    return {
-      file: 'powershell.exe',
-      args: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', command]
-    }
-  }
-
-  return { file: resolveUnixShell(shell), args: ['-lc', command] }
-}
-
-function buildInteractiveCommand(shell: ShellLaunchKind): { file: string; args: string[] } {
-  if (process.platform === 'win32') {
-    if (shell === 'cmd') {
-      return { file: 'cmd.exe', args: ['/Q', '/K'] }
-    }
-    if (shell === 'bash') {
-      return { file: 'bash.exe', args: ['-i'] }
-    }
-    return { file: 'powershell.exe', args: ['-NoLogo', '-NoProfile', '-Command', '-'] }
-  }
-
-  const file = resolveUnixShell(shell)
-  // Finder launches with a minimal PATH. Load the login profile before interactive startup.
-  const login = process.platform === 'darwin' && shell === 'auto' &&
-    ['zsh', 'bash', 'sh', 'ksh', 'fish'].includes(path.basename(file))
-  return { file, args: login ? ['-l', '-i'] : ['-i'] }
-}
-
 function terminateChildProcess(child: ChildProcess): void {
   if (child.exitCode !== null || child.killed) return
   if (process.platform === 'win32') {
@@ -178,25 +131,51 @@ export class LocalShellManager extends ShellSessionManager {
       return execStartFailure('命令已中止', started, tty, undefined, 'terminated')
     }
 
-    const built = buildOneShotCommand(command, options.shell ?? 'auto')
+    const candidates = resolveLocalShellCandidates(
+      options.shell ?? 'auto',
+      'one-shot',
+      command
+    )
+    if (candidates.length === 0) {
+      return execStartFailure('未找到可用的本地 Shell', started, tty)
+    }
     const id = `local-exec-${randomUUID().slice(0, 8)}`
     const now = Date.now()
     let ptyProcess: pty.IPty | null = null
     let childProcess: ChildProcess | null = null
 
-    try {
-      if (tty) {
-        ptyProcess = spawnLocalPty(built.file, built.args, cwd, options)
-      } else {
-        childProcess = spawn(built.file, built.args, {
-          cwd,
-          env: { ...process.env, ...options.env },
-          windowsHide: true,
-          stdio: ['pipe', 'pipe', 'pipe']
-        })
+    let startError: unknown = null
+    for (const candidate of candidates) {
+      try {
+        if (tty) {
+          ptyProcess = spawnLocalPty(candidate.file, candidate.args, cwd, options)
+        } else {
+          childProcess = spawn(candidate.file, candidate.args, {
+            cwd,
+            env: { ...process.env, ...options.env },
+            windowsHide: true,
+            stdio: ['pipe', 'pipe', 'pipe']
+          })
+        }
+        startError = null
+        break
+      } catch (error) {
+        startError = error
+        try {
+          ptyProcess?.kill()
+        } catch {
+          // Try the next shell candidate.
+        }
+        ptyProcess = null
+        childProcess = null
       }
-    } catch (error) {
-      return execStartFailure(errorMessage(error), started, tty)
+    }
+    if (startError || (!ptyProcess && !childProcess)) {
+      return execStartFailure(
+        errorMessage(startError ?? new Error('未找到可用的本地 Shell')),
+        started,
+        tty
+      )
     }
 
     const session = this.createExecSession({
@@ -253,8 +232,27 @@ export class LocalShellManager extends ShellSessionManager {
 
   startShellSession(options: LocalShellStartOptions = {}): ManagedShellSession {
     const cwd = resolveWorkingDirectory(options.cwd)
-    const built = buildInteractiveCommand(options.shell ?? 'auto')
-    const ptyProcess = spawnLocalPty(built.file, built.args, cwd, options)
+    const candidates = resolveLocalShellCandidates(
+      options.shell ?? 'auto',
+      'interactive'
+    )
+    if (candidates.length === 0) {
+      throw new Error('未找到可用的本地 Shell')
+    }
+    let ptyProcess: pty.IPty | null = null
+    let startError: unknown = null
+    for (const candidate of candidates) {
+      try {
+        ptyProcess = spawnLocalPty(candidate.file, candidate.args, cwd, options)
+        startError = null
+        break
+      } catch (error) {
+        startError = error
+      }
+    }
+    if (!ptyProcess) {
+      throw startError instanceof Error ? startError : new Error('无法启动本地 Shell')
+    }
 
     const buffer = new ShellSessionBuffer(1_000_000, 0)
     const id = `local-shell-${randomUUID().slice(0, 8)}`

@@ -128,7 +128,7 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
 
 ## 目标
 
-把在线 Git 仓库中的技能安全导入本地 GGTerm 技能库，保持必要文件完整，并自动启用。
+把在线 Git 仓库中的技能安全导入本地 GGTerm2 技能库，保持必要文件完整，并自动启用。
 
 ## 适用场景
 
@@ -149,7 +149,7 @@ export const BUILTIN_SKILLS: readonly BuiltinSkillDefinition[] = [
 - 仅支持 HTTPS Git 仓库，不处理未知来源的本地压缩包或可执行安装脚本。
 - 不要求用户手动克隆仓库或复制文件，导入、保存和启用由工具一次完成。
 - 不在对话中伪造安装成功；必须依据 skill_install 的真实返回结果。
-- 导入后技能会出现在“设置 → MCP和Skills”，来源为 GGTerm，可继续本地编辑。`
+- 导入后技能会出现在“设置 → MCP和Skills”，来源为 GGTerm2，可继续本地编辑。`
   },
   {
     slug: 'topology-diagram',

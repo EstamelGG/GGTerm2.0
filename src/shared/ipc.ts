@@ -11,6 +11,7 @@ import type {
   DiscoverModelsInput,
   HostAccount,
   HostAddress,
+  HostDefaultConnectionMode,
   HostFolder,
   HostMetricSnapshot,
   HostRecord,
@@ -62,10 +63,14 @@ export const IPC_CHANNELS = {
   DIALOG_PICK_FILES: 'ggterm:dialog:pick-files',
   HOST_CREATE: 'ggterm:host:create',
   HOST_UPDATE: 'ggterm:host:update',
+  HOST_MOVE_TO_FOLDER: 'ggterm:host:move-to-folder',
   HOST_DELETE: 'ggterm:host:delete',
   HOST_TOGGLE_PIN: 'ggterm:host:toggle-pin',
   HOST_TOUCH: 'ggterm:host:touch',
   HOST_ASSETS_EXPORT: 'ggterm:host-assets:export',
+  HOST_ASSETS_PICK_ENCRYPTED: 'ggterm:host-assets:pick-encrypted',
+  HOST_ASSETS_ACCEPT_DROPPED: 'ggterm:host-assets:accept-dropped',
+  HOST_ASSETS_IMPORT_ENCRYPTED: 'ggterm:host-assets:import-encrypted',
   HOST_TEST_CONNECTION: 'ggterm:host:test-connection',
   HOST_METRICS_SAMPLE: 'ggterm:host:metrics-sample',
   FOLDER_CREATE: 'ggterm:folder:create',
@@ -114,6 +119,7 @@ export const IPC_CHANNELS = {
   BROWSER_SHORTCUT: 'ggterm:browser:shortcut',
   LOCAL_OPEN_REQUEST: 'ggterm:local:open-request',
   SHELL_REMOTE_START: 'ggterm:shell:remote-start',
+  SHELL_REMOTE_PROGRESS: 'ggterm:shell:remote-progress',
   SHELL_LOCAL_START: 'ggterm:shell:local-start',
   SHELL_WRITE: 'ggterm:shell:write',
   SHELL_READ: 'ggterm:shell:read',
@@ -212,6 +218,7 @@ export interface ShellRemoteStartInput {
   accountId?: string
   jumpChainId?: string
   direct?: boolean
+  attemptId?: string
   cwd?: string
   cols?: number
   rows?: number
@@ -230,6 +237,13 @@ export interface ShellStartResult {
   sessionId?: string
   label?: string
   error?: string
+}
+
+export interface ShellRemoteProgressEvent {
+  attemptId: string
+  hostId: string
+  attempt: number
+  totalAttempts: number
 }
 
 export interface ShellSessionInput {
@@ -406,6 +420,7 @@ export interface CreateHostInput {
   accounts?: HostAccount[]
   addresses?: HostAddress[]
   jumpChains?: JumpChain[]
+  defaultConnectionMode?: HostDefaultConnectionMode
 }
 
 export interface HostAssetsExportInput {
@@ -422,9 +437,39 @@ export interface HostAssetsExportResult {
   projects?: number
 }
 
+export type HostAssetsPickEncryptedResult =
+  | { ok: true; filePath: string }
+  | { ok: false; canceled?: boolean; error?: string }
+
+export interface HostAssetsEncryptedImportInput {
+  filePath: string
+  password: string
+}
+
+export type HostAssetsEncryptedImportResult =
+  | {
+      ok: true
+      importedHosts: number
+      importedFolders: number
+      importedProjects: number
+      importedCredentialHosts: number
+      warnings: string[]
+    }
+  | { ok: false; error: string }
+
 export interface CreateFolderInput {
   name: string
   parentId: string | null
+}
+
+export interface MoveHostsToFolderInput {
+  hostIds: string[]
+  folderId: string | null
+}
+
+export interface MoveHostsToFolderResult {
+  hosts: HostRecord[]
+  folders: HostFolder[]
 }
 
 export interface TestConnectionHopInput {
@@ -685,10 +730,18 @@ export interface GGTermBridgeAPI {
   pickLocalFiles: () => Promise<string[]>
   createHost: (input: CreateHostInput) => Promise<HostRecord>
   updateHost: (hostId: string, patch: Partial<CreateHostInput>) => Promise<HostRecord | null>
+  moveHostsToFolder: (
+    input: MoveHostsToFolderInput
+  ) => Promise<MoveHostsToFolderResult | null>
   deleteHost: (hostId: string) => Promise<{ deleted: boolean }>
   toggleHostPin: (hostId: string) => Promise<HostRecord | null>
   touchHost: (hostId: string) => Promise<HostRecord | null>
   exportHostAssets: (input: HostAssetsExportInput) => Promise<HostAssetsExportResult>
+  pickEncryptedHostAssetsFile: () => Promise<HostAssetsPickEncryptedResult>
+  acceptDroppedEncryptedHostAssetsFile: (file: unknown) => Promise<HostAssetsPickEncryptedResult>
+  importEncryptedHostAssets: (
+    input: HostAssetsEncryptedImportInput
+  ) => Promise<HostAssetsEncryptedImportResult>
   testHostConnection: (input: TestHostConnectionInput) => Promise<TestHostConnectionResult>
   sampleHostMetrics: (hostId: string) => Promise<HostMetricsSampleResult>
   createFolder: (input: CreateFolderInput) => Promise<HostFolder>
@@ -752,6 +805,7 @@ export interface GGTermBridgeAPI {
   onThreadTitleUpdated: (listener: (thread: ThreadRecord) => void) => () => void
   onOpenLocalPathRequest: (listener: (event: LocalOpenRequestEvent) => void) => () => void
   startRemoteShell: (input: ShellRemoteStartInput) => Promise<ShellStartResult>
+  onShellRemoteProgress: (listener: (event: ShellRemoteProgressEvent) => void) => () => void
   startLocalShell: (input: ShellLocalStartInput) => Promise<ShellStartResult>
   writeShellSession: (input: ShellWriteInput) => Promise<ShellSessionResult>
   readShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>

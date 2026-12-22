@@ -1,21 +1,28 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type ChangeEvent,
+  type DragEvent as ReactDragEvent,
   type FormEvent
 } from 'react'
+import { createPortal } from 'react-dom'
+import { GripVertical } from 'lucide-react'
 import {
   buildTestHopsFromIds,
+  getDefaultHostAddress,
   getDefaultHostJumpChain,
   getHostAccounts,
   getHostAddresses,
   getHostJumpChains,
   getHostNotesValidationError,
   HOST_NOTES_MAX_LENGTH,
+  normalizeHostDefaultConnectionMode,
   normalizeHostNotes
 } from '@shared/host-utils'
+import { normalizeEntityNameKey } from '@shared/entity-names'
 import type {
   CreateHostInput,
   TestConnectionHopInput,
@@ -25,6 +32,7 @@ import type {
 import type {
   HostAccount,
   HostAddress,
+  HostDefaultConnectionMode,
   HostFolder,
   HostRecord,
   JumpChain
@@ -45,6 +53,14 @@ import {
 import { Select, type SelectOption } from './Select'
 import { StatusIcon } from './StatusIcon'
 import { useDismissable } from '../hooks/useDismissable'
+import { useOverlayZIndex } from '../hooks/useOverlayLayer'
+import { HostPickerModal } from './HostPickerModal'
+import { normalizeJumpHopSelection, reorderJumpHopIds } from '../utils/jump-chain-hops'
+import { isReducedMotion } from '../utils/motion'
+
+const JUMP_HOP_DRAG_MIME = 'application/x-ggterm-jump-hop'
+const JUMP_HOP_REORDER_DURATION_MS = 260
+const JUMP_HOP_REORDER_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
 
 interface HostEditorModalProps {
   open: boolean
@@ -60,6 +76,11 @@ interface InlineTestState {
   status: 'testing' | 'ok' | 'fail'
   label: string
   result?: TestHostConnectionResult
+}
+
+interface JumpHopDragState {
+  chainId: string
+  hostId: string
 }
 
 function makeId(prefix: string): string {
@@ -83,6 +104,126 @@ function summarizePrivateKey(value?: string): string {
   if (!normalized) return ''
   const type = normalized.match(/-----BEGIN ([A-Z0-9 ]+?)-----/)?.[1] ?? '私钥'
   return `${type} · ${normalized.split('\n').length} 行`
+}
+
+interface HostDraftBuildResult {
+  input: CreateHostInput | null
+  badKeys: string[]
+  duplicateAlias: boolean
+  error: string | null
+}
+
+function buildHostEditorDraft(params: {
+  hostId: string | null
+  hostAlias: string
+  allHosts: readonly HostRecord[]
+  alias: string
+  folderId: string
+  notes: string
+  addresses: HostAddress[]
+  accounts: HostAccount[]
+  jumpChains: JumpChain[]
+  defaultConnectionMode: 'auto' | HostDefaultConnectionMode
+}): HostDraftBuildResult {
+  const cleanAddresses = params.addresses.map((address) => ({
+    ...address,
+    label: address.label?.trim() || undefined,
+    hostname: address.hostname.trim(),
+    port: Number(address.port)
+  }))
+  const cleanAccounts = params.accounts.map((account) => ({
+    ...account,
+    label: account.label?.trim() || undefined,
+    username: account.username.trim(),
+    privateKeyPath:
+      account.authMethod === 'key' && !account.privateKey?.trim()
+        ? account.privateKeyPath?.trim() || undefined
+        : undefined,
+    privateKey:
+      account.authMethod === 'key' && account.privateKey?.trim()
+        ? normalizePrivateKeyText(account.privateKey)
+        : undefined,
+    password: account.authMethod === 'password' ? account.password : undefined
+  }))
+  const trimmedAlias = params.alias.trim()
+  const badKeys: string[] = []
+  const duplicateAlias =
+    trimmedAlias.length > 0 &&
+    normalizeEntityNameKey(trimmedAlias) !== normalizeEntityNameKey(params.hostAlias) &&
+    params.allHosts.some(
+      (item) =>
+        item.id !== params.hostId &&
+        normalizeEntityNameKey(item.alias) === normalizeEntityNameKey(trimmedAlias)
+    )
+  let error: string | null = null
+  if (!trimmedAlias || duplicateAlias) {
+    badKeys.push('alias')
+    error = duplicateAlias ? `已存在同名主机「${trimmedAlias}」` : '请输入主机名称'
+  }
+  const normalizedNotes = normalizeHostNotes(params.notes)
+  const notesError = getHostNotesValidationError(normalizedNotes)
+  if (notesError) {
+    badKeys.push('notes')
+    error ||= notesError
+  }
+  if (cleanAddresses.length === 0) badKeys.push('addr-list')
+  for (const address of cleanAddresses) {
+    if (!address.hostname) badKeys.push(`addr-host-${address.id}`)
+    if (!Number.isInteger(address.port) || address.port < 1 || address.port > 65535) {
+      badKeys.push(`addr-port-${address.id}`)
+    }
+  }
+  if (cleanAccounts.length === 0) badKeys.push('acc-list')
+  for (const account of cleanAccounts) {
+    if (!account.username) badKeys.push(`acc-user-${account.id}`)
+  }
+  if (badKeys.length > 0) {
+    return { input: null, badKeys, duplicateAlias, error }
+  }
+
+  const defaultAddress = cleanAddresses.find((address) => address.isDefault) ?? cleanAddresses[0]!
+  const defaultAccount = cleanAccounts.find((account) => account.isDefault) ?? cleanAccounts[0]!
+  const validAddressIds = new Set(cleanAddresses.map((address) => address.id))
+  const usableChains = params.jumpChains
+    .filter((chain) => chain.hopHostIds.length > 0)
+    .map((chain, index) => ({
+      ...chain,
+      name: chain.name.trim() || `跳板链 ${index + 1}`,
+      addressId: validAddressIds.has(chain.addressId) ? chain.addressId : defaultAddress.id,
+      isDefault: chain.isDefault === true
+    }))
+  const useDefaultJumpChain =
+    params.defaultConnectionMode !== 'direct' && usableChains.length > 0
+  const defaultChainId = useDefaultJumpChain
+    ? (usableChains.find((chain) => chain.isDefault)?.id ?? usableChains[0]?.id)
+    : undefined
+  const cleanChains = usableChains.map((chain) => ({
+    ...chain,
+    isDefault: chain.id === defaultChainId
+  }))
+  const savedDefaultConnectionMode: HostDefaultConnectionMode | undefined =
+    usableChains.length === 0 ? undefined : useDefaultJumpChain ? 'jump' : 'direct'
+
+  return {
+    input: {
+      alias: trimmedAlias,
+      hostname: defaultAddress.hostname,
+      port: defaultAddress.port,
+      username: defaultAccount.username,
+      authMethod: defaultAccount.authMethod,
+      folderId: params.folderId || null,
+      notes: normalizedNotes,
+      addresses: cleanAddresses,
+      accounts: cleanAccounts,
+      jumpChains: cleanChains,
+      ...(savedDefaultConnectionMode
+        ? { defaultConnectionMode: savedDefaultConnectionMode }
+        : {})
+    },
+    badKeys,
+    duplicateAlias,
+    error
+  }
 }
 
 function StepOutcome({ step }: { step?: TestConnectionStepResult }) {
@@ -124,6 +265,9 @@ export function HostEditorModal({
   const [addresses, setAddresses] = useState<HostAddress[]>([])
   const [accounts, setAccounts] = useState<HostAccount[]>([])
   const [jumpChains, setJumpChains] = useState<JumpChain[]>([])
+  const [defaultConnectionMode, setDefaultConnectionMode] = useState<
+    'auto' | HostDefaultConnectionMode
+  >('auto')
   const [invalidKeys, setInvalidKeys] = useState<Set<string>>(() => new Set())
   const [shakingKeys, setShakingKeys] = useState<Set<string>>(() => new Set())
   const [accountTestRouteId, setAccountTestRouteId] = useState('')
@@ -135,10 +279,97 @@ export function HostEditorModal({
   const [keyErrors, setKeyErrors] = useState<Record<string, string>>({})
   const [keyImportAccountId, setKeyImportAccountId] = useState<string | null>(null)
   const [draggingKeyAccountId, setDraggingKeyAccountId] = useState<string | null>(null)
+  const [jumpPickerChainId, setJumpPickerChainId] = useState<string | null>(null)
+  const [draggingHop, setDraggingHop] = useState<JumpHopDragState | null>(null)
+  const [dragOverHop, setDragOverHop] = useState<JumpHopDragState | null>(null)
+  const [jumpPickerSeedIds, setJumpPickerSeedIds] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [autoSaveState, setAutoSaveState] = useState<
+    'idle' | 'pending' | 'saving' | 'saved' | 'invalid' | 'error'
+  >('idle')
+  const [autoSaveError, setAutoSaveError] = useState<string | null>(null)
+  const [hydratedKey, setHydratedKey] = useState('closed')
   const formRef = useRef<HTMLFormElement>(null)
   const keyFileInputRef = useRef<HTMLInputElement>(null)
   const shakeTimerRef = useRef<number | null>(null)
+  const hopFlipSnapshotRef = useRef<Map<string, number> | null>(null)
+  const hopAnimationsRef = useRef(new Map<string, Animation>())
+  const savedSignatureRef = useRef('')
+  const latestDraftRef = useRef<HostDraftBuildResult | null>(null)
+  const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
+  const saveTimerRef = useRef<number | null>(null)
+  const overlayZIndex = useOverlayZIndex(open)
+  const hydrationKey = open ? `${host?.id ?? 'new'}:${defaultFolderId ?? ''}` : 'closed'
+
+  const cancelHopAnimations = () => {
+    for (const animation of hopAnimationsRef.current.values()) {
+      animation.cancel()
+    }
+    hopAnimationsRef.current.clear()
+  }
+
+  const captureHopPositions = (chainId: string) => {
+    if (isReducedMotion()) {
+      cancelHopAnimations()
+      hopFlipSnapshotRef.current = null
+      return
+    }
+    const form = formRef.current
+    if (!form) {
+      cancelHopAnimations()
+      hopFlipSnapshotRef.current = null
+      return
+    }
+    const positions = new Map<string, number>()
+    for (const node of form.querySelectorAll<HTMLElement>('[data-hop-flip-key]')) {
+      if (node.dataset.hopChainId !== chainId) continue
+      const key = node.dataset.hopFlipKey
+      if (!key) continue
+      const rect = node.getBoundingClientRect()
+      if (rect.height <= 0) continue
+      positions.set(key, rect.top)
+    }
+    cancelHopAnimations()
+    hopFlipSnapshotRef.current = positions.size > 0 ? positions : null
+  }
+
+  useLayoutEffect(() => {
+    const previousTops = hopFlipSnapshotRef.current
+    if (!previousTops) return
+    hopFlipSnapshotRef.current = null
+    if (isReducedMotion()) return
+    const form = formRef.current
+    if (!form) return
+
+    const rowByKey = new Map<string, HTMLElement>()
+    for (const node of form.querySelectorAll<HTMLElement>('[data-hop-flip-key]')) {
+      const key = node.dataset.hopFlipKey
+      if (key) rowByKey.set(key, node)
+    }
+
+    for (const [key, previousTop] of previousTops) {
+      const node = rowByKey.get(key)
+      if (!node) continue
+      const deltaY = previousTop - node.getBoundingClientRect().top
+      if (Math.abs(deltaY) < 0.5) continue
+      const animation = node.animate(
+        [
+          { transform: `translate3d(0, ${deltaY}px, 0)` },
+          { transform: 'translate3d(0, 0, 0)' }
+        ],
+        { duration: JUMP_HOP_REORDER_DURATION_MS, easing: JUMP_HOP_REORDER_EASING }
+      )
+      hopAnimationsRef.current.set(key, animation)
+      const cleanup = () => {
+        if (hopAnimationsRef.current.get(key) === animation) {
+          hopAnimationsRef.current.delete(key)
+        }
+      }
+      animation.onfinish = cleanup
+      animation.oncancel = cleanup
+    }
+  }, [jumpChains])
 
   const clearInvalid = (key: string) => {
     setInvalidKeys((prev) => {
@@ -177,11 +408,20 @@ export function HostEditorModal({
       if (shakeTimerRef.current !== null) {
         window.clearTimeout(shakeTimerRef.current)
       }
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+      cancelHopAnimations()
+      hopFlipSnapshotRef.current = null
     }
   }, [])
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setHydratedKey('closed')
+      return
+    }
     setView('basic')
     setInvalidKeys(new Set())
     setShakingKeys(new Set())
@@ -191,12 +431,25 @@ export function HostEditorModal({
     setKeyErrors({})
     setKeyImportAccountId(null)
     setDraggingKeyAccountId(null)
+    setJumpPickerChainId(null)
+    setJumpPickerSeedIds([])
+    setDraggingHop(null)
+    setDragOverHop(null)
+    setSaveError(null)
+    setAutoSaveError(null)
+    setAutoSaveState('idle')
     if (host) {
       const nextAddrs = getHostAddresses(host).map((a) => ({ ...a }))
       const nextAccs = getHostAccounts(host).map((a) => ({ ...a }))
       const defAddr = nextAddrs.find((a) => a.isDefault) ?? nextAddrs[0]
       const defAcc = nextAccs.find((a) => a.isDefault) ?? nextAccs[0]
       const defaultJumpChain = getDefaultHostJumpChain(host)
+      const savedDefaultMode = normalizeHostDefaultConnectionMode(host.defaultConnectionMode)
+      const nextChains = getHostJumpChains(host).map((chain) => ({
+        ...chain,
+        hopHostIds: [...chain.hopHostIds],
+        isDefault: chain.id === defaultJumpChain?.id
+      }))
       setAlias(host.alias)
       setFolderId(host.folderId ?? '')
       setNotes(host.notes ?? '')
@@ -209,13 +462,8 @@ export function HostEditorModal({
             .map((acc) => acc.id)
         )
       )
-      setJumpChains(
-        getHostJumpChains(host).map((c) => ({
-          ...c,
-          hopHostIds: [...c.hopHostIds],
-          isDefault: c.id === defaultJumpChain?.id
-        }))
-      )
+      setJumpChains(nextChains)
+      setDefaultConnectionMode(savedDefaultMode ?? 'auto')
       setAccountTestRouteId(
         defaultJumpChain
           ? `jump:${defaultJumpChain.id}`
@@ -224,6 +472,19 @@ export function HostEditorModal({
             : ''
       )
       setJumpTestAccountId(defAcc?.id ?? '')
+      const initialDraft = buildHostEditorDraft({
+        hostId: host.id,
+        hostAlias: host.alias,
+        allHosts,
+        alias: host.alias,
+        folderId: host.folderId ?? '',
+        notes: host.notes ?? '',
+        addresses: nextAddrs,
+        accounts: nextAccs,
+        jumpChains: nextChains,
+        defaultConnectionMode: savedDefaultMode ?? 'auto'
+      })
+      savedSignatureRef.current = initialDraft.input ? JSON.stringify(initialDraft.input) : ''
     } else {
       const initAddrId = makeId('addr')
       const initAccId = makeId('acc')
@@ -238,18 +499,22 @@ export function HostEditorModal({
       ])
       setKeyEditingIds(new Set())
       setJumpChains([])
+      setDefaultConnectionMode('auto')
       setAccountTestRouteId(`direct:${initAddrId}`)
       setJumpTestAccountId(initAccId)
+      savedSignatureRef.current = ''
     }
-  }, [open, host, defaultFolderId])
+    setHydratedKey(hydrationKey)
+  }, [open, host?.id, defaultFolderId])
 
   useDismissable({
     open,
     onDismiss: () => {
+      if (jumpPickerChainId) return
       if (view === 'jump-chains') {
-        setView('basic')
+        void handleBackToBasic()
       } else {
-        onClose()
+        void requestClose()
       }
     },
     closeOnOutsideClick: false,
@@ -258,9 +523,104 @@ export function HostEditorModal({
 
   const hostById = useMemo(() => new Map(allHosts.map((h) => [h.id, h])), [allHosts])
   const effectiveDefaultJumpChain = useMemo(() => {
+    if (defaultConnectionMode === 'direct') return undefined
     const usableChains = jumpChains.filter((chain) => chain.hopHostIds.length > 0)
     return usableChains.find((chain) => chain.isDefault) ?? usableChains[0]
-  }, [jumpChains])
+  }, [defaultConnectionMode, jumpChains])
+
+  const draft = useMemo(
+    () =>
+      buildHostEditorDraft({
+        hostId: host?.id ?? null,
+        hostAlias: host?.alias ?? '',
+        allHosts,
+        alias,
+        folderId,
+        notes,
+        addresses,
+        accounts,
+        jumpChains,
+        defaultConnectionMode
+      }),
+    [
+      host?.id,
+      host?.alias,
+      allHosts,
+      alias,
+      folderId,
+      notes,
+      addresses,
+      accounts,
+      jumpChains,
+      defaultConnectionMode
+    ]
+  )
+  latestDraftRef.current = draft
+  const draftSignature = draft.input
+    ? JSON.stringify(draft.input)
+    : `invalid:${draft.badKeys.join('|')}`
+
+  const persistDraft = (input: CreateHostInput, signature: string): Promise<boolean> => {
+    if (!host) return Promise.resolve(false)
+    const hostId = host.id
+    const task = async (): Promise<boolean> => {
+      setAutoSaveState('saving')
+      setAutoSaveError(null)
+      try {
+        await onSave(hostId, input)
+        savedSignatureRef.current = signature
+        const latest = latestDraftRef.current
+        const latestSignature = latest?.input ? JSON.stringify(latest.input) : ''
+        if (!latest?.input) setAutoSaveState('invalid')
+        else if (latestSignature === signature) setAutoSaveState('saved')
+        else setAutoSaveState('pending')
+        return true
+      } catch (error) {
+        setAutoSaveError(
+          error instanceof Error && error.message ? error.message : '自动保存主机失败'
+        )
+        setAutoSaveState('error')
+        return false
+      }
+    }
+    const next = saveQueueRef.current.then(task, task)
+    saveQueueRef.current = next.then(
+      () => undefined,
+      () => undefined
+    )
+    return next
+  }
+
+  useEffect(() => {
+    if (!open || !host || hydratedKey !== hydrationKey) return
+    if (!draft.input) {
+      setAutoSaveState('invalid')
+      return
+    }
+    const signature = JSON.stringify(draft.input)
+    if (signature === savedSignatureRef.current) {
+      setAutoSaveState((prev) =>
+        prev === 'pending' || prev === 'invalid' || prev === 'error' ? 'saved' : prev
+      )
+      return
+    }
+    setAutoSaveState('pending')
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+    }
+    saveTimerRef.current = window.setTimeout(() => {
+      saveTimerRef.current = null
+      const latest = latestDraftRef.current
+      if (!latest?.input) return
+      void persistDraft(latest.input, JSON.stringify(latest.input))
+    }, 450)
+    return () => {
+      if (saveTimerRef.current !== null) {
+        window.clearTimeout(saveTimerRef.current)
+        saveTimerRef.current = null
+      }
+    }
+  }, [open, host?.id, hydratedKey, hydrationKey, draftSignature])
 
   const folderSelectOptions = useMemo<SelectOption[]>(() => {
     const byParent = new Map<string | null, HostFolder[]>()
@@ -337,7 +697,11 @@ export function HostEditorModal({
   }, [addresses, jumpChains])
 
   const accountTestRouteOptions = useMemo<SelectOption[]>(() => {
-    const opts: SelectOption[] = addresses.map((addr) => ({
+    const defaultAddr = addresses.find((a) => a.isDefault) ?? addresses[0]
+    const orderedAddresses = defaultAddr
+      ? [defaultAddr, ...addresses.filter((a) => a.id !== defaultAddr.id)]
+      : addresses
+    const opts: SelectOption[] = orderedAddresses.map((addr) => ({
       value: `direct:${addr.id}`,
       label: `直连 · ${addr.label || addr.hostname || '未填地址'}`,
       sublabel: `${!effectiveDefaultJumpChain && addr.isDefault ? '默认 · ' : ''}${addr.hostname || '未填'}:${addr.port}`
@@ -391,14 +755,9 @@ export function HostEditorModal({
     return allHosts.filter((h) => !host || h.id !== host.id)
   }, [allHosts, host])
 
-  const jumpHostSelectOptions = useMemo<SelectOption[]>(
-    () =>
-      jumpCandidateHosts.map((h) => ({
-        value: h.id,
-        label: h.alias,
-        sublabel: `${h.hostname}:${h.port}`
-      })),
-    [jumpCandidateHosts]
+  const jumpPickerChain = useMemo(
+    () => jumpChains.find((chain) => chain.id === jumpPickerChainId) ?? null,
+    [jumpChains, jumpPickerChainId]
   )
 
   const configuredJumpCount = useMemo(
@@ -406,7 +765,7 @@ export function HostEditorModal({
     [jumpChains]
   )
 
-  if (!open) return null
+  if (!open || overlayZIndex === null) return null
 
   const clearAccountTest = (accountId: string) => {
     setAccTests((prev) => {
@@ -699,28 +1058,44 @@ export function HostEditorModal({
         name: `跳板链 ${prev.length + 1}`,
         addressId: defAddrId,
         hopHostIds: [],
-        isDefault: prev.length === 0
+        isDefault: prev.length === 0 && defaultConnectionMode !== 'direct'
       }
     ])
-    if (jumpChains.length === 0) {
+    if (jumpChains.length === 0 && defaultConnectionMode !== 'direct') {
       setAccountTestRouteId(`jump:${chainId}`)
     }
   }
 
   const setDefaultJumpChain = (chainId: string) => {
+    setDefaultConnectionMode('jump')
     setJumpChains((prev) =>
       prev.map((chain) => ({
         ...chain,
         isDefault: chain.id === chainId
       }))
     )
+    setAccountTestRouteId(`jump:${chainId}`)
+  }
+
+  const setDefaultDirectConnection = () => {
+    setDefaultConnectionMode('direct')
+    setJumpChains((prev) =>
+      prev.map((chain) => (chain.isDefault ? { ...chain, isDefault: false } : chain))
+    )
+    const defAddr = addresses.find((address) => address.isDefault) ?? addresses[0]
+    if (defAddr) setAccountTestRouteId(`direct:${defAddr.id}`)
   }
 
   const removeJumpChain = (chainId: string) => {
     clearChainTest(chainId)
+    if (jumpChains.length === 1) setDefaultConnectionMode('direct')
     setJumpChains((prev) => {
       const next = prev.filter((chain) => chain.id !== chainId)
-      if (next.length > 0 && !next.some((chain) => chain.isDefault)) {
+      if (
+        defaultConnectionMode !== 'direct' &&
+        next.length > 0 &&
+        !next.some((chain) => chain.isDefault)
+      ) {
         next[0] = { ...next[0]!, isDefault: true }
       }
       return next
@@ -728,6 +1103,10 @@ export function HostEditorModal({
   }
 
   const moveHop = (chainId: string, hopIdx: number, delta: -1 | 1) => {
+    const chain = jumpChains.find((item) => item.id === chainId)
+    const nextIdx = hopIdx + delta
+    if (!chain || nextIdx < 0 || nextIdx >= chain.hopHostIds.length) return
+    captureHopPositions(chainId)
     clearChainTest(chainId)
     setJumpChains((prev) =>
       prev.map((chain) => {
@@ -742,7 +1121,157 @@ export function HostEditorModal({
     )
   }
 
-  const handleFinishJumpChains = () => {
+  const reorderHops = (chainId: string, sourceHostId: string, targetHostId: string) => {
+    if (sourceHostId === targetHostId) return
+    const chain = jumpChains.find((item) => item.id === chainId)
+    if (!chain) return
+    const nextHopIds = reorderJumpHopIds(chain.hopHostIds, sourceHostId, targetHostId)
+    if (nextHopIds.every((hopId, index) => hopId === chain.hopHostIds[index])) return
+    captureHopPositions(chainId)
+    clearChainTest(chainId)
+    setJumpChains((prev) =>
+      prev.map((chain) =>
+        chain.id === chainId
+          ? {
+              ...chain,
+              hopHostIds: nextHopIds
+            }
+          : chain
+      )
+    )
+  }
+
+  const openJumpHostPicker = (chainId: string) => {
+    clearInvalid(`jump-hops-${chainId}`)
+    const chain = jumpChains.find((item) => item.id === chainId)
+    setJumpPickerSeedIds(
+      chain
+        ? normalizeJumpHopSelection(
+            chain.hopHostIds,
+            jumpCandidateHosts.map((candidate) => candidate.id)
+          )
+        : []
+    )
+    setJumpPickerChainId(chainId)
+  }
+
+  const handleConfirmJumpHosts = (hostIds: string[]) => {
+    const chainId = jumpPickerChainId
+    setJumpPickerChainId(null)
+    if (!chainId) return
+    const nextHopIds = normalizeJumpHopSelection(
+      hostIds,
+      jumpCandidateHosts.map((candidate) => candidate.id)
+    )
+    clearInvalid(`jump-hops-${chainId}`)
+    clearChainTest(chainId)
+    setJumpChains((prev) =>
+      prev.map((chain) =>
+        chain.id === chainId ? { ...chain, hopHostIds: nextHopIds } : chain
+      )
+    )
+  }
+
+  const startHopDrag = (
+    event: ReactDragEvent<HTMLElement>,
+    chainId: string,
+    hostId: string
+  ) => {
+    event.dataTransfer.effectAllowed = 'move'
+    event.dataTransfer.setData(JUMP_HOP_DRAG_MIME, hostId)
+    event.dataTransfer.setData('text/plain', hostId)
+    setDraggingHop({ chainId, hostId })
+  }
+
+  const handleHopDragOver = (
+    event: ReactDragEvent<HTMLElement>,
+    chainId: string,
+    hostId: string
+  ) => {
+    if (!Array.from(event.dataTransfer.types).includes(JUMP_HOP_DRAG_MIME)) return
+    if (
+      draggingHop &&
+      (draggingHop.chainId !== chainId || draggingHop.hostId === hostId)
+    ) {
+      return
+    }
+    event.preventDefault()
+    event.dataTransfer.dropEffect = 'move'
+    if (dragOverHop?.chainId !== chainId || dragOverHop.hostId !== hostId) {
+      setDragOverHop({ chainId, hostId })
+    }
+  }
+
+  const dropHop = (
+    event: ReactDragEvent<HTMLElement>,
+    chainId: string,
+    targetHostId: string
+  ) => {
+    const hasHopDrag =
+      Boolean(draggingHop) ||
+      Array.from(event.dataTransfer.types).includes(JUMP_HOP_DRAG_MIME)
+    if (!hasHopDrag) return
+    event.preventDefault()
+    event.stopPropagation()
+    const sourceHostId =
+      draggingHop?.chainId === chainId
+        ? draggingHop.hostId
+        : event.dataTransfer.getData(JUMP_HOP_DRAG_MIME)
+    setDraggingHop(null)
+    setDragOverHop(null)
+    if (!sourceHostId || sourceHostId === targetHostId) return
+    reorderHops(chainId, sourceHostId, targetHostId)
+  }
+
+  const endHopDrag = () => {
+    setDraggingHop(null)
+    setDragOverHop(null)
+  }
+
+  const flushPendingSave = async (): Promise<boolean> => {
+    if (!host) return true
+    if (saveTimerRef.current !== null) {
+      window.clearTimeout(saveTimerRef.current)
+      saveTimerRef.current = null
+    }
+    const latest = latestDraftRef.current
+    if (!latest?.input) {
+      setSaveError(latest?.error ?? '请检查主机配置')
+      setAutoSaveState('invalid')
+      triggerInvalid(latest?.badKeys ?? [])
+      return false
+    }
+    const signature = JSON.stringify(latest.input)
+    if (savedSignatureRef.current !== signature) {
+      return persistDraft(latest.input, signature)
+    }
+    await saveQueueRef.current
+    return savedSignatureRef.current === signature
+  }
+
+  const requestClose = async () => {
+    if (jumpPickerChainId) return
+    if (!host) {
+      onClose()
+      return
+    }
+    const saved = await flushPendingSave()
+    if (!saved) {
+      if (view === 'jump-chains') setView('basic')
+      return
+    }
+    onClose()
+  }
+
+  const handleBackToBasic = async () => {
+    if (host) {
+      const saved = await flushPendingSave()
+      if (!saved) return
+    }
+    setView('basic')
+  }
+
+  const handleFinishJumpChains = async () => {
     const badKeys: string[] = []
     for (const chain of jumpChains) {
       if (!chain.name.trim()) badKeys.push(`jump-name-${chain.id}`)
@@ -753,97 +1282,42 @@ export function HostEditorModal({
       return
     }
     setInvalidKeys(new Set())
+    if (host) {
+      const saved = await flushPendingSave()
+      if (!saved) {
+        setView('basic')
+        return
+      }
+    }
     setView('basic')
   }
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault()
     if (view === 'jump-chains') {
-      handleFinishJumpChains()
+      await handleFinishJumpChains()
       return
     }
 
-    const cleanAddresses = addresses.map((a) => ({
-      ...a,
-      label: a.label?.trim() || undefined,
-      hostname: a.hostname.trim(),
-      port: Number(a.port)
-    }))
-    const cleanAccounts = accounts.map((a) => ({
-      ...a,
-      label: a.label?.trim() || undefined,
-      username: a.username.trim(),
-      privateKeyPath:
-        a.authMethod === 'key' && !a.privateKey?.trim()
-          ? a.privateKeyPath?.trim() || undefined
-          : undefined,
-      privateKey:
-        a.authMethod === 'key' && a.privateKey?.trim()
-          ? normalizePrivateKeyText(a.privateKey)
-          : undefined,
-      password: a.authMethod === 'password' ? a.password : undefined
-    }))
-
-    const badKeys: string[] = []
-    if (!alias.trim()) {
-      badKeys.push('alias')
-    }
-    const normalizedNotes = normalizeHostNotes(notes)
-    if (getHostNotesValidationError(normalizedNotes)) {
-      badKeys.push('notes')
-    }
-    for (const addr of cleanAddresses) {
-      if (!addr.hostname) badKeys.push(`addr-host-${addr.id}`)
-      if (!Number.isInteger(addr.port) || addr.port < 1 || addr.port > 65535) {
-        badKeys.push(`addr-port-${addr.id}`)
-      }
-    }
-    for (const acc of cleanAccounts) {
-      if (!acc.username) badKeys.push(`acc-user-${acc.id}`)
-    }
-
-    if (badKeys.length > 0) {
-      triggerInvalid(badKeys)
+    if (host) {
+      const saved = await flushPendingSave()
+      if (saved) onClose()
       return
     }
-
-    const defaultAddr = cleanAddresses.find((a) => a.isDefault) ?? cleanAddresses[0]!
-    const defaultAcc = cleanAccounts.find((a) => a.isDefault) ?? cleanAccounts[0]!
-    const validAddrIds = new Set(cleanAddresses.map((a) => a.id))
-    const usableChains = jumpChains
-      .filter((c) => c.hopHostIds.length > 0)
-      .map((c, idx) => ({
-        ...c,
-        name: c.name.trim() || `跳板链 ${idx + 1}`,
-        addressId: validAddrIds.has(c.addressId) ? c.addressId : defaultAddr.id,
-        isDefault: c.isDefault === true
-      }))
-    const defaultChainId =
-      usableChains.find((chain) => chain.isDefault)?.id ?? usableChains[0]?.id
-    const cleanChains = usableChains.map((chain) => ({
-      ...chain,
-      isDefault: chain.id === defaultChainId
-    }))
-
-    const targetFolderId = folderId || null
+    if (!draft.input) {
+      setSaveError(draft.error)
+      triggerInvalid(draft.badKeys)
+      return
+    }
 
     setInvalidKeys(new Set())
+    setSaveError(null)
     setSaving(true)
     try {
-      await onSave(host?.id ?? null, {
-        alias: alias.trim(),
-        hostname: defaultAddr.hostname,
-        port: defaultAddr.port,
-        username: defaultAcc.username,
-        authMethod: defaultAcc.authMethod,
-        folderId: targetFolderId,
-        notes: normalizedNotes,
-        addresses: cleanAddresses,
-        accounts: cleanAccounts,
-        jumpChains: cleanChains
-      })
+      await onSave(null, draft.input)
       onClose()
-    } catch {
+    } catch (error) {
+      setSaveError(error instanceof Error && error.message ? error.message : '保存主机失败')
       triggerInvalid(['alias'])
     } finally {
       setSaving(false)
@@ -888,11 +1362,54 @@ export function HostEditorModal({
     )
   }
 
-  return (
+  const renderAutoSaveStatus = () => {
+    if (!host) return null
+    const busy = autoSaveState === 'pending' || autoSaveState === 'saving'
+    return (
+      <span
+        role="status"
+        aria-live="polite"
+        title={autoSaveError ?? undefined}
+        className={`inline-flex items-center gap-1.5 text-[12px] ${
+          autoSaveState === 'error'
+            ? 'text-[var(--status-err-ink)]'
+            : autoSaveState === 'saved'
+              ? 'text-[var(--status-ok-ink)]'
+              : 'text-[var(--ink-secondary)]'
+        }`}
+      >
+        {busy ? (
+          <>
+            <ActivityRingIcon size={12} />
+            <span>保存中…</span>
+          </>
+        ) : autoSaveState === 'saved' ? (
+          <>
+            <StatusIcon status="success" size={12} />
+            <span>已自动保存</span>
+          </>
+        ) : autoSaveState === 'error' ? (
+          <>
+            <StatusIcon status="error" size={12} />
+            <span className="max-w-[280px] truncate">
+              {autoSaveError ?? '自动保存失败'}
+            </span>
+          </>
+        ) : autoSaveState === 'invalid' ? (
+          <span>修改尚未保存</span>
+        ) : (
+          <span>修改会自动保存</span>
+        )}
+      </span>
+    )
+  }
+
+  return createPortal(
     <div
-      className="fixed inset-0 z-[70] flex items-center justify-center bg-black/25 p-4"
+      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
+      style={{ zIndex: overlayZIndex }}
       onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
+        if (e.target === e.currentTarget) void requestClose()
       }}
     >
       <form
@@ -916,12 +1433,12 @@ export function HostEditorModal({
                   {host ? '编辑主机' : '新主机'}
                 </h2>
                 <p className="mt-0.5 truncate text-[12.5px] text-[var(--ink-secondary)]">
-                  配置连接地址、登录方式与跳板链路
+                  {host ? '修改会自动保存，跳板链编辑即时生效' : '配置连接地址、登录方式与跳板链路'}
                 </p>
               </div>
               <button
                 type="button"
-                onClick={onClose}
+                onClick={() => void requestClose()}
                 aria-label="关闭"
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
@@ -950,11 +1467,20 @@ export function HostEditorModal({
                     value={alias}
                     onChange={(e) => {
                       setAlias(e.target.value)
+                      setSaveError(null)
                       clearInvalid('alias')
                     }}
                     placeholder="例如：生产网关"
                     className={`h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono text-[14px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass('alias')}`}
                   />
+                  {saveError && (
+                    <p
+                      role="alert"
+                      className="mt-1.5 text-[11.5px] leading-relaxed text-[var(--status-err-ink)]"
+                    >
+                      {saveError}
+                    </p>
+                  )}
                 </div>
 
                 <div className="min-w-0">
@@ -1111,7 +1637,7 @@ export function HostEditorModal({
                               )
                             )
                           }}
-                          className={`h-8 w-16 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] tabular-nums text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass(`addr-port-${addr.id}`)}`}
+                          className={`h-8 w-24 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] tabular-nums text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass(`addr-port-${addr.id}`)}`}
                         />
                         {renderTestChip(
                           addrTests[addr.id],
@@ -1490,7 +2016,7 @@ export function HostEditorModal({
                       <span className="mt-0.5 block truncate text-[12px] text-[var(--ink-secondary)]">
                         {effectiveDefaultJumpChain
                           ? `默认经 ${effectiveDefaultJumpChain.name}`
-                          : '配置多跳 SSH 连接路径'}
+                          : '默认直连'}
                       </span>
                     </span>
                   </span>
@@ -1511,21 +2037,37 @@ export function HostEditorModal({
               key="basic-footer"
               className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-panel)] px-5 py-3"
             >
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-9 rounded-xl px-3.5 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-              >
-                取消
-              </button>
-              <button
-                key="btn-save-host"
-                type="submit"
-                disabled={saving}
-                className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
-              >
-                {saving ? '保存中...' : '保存'}
-              </button>
+              {host ? (
+                <>
+                  <div className="mr-auto">{renderAutoSaveStatus()}</div>
+                  <button
+                    key="btn-finish-host"
+                    type="button"
+                    onClick={() => void requestClose()}
+                    className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                  >
+                    完成
+                  </button>
+                </>
+              ) : (
+                <>
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="h-9 rounded-xl px-3.5 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    取消
+                  </button>
+                  <button
+                    key="btn-save-host"
+                    type="submit"
+                    disabled={saving}
+                    className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
+                  >
+                    {saving ? '保存中...' : '保存'}
+                  </button>
+                </>
+              )}
             </div>
           </>
         ) : (
@@ -1535,10 +2077,7 @@ export function HostEditorModal({
               <div className="flex min-w-0 items-center gap-1.5">
                 <button
                   type="button"
-                  onClick={() => {
-                    setInvalidKeys(new Set())
-                    setView('basic')
-                  }}
+                  onClick={() => void handleBackToBasic()}
                   aria-label="返回"
                   className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
@@ -1568,7 +2107,7 @@ export function HostEditorModal({
                 </button>
                 <button
                   type="button"
-                  onClick={onClose}
+                  onClick={() => void requestClose()}
                   aria-label="关闭"
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
@@ -1578,6 +2117,42 @@ export function HostEditorModal({
             </div>
 
             <div className="flex-1 space-y-3 overflow-y-auto px-5 py-4">
+              <button
+                type="button"
+                aria-pressed={!effectiveDefaultJumpChain}
+                onClick={setDefaultDirectConnection}
+                className={`flex w-full items-center gap-2.5 rounded-2xl border px-3 py-3 text-left transition-colors ${
+                  !effectiveDefaultJumpChain
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]/55'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]'
+                }`}
+              >
+                <span
+                  className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ${
+                    !effectiveDefaultJumpChain
+                      ? 'border-[var(--accent)]'
+                      : 'border-[var(--ink-secondary)]'
+                  }`}
+                >
+                  {!effectiveDefaultJumpChain && (
+                    <span className="h-2 w-2 rounded-full bg-[var(--accent)]" />
+                  )}
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block text-[13.5px] font-medium text-[var(--ink-primary)]">
+                    默认直连
+                  </span>
+                  <span className="mt-0.5 block text-[12px] text-[var(--ink-secondary)]">
+                    始终直接连接目标主机；已配置的跳板链仍保留，可随时手动切换
+                  </span>
+                </span>
+                {!effectiveDefaultJumpChain && (
+                  <span className="shrink-0 rounded-md bg-[var(--accent-soft-bg)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--accent-soft-ink)]">
+                    当前默认
+                  </span>
+                )}
+              </button>
+
               {jumpChains.length === 0 ? (
                 <div className="flex flex-col items-center justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-6 py-10 text-center">
                   <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
@@ -1587,7 +2162,7 @@ export function HostEditorModal({
                     暂无跳板链
                   </p>
                   <p className="mt-1 text-[12.5px] text-[var(--ink-secondary)]">
-                    需要经跳板机连接时，可以添加自定义跳板链；未指定时首条会作为默认链路。
+                    需要经跳板机连接时，可以添加自定义跳板链，再选择一条设为默认链路。
                   </p>
                   <button
                     type="button"
@@ -1606,6 +2181,7 @@ export function HostEditorModal({
                   const hopsKey = `jump-hops-${chain.id}`
                   const chainTest = chainTests[chain.id]
                   const targetStepResult = chainTest?.result?.steps.find((s) => s.role === 'target')
+                  const isDefaultChain = chain.id === effectiveDefaultJumpChain?.id
 
                   return (
                     <section
@@ -1638,23 +2214,23 @@ export function HostEditorModal({
                         />
                         <button
                           type="button"
-                          aria-pressed={chain.isDefault}
-                          title={chain.isDefault ? '默认连接链路' : '设为默认连接链路'}
+                          aria-pressed={isDefaultChain}
+                          title={isDefaultChain ? '默认连接链路' : '设为默认连接链路'}
                           onClick={() => setDefaultJumpChain(chain.id)}
                           className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[11.5px] transition-colors ${
-                            chain.isDefault
+                            isDefaultChain
                               ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
                               : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                           }`}
                         >
                           <span
                             className={`inline-flex h-3 w-3 items-center justify-center rounded-full border ${
-                              chain.isDefault
+                              isDefaultChain
                                 ? 'border-[var(--accent)]'
                                 : 'border-[var(--ink-secondary)]'
                             }`}
                           >
-                            {chain.isDefault && (
+                            {isDefaultChain && (
                               <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
                             )}
                           </span>
@@ -1709,14 +2285,21 @@ export function HostEditorModal({
 
                         {/* Ordered Hop List with Per-Hop Test Status */}
                         <div className="space-y-1.5">
-                          <div className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
-                            跳板顺序
-                            <span
-                              className="ml-0.5 text-[var(--status-err-dot)]"
-                              aria-hidden="true"
-                            >
-                              *
-                            </span>
+                          <div className="flex items-center justify-between gap-2">
+                            <div className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
+                              跳板顺序
+                              <span
+                                className="ml-0.5 text-[var(--status-err-dot)]"
+                                aria-hidden="true"
+                              >
+                                *
+                              </span>
+                            </div>
+                            {chain.hopHostIds.length > 1 && (
+                              <span className="text-[11.5px] text-[var(--ink-secondary)]">
+                                拖动主机可调整顺序
+                              </span>
+                            )}
                           </div>
 
                           <div className="ml-2 space-y-1.5 border-l border-[var(--border-hairline)] pl-3.5">
@@ -1727,40 +2310,59 @@ export function HostEditorModal({
 
                             {chain.hopHostIds.map((hopId, hopIdx) => {
                               const stepRes = chainTest?.result?.steps[hopIdx]
+                              const hopHost = hostById.get(hopId)
+                              const hopAddr = hopHost ? getDefaultHostAddress(hopHost) : null
+                              const isDragging =
+                                draggingHop?.chainId === chain.id &&
+                                draggingHop.hostId === hopId
+                              const isDragOver =
+                                dragOverHop?.chainId === chain.id &&
+                                dragOverHop.hostId === hopId
+                              const hopKey = `${chain.id}-hop-${hopId}`
                               return (
                                 <div
-                                  key={`${chain.id}-hop-${hopIdx}`}
-                                  className="flex items-center gap-2"
+                                  key={hopKey}
+                                  data-hop-chain-id={chain.id}
+                                  data-hop-flip-key={hopKey}
+                                  draggable
+                                  onDragStart={(event) =>
+                                    startHopDrag(event, chain.id, hopId)
+                                  }
+                                  onDragOver={(event) =>
+                                    handleHopDragOver(event, chain.id, hopId)
+                                  }
+                                  onDrop={(event) => dropHop(event, chain.id, hopId)}
+                                  onDragEnd={endHopDrag}
+                                  aria-label={`第 ${hopIdx + 1} 跳主机 ${
+                                    hopHost?.alias ?? '已移除主机'
+                                  }`}
+                                  className={`flex select-none items-center gap-2 rounded-lg border px-2 py-1.5 transition-colors ${
+                                    isDragOver
+                                      ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]'
+                                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] hover:border-[var(--border-control)]'
+                                  } ${isDragging ? 'opacity-45' : ''}`}
                                 >
                                   <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] font-mono text-[11px] font-medium leading-none tabular-nums text-[var(--ink-secondary)]">
                                     {hopIdx + 1}
                                   </span>
-                                  <Select
-                                    ariaLabel={`第 ${hopIdx + 1} 跳主机`}
-                                    value={hopId}
-                                    options={jumpHostSelectOptions}
-                                    onChange={(nextHopId) => {
-                                      clearChainTest(chain.id)
-                                      setJumpChains((prev) =>
-                                        prev.map((c) =>
-                                          c.id === chain.id
-                                            ? {
-                                                ...c,
-                                                hopHostIds: c.hopHostIds.map((id, i) =>
-                                                  i === hopIdx ? nextHopId : id
-                                                )
-                                              }
-                                            : c
-                                        )
-                                      )
-                                    }}
-                                    size="sm"
-                                    variant="elevated"
-                                    mono
-                                    className="min-w-0 flex-1"
-                                    menuLayout="stacked"
-                                    minMenuWidth={280}
-                                  />
+                                  <span
+                                    title="拖动调整跳板顺序"
+                                    className="inline-flex h-5 w-4 shrink-0 cursor-grab items-center justify-center text-[var(--ink-secondary)] active:cursor-grabbing"
+                                  >
+                                    <GripVertical size={13} />
+                                  </span>
+                                  <span className="min-w-0 flex-1">
+                                    <span className="block truncate font-mono text-[13px] font-medium text-[var(--ink-primary)]">
+                                      {hopHost?.alias ?? '已移除主机'}
+                                    </span>
+                                    <span className="block truncate font-mono text-[11.5px] text-[var(--ink-secondary)]">
+                                      {hopHost
+                                        ? `${hopAddr?.hostname || '未填地址'}:${
+                                            hopAddr?.port ?? hopHost.port
+                                          }`
+                                        : '请移除后重新选择跳板主机'}
+                                    </span>
+                                  </span>
                                   <StepOutcome step={stepRes} />
                                   <button
                                     type="button"
@@ -1814,33 +2416,21 @@ export function HostEditorModal({
                               tabIndex={-1}
                               className="focus:outline-none"
                             >
-                              <Select
-                                ariaLabel="添加跳板机"
-                                value=""
-                                placeholder="+ 添加跳板机"
-                                options={jumpHostSelectOptions}
-                                onChange={(nextHopId) => {
-                                  if (!nextHopId) return
-                                  clearInvalid(hopsKey)
-                                  clearChainTest(chain.id)
-                                  setJumpChains((prev) =>
-                                    prev.map((c) =>
-                                      c.id === chain.id
-                                        ? { ...c, hopHostIds: [...c.hopHostIds, nextHopId] }
-                                        : c
-                                    )
-                                  )
-                                }}
-                                size="sm"
-                                variant="dashed"
-                                hideCheck
-                                hideChevron
-                                invalid={invalidKeys.has(hopsKey)}
-                                shake={shakingKeys.has(hopsKey)}
-                                className="w-full"
-                                menuLayout="stacked"
-                                minMenuWidth={280}
-                              />
+                              <button
+                                type="button"
+                                data-field-key={hopsKey}
+                                onClick={() => openJumpHostPicker(chain.id)}
+                                className={`flex h-8 w-full items-center justify-center gap-1.5 rounded-lg border border-dashed border-[var(--border-hairline)] bg-transparent px-2.5 text-[13px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${fieldInvalidClass(
+                                  hopsKey
+                                )}`}
+                              >
+                                <PlusIcon size={12} />
+                                <span>
+                                  {chain.hopHostIds.length > 0
+                                    ? '选择跳板主机'
+                                    : '+ 选择跳板主机'}
+                                </span>
+                              </button>
                             </div>
 
                             <div className="flex h-6 items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-primary)]">
@@ -1873,7 +2463,7 @@ export function HostEditorModal({
                     ? `共 ${configuredJumpCount} 条${
                         effectiveDefaultJumpChain
                           ? ` · 默认：${effectiveDefaultJumpChain.name}`
-                          : ''
+                          : ' · 默认直连'
                       }`
                     : '默认直连'}
                 </span>
@@ -1898,21 +2488,35 @@ export function HostEditorModal({
                   </div>
                 )}
               </div>
-              <button
-                key="btn-finish-jump"
-                type="button"
-                onClick={(e) => {
-                  e.preventDefault()
-                  handleFinishJumpChains()
-                }}
-                className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-              >
-                完成
-              </button>
+              <div className="flex items-center gap-3">
+                {renderAutoSaveStatus()}
+                <button
+                  key="btn-finish-jump"
+                  type="button"
+                  onClick={(e) => {
+                    e.preventDefault()
+                    void handleFinishJumpChains()
+                  }}
+                  className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                >
+                  完成
+                </button>
+              </div>
             </div>
           </>
         )}
       </form>
-    </div>
+
+      <HostPickerModal
+        open={Boolean(jumpPickerChain)}
+        hosts={jumpCandidateHosts}
+        folders={folders}
+        initialSelectedHostIds={jumpPickerSeedIds}
+        title="选择跳板主机"
+        onClose={() => setJumpPickerChainId(null)}
+        onConfirm={handleConfirmJumpHosts}
+      />
+    </div>,
+    document.body
   )
 }

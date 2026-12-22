@@ -151,7 +151,9 @@ export function ConversationScrollbar({
               boxShadow: 'var(--shadow-popover)'
             }}
           >
-            <div className="conversation-minimap-preview">{hoveredPreview}</div>
+            <div className="conversation-minimap-preview text-[var(--ink-secondary)]">
+              {hoveredPreview}
+            </div>
           </div>
         )}
       </div>
