@@ -112,3 +112,86 @@ test('the runtime records accepted steering in order and replays it as user inpu
   assert.deepEqual(layout.steps.map(s => s.type), ['text', 'steering'])
   assert.deepEqual(layout.answer.map(p => p.text), ['after'])
 })
+
+test('pending messages support edit, send now and delete for steering and queued items', async t => {
+  const load = await loadModules(t)
+  const { CancellableSteering, ThreadTurns } = await load(
+    '/src/main/agent/thread-turns.ts'
+  )
+  const steeringRunStarter = Symbol.for('vercel.ai.steering.start')
+  const turns = new ThreadTurns(() => {})
+  const { steering } = turns.begin('a')
+  const steeringRun = steering[steeringRunStarter]()
+
+  turns.defer(input('steer original'), 'steer original')
+  turns.defer(input('queued item', 'queue'), 'queued item')
+  const [steerItem, queuedItem] = turns.pending('a')
+
+  assert.equal(
+    turns.edit(
+      'a',
+      steerItem.id,
+      { ...input('steer edited'), images: [] },
+      'steer edited'
+    ),
+    true
+  )
+  assert.equal(turns.pending('a')[0].content, 'steer edited')
+  assert.deepEqual(
+    steeringRun.takeMessages().map((message) => message.content),
+    ['steer edited']
+  )
+  const delivered = steeringRun.resolveTakenMessages({
+    stepNumber: 0,
+    sentMessages: []
+  })
+  assert.equal(delivered[0].id, steerItem.id)
+
+  assert.equal(turns.sendNow('a', queuedItem.id), undefined)
+  assert.equal(turns.pending('a').find((item) => item.id === queuedItem.id).mode, 'steer')
+  assert.deepEqual(
+    steeringRun.takeMessages().map((message) => message.content),
+    ['queued item']
+  )
+  steeringRun.resolveTakenMessages({ stepNumber: 1, sentMessages: [] })
+
+  turns.defer(input('steer to delete'), 'steer to delete')
+  const deleting = turns.pending('a').at(-1)
+  turns.remove('a', deleting.id, false)
+  assert.equal(
+    turns.pending('a').some((item) => item.id === deleting.id),
+    false
+  )
+  assert.deepEqual(steeringRun.takeMessages(), [])
+
+  steeringRun.end('finished')
+})
+
+test('CancellableSteering lets a queued message be promoted and interrupted immediately', async (t) => {
+  const load = await loadModules(t)
+  const { CancellableSteering } = await load('/src/main/agent/thread-turns.ts')
+  const steering = new CancellableSteering()
+  const run = steering[Symbol.for('vercel.ai.steering.start')]()
+  const outcome = steering.steer('later', { id: 'message-1' })
+
+  const cancelOutcome = steering.steer('cancelled', { id: 'message-2' })
+  assert.equal(steering.cancel('message-2'), true)
+  assert.equal((await cancelOutcome).type, 'not-delivered')
+
+  assert.equal(steering.edit('message-1', { role: 'user', content: 'edited' }), true)
+  let interrupted = false
+  const stop = run.watchInterrupt(() => {
+    interrupted = true
+  })
+  assert.equal(steering.interrupt('message-1'), true)
+  assert.equal(interrupted, true)
+  stop()
+  assert.deepEqual(
+    run.takeMessages().map((message) => message.content),
+    ['edited']
+  )
+  const delivered = run.resolveTakenMessages({ stepNumber: 0, sentMessages: [] })
+  assert.equal(delivered[0].id, 'message-1')
+  assert.equal((await outcome).type, 'delivered')
+  run.end('finished')
+})

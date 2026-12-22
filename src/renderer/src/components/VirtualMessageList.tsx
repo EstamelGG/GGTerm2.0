@@ -35,6 +35,29 @@ interface VirtualMessageListProps<T> {
   followStreamingSignal?: string
 }
 
+const DISCLOSURE_TOP_MARGIN = 12
+const DISCLOSURE_BOTTOM_MARGIN = 16
+
+function findDisclosureTrigger(target: EventTarget | null): HTMLElement | null {
+  if (!(target instanceof Element)) return null
+  const trigger = target.closest<HTMLElement>('[aria-expanded]')
+  if (!trigger || trigger.getAttribute('aria-expanded') !== 'false') return null
+  return trigger
+}
+
+function findDisclosureContent(trigger: HTMLElement): HTMLElement | null {
+  const controlsId = trigger.getAttribute('aria-controls')
+  if (controlsId) {
+    const controlled = document.getElementById(controlsId)
+    if (controlled instanceof HTMLElement) return controlled
+  }
+  const collapse = trigger.nextElementSibling
+  if (!(collapse instanceof HTMLElement)) return null
+  const inner = collapse.firstElementChild
+  const content = inner?.firstElementChild
+  return content instanceof HTMLElement ? content : null
+}
+
 /**
  * Lightweight dynamic-height virtualized list.
  * Only renders items within the viewport (plus overscan), keeping long chat threads fast.
@@ -70,6 +93,7 @@ export function VirtualMessageList<T>({
   const prevFollowStreamingRef = useRef(followStreamingSignal)
   const pendingFollowRef = useRef(false)
   const followRafRef = useRef<number | null>(null)
+  const revealFrameRef = useRef<number | null>(null)
   const initialBottomPinRef = useRef(true)
   const initialBottomPinTimerRef = useRef<number | null>(null)
   const [scrollTop, setScrollTop] = useState(0)
@@ -104,6 +128,7 @@ export function VirtualMessageList<T>({
         cancelAnimationFrame(bottomAnimationRef.current)
       }
       if (followRafRef.current !== null) cancelAnimationFrame(followRafRef.current)
+      if (revealFrameRef.current !== null) cancelAnimationFrame(revealFrameRef.current)
       if (initialBottomPinTimerRef.current !== null) {
         window.clearTimeout(initialBottomPinTimerRef.current)
       }
@@ -117,6 +142,90 @@ export function VirtualMessageList<T>({
       initialBottomPinTimerRef.current = null
     }
   }, [])
+
+  const pauseAutoFollow = useCallback(() => {
+    stickBottomRef.current = false
+    pendingFollowRef.current = false
+    releaseInitialBottomPin()
+    if (bottomAnimationRef.current !== null) {
+      cancelAnimationFrame(bottomAnimationRef.current)
+      bottomAnimationRef.current = null
+    }
+    if (followRafRef.current !== null) {
+      cancelAnimationFrame(followRafRef.current)
+      followRafRef.current = null
+    }
+  }, [releaseInitialBottomPin])
+
+  const handleDisclosureInteraction = (event: { target: EventTarget | null }) => {
+    if (findDisclosureTrigger(event.target) || (event.target instanceof Element && event.target.closest('summary'))) {
+      pauseAutoFollow()
+    }
+  }
+
+  const revealExpandedDisclosure = (trigger: HTMLElement) => {
+    const el = containerRef.current
+    if (!el || !trigger.isConnected || trigger.getAttribute('aria-expanded') !== 'true') return
+    const content = findDisclosureContent(trigger)
+    if (!content || !el.contains(trigger) || !el.contains(content)) return
+    const scrollerRect = el.getBoundingClientRect()
+    const triggerRect = trigger.getBoundingClientRect()
+    const contentRect = content.getBoundingClientRect()
+    const contentHeight = Math.max(contentRect.height, content.scrollHeight)
+    if (contentHeight <= 0) return
+    const viewportTop = scrollerRect.top + DISCLOSURE_TOP_MARGIN
+    const viewportBottom = scrollerRect.bottom - DISCLOSURE_BOTTOM_MARGIN
+    const viewportHeight = viewportBottom - viewportTop
+    if (viewportHeight <= 0) return
+    const contentBottom = contentRect.top + contentHeight
+    const blockHeight = contentBottom - triggerRect.top
+    let delta = 0
+    if (blockHeight <= viewportHeight) {
+      if (contentBottom > viewportBottom) {
+        delta = contentBottom - viewportBottom
+      }
+      const maxDeltaKeepingHeading = Math.max(0, triggerRect.top - viewportTop)
+      delta = Math.min(delta, maxDeltaKeepingHeading)
+    } else {
+      delta = triggerRect.top - viewportTop
+    }
+    if (Math.abs(delta) < 1) return
+    const maxScroll = Math.max(0, el.scrollHeight - el.clientHeight)
+    const targetTop = Math.max(0, Math.min(maxScroll, el.scrollTop + delta))
+    if (Math.abs(targetTop - el.scrollTop) < 1) return
+    ignoreStickUntilRef.current = performance.now() + 800
+    pauseAutoFollow()
+    el.scrollTo({
+      top: targetTop,
+      behavior: isReducedMotion() ? 'auto' : 'smooth'
+    })
+  }
+
+  const scheduleRevealAfterExpand = (trigger: HTMLElement) => {
+    if (revealFrameRef.current !== null) cancelAnimationFrame(revealFrameRef.current)
+    revealFrameRef.current = requestAnimationFrame(() => {
+      revealFrameRef.current = requestAnimationFrame(() => {
+        revealFrameRef.current = null
+        revealExpandedDisclosure(trigger)
+      })
+    })
+  }
+
+  const handleDisclosureClick = (event: { target: EventTarget | null }) => {
+    const target = event.target
+    if (!(target instanceof Element)) return
+    const summary = target.closest('summary')
+    if (summary) {
+      pauseAutoFollow()
+      return
+    }
+    const trigger = target.closest<HTMLElement>('[aria-expanded]')
+    if (!trigger) return
+    pauseAutoFollow()
+    if (trigger.getAttribute('aria-expanded') === 'false') {
+      scheduleRevealAfterExpand(trigger)
+    }
+  }
 
   const scheduleInitialBottomPinRelease = useCallback(() => {
     if (!initialBottomPinRef.current) return
@@ -244,7 +353,13 @@ export function VirtualMessageList<T>({
       return
     }
     prevPinSignalRef.current = pinToBottomSignal
+    ignoreStickUntilRef.current = 0
+    if (revealFrameRef.current !== null) {
+      cancelAnimationFrame(revealFrameRef.current)
+      revealFrameRef.current = null
+    }
     lastPinAtRef.current = performance.now()
+    stickBottomRef.current = true
     animateToBottom(340)
   }, [animateToBottom, pinToBottomSignal])
 
@@ -404,6 +519,8 @@ export function VirtualMessageList<T>({
         ref={containerRef}
         style={{ overflowAnchor: 'none' }}
         onScroll={handleScroll}
+        onPointerDown={handleDisclosureInteraction}
+        onClick={handleDisclosureClick}
         onWheel={(event) => {
           if (event.deltaY < 0) {
             stickBottomRef.current = false

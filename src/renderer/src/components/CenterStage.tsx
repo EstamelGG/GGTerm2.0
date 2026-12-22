@@ -37,6 +37,7 @@ import type {
   MessagePart,
   ModelPreset,
   PendingMessage,
+  PendingMessageAction,
   ProjectRecord,
   ReasoningEffort,
   SendShortcut,
@@ -171,7 +172,7 @@ interface CenterStageProps {
   onChangeModel: (modelId: string) => void
   onChangeReasoningEffort: (effort: ReasoningEffort) => void
   pendingMessages?: PendingMessage[]
-  onPendingAction: (id: string, action: 'remove' | 'resend') => void
+  onPendingAction: (id: string, action: PendingMessageAction, content?: string) => void
   onSendMessage: (
     contentOverride?: string,
     activeModes?: ComposerMode[],
@@ -479,8 +480,11 @@ export function CenterStage({
   const [predictionLoading, setPredictionLoading] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [pinToBottomSignal, setPinToBottomSignal] = useState(0)
+  const [editingPendingId, setEditingPendingId] = useState<string | null>(null)
+  const [pendingEditDraft, setPendingEditDraft] = useState('')
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
+  const pendingEditInputRef = useRef<HTMLTextAreaElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const backdropRef = useRef<HTMLDivElement>(null)
   const composerAreaRef = useRef<HTMLDivElement>(null)
@@ -501,6 +505,39 @@ export function CenterStage({
       }
     }
   }, [])
+
+  useEffect(() => {
+    if (!editingPendingId) return
+    if (!pendingMessages.some((item) => item.id === editingPendingId)) {
+      setEditingPendingId(null)
+      setPendingEditDraft('')
+    }
+  }, [editingPendingId, pendingMessages])
+
+  useEffect(() => {
+    if (!editingPendingId) return
+    const input = pendingEditInputRef.current
+    if (!input) return
+    input.focus()
+    input.setSelectionRange(input.value.length, input.value.length)
+  }, [editingPendingId])
+
+  const startPendingEdit = (item: PendingMessage) => {
+    setEditingPendingId(item.id)
+    setPendingEditDraft(item.content)
+  }
+
+  const cancelPendingEdit = () => {
+    setEditingPendingId(null)
+    setPendingEditDraft('')
+  }
+
+  const savePendingEdit = (id: string) => {
+    const trimmed = pendingEditDraft.trim()
+    if (!trimmed) return
+    onPendingAction(id, 'edit', trimmed)
+    cancelPendingEdit()
+  }
 
   const lastChatMessage = messages[messages.length - 1]
   const latestUserMessage = useMemo(() => {
@@ -1943,26 +1980,92 @@ export function CenterStage({
         <div className="relative mx-auto max-w-[700px]">
           {pendingMessages.length > 0 && (
             <div aria-label="待处理消息" aria-live="polite" className="mb-2 max-h-32 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
-              {pendingMessages.map(item => (
-                <div key={item.id} className="flex items-center gap-2 px-2 py-1 text-[13px]">
-                  <span className="shrink-0 text-[var(--ink-secondary)]">
-                    {{ steer: '等待引导', queue: '已排队', paused: '已暂停' }[item.mode]}
-                  </span>
-                  <span className="min-w-0 flex-1 truncate" title={item.content}>{item.content}</span>
-                  {item.imageCount > 0 && <span className="shrink-0">{item.imageCount} 张图片</span>}
-                  {item.mode === 'paused' && !isAgentRunning && (
-                    <button type="button" className="shrink-0 text-[var(--accent-link)]" onClick={() => onPendingAction(item.id, 'resend')}>
-                      重新发送
-                    </button>
-                  )}
-                  {item.mode !== 'steer' && (
-                    <button type="button" aria-label="移除待处理消息" title="移除" onClick={() => onPendingAction(item.id, 'remove')}
-                      className="shrink-0 rounded p-1 text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]">
-                      <CloseIcon size={13} />
-                    </button>
-                  )}
-                </div>
-              ))}
+              {pendingMessages.map(item => {
+                const modeLabel = { steer: '等待引导', queue: '已排队', paused: '已暂停' }[item.mode]
+                if (editingPendingId === item.id) {
+                  return (
+                    <div key={item.id} className="flex items-center gap-1.5 px-2 py-1 text-[13px]">
+                      <span className="shrink-0 text-[var(--ink-secondary)]">{modeLabel}</span>
+                      <textarea
+                        ref={pendingEditInputRef}
+                        rows={1}
+                        aria-label="编辑待处理消息"
+                        value={pendingEditDraft}
+                        onChange={(event) => setPendingEditDraft(event.target.value)}
+                        onKeyDown={(event) => {
+                          if (event.nativeEvent.isComposing) return
+                          if (event.key === 'Enter' && !event.shiftKey) {
+                            event.preventDefault()
+                            savePendingEdit(item.id)
+                          } else if (event.key === 'Escape') {
+                            event.preventDefault()
+                            cancelPendingEdit()
+                          }
+                        }}
+                        className="min-w-0 flex-1 resize-none rounded-md border border-[var(--accent)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[12.5px] leading-5 text-[var(--ink-primary)] outline-none"
+                      />
+                      <button
+                        type="button"
+                        onClick={() => savePendingEdit(item.id)}
+                        disabled={!pendingEditDraft.trim()}
+                        className="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--accent-link)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
+                      >
+                        保存
+                      </button>
+                      <button
+                        type="button"
+                        onClick={cancelPendingEdit}
+                        className="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)]"
+                      >
+                        取消
+                      </button>
+                    </div>
+                  )
+                }
+                return (
+                  <div key={item.id} className="flex items-center gap-2 px-2 py-1 text-[13px]">
+                    <span className="shrink-0 text-[var(--ink-secondary)]">{modeLabel}</span>
+                    <span className="min-w-0 flex-1 truncate" title={item.content}>{item.content}</span>
+                    {item.imageCount > 0 && (
+                      <span className="shrink-0 text-[11.5px] text-[var(--ink-secondary)]">
+                        {item.imageCount} 张图片
+                      </span>
+                    )}
+                    <div className="flex shrink-0 items-center gap-0.5">
+                      <button
+                        type="button"
+                        aria-label="编辑待处理消息"
+                        title="编辑"
+                        onClick={() => startPendingEdit(item)}
+                        className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        <EditPencilIcon size={11} />
+                        <span>编辑</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="立即发送待处理消息"
+                        title="立即发送"
+                        onClick={() => onPendingAction(item.id, 'send-now')}
+                        className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--accent-link)] transition-colors hover:bg-[var(--bg-hover)]"
+                      >
+                        <PlayIcon size={11} />
+                        <span>立即发送</span>
+                      </button>
+                      <button
+                        type="button"
+                        aria-label="删除待处理消息"
+                        title="删除"
+                        onClick={() => onPendingAction(item.id, 'remove')}
+                        className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-err-ink)]"
+                      >
+                        <CloseIcon size={12} />
+                        <span>删除</span>
+                      </button>
+                    </div>
+                  </div>
+                )
+              })}
             </div>
           )}
           {plusMenuOpen && (

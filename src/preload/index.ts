@@ -109,8 +109,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_SEND_MESSAGE, input),
   editAndResendMessage: (input: EditAndResendMessageInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_EDIT_AND_RESEND, input),
-  pendingAction: (threadId, id, action) =>
-    ipcRenderer.invoke(IPC_CHANNELS.THREAD_PENDING_ACTION, threadId, id, action),
+  pendingAction: (threadId, id, action, content) =>
+    ipcRenderer.invoke(IPC_CHANNELS.THREAD_PENDING_ACTION, threadId, id, action, content),
   onTurnUpdate: (listener) => subscribe(IPC_CHANNELS.THREAD_TURN_UPDATE, listener),
   stopAgent: (input: AbortAgentInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_STOP_AGENT, input),

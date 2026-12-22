@@ -236,6 +236,8 @@ export interface PendingMessage {
   imageCount: number
 }
 
+export type PendingMessageAction = 'remove' | 'resend' | 'send-now' | 'edit'
+
 export type TopologyNodeKind =
   | 'internet'
   | 'cloud'

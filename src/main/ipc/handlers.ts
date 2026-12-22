@@ -93,6 +93,7 @@ import type {
   ImageAttachmentInput,
   McpServerConfig,
   MessagePart,
+  PendingMessageAction,
   ModelDiscoveryResult,
   ProjectRecord,
   ReasoningEffort,
@@ -1847,10 +1848,37 @@ export function registerIpcHandlers(
 
   ipcMain.handle(
     IPC_CHANNELS.THREAD_PENDING_ACTION,
-    (_event, threadId: string, id: string, action: 'remove' | 'resend') => {
-      if (action !== 'remove' && action !== 'resend') return
-      const next = turns.remove(threadId, id, action === 'resend')
-      if (next) startWaiting(next)
+    (_event, threadId: string, id: string, action: PendingMessageAction, content?: string) => {
+      if (action === 'remove') {
+        turns.remove(threadId, id, false)
+        return
+      }
+      if (action === 'resend' || action === 'send-now') {
+        const next = turns.sendNow(threadId, id)
+        if (next) startWaiting(next)
+        return
+      }
+      if (action === 'edit') {
+        const trimmed = typeof content === 'string' ? content.trim() : ''
+        if (!trimmed) return
+        const current = turns.input(threadId, id)
+        if (!current) return
+        const hosts = db.listHosts()
+        const parsed = parseComposerInput(
+          trimmed,
+          hosts,
+          current.localDirs,
+          current.activeModes,
+          [],
+          current.localFiles
+        )
+        const directives = buildTurnDirectiveLines(
+          parsed,
+          new Map(hosts.map((host) => [host.id, host]))
+        )
+        const prompt = [...directives, trimmed].join('\n')
+        turns.edit(threadId, id, { ...current, content: trimmed }, prompt)
+      }
     }
   )
 

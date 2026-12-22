@@ -525,13 +525,15 @@ function buildPieSlicePath(
   ]
   const [x1, y1] = point(radius, start)
   const [x2, y2] = point(radius, end)
-  const largeArc = end - start > Math.PI ? 1 : 0
+  const delta = end - start
+  const largeArc = Math.abs(delta) > Math.PI ? 1 : 0
+  const sweep = delta >= 0 ? 1 : 0
   if (innerRadius <= 0) {
-    return `M ${PIE_CENTER_X} ${PIE_CENTER_Y} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} Z`
+    return `M ${PIE_CENTER_X} ${PIE_CENTER_Y} L ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} ${sweep} ${x2} ${y2} Z`
   }
   const [ix2, iy2] = point(innerRadius, end)
   const [ix1, iy1] = point(innerRadius, start)
-  return `M ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} 1 ${x2} ${y2} L ${ix2} ${iy2} A ${innerRadius} ${innerRadius} 0 ${largeArc} 0 ${ix1} ${iy1} Z`
+  return `M ${x1} ${y1} A ${radius} ${radius} 0 ${largeArc} ${sweep} ${x2} ${y2} L ${ix2} ${iy2} A ${innerRadius} ${innerRadius} 0 ${largeArc} ${sweep === 1 ? 0 : 1} ${ix1} ${iy1} Z`
 }
 
 function PieChart({ part }: { part: PiePart }) {
@@ -554,7 +556,7 @@ function PieChart({ part }: { part: PiePart }) {
   const renderedSlices = coloredSlices.map((item) => {
     const angle = total > 0 ? (item.slice.value / total) * Math.PI * 2 : 0
     const start = cursor
-    cursor += angle
+    cursor -= angle
     return { ...item, start, end: cursor }
   })
   const active = activeIndex === null ? null : renderedSlices[activeIndex] ?? null

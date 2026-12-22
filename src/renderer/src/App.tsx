@@ -2789,8 +2789,8 @@ export function App() {
               onChangeModel={handleChangeModel}
               onChangeReasoningEffort={handleChangeReasoningEffort}
               pendingMessages={activeThreadId ? pendingByThread[activeThreadId] : undefined}
-              onPendingAction={(id, action) => {
-                if (activeThreadId) void bridge.pendingAction(activeThreadId, id, action)
+              onPendingAction={(id, action, content) => {
+                if (activeThreadId) void bridge.pendingAction(activeThreadId, id, action, content)
               }}
               onSendMessage={handleSendMessage}
               onOpenSubAgentsDrawer={(subAgentId) => handleOpenSubAgentConversation(subAgentId)}

@@ -22,6 +22,7 @@ import type {
   PortForwardRecord,
   ProjectRecord,
   PendingMessage,
+  PendingMessageAction,
   ReasoningEffort,
   ResourceScope,
   SkillScanResult,
@@ -701,7 +702,12 @@ export interface GGTermBridgeAPI {
   editAndResendMessage: (
     input: EditAndResendMessageInput
   ) => Promise<EditAndResendMessageResult>
-  pendingAction: (threadId: string, id: string, action: 'remove' | 'resend') => Promise<void>
+  pendingAction: (
+    threadId: string,
+    id: string,
+    action: PendingMessageAction,
+    content?: string
+  ) => Promise<void>
   onTurnUpdate: (listener: (update: TurnUpdate) => void) => () => void
   stopAgent: (input: AbortAgentInput) => Promise<AgentAbortResult>
   updateScheduledTasks: (tasks: ScheduledTask[]) => Promise<AppSettings>
