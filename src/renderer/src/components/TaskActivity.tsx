@@ -385,7 +385,7 @@ export function TaskActivity({
                       strokeWidth={1.75}
                       className="shrink-0 text-[var(--ink-secondary)]"
                     />
-                    <span className="min-w-0 flex-1 truncate tabular-nums">
+                    <span className="min-w-0 truncate tabular-nums">
                       交互式 Shell · {interactiveShellSessions.length} 个会话
                     </span>
                     <ChevronRightIcon
