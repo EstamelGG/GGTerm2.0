@@ -276,7 +276,7 @@ export function PendingApprovalPanel({
 
                         {multiple && rejectionForm(rejectingRow)}
                         {multiple && !rejectingRow && !batchReject && (
-                          <div className="sticky bottom-0 z-10 -mx-3 -mb-3 mt-2.5 flex shrink-0 items-center gap-2 rounded-b-xl border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
+                          <div className="sticky bottom-0 z-10 -mx-3 -mb-3 mt-2.5 flex shrink-0 items-center justify-end gap-2 rounded-b-xl border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
                             {buttons([approval])}
                           </div>
                         )}
@@ -291,7 +291,7 @@ export function PendingApprovalPanel({
                   {rejecting.length === 1 && rejecting[0]?.partId === first.partId ? (
                     rejectionForm(true)
                   ) : (
-                    <div className="flex items-center gap-2">{buttons([first])}</div>
+                    <div className="flex items-center justify-end gap-2">{buttons([first])}</div>
                   )}
                 </div>
               )}
