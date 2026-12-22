@@ -169,6 +169,7 @@ export function ShellPane({
   const [sessionError, setSessionError] = useState<string | null>(
     cachedSnapshot?.error ?? null
   )
+  const [retryNonce, setRetryNonce] = useState(0)
 
   const bridge = useMemo(() => getBridge(), [])
   const isElectronRuntime = bridge.getPlatform() !== 'web'
@@ -239,21 +240,6 @@ export function ShellPane({
     setSessionError(null)
     if (activeHost) rememberRoute(activeHost.id, routeId)
   }
-
-  const fallbackRoute = useMemo(() => {
-    if (!activeHost || !activeRoute) return null
-    const defaultJumpRouteId = defaultJumpChain ? `jump:${defaultJumpChain.id}` : ''
-    if (activeRoute.kind === 'direct' && defaultJumpRouteId) {
-      const jumpRoute = routeOptions.find((route) => route.id === defaultJumpRouteId)
-      if (jumpRoute && jumpRoute.id !== activeRoute.id) return jumpRoute
-    }
-    if (activeRoute.kind === 'jump' && activeHost) {
-      const directRouteId = `direct:${getDefaultHostAddress(activeHost).id}`
-      const directRoute = routeOptions.find((route) => route.id === directRouteId)
-      if (directRoute && directRoute.id !== activeRoute.id) return directRoute
-    }
-    return routeOptions.find((route) => route.id !== activeRoute.id) ?? null
-  }, [activeHost, activeRoute, defaultJumpChain, routeOptions])
 
   const targetKey =
     mode === 'remote'
@@ -575,7 +561,7 @@ export function ShellPane({
       }
       connectionProgressRef.current?.clear(attemptId)
     }
-  }, [bridge, isElectronRuntime, mode, targetKey])
+  }, [bridge, isElectronRuntime, mode, retryNonce, targetKey])
 
   useEffect(() => {
     const entry = cachedTerminalRef.current
@@ -660,6 +646,11 @@ export function ShellPane({
       .writeShellSession({ sessionId: currentSessionId, data: '\x03' })
       .catch(() => {})
     cachedTerminalRef.current?.term.focus()
+  }
+
+  const handleRetry = () => {
+    setSessionError(null)
+    setRetryNonce((value) => value + 1)
   }
 
   return (
@@ -786,11 +777,9 @@ export function ShellPane({
       {sessionError && (
         <ShellErrorToast
           message={sessionError}
-          actionLabel={
-            fallbackRoute ? (fallbackRoute.kind === 'jump' ? '尝试跳板' : '尝试直连') : undefined
-          }
-          actionTitle={fallbackRoute ? `切换到 ${fallbackRoute.label}` : undefined}
-          onAction={fallbackRoute ? () => handleSelectRoute(fallbackRoute.id) : undefined}
+          actionLabel="重试"
+          actionTitle="重试连接"
+          onAction={handleRetry}
           onDismiss={() => setSessionError(null)}
         />
       )}

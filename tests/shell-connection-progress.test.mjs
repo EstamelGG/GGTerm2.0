@@ -104,7 +104,7 @@ test('connection progress emits one start per attempt and one notice per real re
   )
 })
 
-test('ShellErrorToast renders an accessible floating alert with dismiss and route actions', async t => {
+test('ShellErrorToast renders an accessible floating alert with retry and dismiss actions', async t => {
   const load = await loadModules(t)
   const React = await import('react')
   const { renderToStaticMarkup } = await import('react-dom/server')
@@ -113,8 +113,8 @@ test('ShellErrorToast renders an accessible floating alert with dismiss and rout
   const html = renderToStaticMarkup(
     React.createElement(ShellErrorToast, {
       message: '认证失败（已重试 1 次）',
-      actionLabel: '尝试直连',
-      actionTitle: '切换到 直连',
+      actionLabel: '重试',
+      actionTitle: '重试连接',
       onAction: () => {},
       onDismiss: () => {}
     })
@@ -124,12 +124,13 @@ test('ShellErrorToast renders an accessible floating alert with dismiss and rout
   assert.match(html, /pointer-events-none absolute/)
   assert.match(html, /top-11 z-30/)
   assert.match(html, /pointer-events-auto/)
+  assert.match(html, /items-center/)
   assert.match(html, /rounded-xl/)
   assert.match(html, /var\(--status-err-bg\)/)
   assert.match(html, /var\(--status-err-ink\)/)
   assert.match(html, /var\(--shadow-popover\)/)
   assert.match(html, /认证失败（已重试 1 次）/)
-  assert.match(html, /尝试直连/)
+  assert.match(html, /重试/)
   assert.match(html, /aria-label="关闭错误提示"/)
 
   const withoutAction = renderToStaticMarkup(
@@ -138,6 +139,6 @@ test('ShellErrorToast renders an accessible floating alert with dismiss and rout
       onDismiss: () => {}
     })
   )
-  assert.doesNotMatch(withoutAction, /尝试直连/)
+  assert.doesNotMatch(withoutAction, />重试</)
   assert.match(withoutAction, /Shell 会话不存在或已关闭/)
 })
