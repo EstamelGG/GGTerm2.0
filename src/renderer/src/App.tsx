@@ -620,6 +620,7 @@ export function App() {
 
   const handleClearBrowserHistory = useCallback(() => {
     setBrowserHistory([])
+    saveBrowserHistory([])
   }, [])
 
   const buildDraftActivityTitle = useCallback(() => {
@@ -2730,6 +2731,7 @@ export function App() {
               browserHistory={browserHistory}
               browserFavorites={browserFavorites}
               browserDownloads={browserDownloads}
+              browserPasswordDisabledOrigins={settings.browserPasswordDisabledOrigins}
               onToggleBrowserFavorite={handleToggleBrowserFavorite}
               onClearBrowserHistory={handleClearBrowserHistory}
               isOpen={visibleRightDrawer}
@@ -2815,6 +2817,12 @@ export function App() {
               onTestMcpServer={(config) => bridge.testMcpServer(config)}
               onGetMcpGatewayStatus={() => bridge.getMcpGatewayStatus()}
               onPickDirectory={() => bridge.pickLocalDirectory()}
+              browserHistoryCount={browserHistory.length}
+              onClearBrowserHistory={handleClearBrowserHistory}
+              onClearBrowserCache={bridge.clearBrowserCache}
+              onListBrowserCredentials={bridge.listBrowserCredentials}
+              onSaveBrowserCredential={bridge.saveBrowserCredential}
+              onDeleteBrowserCredential={bridge.deleteBrowserCredential}
             />
           ) : isChatView ? (
             <CenterStage

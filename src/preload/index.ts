@@ -11,6 +11,7 @@ import {
   type BrowserCredential,
   type BrowserCredentialDeleteResult,
   type BrowserCredentialMutationResult,
+  type BrowserClearCacheResult,
   type BrowserRegisterViewInput,
   type ComposerPredictCancelInput,
   type ComposerPredictInput,
@@ -196,6 +197,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_RELEASE_AGENT_CONTROL, tabId),
   allowBrowserCertificate: (tabId: string, url: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.BROWSER_ALLOW_CERTIFICATE, tabId, url),
+  clearBrowserCache: (): Promise<BrowserClearCacheResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CLEAR_CACHE),
   listBrowserDownloads: () => ipcRenderer.invoke(IPC_CHANNELS.BROWSER_DOWNLOADS_LIST),
   onBrowserDownloadUpdate: (listener) =>
     subscribe(IPC_CHANNELS.BROWSER_DOWNLOAD_UPDATE, listener),

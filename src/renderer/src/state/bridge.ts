@@ -7,6 +7,7 @@ import type {
   BrowserCredential,
   BrowserCredentialDeleteResult,
   BrowserCredentialMutationResult,
+  BrowserClearCacheResult,
   BrowserOpenRequestEvent,
   BrowserRevealRequestEvent,
   BrowserRegisterViewInput,
@@ -1255,6 +1256,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     onBrowserAgentControl: (_listener) => () => {},
     releaseBrowserAgentControl: async () => false,
     allowBrowserCertificate: async () => false,
+    clearBrowserCache: async (): Promise<BrowserClearCacheResult> => ({
+      ok: false,
+      error: '浏览器预览模式不支持清除缓存，请在桌面端使用。'
+    }),
     listBrowserDownloads: async () => [],
     onBrowserDownloadUpdate: () => () => {},
     onBrowserShortcut: () => () => {},

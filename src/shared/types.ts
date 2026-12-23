@@ -792,6 +792,7 @@ export interface AppSettings {
   spellCheck: boolean
   showContextUsage: boolean
   autoArchiveInactiveDays: AutoArchiveDays
+  browserPasswordDisabledOrigins: string[]
   mcpClients: McpServerConfig[]
   mcpGateway: McpGatewayConfig
   skills: SkillReference[]

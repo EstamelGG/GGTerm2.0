@@ -72,6 +72,41 @@ test('browser credential validation reports the invalid field', async (t) => {
   )
 })
 
+test('password manager site permissions normalize disabled origins', async (t) => {
+  const load = await loadModules(t)
+  const {
+    isBrowserPasswordManagerEnabledForOrigin,
+    normalizeBrowserPasswordDisabledOrigins
+  } = await load('/src/shared/browser-credentials.ts')
+
+  assert.deepEqual(
+    normalizeBrowserPasswordDisabledOrigins([
+      'https://example.com/login',
+      'javascript:alert(1)',
+      'https://example.com',
+      'http://localhost:8080/path',
+      123
+    ]),
+    ['http://localhost:8080', 'https://example.com']
+  )
+  assert.equal(
+    isBrowserPasswordManagerEnabledForOrigin('https://example.com/account', [
+      'https://example.com'
+    ]),
+    false
+  )
+  assert.equal(
+    isBrowserPasswordManagerEnabledForOrigin('https://example.com/account', [
+      'https://other.example.com'
+    ]),
+    true
+  )
+  assert.equal(
+    isBrowserPasswordManagerEnabledForOrigin('file:///tmp/login.html', []),
+    false
+  )
+})
+
 test('browser credential store upserts, filters and deletes stored records', async (t) => {
   const load = await loadModules(t)
   const { BrowserCredentialStore } = await load(
@@ -129,6 +164,29 @@ test('browser credential store upserts, filters and deletes stored records', asy
     store.list('http://192.168.1.10:8080').map((item) => item.username),
     ['root']
   )
+
+  const moved = store.save({
+    id: 'credential-1',
+    origin: 'https://new.example.com/login',
+    username: 'alice',
+    password: 'moved-secret'
+  })
+  assert.equal(moved.ok, true)
+  assert.equal(moved.updated, true)
+  assert.equal(moved.credential?.origin, 'https://new.example.com')
+  assert.equal(moved.credential?.password, 'moved-secret')
+  assert.deepEqual(
+    store.list('https://new.example.com').map((item) => item.username),
+    ['alice']
+  )
+
+  const conflict = store.save({
+    id: 'credential-1',
+    origin: 'https://example.com',
+    username: 'bob',
+    password: 'conflict'
+  })
+  assert.deepEqual(conflict, { ok: false, error: '该网站已保存此账号' })
 
   assert.deepEqual(store.delete('credential-1'), { ok: true, deleted: true })
   assert.equal(store.list('https://example.com').length, 1)

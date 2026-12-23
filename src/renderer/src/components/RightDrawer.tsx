@@ -143,6 +143,7 @@ interface RightDrawerProps {
   browserHistory: BrowserHistoryEntry[]
   browserFavorites: BrowserFavorite[]
   browserDownloads: BrowserDownloadEntry[]
+  browserPasswordDisabledOrigins: string[]
   onToggleBrowserFavorite: (url: string, title?: string) => void
   onClearBrowserHistory: () => void
   isOpen: boolean
@@ -574,6 +575,7 @@ export function RightDrawer({
   browserHistory,
   browserFavorites,
   browserDownloads,
+  browserPasswordDisabledOrigins,
   onToggleBrowserFavorite,
   onClearBrowserHistory,
   isOpen,
@@ -1763,6 +1765,7 @@ export function RightDrawer({
                     browserHistory={browserHistory}
                     browserFavorites={browserFavorites}
                     browserDownloads={browserDownloads}
+                    browserPasswordDisabledOrigins={browserPasswordDisabledOrigins}
                     onToggleFavorite={onToggleBrowserFavorite}
                     onClearHistory={onClearBrowserHistory}
                     onBeforeSideEffect={

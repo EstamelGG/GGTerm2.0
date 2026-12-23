@@ -181,3 +181,11 @@ export function configureBrowserSession(options?: {
   })
   return tracker
 }
+
+export async function clearBrowserCache(): Promise<void> {
+  const browserSession = session.fromPartition(BROWSER_SESSION_PARTITION)
+  await Promise.all([
+    browserSession.clearCache(),
+    browserSession.clearStorageData({ storages: ['cachestorage', 'shadercache'] })
+  ])
+}

@@ -25,6 +25,7 @@ import {
   BROWSER_AUTOFILL_ANCHOR_CHANNEL,
   BROWSER_LOGIN_CAPTURE_CHANNEL,
   buildBrowserCredentialFillScript,
+  isBrowserPasswordManagerEnabledForOrigin,
   normalizeBrowserCredentialOrigin,
   type BrowserCredentialFillResult
 } from '@shared/browser-credentials'
@@ -65,6 +66,7 @@ interface BrowserPaneProps {
   browserHistory: BrowserHistoryEntry[]
   browserFavorites: BrowserFavorite[]
   browserDownloads: BrowserDownloadEntry[]
+  browserPasswordDisabledOrigins?: string[]
   onToggleFavorite: (url: string, title?: string) => void
   onClearHistory: () => void
   onBeforeSideEffect?: () => Promise<unknown> | unknown
@@ -172,6 +174,7 @@ export function BrowserPane({
   browserHistory,
   browserFavorites,
   browserDownloads,
+  browserPasswordDisabledOrigins = [],
   onToggleFavorite,
   onClearHistory,
   onBeforeSideEffect,
@@ -233,6 +236,7 @@ export function BrowserPane({
   const credentialsRef = useRef<BrowserCredential[]>([])
   const suppressAutofillUntilRef = useRef(0)
   const activeOriginRef = useRef<string | null>(null)
+  const browserPasswordDisabledOriginsRef = useRef<string[]>(browserPasswordDisabledOrigins)
   const credentialNoticeTimerRef = useRef<number | null>(null)
   const desiredUrlRef = useRef(normalizedUrl ?? '')
   const currentUrlRef = useRef(normalizedUrl ?? '')
@@ -246,6 +250,7 @@ export function BrowserPane({
   const sessionKeyRef = useRef(sessionKey)
   const shortcutActionRef = useRef<(action: BrowserShortcutAction) => void>(() => {})
   desiredUrlRef.current = normalizedUrl ?? ''
+  browserPasswordDisabledOriginsRef.current = browserPasswordDisabledOrigins
   onNavigateRef.current = onNavigate
   onFaviconChangeRef.current = onFaviconChange
   onBeforeSideEffectRef.current = onBeforeSideEffect
@@ -628,6 +633,15 @@ export function BrowserPane({
           setAutofillAnchor(null)
           return
         }
+        if (
+          !isBrowserPasswordManagerEnabledForOrigin(
+            currentOrigin,
+            browserPasswordDisabledOriginsRef.current
+          )
+        ) {
+          setAutofillAnchor(null)
+          return
+        }
         const rect = record.rect
         const viewport = record.viewport
         if (
@@ -685,6 +699,14 @@ export function BrowserPane({
       }
       const currentOrigin = getUrlOrigin(currentUrlRef.current)
       if (!currentOrigin || record.origin !== currentOrigin) return
+      if (
+        !isBrowserPasswordManagerEnabledForOrigin(
+          currentOrigin,
+          browserPasswordDisabledOriginsRef.current
+        )
+      ) {
+        return
+      }
       if (agentLockedRef.current) return
       const username = record.username.trim()
       if (!username || record.password.length === 0) return
@@ -801,6 +823,12 @@ export function BrowserPane({
     [activeUrl]
   )
   activeOriginRef.current = activeOrigin
+  const passwordManagerEnabled = activeOrigin
+    ? isBrowserPasswordManagerEnabledForOrigin(
+        activeOrigin,
+        browserPasswordDisabledOrigins
+      )
+    : false
 
   const refreshCredentials = useCallback(
     async (originOverride?: string | null) => {
@@ -845,16 +873,23 @@ export function BrowserPane({
     void refreshCredentials(activeOrigin)
   }, [activeOrigin, isElectronRuntime, refreshCredentials])
 
+  useEffect(() => {
+    if (passwordManagerEnabled) return
+    setCredentialDialogOpen(false)
+    setLoginCapture(null)
+    setAutofillAnchor(null)
+  }, [passwordManagerEnabled])
+
   const activeOriginCredentials = useMemo(
     () =>
-      activeOrigin
+      activeOrigin && passwordManagerEnabled
         ? credentials.filter((credential) => credential.origin === activeOrigin)
         : [],
-    [activeOrigin, credentials]
+    [activeOrigin, credentials, passwordManagerEnabled]
   )
 
   const handleToggleCredentials = () => {
-    if (agentLocked || !isElectronRuntime || !activeOrigin) return
+    if (agentLocked || !isElectronRuntime || !activeOrigin || !passwordManagerEnabled) return
     if (credentialDialogOpen) {
       setCredentialDialogOpen(false)
       return
@@ -871,6 +906,14 @@ export function BrowserPane({
     async (input: SaveBrowserCredentialInput): Promise<BrowserCredentialMutationResult> => {
       const origin = activeOriginRef.current
       if (!origin) return { ok: false, error: '当前页面不是可保存账号的网站' }
+      if (
+        !isBrowserPasswordManagerEnabledForOrigin(
+          origin,
+          browserPasswordDisabledOriginsRef.current
+        )
+      ) {
+        return { ok: false, error: '此网站已停用密码管理器' }
+      }
       const result = await bridge.saveBrowserCredential({ ...input, origin })
       if (result.ok) await refreshCredentials(origin)
       return result
@@ -894,6 +937,14 @@ export function BrowserPane({
       }
       if (!isElectronRuntime) {
         return { ok: false, error: '浏览器预览模式不支持填充网站账号' }
+      }
+      if (
+        !isBrowserPasswordManagerEnabledForOrigin(
+          credential.origin,
+          browserPasswordDisabledOriginsRef.current
+        )
+      ) {
+        return { ok: false, error: '此网站已停用密码管理器' }
       }
       const webview = webviewRef.current
       if (!webview) return { ok: false, error: '网页视图尚未就绪' }
@@ -933,7 +984,16 @@ export function BrowserPane({
 
   const handleSaveCapturedLogin = async () => {
     const capture = loginCapture
-    if (!capture || credentialMutationBusy) return
+    if (
+      !capture ||
+      credentialMutationBusy ||
+      !isBrowserPasswordManagerEnabledForOrigin(
+        capture.origin,
+        browserPasswordDisabledOriginsRef.current
+      )
+    ) {
+      return
+    }
     setCredentialMutationBusy(true)
     try {
       const result = await bridge.saveBrowserCredential(capture)
@@ -1244,6 +1304,7 @@ export function BrowserPane({
   const autofillPlacement =
     autofillAnchor &&
     !agentLocked &&
+    passwordManagerEnabled &&
     !credentialDialogOpen &&
     !libraryOpen &&
     isElectronRuntime &&
@@ -1382,18 +1443,20 @@ export function BrowserPane({
         <button
           type="button"
           onClick={handleToggleCredentials}
-          disabled={agentLocked || !isElectronRuntime || !activeOrigin}
+          disabled={agentLocked || !isElectronRuntime || !activeOrigin || !passwordManagerEnabled}
           aria-label="网站账号密码"
           title={
             !isElectronRuntime
               ? '桌面端支持保存网站账号'
               : !activeOrigin
                 ? '打开网站后可保存账号'
+                : !passwordManagerEnabled
+                  ? '此网站已停用密码管理器，可在「设置 → 浏览器 → 密码管理器」中开启'
                 : activeOriginCredentials.length > 0
                   ? `网站账号（已保存 ${activeOriginCredentials.length} 个）`
                   : '保存网站账号密码'
           }
-          aria-expanded={credentialDialogOpen}
+          aria-expanded={credentialDialogOpen && passwordManagerEnabled}
           aria-haspopup="dialog"
           className={`relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30 ${
             credentialDialogOpen
@@ -1841,7 +1904,7 @@ export function BrowserPane({
       )}
 
       <BrowserCredentialsModal
-        open={credentialDialogOpen && Boolean(activeOrigin)}
+        open={credentialDialogOpen && Boolean(activeOrigin) && passwordManagerEnabled}
         origin={activeOrigin ?? ''}
         credentials={activeOriginCredentials}
         loading={credentialsLoading}

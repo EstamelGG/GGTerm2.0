@@ -5,6 +5,7 @@ import { extname, join, resolve } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage } from 'electron'
 import { rejectionSummary } from '@shared/approval-policy'
+import { normalizeBrowserPasswordDisabledOrigins } from '@shared/browser-credentials'
 import { normalizeCommandBlacklist } from '@shared/command-blacklist'
 import { errorMessage } from '@shared/error-message'
 import {
@@ -20,6 +21,7 @@ import {
   type AuditLogOutputSearchResult,
   type BrowserCredentialDeleteResult,
   type BrowserCredentialMutationResult,
+  type BrowserClearCacheResult,
   type BrowserRegisterViewInput,
   type CreateFolderInput,
   type CreatePortForwardInput,
@@ -142,7 +144,7 @@ import {
   type BrowserController
 } from '../browser/browser-controller'
 import { BrowserCredentialStore } from '../browser/browser-credentials'
-import type { BrowserDownloadTracker } from '../browser/browser-session'
+import { clearBrowserCache, type BrowserDownloadTracker } from '../browser/browser-session'
 import type { GGTermDatabase } from '../db/database'
 import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
 import {
@@ -1081,6 +1083,11 @@ export function registerIpcHandlers(
           rest.commandBlacklist
         )
       }
+      if (rest.browserPasswordDisabledOrigins !== undefined) {
+        nextPatch.browserPasswordDisabledOrigins = normalizeBrowserPasswordDisabledOrigins(
+          rest.browserPasswordDisabledOrigins
+        )
+      }
       if (rest.theme) {
         nativeTheme.themeSource = rest.theme
       }
@@ -1479,6 +1486,18 @@ export function registerIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.BROWSER_CREDENTIALS_DELETE,
     (_event, id: string): BrowserCredentialDeleteResult => browserCredentials.delete(id)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.BROWSER_CLEAR_CACHE,
+    async (): Promise<BrowserClearCacheResult> => {
+      try {
+        await clearBrowserCache()
+        return { ok: true }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) || '清除缓存失败' }
+      }
+    }
   )
 
   ipcMain.handle(

@@ -77,17 +77,32 @@ export class BrowserCredentialStore {
     if (!validated.ok) return { ok: false, error: validated.error }
     const input = validated.value
     const credentials = this.load()
-    const existingIndex = input.id
+    const byIdIndex = input.id
       ? credentials.findIndex((credential) => credential.id === input.id)
-      : credentials.findIndex(
-          (credential) =>
-            credential.origin === input.origin && credential.username === input.username
-        )
+      : -1
+    const duplicateIndex = credentials.findIndex(
+      (credential) =>
+        credential.origin === input.origin && credential.username === input.username
+    )
+    const existingIndex = byIdIndex >= 0 ? byIdIndex : duplicateIndex
+    const conflictIndex =
+      byIdIndex >= 0
+        ? credentials.findIndex(
+            (credential, index) =>
+              index !== existingIndex &&
+              credential.origin === input.origin &&
+              credential.username === input.username
+          )
+        : -1
+    if (conflictIndex >= 0) {
+      return { ok: false, error: '该网站已保存此账号' }
+    }
     const now = this.now()
     if (existingIndex >= 0) {
       const existing = credentials[existingIndex]!
       const updated: BrowserCredential = {
         ...existing,
+        origin: input.origin,
         username: input.username,
         password: input.password,
         updatedAt: now

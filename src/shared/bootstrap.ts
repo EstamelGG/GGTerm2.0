@@ -23,6 +23,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   spellCheck: true,
   showContextUsage: true,
   autoArchiveInactiveDays: 0,
+  browserPasswordDisabledOrigins: [],
   mcpClients: [],
   mcpGateway: {
     enabled: false,

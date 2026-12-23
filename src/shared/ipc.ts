@@ -137,6 +137,7 @@ export const IPC_CHANNELS = {
   BROWSER_CREDENTIALS_LIST: 'ggterm:browser:credentials-list',
   BROWSER_CREDENTIALS_SAVE: 'ggterm:browser:credentials-save',
   BROWSER_CREDENTIALS_DELETE: 'ggterm:browser:credentials-delete',
+  BROWSER_CLEAR_CACHE: 'ggterm:browser:clear-cache',
   LOCAL_OPEN_REQUEST: 'ggterm:local:open-request',
   SHELL_REMOTE_START: 'ggterm:shell:remote-start',
   SHELL_REMOTE_PROGRESS: 'ggterm:shell:remote-progress',
@@ -224,6 +225,11 @@ export interface BrowserRevealRequestEvent {
   tabId: string
   sessionKey?: string
   highlight?: boolean
+}
+
+export interface BrowserClearCacheResult {
+  ok: boolean
+  error?: string
 }
 
 export interface LocalOpenRequestEvent {
@@ -860,6 +866,7 @@ export interface GGTermBridgeAPI {
   onBrowserDownloadUpdate: (listener: (entry: BrowserDownloadEntry) => void) => () => void
   onBrowserShortcut: (listener: (event: BrowserShortcutEvent) => void) => () => void
   allowBrowserCertificate: (tabId: string, url: string) => Promise<boolean>
+  clearBrowserCache: () => Promise<BrowserClearCacheResult>
   listBrowserCredentials: (origin?: string) => Promise<BrowserCredential[]>
   saveBrowserCredential: (
     input: SaveBrowserCredentialInput

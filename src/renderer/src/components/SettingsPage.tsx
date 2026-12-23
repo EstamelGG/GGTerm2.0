@@ -22,7 +22,14 @@ import type {
   ThemeMode,
   ThemePreset
 } from '@shared/types'
-import type { GetStoredApiKeyResult } from '@shared/ipc'
+import type {
+  BrowserClearCacheResult,
+  BrowserCredential,
+  BrowserCredentialDeleteResult,
+  BrowserCredentialMutationResult,
+  GetStoredApiKeyResult,
+  SaveBrowserCredentialInput
+} from '@shared/ipc'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
 import {
   DEFAULT_COMMAND_BLACKLIST,
@@ -58,7 +65,9 @@ import {
   ChevronLeftIcon,
   CloseIcon,
   ComposeIcon,
+  GlobeIcon,
   InfoIcon,
+  KeyIcon,
   ModelChipIcon,
   PluginGridIcon,
   PolicyOctagonIcon,
@@ -68,6 +77,10 @@ import {
 } from './Icons'
 import { Select, type SelectOption } from './Select'
 import { ExtensionsSettings } from './ExtensionsSettings'
+import {
+  BrowserGeneralSettings,
+  BrowserPasswordManagerSettings
+} from './BrowserSettings'
 import { StatusIcon } from './StatusIcon'
 import { normalizeHexColor } from '../utils/color'
 import { appVersion, buildTime } from '../utils/app-metadata'
@@ -102,6 +115,14 @@ interface SettingsContentProps {
   onTestMcpServer: (config: McpServerConfig) => Promise<McpServerConnectionTestResult>
   onGetMcpGatewayStatus: () => Promise<McpGatewayStatus>
   onPickDirectory: () => Promise<string | null>
+  browserHistoryCount: number
+  onClearBrowserHistory: () => void
+  onClearBrowserCache: () => Promise<BrowserClearCacheResult>
+  onListBrowserCredentials: () => Promise<BrowserCredential[]>
+  onSaveBrowserCredential: (
+    input: SaveBrowserCredentialInput
+  ) => Promise<BrowserCredentialMutationResult>
+  onDeleteBrowserCredential: (id: string) => Promise<BrowserCredentialDeleteResult>
 }
 
 export type SettingsSection =
@@ -110,6 +131,8 @@ export type SettingsSection =
   | 'approval'
   | 'models'
   | 'extensions'
+  | 'browser-general'
+  | 'browser-passwords'
   | 'general'
   | 'about'
 
@@ -163,6 +186,26 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
         keywords:
           '插件 技能 mcp model context protocol skills 目录 外部 工具 扩展 server 引用',
         settingNames: ['对外 MCP 服务', '外部 MCP 服务', '技能']
+      }
+    ]
+  },
+  {
+    label: '浏览器',
+    items: [
+      {
+        id: 'browser-general',
+        label: '常规',
+        icon: GlobeIcon,
+        keywords: '浏览器 常规 清除 访问记录 浏览历史 缓存 数据 browser history cache clear',
+        settingNames: ['清除访问记录', '清除缓存']
+      },
+      {
+        id: 'browser-passwords',
+        label: '密码管理器',
+        icon: KeyIcon,
+        keywords:
+          '浏览器 密码 管理器 密码管理器 保存 网站 账号 明文 显示 自动填充 权限 password manager credentials',
+        settingNames: ['已保存密码', '添加网站']
       }
     ]
   },
@@ -439,7 +482,7 @@ export function SettingGroup({
   )
 }
 
-function SettingRow({
+export function SettingRow({
   title,
   searchName,
   description,
@@ -668,7 +711,13 @@ export function SettingsContent({
   onReadSkill,
   onTestMcpServer,
   onGetMcpGatewayStatus,
-  onPickDirectory
+  onPickDirectory,
+  browserHistoryCount,
+  onClearBrowserHistory,
+  onClearBrowserCache,
+  onListBrowserCredentials,
+  onSaveBrowserCredential,
+  onDeleteBrowserCredential
 }: SettingsContentProps) {
   const [showApiKey, setShowApiKey] = useState(false)
   const [apiKeyRevealLoading, setApiKeyRevealLoading] = useState(false)
@@ -1954,6 +2003,22 @@ export function SettingsContent({
               onTestMcpServer={onTestMcpServer}
               onGetMcpGatewayStatus={onGetMcpGatewayStatus}
               onPickDirectory={onPickDirectory}
+            />
+          )}
+          {activeSection === 'browser-general' && (
+            <BrowserGeneralSettings
+              historyCount={browserHistoryCount}
+              onClearBrowserHistory={onClearBrowserHistory}
+              onClearBrowserCache={onClearBrowserCache}
+            />
+          )}
+          {activeSection === 'browser-passwords' && (
+            <BrowserPasswordManagerSettings
+              settings={settings}
+              onSave={onSave}
+              onListCredentials={onListBrowserCredentials}
+              onSaveCredential={onSaveBrowserCredential}
+              onDeleteCredential={onDeleteBrowserCredential}
             />
           )}
           {activeSection === 'general' && renderGeneral()}

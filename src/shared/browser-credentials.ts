@@ -48,6 +48,26 @@ export function normalizeBrowserCredentialOrigin(rawUrl: string | undefined | nu
   }
 }
 
+export function normalizeBrowserPasswordDisabledOrigins(raw: unknown): string[] {
+  if (!Array.isArray(raw)) return []
+  const origins = new Set<string>()
+  for (const item of raw) {
+    if (typeof item !== 'string') continue
+    const origin = normalizeBrowserCredentialOrigin(item)
+    if (origin) origins.add(origin)
+  }
+  return Array.from(origins).sort()
+}
+
+export function isBrowserPasswordManagerEnabledForOrigin(
+  rawOrigin: string | undefined | null,
+  rawDisabledOrigins: unknown
+): boolean {
+  const origin = normalizeBrowserCredentialOrigin(rawOrigin)
+  if (!origin) return false
+  return !normalizeBrowserPasswordDisabledOrigins(rawDisabledOrigins).includes(origin)
+}
+
 export function validateBrowserCredentialInput(
   raw: unknown
 ):

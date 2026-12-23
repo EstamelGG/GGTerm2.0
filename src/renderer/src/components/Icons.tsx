@@ -647,6 +647,15 @@ export function EyeIcon(props: IconProps) {
   )
 }
 
+export function KeyIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <circle cx="6" cy="9" r="2.75" />
+      <path d="M8.75 9h6.5M12.5 9v2.25M14.25 9v1.6" />
+    </BaseIcon>
+  )
+}
+
 export function FolderMoveIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>
