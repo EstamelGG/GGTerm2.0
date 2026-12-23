@@ -508,6 +508,8 @@ export function App() {
     closeOtherTabs: handleCloseOtherDrawerTabs,
     closeTabsToRight: handleCloseDrawerTabsToRight,
     closeAllTabs: handleCloseAllDrawerTabs,
+    reorderTab: handleReorderDrawerTab,
+    duplicateTab: handleDuplicateDrawerTab,
     updateTabUrl: updateDrawerTabUrl,
     bindRemoteShellTab,
     migrateSessionDrawer,
@@ -2764,6 +2766,8 @@ export function App() {
               onCloseTabsToRight={handleCloseDrawerTabsToRight}
               onCloseAllTabs={handleCloseAllDrawerTabs}
               onAddNewTab={handleAddNewTab}
+              onReorderTab={handleReorderDrawerTab}
+              onDuplicateTab={handleDuplicateDrawerTab}
               onOpenToolInTab={openDrawerTab}
               onUpdateTabUrl={handleUpdateTabUrl}
               onBindRemoteShellHost={(tabId, hostId, title) => {

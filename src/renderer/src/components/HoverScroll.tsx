@@ -4,6 +4,7 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type DragEvent,
   type ReactNode
 } from 'react'
 import { isReducedMotion } from '../utils/motion'
@@ -197,6 +198,7 @@ interface HoverAutoScrollProps {
   scrollRef?: React.RefObject<HTMLDivElement | null>
   role?: string
   'aria-label'?: string
+  onDragOver?: (event: DragEvent<HTMLDivElement>) => void
 }
 
 /** Horizontal strip (tabs, etc.) scrolled only by the mouse wheel. */
@@ -205,7 +207,8 @@ export function HoverAutoScroll({
   className = '',
   scrollRef,
   role,
-  'aria-label': ariaLabel
+  'aria-label': ariaLabel,
+  onDragOver
 }: HoverAutoScrollProps) {
   const { ref: innerRef, overflowEdges } = useHorizontalScroll<HTMLDivElement>(children, true)
   const mask = getOverflowMask(overflowEdges)
@@ -222,6 +225,7 @@ export function HoverAutoScroll({
       ref={setRefs}
       role={role}
       aria-label={ariaLabel}
+      onDragOver={onDragOver}
       style={mask ? { WebkitMaskImage: mask, maskImage: mask } : undefined}
       className={`no-scrollbar overflow-x-auto ${className}`}
     >

@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom'
 import type { DrawerTab } from '@shared/types'
 import { useDismissable } from '../hooks/useDismissable'
 import { useOverlayZIndex } from '../hooks/useOverlayLayer'
-import { CloseIcon } from './Icons'
+import { CloseIcon, CopyIcon } from './Icons'
 
 export interface DrawerTabContextMenuState {
   tab: DrawerTab
@@ -19,6 +19,7 @@ interface DrawerTabContextMenuProps {
   onCloseOtherTabs: (tabId: string) => void
   onCloseTabsToRight: (tabId: string) => void
   onCloseAllTabs: () => void
+  onDuplicateTab: (tabId: string) => void
 }
 
 export function DrawerTabContextMenu({
@@ -28,7 +29,8 @@ export function DrawerTabContextMenu({
   onCloseTab,
   onCloseOtherTabs,
   onCloseTabsToRight,
-  onCloseAllTabs
+  onCloseAllTabs,
+  onDuplicateTab
 }: DrawerTabContextMenuProps) {
   const menuRef = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
@@ -39,6 +41,7 @@ export function DrawerTabContextMenu({
     : -1
   const canCloseOtherTabs = tabs.length > 1
   const canCloseTabsToRight = targetIndex >= 0 && targetIndex < tabs.length - 1
+  const canDuplicateTab = state?.tab.kind === 'browser'
 
   useLayoutEffect(() => {
     if (!state) {
@@ -46,7 +49,7 @@ export function DrawerTabContextMenu({
       return
     }
     const menuW = 196
-    const menuH = 148
+    const menuH = state.tab.kind === 'browser' ? 184 : 148
     const pad = 8
     const left = Math.min(Math.max(pad, state.x), window.innerWidth - menuW - pad)
     const top = Math.min(Math.max(pad, state.y), window.innerHeight - menuH - pad)
@@ -110,6 +113,23 @@ export function DrawerTabContextMenu({
       }}
       className="fixed flex w-[196px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[13.5px] text-[var(--ink-primary)] select-none"
     >
+      {canDuplicateTab && (
+        <button
+          type="button"
+          role="menuitem"
+          onClick={() => {
+            onClose()
+            onDuplicateTab(tabId)
+          }}
+          className={actionClass}
+        >
+          <span className="inline-flex items-center gap-2.5">
+            <CopyIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
+            <span>复制标签页</span>
+          </span>
+        </button>
+      )}
+
       <button
         type="button"
         role="menuitem"

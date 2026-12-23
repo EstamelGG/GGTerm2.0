@@ -1,5 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DrawerTab, DrawerTabKind, PrimaryNavKey } from '@shared/types'
+import {
+  duplicateBrowserDrawerTab,
+  moveDrawerTab,
+  type DrawerTabDropPosition
+} from '../utils/drawer-tabs'
 
 export interface PersistedBrowserTabEntry {
   sessionKey: string
@@ -443,6 +448,37 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     setDrawerOpen(false)
   }, [updateActiveDrawer])
 
+  const reorderTab = useCallback(
+    (
+      draggedTabId: string,
+      targetTabId: string,
+      position: DrawerTabDropPosition
+    ) => {
+      updateActiveDrawer((prev) => {
+        const tabs = moveDrawerTab(prev.tabs, draggedTabId, targetTabId, position)
+        if (!tabs) return prev
+        return { ...prev, tabs }
+      })
+    },
+    [updateActiveDrawer]
+  )
+
+  const duplicateTab = useCallback(
+    (tabId: string) => {
+      updateActiveDrawer((prev) => {
+        const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-browser`
+        const duplicated = duplicateBrowserDrawerTab(prev.tabs, tabId, newId)
+        if (!duplicated) return prev
+        return {
+          tabs: duplicated.tabs,
+          activeTabId: duplicated.duplicated.id,
+          unseenTabIds: pruneUnseenTabIds(prev.unseenTabIds, duplicated.tabs)
+        }
+      })
+    },
+    [updateActiveDrawer]
+  )
+
   const updateTabUrl = useCallback(
     (tabId: string, url: string, title: string, ownerSessionKey?: string) => {
       setSessionDrawerByKey((prevMap) => {
@@ -569,6 +605,8 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     closeOtherTabs,
     closeTabsToRight,
     closeAllTabs,
+    reorderTab,
+    duplicateTab,
     updateTabUrl,
     bindRemoteShellTab,
     migrateSessionDrawer,

@@ -93,6 +93,10 @@ import {
   recordHostMetricsFailure,
   type HostMetricsBackoffState
 } from '../utils/metrics-poll-backoff'
+import {
+  DRAWER_TAB_DRAG_MIME,
+  type DrawerTabDropPosition
+} from '../utils/drawer-tabs'
 
 const BrowserPane = lazy(() =>
   import('./BrowserPane').then((m) => ({ default: m.BrowserPane }))
@@ -173,6 +177,12 @@ interface RightDrawerProps {
   onCloseTabsToRight: (tabId: string) => void
   onCloseAllTabs: () => void
   onAddNewTab: () => void
+  onReorderTab: (
+    draggedTabId: string,
+    targetTabId: string,
+    position: DrawerTabDropPosition
+  ) => void
+  onDuplicateTab: (tabId: string) => void
   onOpenToolInTab: (
     kind: Exclude<DrawerTabKind, 'new-tab'>,
     options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
@@ -546,6 +556,8 @@ export function RightDrawer({
   onCloseTabsToRight,
   onCloseAllTabs,
   onAddNewTab,
+  onReorderTab,
+  onDuplicateTab,
   onOpenToolInTab,
   onUpdateTabUrl,
   onBindRemoteShellHost,
@@ -577,8 +589,14 @@ export function RightDrawer({
   const [auditOutputs, setAuditOutputs] = useState<Record<string, AuditOutputState>>({})
   const now = useNow(30_000)
   const [tabContextMenu, setTabContextMenu] = useState<DrawerTabContextMenuState | null>(null)
+  const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
+  const [tabDropIndicator, setTabDropIndicator] = useState<{
+    tabId: string
+    position: DrawerTabDropPosition
+  } | null>(null)
   const [tabsViewportWidth, setTabsViewportWidth] = useState(0)
   const drawerScrollRef = useRef<HTMLDivElement>(null)
+  const browserPaneOrderRef = useRef<string[]>([])
   const [closingTabIds, setClosingTabIds] = useState<Set<string>>(() => new Set())
   const closeTimersRef = useRef<number[]>([])
   const copiedAuditResetTimerRef = useRef<number | null>(null)
@@ -850,6 +868,37 @@ export function RightDrawer({
   }, [tabs, tabContextMenu])
 
   useEffect(() => {
+    setDraggingTabId(null)
+    setTabDropIndicator(null)
+  }, [contextMode, sessionKey])
+
+  useEffect(() => {
+    if (draggingTabId && !tabs.some((tab) => tab.id === draggingTabId)) {
+      setDraggingTabId(null)
+    }
+    setTabDropIndicator((previous) =>
+      previous && !tabs.some((tab) => tab.id === previous.tabId) ? null : previous
+    )
+  }, [draggingTabId, tabs])
+
+  const tabOrderKey = tabs.map((tab) => tab.id).join('\u0000')
+  const orderedBrowserTabs = useMemo(() => {
+    const byId = new Map(allBrowserTabs.map((entry) => [entry.tab.id, entry]))
+    const nextOrder = browserPaneOrderRef.current.filter((id) => byId.has(id))
+    const seen = new Set(nextOrder)
+    for (const entry of allBrowserTabs) {
+      if (!seen.has(entry.tab.id)) {
+        nextOrder.push(entry.tab.id)
+        seen.add(entry.tab.id)
+      }
+    }
+    browserPaneOrderRef.current = nextOrder
+    return nextOrder
+      .map((id) => byId.get(id))
+      .filter((entry): entry is PersistedBrowserTabEntry => Boolean(entry))
+  }, [allBrowserTabs])
+
+  useEffect(() => {
     if (!tabsViewportWidth) return
     const item = activeTabRef.current?.closest('[data-drawer-tab-item]')
     if (!item) return
@@ -869,7 +918,15 @@ export function RightDrawer({
       cancelAnimationFrame(frame)
       window.clearTimeout(settleTimer)
     }
-  }, [tabsViewportWidth, activeTab?.id, activeTab?.kind, tabs.length, contextMode, sessionKey])
+  }, [
+    tabsViewportWidth,
+    activeTab?.id,
+    activeTab?.kind,
+    tabs.length,
+    tabOrderKey,
+    contextMode,
+    sessionKey
+  ])
 
   useEffect(() => {
     if (auditHostFilter !== 'all' && !scopedHosts.some((h) => h.id === auditHostFilter)) {
@@ -1412,15 +1469,84 @@ export function RightDrawer({
             scrollRef={tabsScrollRef}
             role="tablist"
             aria-label="观察台标签页"
+            onDragOver={(event) => {
+              if (!draggingTabId) return
+              const scrollEl = tabsScrollRef.current
+              if (!scrollEl) return
+              const rect = scrollEl.getBoundingClientRect()
+              const edge = 32
+              if (event.clientX < rect.left + edge) {
+                scrollEl.scrollLeft -= 14
+              } else if (event.clientX > rect.right - edge) {
+                scrollEl.scrollLeft += 14
+              }
+            }}
             className="flex min-w-0 flex-1 items-center gap-0.5"
           >
             {tabs.map((tab) => {
               const isSelected = tab.id === activeTab?.id
               const isClosing = closingTabIds.has(tab.id)
+              const isDragging = draggingTabId === tab.id
+              const dropPosition =
+                tabDropIndicator?.tabId === tab.id ? tabDropIndicator.position : null
+              const canDrag = !isClosing && tabs.length > 1
               return (
                 <div
                   key={tab.id}
                   data-drawer-tab-item={tab.id}
+                  draggable={canDrag}
+                  onDragStart={(event) => {
+                    if (!canDrag) {
+                      event.preventDefault()
+                      return
+                    }
+                    event.stopPropagation()
+                    event.dataTransfer.effectAllowed = 'move'
+                    event.dataTransfer.setData(DRAWER_TAB_DRAG_MIME, tab.id)
+                    setTabContextMenu(null)
+                    setDraggingTabId(tab.id)
+                    setTabDropIndicator(null)
+                  }}
+                  onDragEnd={() => {
+                    setDraggingTabId(null)
+                    setTabDropIndicator(null)
+                  }}
+                  onDragOver={(event) => {
+                    if (!draggingTabId || draggingTabId === tab.id || isClosing) return
+                    event.preventDefault()
+                    event.dataTransfer.dropEffect = 'move'
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const position: DrawerTabDropPosition =
+                      event.clientX < rect.left + rect.width / 2 ? 'before' : 'after'
+                    setTabDropIndicator((previous) =>
+                      previous?.tabId === tab.id && previous.position === position
+                        ? previous
+                        : { tabId: tab.id, position }
+                    )
+                  }}
+                  onDragLeave={(event) => {
+                    const related = event.relatedTarget
+                    if (related instanceof Node && event.currentTarget.contains(related)) return
+                    setTabDropIndicator((previous) =>
+                      previous?.tabId === tab.id ? null : previous
+                    )
+                  }}
+                  onDrop={(event) => {
+                    if (!draggingTabId || draggingTabId === tab.id || isClosing) {
+                      setDraggingTabId(null)
+                      setTabDropIndicator(null)
+                      return
+                    }
+                    event.preventDefault()
+                    event.stopPropagation()
+                    const rect = event.currentTarget.getBoundingClientRect()
+                    const position: DrawerTabDropPosition =
+                      event.clientX < rect.left + rect.width / 2 ? 'before' : 'after'
+                    const draggedId = draggingTabId
+                    setDraggingTabId(null)
+                    setTabDropIndicator(null)
+                    onReorderTab(draggedId, tab.id, position)
+                  }}
                   onContextMenu={(event) => {
                     event.preventDefault()
                     event.stopPropagation()
@@ -1432,17 +1558,26 @@ export function RightDrawer({
                     marginRight: isClosing ? -TAB_GAP : 0,
                     paddingLeft: isClosing ? 0 : undefined,
                     paddingRight: isClosing ? 0 : undefined,
-                    opacity: isClosing ? 0 : 1,
+                    opacity: isClosing ? 0 : isDragging ? 0.45 : 1,
                     pointerEvents: isClosing ? 'none' : undefined,
+                    zIndex: isDragging ? 1 : undefined,
                     transition:
                       'width 180ms cubic-bezier(0.22, 1, 0.36, 1), margin-right 180ms cubic-bezier(0.22, 1, 0.36, 1), padding 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease, background-color 150ms ease, color 150ms ease'
                   }}
-                  className={`app-no-drag group flex items-center gap-1 overflow-hidden rounded-lg px-2 py-1 text-[13px] transition-colors ${
+                  className={`app-no-drag group relative flex items-center gap-1 overflow-hidden rounded-lg px-2 py-1 text-[13px] transition-colors ${
                     isSelected
                       ? 'bg-[var(--bg-subtle)] font-medium text-[var(--ink-primary)]'
                       : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
+                  {dropPosition && (
+                    <span
+                      aria-hidden="true"
+                      className={`pointer-events-none absolute inset-y-1 z-10 w-0.5 rounded-full bg-[var(--accent)] ${
+                        dropPosition === 'before' ? 'left-0' : 'right-0'
+                      }`}
+                    />
+                  )}
                   <button
                     ref={isSelected ? activeTabRef : null}
                     data-drawer-tab-id={tab.id}
@@ -1549,9 +1684,9 @@ export function RightDrawer({
             />
           </div>
         )}
-        {!focusedSubAgent && allBrowserTabs.length > 0 && (
+        {!focusedSubAgent && orderedBrowserTabs.length > 0 && (
           <Suspense fallback={<div className="h-full bg-[var(--bg-canvas)]" />}>
-            {allBrowserTabs.map((entry) => {
+            {orderedBrowserTabs.map((entry) => {
               const isVisibleBrowser =
                 isOpen &&
                 !focusedSubAgent &&
@@ -3024,6 +3159,7 @@ export function RightDrawer({
             () => onCloseAllTabs()
           )
         }
+        onDuplicateTab={onDuplicateTab}
       />
     </aside>
   )
