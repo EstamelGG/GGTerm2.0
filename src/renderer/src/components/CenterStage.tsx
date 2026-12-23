@@ -1848,14 +1848,14 @@ export function CenterStage({
                     totalHeight={context.totalHeight}
                     onJump={(offset) => context.scrollToOffset(Math.max(0, offset - 12))}
                   />
-                  {!context.isAtBottom &&
+                  {(!context.isAtBottom || !context.isFollowing) &&
                     context.totalHeight > context.viewportHeight + 24 && (
                       <div className="pointer-events-none absolute inset-x-0 bottom-2 z-20 flex justify-center">
                         <button
                           type="button"
                           onClick={context.scrollToBottom}
-                          aria-label="回到底部"
-                          title="回到底部"
+                          aria-label={context.isAtBottom ? '继续跟随' : '回到底部'}
+                          title={context.isAtBottom ? '继续跟随' : '回到底部'}
                           className="scroll-bottom-button-enter pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                           style={{ boxShadow: 'var(--shadow-composer)' }}
                         >

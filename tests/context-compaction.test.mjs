@@ -77,3 +77,49 @@ test('cancelling compaction settles the running row without saving a summary', a
   assert.equal(parts[0].id, parts[1].id)
   assert.equal(summaries.length, 0)
 })
+
+test('context compaction includes slash command instructions for earlier turns', async t => {
+  const load = await loadModules(t)
+  const { AgentRuntime } = await load('/src/main/agent/runtime.ts')
+  const runtime = new AgentRuntime({ getSettings: () => ({}) })
+  const commandHistory = [
+    {
+      id: 'u0',
+      role: 'user',
+      parts: [{ type: 'text', id: 'p0', text: '/home_pc' }]
+    },
+    ...history.slice(1)
+  ]
+  let capturedPrompt = ''
+  await runtime.prepareModelMessages(
+    {
+      history: commandHistory,
+      contextWindow: 128,
+      localDirs: [],
+      localFiles: [],
+      hosts: [],
+      approvalPolicy: 'readonly-auto',
+      config: { apiKey: 'fake' },
+      projectCommands: [
+        {
+          id: 'cmd-home-pc',
+          command: 'home_pc',
+          prompt: '检查家里电脑的在线状态、磁盘空间和关键服务。'
+        }
+      ]
+    },
+    new MockLanguageModelV4({
+      doGenerate: async (options) => {
+        capturedPrompt = JSON.stringify(options.prompt)
+        return {
+          content: [{ type: 'text', text: '压缩后的摘要' }],
+          finishReason: { unified: 'stop' },
+          usage: { inputTokens: { total: 100 }, outputTokens: { total: 4 } },
+          warnings: []
+        }
+      }
+    }),
+    () => {}
+  )
+  assert.match(capturedPrompt, /检查家里电脑的在线状态/)
+})

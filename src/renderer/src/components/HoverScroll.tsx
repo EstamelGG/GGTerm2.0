@@ -37,9 +37,12 @@ function normalizeWheelDelta(event: WheelEvent, viewportWidth: number): number {
 
 function useHorizontalScroll<T extends HTMLElement>(
   contentKey: unknown,
-  wheelEnabled: boolean
+  wheelEnabled: boolean,
+  onUserWheel?: () => void
 ) {
   const ref = useRef<T>(null)
+  const onUserWheelRef = useRef(onUserWheel)
+  onUserWheelRef.current = onUserWheel
   const [overflowEdges, setOverflowEdges] = useState<OverflowEdges>({
     left: false,
     right: false
@@ -78,6 +81,7 @@ function useHorizontalScroll<T extends HTMLElement>(
           event.preventDefault()
           event.stopPropagation()
           el.scrollLeft = next
+          onUserWheelRef.current?.()
           updateOverflowEdges()
         }
       : null
@@ -117,9 +121,11 @@ export function HoverScrollText({
   autoScroll = false,
   showOverflowMask = true
 }: HoverScrollTextProps) {
+  const stopAutoScrollRef = useRef<(() => void) | null>(null)
   const { ref, overflowEdges, updateOverflowEdges } = useHorizontalScroll<HTMLSpanElement>(
     children ?? text,
-    wheelScroll
+    wheelScroll,
+    () => stopAutoScrollRef.current?.()
   )
   const mask = showOverflowMask ? getOverflowMask(overflowEdges) : undefined
 
@@ -129,12 +135,25 @@ export function HoverScrollText({
     if (!el) return
 
     let frame = 0
-    const startTimer = window.setTimeout(() => {
+    let startTimer = 0
+    let stopped = false
+    const stop = () => {
+      if (stopped) return
+      stopped = true
+      window.clearTimeout(startTimer)
+      if (frame) cancelAnimationFrame(frame)
+    }
+    stopAutoScrollRef.current = stop
+    el.addEventListener('pointerdown', stop)
+    el.addEventListener('touchstart', stop, { passive: true })
+    startTimer = window.setTimeout(() => {
+      if (stopped) return
       const maxScroll = el.scrollWidth - el.clientWidth
       if (maxScroll <= 1) return
       const startedAt = performance.now()
       const pixelsPerSecond = 42
       const tick = (now: number) => {
+        if (stopped) return
         const elapsed = now - startedAt
         const nextScroll = (elapsed / 1000) * pixelsPerSecond
         if (nextScroll >= maxScroll) {
@@ -149,8 +168,10 @@ export function HoverScrollText({
     }, 500)
 
     return () => {
-      window.clearTimeout(startTimer)
-      cancelAnimationFrame(frame)
+      stop()
+      el.removeEventListener('pointerdown', stop)
+      el.removeEventListener('touchstart', stop)
+      if (stopAutoScrollRef.current === stop) stopAutoScrollRef.current = null
       el.scrollLeft = 0
       updateOverflowEdges()
     }

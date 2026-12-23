@@ -13,6 +13,7 @@ import {
 import { getApprovalPolicyLabel } from '@shared/approval-policy'
 import {
   buildTurnDirectiveLines,
+  expandComposerCommandContext,
   SLASH_COMMANDS,
   type ParsedComposerInput
 } from '@shared/composer-directives'
@@ -41,6 +42,7 @@ import type {
   ChatMessage,
   HostRecord,
   MessagePart,
+  ProjectCustomCommand,
   ReasoningEffort,
   SkillDescriptor
 } from '@shared/types'
@@ -157,6 +159,7 @@ export interface AgentRunParams {
   browserPages?: BrowserPageSnapshot[]
   hostAccountScope?: Record<string, string[]>
   parsedDirective?: ParsedComposerInput
+  projectCommands?: readonly ProjectCustomCommand[]
   history: ChatMessage[]
   modelTranscriptsByMessageId?: Readonly<Record<string, ModelMessage[]>>
   contextSummary?: ContextSummarySnapshot | null
@@ -563,10 +566,17 @@ function buildModelMessages(
 
 function buildCompactionPrompt(
   messages: readonly CompactableMessage[],
+  projectCommands: readonly ProjectCustomCommand[] = [],
   existingSummary?: string
 ): string {
   const transcript = messages
-    .map((message) => `${message.role === 'user' ? '用户' : '助手'}：\n${message.content}`)
+    .map((message) => {
+      const content =
+        message.role === 'user'
+          ? expandComposerCommandContext(message.content, projectCommands)
+          : message.content
+      return `${message.role === 'user' ? '用户' : '助手'}：\n${content}`
+    })
     .join('\n\n---\n\n')
 
   const instructions = [
@@ -1023,7 +1033,11 @@ export class AgentRuntime {
 
         const compactionInstructions =
           'You compact earlier conversation history for an infrastructure operations agent. Preserve concrete facts and constraints; never invent details.'
-        const compactionPrompt = buildCompactionPrompt(newChunk, activeSummary?.summaryText)
+        const compactionPrompt = buildCompactionPrompt(
+          newChunk,
+          params.projectCommands,
+          activeSummary?.summaryText
+        )
         const debugRound = aiDebugStore.startRound({
           threadId: params.threadId,
           messageId: params.messageId,

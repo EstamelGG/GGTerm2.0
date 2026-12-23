@@ -129,6 +129,7 @@ import {
 } from '../agent/composer-prediction'
 import {
   deriveFallbackThreadTitle,
+  isSlashCommandThreadTitle,
   isThreadTitleGenerationFailure,
   summarizeThreadTitle
 } from '../agent/thread-title'
@@ -619,6 +620,7 @@ export function registerIpcHandlers(
     if (autoTitleInFlight.has(threadId)) return
     const thread = db.listThreads().find((item) => item.id === threadId)
     if (!thread) return
+    const projectCommands = projectCustomCommands(thread.projectId)
     const rawMessages = db.listMessagesByThread(threadId)
     const roundCount = rawMessages.filter((message) => message.role === 'user').length
     if (roundCount === 0) return
@@ -637,10 +639,7 @@ export function registerIpcHandlers(
     if (messages.length === 0) return
 
     if (isThreadTitleGenerationFailure(thread.title)) {
-      const fallbackTitle = deriveFallbackThreadTitle(
-        messages,
-        projectCustomCommands(thread.projectId)
-      )
+      const fallbackTitle = deriveFallbackThreadTitle(messages, projectCommands)
       if (!fallbackTitle) return
       if (thread.title === fallbackTitle) {
         db.markThreadTitleAutoRound(threadId, roundCount)
@@ -662,10 +661,14 @@ export function registerIpcHandlers(
       )
     ) return
     const lastAutoRound = db.getThreadTitleAutoRound(threadId)
+    const refreshCommandTitle = isSlashCommandThreadTitle(thread.title, projectCommands)
     const shouldSummarize =
-      roundCount === 1 || (roundCount > 0 && roundCount % 10 === 0) || lastAutoRound === 0
+      refreshCommandTitle ||
+      roundCount === 1 ||
+      (roundCount > 0 && roundCount % 10 === 0) ||
+      lastAutoRound === 0
     if (!shouldSummarize) return
-    if (lastAutoRound >= roundCount) return
+    if (lastAutoRound >= roundCount && !refreshCommandTitle) return
 
     autoTitleInFlight.add(threadId)
     let timer: ReturnType<typeof setTimeout> | undefined
@@ -682,6 +685,7 @@ export function registerIpcHandlers(
       const title =
         (await summarizeThreadTitle({
           messages,
+          projectCommands,
           currentTitle: thread.title,
           config: {
             baseURL: runtimeModel.baseURL,
@@ -692,7 +696,7 @@ export function registerIpcHandlers(
           },
           abortSignal: controller.signal
         })) ??
-        deriveFallbackThreadTitle(messages, projectCustomCommands(thread.projectId))
+        deriveFallbackThreadTitle(messages, projectCommands)
       if (!title) return
 
       const currentThread = db.listThreads().find((item) => item.id === threadId)
@@ -863,12 +867,15 @@ export function registerIpcHandlers(
     if (!titleBackfillStarted) {
       titleBackfillStarted = true
       const titleCandidates = threads
-        .filter(
-          (thread) =>
-            !thread.isArchived &&
-            (db.getThreadTitleAutoRound(thread.id) === 0 ||
-              isThreadTitleGenerationFailure(thread.title))
-        )
+        .filter((thread) => {
+          if (thread.isArchived) return false
+          const projectCommands = projectCustomCommands(thread.projectId)
+          return (
+            db.getThreadTitleAutoRound(thread.id) === 0 ||
+            isThreadTitleGenerationFailure(thread.title) ||
+            isSlashCommandThreadTitle(thread.title, projectCommands)
+          )
+        })
         .slice(0, 20)
       if (titleCandidates.length > 0) {
         setTimeout(() => {
@@ -2269,6 +2276,7 @@ export function registerIpcHandlers(
 
     const allHosts = db.listHosts()
     const hostsById = new Map(allHosts.map((host) => [host.id, host]))
+    const projectCommands = projectCustomCommands(thread.projectId)
     const parsedDirective = parseComposerInput(
       effectiveContent,
       allHosts,
@@ -2276,7 +2284,7 @@ export function registerIpcHandlers(
       input.activeModes ?? [],
       [],
       input.localFiles,
-      projectCustomCommands(thread.projectId)
+      projectCommands
     )
     const effectiveHostIds = getHostIdsWithJumpDependencies(
       allHosts,
@@ -2366,6 +2374,7 @@ export function registerIpcHandlers(
             browserPages: browserController.listOpenPages(browserOwnerKeyForThread(input.threadId)),
             hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
             parsedDirective,
+            projectCommands,
             history,
             modelTranscriptsByMessageId,
             contextSummary,

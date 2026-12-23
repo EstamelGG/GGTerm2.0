@@ -1115,10 +1115,7 @@ export function parseComposerInput(
  * Formats parsed `/command`, active modes, and `@mentions` into structured lines
  * injected into the Agent's per-turn context preamble (keeps static system prompt cache-warm).
  */
-export function buildTurnDirectiveLines(
-  parsed: ParsedComposerInput,
-  hostsById: ReadonlyMap<string, HostRecord>
-): string[] {
+export function buildComposerDirectiveLines(parsed: ParsedComposerInput): string[] {
   const lines: string[] = []
 
   if (parsed.slashCommand) {
@@ -1143,6 +1140,32 @@ export function buildTurnDirectiveLines(
       )
     }
   }
+
+  return lines
+}
+
+/**
+ * Expands a stored user message with its slash-command / mode instructions so
+ * summaries can understand tasks initiated with commands like `/home_pc`.
+ */
+export function expandComposerCommandContext(
+  raw: string,
+  projectCommands: readonly ProjectCustomCommand[] = []
+): string {
+  const parsed = parseComposerInput(raw, [], [], [], [], [], projectCommands)
+  const directiveLines = buildComposerDirectiveLines(parsed)
+  if (directiveLines.length === 0) return raw
+  const supplement = parsed.cleanPrompt.trim()
+  return supplement
+    ? `${directiveLines.join('\n')}\n\n用户补充：${supplement}`
+    : directiveLines.join('\n')
+}
+
+export function buildTurnDirectiveLines(
+  parsed: ParsedComposerInput,
+  hostsById: ReadonlyMap<string, HostRecord>
+): string[] {
+  const lines = buildComposerDirectiveLines(parsed)
 
   if (parsed.mentions.length > 0) {
     const seen = new Set<string>()
@@ -1241,9 +1264,31 @@ export function deriveThreadTitleFromPrompt(
   projectCommands: readonly ProjectCustomCommand[] = []
 ): string {
   const parsed = parseComposerInput(raw, hosts, localDirs, [], [], [], projectCommands)
-  const base = (parsed.cleanPrompt || raw.trim()).replace(
+  const cleanPrompt = parsed.cleanPrompt.replace(
     /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi,
     '$1'
-  )
-  return base.slice(0, 26)
+  ).trim()
+  if (cleanPrompt) return cleanPrompt.slice(0, 26)
+  if (parsed.slashCommand) {
+    const description = parsed.slashCommand.description.trim()
+    if (
+      parsed.slashCommand.source === 'project' &&
+      description &&
+      description !== '项目自定义指令'
+    ) {
+      return description.slice(0, 26)
+    }
+    if (parsed.slashCommand.source === 'project') {
+      const promptLine = parsed.slashCommand.promptDirective
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .find(Boolean)
+      if (promptLine) return promptLine.slice(0, 26)
+    }
+    return parsed.slashCommand.title.slice(0, 26)
+  }
+  return raw
+    .trim()
+    .replace(/\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi, '$1')
+    .slice(0, 26)
 }

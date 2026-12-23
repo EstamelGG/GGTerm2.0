@@ -22,6 +22,7 @@ import {
   TerminalPromptIcon
 } from './Icons'
 import { StatusIcon } from './StatusIcon'
+import { hasVerticalOverflow, resolveBottomFollow } from '../utils/scroll-follow'
 
 type ExecutionBadgePart = Extract<MessagePart, { type: 'execution-badge' }>
 type ApprovalRequestPart = Extract<MessagePart, { type: 'approval-request' }>
@@ -441,6 +442,7 @@ function ProcessEntryRow({
   })
   const [copiedField, setCopiedField] = useState<'command' | 'output' | null>(null)
   const contentId = useId()
+  const { part } = entry
   const outputRef = useRef<HTMLPreElement | null>(null)
   const horizontalTrackRef = useRef<HTMLDivElement | null>(null)
   const horizontalDragRef = useRef<{
@@ -451,14 +453,21 @@ function ProcessEntryRow({
     thumbTravel: number
   } | null>(null)
   const copyResetTimerRef = useRef<number | null>(null)
+  const followOutputRef = useRef(true)
+  const lastOutputScrollTopRef = useRef(0)
+  const outputExpandedRef = useRef(false)
+  const outputToolNameRef = useRef(part.toolName)
   const status = entryStatus(entry)
-  const { part } = entry
   const CategoryIcon = PROCESS_CATEGORY_ICONS[category]
   const exitCode = getExitCode(entry)
   const output = part.resultSummary?.trim() ?? ''
   const rawLiveOutput = (part.liveOutput ?? '').trimEnd()
   const displayOutput =
     status === 'running' ? rawLiveOutput : rawLiveOutput.trim() ? rawLiveOutput : output
+  const outputKeepsTop =
+    part.toolName === 'browser_inspect' ||
+    part.toolName === 'browser_query' ||
+    part.toolName === 'browser_eval'
   const statusVerb = getStatusVerb(category, status, part.toolName)
   const rawItemLabel = (part.summary?.trim() || part.command).replace(/\s+/g, ' ')
   const itemLabel =
@@ -614,6 +623,7 @@ function ProcessEntryRow({
 
   useEffect(() => {
     if (!expanded) {
+      outputExpandedRef.current = false
       setOutputFade({ top: false, bottom: false })
       setOutputHScroll({ visible: false, widthPct: 100, leftPct: 0 })
       return
@@ -623,6 +633,19 @@ function ProcessEntryRow({
       setOutputFade({ top: false, bottom: false })
       setOutputHScroll({ visible: false, widthPct: 100, leftPct: 0 })
       return
+    }
+    const becameExpanded =
+      !outputExpandedRef.current || outputToolNameRef.current !== part.toolName
+    outputExpandedRef.current = true
+    outputToolNameRef.current = part.toolName
+    if (becameExpanded) {
+      followOutputRef.current = true
+      lastOutputScrollTopRef.current = 0
+    }
+    const followAnchor = () => {
+      if (!followOutputRef.current) return
+      node.scrollTop = outputKeepsTop ? 0 : node.scrollHeight
+      lastOutputScrollTopRef.current = node.scrollTop
     }
     const syncFade = () => {
       const overflow = node.scrollHeight > node.clientHeight + 1
@@ -635,21 +658,31 @@ function ProcessEntryRow({
       )
     }
     const sync = () => {
-      const keepTop =
-        part.toolName === 'browser_inspect' ||
-        part.toolName === 'browser_query' ||
-        part.toolName === 'browser_eval'
-      node.scrollTop = keepTop ? 0 : node.scrollHeight
+      followAnchor()
       syncFade()
       syncHorizontalScroll()
     }
     const handleScroll = () => {
+      const nextTop = node.scrollTop
+      if (!hasVerticalOverflow(node)) {
+        followOutputRef.current = true
+      } else if (outputKeepsTop) {
+        followOutputRef.current = nextTop <= 1
+      } else {
+        followOutputRef.current = resolveBottomFollow(
+          followOutputRef.current,
+          lastOutputScrollTopRef.current,
+          node
+        )
+      }
+      lastOutputScrollTopRef.current = nextTop
       syncFade()
       syncHorizontalScroll()
     }
     sync()
     const frame = requestAnimationFrame(sync)
     const resizeObserver = new ResizeObserver(() => {
+      followAnchor()
       syncFade()
       syncHorizontalScroll()
     })
@@ -660,7 +693,7 @@ function ProcessEntryRow({
       resizeObserver.disconnect()
       node.removeEventListener('scroll', handleScroll)
     }
-  }, [expanded, status, rawLiveOutput, displayOutput, part.toolName])
+  }, [expanded, status, rawLiveOutput, displayOutput, part.toolName, outputKeepsTop])
 
   return (
     <div>
@@ -776,6 +809,16 @@ function ProcessEntryRow({
                 <div className="relative">
                   <pre
                     ref={outputRef}
+                    onWheel={(event) => {
+                      if (!hasVerticalOverflow(event.currentTarget)) return
+                      if (
+                        outputKeepsTop
+                          ? event.deltaY > 0
+                          : event.deltaY < 0
+                      ) {
+                        followOutputRef.current = false
+                      }
+                    }}
                     className="command-output-scroll overflow-auto whitespace-pre pb-3 pl-3 pr-10 pt-2 font-mono text-[12.5px] leading-[1.65] text-[var(--ink-secondary)]"
                     style={{
                       maxHeight: `calc(${OUTPUT_PREVIEW_LINES_BELOW_COMMAND} * 1.65em + 16px)`

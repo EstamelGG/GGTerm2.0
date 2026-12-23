@@ -1,4 +1,12 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
+import {
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+  type KeyboardEvent
+} from 'react'
 import { isSubAgentActive } from '@shared/subagent-status'
 import type { SubAgentMessage, SubAgentRun } from '@shared/types'
 import type {
@@ -9,12 +17,30 @@ import type {
 import {
   ActivityRingIcon,
   ArrowUpIcon,
+  ChevronDownIcon,
   ChevronRightIcon
 } from './Icons'
 import { Collapse } from './Collapse'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { StatusIcon } from './StatusIcon'
 import { createComposerPredictionRequestId } from '../utils/composer-prediction'
+import { isReducedMotion } from '../utils/motion'
+import {
+  SCROLL_INTENT_TTL_MS,
+  clearProgrammaticScrollMarker,
+  findNestedVerticalScroller,
+  getActiveProgrammaticScrollMarker,
+  hasVerticalOverflow,
+  isAtScrollBottom,
+  isEditableEventTarget,
+  isScrollbarPointer,
+  normalizeWheelDirection,
+  resolveFollowTailAfterIntent,
+  resolveFollowTailState,
+  scrollKeyDirection,
+  type ProgrammaticScrollKind,
+  type ScrollDirection
+} from '../utils/scroll-follow'
 
 interface SubAgentChatProps {
   runs: SubAgentRun[]
@@ -65,7 +91,20 @@ export function SubAgentChat({
   const [predictionLoading, setPredictionLoading] = useState(false)
   const scrollRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const stickBottomRef = useRef(true)
+  const followTailRef = useRef(true)
+  const [followTail, setFollowTailState] = useState(true)
+  const atBottomRef = useRef(true)
+  const [atBottom, setAtBottomState] = useState(true)
+  const lastScrollTopRef = useRef(0)
+  const scrollFrameRef = useRef<number | null>(null)
+  const touchLastYRef = useRef<number | null>(null)
+  const programmaticScrollRef = useRef<{
+    kind: ProgrammaticScrollKind
+    token: number
+    until: number
+  } | null>(null)
+  const programmaticTokenRef = useRef(0)
+  const recentIntentRef = useRef<{ direction: ScrollDirection; at: number } | null>(null)
   const lastRunIdRef = useRef<string | null>(null)
   const onPredictComposerRef = useRef(onPredictComposer)
   onPredictComposerRef.current = onPredictComposer
@@ -77,29 +116,144 @@ export function SubAgentChat({
   const messages = selectedRun?.messages ?? []
   const lastMessage = messages[messages.length - 1]
 
+  const setFollowTail = useCallback((next: boolean) => {
+    if (followTailRef.current === next) return
+    followTailRef.current = next
+    setFollowTailState(next)
+  }, [])
+
+  const syncAtBottomState = useCallback((element: HTMLElement) => {
+    const next = !hasVerticalOverflow(element) || isAtScrollBottom(element)
+    if (atBottomRef.current === next) return
+    atBottomRef.current = next
+    setAtBottomState(next)
+  }, [])
+
+  const markProgrammatic = useCallback(
+    (kind: ProgrammaticScrollKind, durationMs: number): number => {
+      programmaticTokenRef.current += 1
+      programmaticScrollRef.current = {
+        kind,
+        token: programmaticTokenRef.current,
+        until: performance.now() + durationMs
+      }
+      return programmaticTokenRef.current
+    },
+    []
+  )
+
+  const getActiveProgrammatic = useCallback(() => {
+    const active = getActiveProgrammaticScrollMarker(programmaticScrollRef.current)
+    if (!active && programmaticScrollRef.current) {
+      programmaticScrollRef.current = null
+    }
+    return active
+  }, [])
+
+  const clearProgrammatic = useCallback(() => {
+    programmaticScrollRef.current = clearProgrammaticScrollMarker(
+      programmaticScrollRef.current
+    )
+  }, [])
+
+  const noteIntent = useCallback((direction: ScrollDirection) => {
+    recentIntentRef.current = { direction, at: performance.now() }
+  }, [])
+
+  const getRecentIntent = useCallback((): ScrollDirection | null => {
+    const current = recentIntentRef.current
+    if (!current) return null
+    if (performance.now() - current.at > SCROLL_INTENT_TTL_MS) {
+      recentIntentRef.current = null
+      return null
+    }
+    return current.direction
+  }, [])
+
+  const pauseAutoFollow = useCallback(() => {
+    clearProgrammatic()
+    setFollowTail(false)
+  }, [clearProgrammatic, setFollowTail])
+
+  const scrollToBottomProgrammatic = useCallback(
+    (behavior: 'instant' | 'smooth' = 'instant') => {
+      const node = scrollRef.current
+      if (!node) return
+      setFollowTail(true)
+      const smooth = behavior === 'smooth' && !isReducedMotion()
+      markProgrammatic(smooth ? 'jump' : 'follow', smooth ? 1500 : 180)
+      if (smooth) {
+        node.scrollTo({ top: node.scrollHeight, behavior: 'smooth' })
+        return
+      }
+      node.scrollTop = node.scrollHeight
+      lastScrollTopRef.current = node.scrollTop
+      syncAtBottomState(node)
+    },
+    [markProgrammatic, setFollowTail, syncAtBottomState]
+  )
+
+  const scheduleScrollToBottom = useCallback(() => {
+    if (scrollFrameRef.current !== null) {
+      cancelAnimationFrame(scrollFrameRef.current)
+    }
+    scrollFrameRef.current = requestAnimationFrame(() => {
+      scrollFrameRef.current = null
+      if (followTailRef.current) scrollToBottomProgrammatic('instant')
+    })
+  }, [scrollToBottomProgrammatic])
+
   useEffect(() => {
+    return () => {
+      if (scrollFrameRef.current !== null) {
+        cancelAnimationFrame(scrollFrameRef.current)
+      }
+      programmaticScrollRef.current = null
+    }
+  }, [])
+
+  useEffect(() => {
+    const node = scrollRef.current
+    if (!node) return
+    const handleScrollEnd = () => {
+      const active = programmaticScrollRef.current
+      if (!active) return
+      programmaticScrollRef.current = null
+      syncAtBottomState(node)
+      lastScrollTopRef.current = node.scrollTop
+    }
+    node.addEventListener('scrollend', handleScrollEnd)
+    return () => node.removeEventListener('scrollend', handleScrollEnd)
+  }, [selectedRun?.id, syncAtBottomState])
+
+  useLayoutEffect(() => {
     const runChanged = lastRunIdRef.current !== (selectedRun?.id ?? null)
     if (runChanged) {
       lastRunIdRef.current = selectedRun?.id ?? null
-      stickBottomRef.current = true
+      programmaticScrollRef.current = null
+      recentIntentRef.current = null
+      touchLastYRef.current = null
+      setFollowTail(true)
       setDraft('')
       setSendError(null)
       setStepsOpen(false)
     }
     const node = scrollRef.current
     if (!node) return
-    if (runChanged || stickBottomRef.current) {
-      requestAnimationFrame(() => {
-        const current = scrollRef.current
-        if (current) current.scrollTop = current.scrollHeight
-      })
+    syncAtBottomState(node)
+    if (runChanged || followTailRef.current) {
+      scrollToBottomProgrammatic('instant')
     }
   }, [
     selectedRun?.id,
     selectedRun?.status,
     selectedRun?.updatedAt,
     messages.length,
-    lastMessage?.content.length
+    lastMessage?.content.length,
+    stepsOpen,
+    scrollToBottomProgrammatic,
+    setFollowTail,
+    syncAtBottomState
   ])
 
   useEffect(() => {
@@ -192,10 +346,9 @@ export function SubAgentChat({
         return
       }
       setDraft('')
-      stickBottomRef.current = true
+      setFollowTail(true)
+      scheduleScrollToBottom()
       requestAnimationFrame(() => {
-        const node = scrollRef.current
-        if (node) node.scrollTop = node.scrollHeight
         if (document.hasFocus()) textareaRef.current?.focus()
       })
     } catch (error) {
@@ -272,26 +425,120 @@ export function SubAgentChat({
     )
   }
 
+  const handlePanelKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    if (event.defaultPrevented || isEditableEventTarget(event.target)) return
+    const direction = scrollKeyDirection(event.key)
+    if (!direction) return
+    const node = scrollRef.current
+    if (!node) return
+    if (findNestedVerticalScroller(event.target, node, direction)) return
+    clearProgrammatic()
+    noteIntent(direction)
+    const nextFollow = resolveFollowTailAfterIntent(
+      followTailRef.current,
+      node,
+      direction
+    )
+    if (!nextFollow) {
+      if (followTailRef.current) pauseAutoFollow()
+    } else if (!followTailRef.current) {
+      setFollowTail(true)
+    }
+  }
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
-      <div
-        ref={scrollRef}
-        onWheel={(event) => {
-          if (event.deltaY < 0) stickBottomRef.current = false
-        }}
-        onScroll={(event) => {
-          const el = event.currentTarget
-          stickBottomRef.current = el.scrollHeight - el.scrollTop - el.clientHeight < 28
-        }}
-        className="min-h-0 flex-1 overflow-y-auto px-3.5 py-4 @[480px]:px-6"
-      >
-        <div className="mx-auto w-full max-w-[700px] space-y-4">
+    <div
+      className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]"
+      onKeyDown={handlePanelKeyDown}
+    >
+      <div className="relative min-h-0 flex-1">
+        <div
+          ref={scrollRef}
+          onPointerDown={(event) => {
+            const node = event.currentTarget
+            if (!isScrollbarPointer(event, node)) return
+            clearProgrammatic()
+            recentIntentRef.current = null
+            if (hasVerticalOverflow(node)) pauseAutoFollow()
+          }}
+          onWheel={(event) => {
+            const node = event.currentTarget
+            const direction = normalizeWheelDirection(event)
+            if (!direction) return
+            if (findNestedVerticalScroller(event.target, node, direction)) return
+            clearProgrammatic()
+            noteIntent(direction)
+            const nextFollow = resolveFollowTailAfterIntent(
+              followTailRef.current,
+              node,
+              direction
+            )
+            if (!nextFollow) {
+              if (followTailRef.current) pauseAutoFollow()
+            } else if (!followTailRef.current) {
+              setFollowTail(true)
+            }
+          }}
+          onTouchStart={(event) => {
+            touchLastYRef.current = event.touches[0]?.clientY ?? null
+          }}
+          onTouchMove={(event) => {
+            const node = event.currentTarget
+            const currentY = event.touches[0]?.clientY
+            const lastY = touchLastYRef.current
+            if (lastY === null || currentY === undefined) return
+            const deltaY = currentY - lastY
+            if (Math.abs(deltaY) < 1) return
+            touchLastYRef.current = currentY
+            const direction: ScrollDirection = deltaY > 0 ? 'up' : 'down'
+            if (findNestedVerticalScroller(event.target, node, direction)) return
+            clearProgrammatic()
+            noteIntent(direction)
+            const nextFollow = resolveFollowTailAfterIntent(
+              followTailRef.current,
+              node,
+              direction
+            )
+            if (!nextFollow) {
+              if (followTailRef.current) pauseAutoFollow()
+            } else if (!followTailRef.current) {
+              setFollowTail(true)
+            }
+          }}
+          onTouchEnd={() => {
+            touchLastYRef.current = null
+          }}
+          onTouchCancel={() => {
+            touchLastYRef.current = null
+          }}
+          onScroll={(event) => {
+            const node = event.currentTarget
+            const nextTop = node.scrollTop
+            const previousTop = lastScrollTopRef.current
+            syncAtBottomState(node)
+            if (!getActiveProgrammatic()) {
+              const nextFollow = resolveFollowTailState({
+                following: followTailRef.current,
+                previousScrollTop: previousTop,
+                current: node,
+                recentIntent: getRecentIntent()
+              })
+              if (nextFollow !== followTailRef.current) setFollowTail(nextFollow)
+            }
+            lastScrollTopRef.current = nextTop
+          }}
+          className="h-full overflow-y-auto px-3.5 py-4 @[480px]:px-6"
+        >
+          <div className="mx-auto w-full max-w-[700px] space-y-4">
           {selectedRun.steps.length > 0 && (
             <div className="task-activity min-w-0">
               <button
                 type="button"
                 aria-expanded={stepsOpen}
-                onClick={() => setStepsOpen((open) => !open)}
+                onClick={() => {
+                  if (!stepsOpen) pauseAutoFollow()
+                  setStepsOpen((open) => !open)
+                }}
                 className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
               >
                 <span className="tabular-nums">已执行 {selectedRun.steps.length} 步</span>
@@ -332,7 +579,24 @@ export function SubAgentChat({
               messages.map(renderMessage)
             )}
           </div>
+          </div>
         </div>
+        {(!atBottom || !followTail) && (
+          <div className="pointer-events-none absolute inset-x-0 bottom-3 z-20 flex justify-center">
+            <button
+              type="button"
+              onClick={() =>
+                scrollToBottomProgrammatic(isReducedMotion() ? 'instant' : 'smooth')
+              }
+              aria-label={atBottom ? '继续跟随' : '回到底部'}
+              title={atBottom ? '继续跟随' : '回到底部'}
+              className="scroll-bottom-button-enter pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+              style={{ boxShadow: 'var(--shadow-composer)' }}
+            >
+              <ChevronDownIcon size={15} />
+            </button>
+          </div>
+        )}
       </div>
 
       <form

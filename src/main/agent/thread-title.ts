@@ -1,5 +1,9 @@
 import { generateText } from 'ai'
-import { deriveThreadTitleFromPrompt } from '@shared/composer-directives'
+import {
+  deriveThreadTitleFromPrompt,
+  expandComposerCommandContext,
+  parseComposerInput
+} from '@shared/composer-directives'
 import type { ProjectCustomCommand } from '@shared/types'
 import { buildReasoningProviderOptions, createOpenAICompatibleModel } from './llm-helpers'
 import type {
@@ -68,6 +72,31 @@ export function isThreadTitleGenerationFailure(raw: string): boolean {
   return Boolean(text) && looksLikeUnableTitle(text)
 }
 
+export function isSlashCommandThreadTitle(
+  title: string,
+  projectCommands: readonly ProjectCustomCommand[] = []
+): boolean {
+  const trimmed = title.trim()
+  if (!/^\/[a-zA-Z][a-zA-Z0-9_-]*$/.test(trimmed)) return false
+  return Boolean(
+    parseComposerInput(trimmed, [], [], [], [], [], projectCommands).slashCommand
+  )
+}
+
+export function expandThreadTitleMessageContexts(
+  messages: readonly ComposerPredictionMessage[],
+  projectCommands: readonly ProjectCustomCommand[] = []
+): ComposerPredictionMessage[] {
+  return messages.map((message) =>
+    message.role === 'user'
+      ? {
+          ...message,
+          content: expandComposerCommandContext(message.content, projectCommands)
+        }
+      : message
+  )
+}
+
 export function normalizeThreadTitle(raw: string): string | null {
   let text = cleanTitleOutput(raw)
   if (!text) return null
@@ -101,11 +130,16 @@ export function deriveFallbackThreadTitle(
 
 export async function summarizeThreadTitle(params: {
   messages: readonly ComposerPredictionMessage[]
+  projectCommands?: readonly ProjectCustomCommand[]
   currentTitle?: string
   config: ComposerPredictionConfig
   abortSignal?: AbortSignal
 }): Promise<string | null> {
-  const history = selectTitleHistory(params.messages)
+  const contextualMessages = expandThreadTitleMessageContexts(
+    params.messages,
+    params.projectCommands
+  )
+  const history = selectTitleHistory(contextualMessages)
   if (history.length === 0) return null
 
   const model = createOpenAICompatibleModel({
