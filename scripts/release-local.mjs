@@ -1,4 +1,4 @@
-import { execFileSync, spawnSync } from 'node:child_process'
+import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, renameSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -31,15 +31,17 @@ if (!existsSync(builtApp)) {
 }
 
 spawnSync('osascript', ['-e', `tell application "${productName}" to quit`], { stdio: 'ignore' })
+const executablePath = `${installedApp}/Contents/MacOS/${productName}`
 const isRunning = () =>
-  spawnSync('pgrep', ['-f', `${installedApp}/Contents/MacOS/${productName}`], { stdio: 'ignore' })
-    .status === 0
+  spawnSync('pgrep', ['-f', executablePath], { stdio: 'ignore' }).status === 0 ||
+  spawnSync('pgrep', ['-x', productName], { stdio: 'ignore' }).status === 0
 
 for (let attempt = 0; attempt < 20 && isRunning(); attempt += 1) {
   await sleep(250)
 }
 if (isRunning()) {
-  spawnSync('pkill', ['-f', `${installedApp}/Contents/MacOS/${productName}`], { stdio: 'ignore' })
+  spawnSync('pkill', ['-f', executablePath], { stdio: 'ignore' })
+  spawnSync('pkill', ['-x', productName], { stdio: 'ignore' })
   await sleep(500)
 }
 
@@ -51,7 +53,47 @@ if (existsSync(installedApp)) {
 }
 
 execFileSync('ditto', [builtApp, installedApp], { stdio: 'inherit' })
-execFileSync('open', [installedApp], { stdio: 'inherit' })
+
+const launchInstalledApp = async () => {
+  await sleep(400)
+  let lastError = ''
+  for (let attempt = 1; attempt <= 8; attempt += 1) {
+    const opened = spawnSync('open', [installedApp], {
+      cwd: root,
+      encoding: 'utf8',
+      stdio: 'pipe'
+    })
+    if (opened.status === 0) {
+      for (let wait = 0; wait < 12; wait += 1) {
+        if (isRunning()) return
+        await sleep(250)
+      }
+      lastError = '应用启动后未检测到运行进程'
+    } else {
+      lastError =
+        (opened.stderr || opened.stdout || '').trim() ||
+        `open 退出码 ${opened.status ?? 'unknown'}`
+    }
+    if (isRunning()) return
+    await sleep(500)
+  }
+
+  if (existsSync(executablePath)) {
+    const child = spawn(executablePath, [], {
+      cwd: root,
+      detached: true,
+      stdio: 'ignore'
+    })
+    child.unref()
+    for (let wait = 0; wait < 12; wait += 1) {
+      if (isRunning()) return
+      await sleep(250)
+    }
+  }
+  throw new Error(`启动 ${installedApp} 失败：${lastError || '未知错误'}`)
+}
+
+await launchInstalledApp()
 
 console.log(`\n已替换并启动 ${installedApp}`)
 console.log(`安装包：${zipPath}`)

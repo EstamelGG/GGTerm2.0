@@ -117,6 +117,7 @@ export function ProjectSettingsModal({
   const nameInputRef = useRef<HTMLInputElement>(null)
   const shakeTimerRef = useRef<number | null>(null)
   const overlayZIndex = useOverlayZIndex(open)
+  const customCommandModalZIndex = useOverlayZIndex(open && customCommandEditor !== null)
 
   const triggerNameInvalid = () => {
     setNameInvalid(true)
@@ -180,8 +181,18 @@ export function ProjectSettingsModal({
   }, [pendingHostIds, onConsumePendingHostIds])
 
   useDismissable({
-    open: open && !hostPickerOpen,
+    open: open && !hostPickerOpen && customCommandEditor === null,
     onDismiss: onClose,
+    closeOnOutsideClick: false,
+    restoreFocus: true
+  })
+  useDismissable({
+    open: open && customCommandEditor !== null,
+    onDismiss: () => {
+      setCustomCommandError(null)
+      setSaveError(null)
+      setCustomCommandEditor(null)
+    },
     closeOnOutsideClick: false,
     restoreFocus: true
   })
@@ -898,140 +909,7 @@ export function ProjectSettingsModal({
               className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
             >
               <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain p-3">
-                {customCommandEditor && (
-                  <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-subtle)]/70 p-3">
-                    <div className="mb-2.5 flex items-center justify-between gap-2">
-                      <span className="text-[13px] font-medium text-[var(--ink-primary)]">
-                        {customCommandEditor.originalId
-                          ? '编辑自定义指令'
-                          : '添加自定义指令'}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={cancelCustomCommandEdit}
-                        aria-label="取消编辑自定义指令"
-                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                      >
-                        <CloseIcon size={11} />
-                      </button>
-                    </div>
-                    <div className="space-y-2.5">
-                      <div className="space-y-1">
-                        <label
-                          htmlFor="project-command-name"
-                          className="block text-[12px] font-medium text-[var(--ink-primary)]"
-                        >
-                          指令名称
-                        </label>
-                        <div className="flex h-9 items-center overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20">
-                          <span className="pl-2.5 font-mono text-[13px] text-[var(--accent-link)]">
-                            /
-                          </span>
-                          <input
-                            id="project-command-name"
-                            type="text"
-                            value={customCommandEditor.command}
-                            onChange={(event) => {
-                              setCustomCommandEditor((prev) =>
-                                prev
-                                  ? {
-                                      ...prev,
-                                      command: event.target.value
-                                        .replace(/^\//, '')
-                                        .toLowerCase()
-                                    }
-                                  : prev
-                              )
-                              setCustomCommandError(null)
-                              setSaveError(null)
-                            }}
-                            placeholder="deploy_web"
-                            spellCheck={false}
-                            className="h-full min-w-0 flex-1 bg-transparent px-1.5 font-mono text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:outline-none"
-                          />
-                        </div>
-                        <div className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
-                          以字母开头，支持字母、数字、下划线和连字符，最多 32 个字符；不可与系统指令重名。
-                        </div>
-                      </div>
-                      <div className="space-y-1">
-                        <label
-                          htmlFor="project-command-description"
-                          className="block text-[12px] font-medium text-[var(--ink-primary)]"
-                        >
-                          简短说明
-                          <span className="ml-1 font-normal text-[var(--ink-secondary)]">
-                            （可选）
-                          </span>
-                        </label>
-                        <input
-                          id="project-command-description"
-                          type="text"
-                          value={customCommandEditor.description}
-                          maxLength={120}
-                          onChange={(event) => {
-                            setCustomCommandEditor((prev) =>
-                              prev ? { ...prev, description: event.target.value } : prev
-                            )
-                            setCustomCommandError(null)
-                            setSaveError(null)
-                          }}
-                          placeholder="显示在 / 指令列表中"
-                          className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
-                        />
-                      </div>
-                      <div className="space-y-1">
-                        <label
-                          htmlFor="project-command-prompt"
-                          className="block text-[12px] font-medium text-[var(--ink-primary)]"
-                        >
-                          指令提示词
-                        </label>
-                        <textarea
-                          id="project-command-prompt"
-                          value={customCommandEditor.prompt}
-                          rows={5}
-                          onChange={(event) => {
-                            setCustomCommandEditor((prev) =>
-                              prev ? { ...prev, prompt: event.target.value } : prev
-                            )
-                            setCustomCommandError(null)
-                            setSaveError(null)
-                          }}
-                          placeholder="例如：按项目部署流程发布 Web 服务，先检查目标主机现状与变更差异，再执行上传和服务重载，并验证健康状态。"
-                          spellCheck={false}
-                          className="w-full resize-none rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-[12.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
-                        />
-                      </div>
-                      {customCommandError && (
-                        <div
-                          role="alert"
-                          className="rounded-lg border border-[var(--status-err-dot)]/35 bg-[var(--status-err-bg,rgba(220,38,38,0.1))] px-2.5 py-1.5 text-[12px] leading-relaxed text-[var(--status-err-ink)]"
-                        >
-                          {customCommandError}
-                        </div>
-                      )}
-                      <div className="flex justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={cancelCustomCommandEdit}
-                          className="h-8 rounded-lg px-2.5 text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                        >
-                          取消
-                        </button>
-                        <button
-                          type="button"
-                          onClick={commitCustomCommand}
-                          className="h-8 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                        >
-                          保存指令
-                        </button>
-                      </div>
-                    </div>
-                  </div>
-                )}
-
-                {customCommands.length === 0 && !customCommandEditor ? (
+                {customCommands.length === 0 ? (
                   <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2.5 px-6 text-center">
                     <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
                       <CommandTraceIcon size={18} />
@@ -1101,9 +979,8 @@ export function ProjectSettingsModal({
 
               <button
                 type="button"
-                disabled={customCommandEditor !== null}
                 onClick={openAddCustomCommand}
-                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-45"
+                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
               >
                 <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
                 <span>添加自定义指令</span>
@@ -1166,6 +1043,162 @@ export function ProjectSettingsModal({
           </div>
         </div>
       </div>
+      {customCommandEditor &&
+        customCommandModalZIndex !== null &&
+        createPortal(
+          <div
+            className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/35 p-4"
+            style={{ zIndex: customCommandModalZIndex }}
+            onMouseDown={(event) => {
+              if (event.target === event.currentTarget) cancelCustomCommandEdit()
+            }}
+          >
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="project-command-dialog-title"
+              className="@container flex max-h-[min(600px,88dvh)] w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+              style={{ boxShadow: 'var(--shadow-popover)' }}
+            >
+              <div className="flex shrink-0 items-center justify-between px-5 pb-3 pt-4">
+                <h2
+                  id="project-command-dialog-title"
+                  className="text-[16px] font-semibold text-[var(--ink-primary)]"
+                >
+                  {customCommandEditor.originalId ? '编辑自定义指令' : '添加自定义指令'}
+                </h2>
+                <button
+                  type="button"
+                  onClick={cancelCustomCommandEdit}
+                  aria-label="关闭"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  <CloseIcon size={14} />
+                </button>
+              </div>
+
+              <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto overscroll-contain px-5 pb-4">
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="project-command-name"
+                    className="block text-[13px] font-medium text-[var(--ink-primary)]"
+                  >
+                    指令名称
+                  </label>
+                  <div className="flex h-10 items-center overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20">
+                    <span className="pl-3 font-mono text-[14px] text-[var(--accent-link)]">
+                      /
+                    </span>
+                    <input
+                      id="project-command-name"
+                      type="text"
+                      autoFocus
+                      value={customCommandEditor.command}
+                      onChange={(event) => {
+                        setCustomCommandEditor((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                command: event.target.value
+                                  .replace(/^\//, '')
+                                  .toLowerCase()
+                              }
+                            : prev
+                        )
+                        setCustomCommandError(null)
+                        setSaveError(null)
+                      }}
+                      placeholder="deploy_web"
+                      spellCheck={false}
+                      className="h-full min-w-0 flex-1 bg-transparent px-2 font-mono text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:outline-none"
+                    />
+                  </div>
+                  <div className="text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                    以字母开头，支持字母、数字、下划线和连字符，最多 32 个字符；不可与系统指令重名。
+                  </div>
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="project-command-description"
+                    className="block text-[13px] font-medium text-[var(--ink-primary)]"
+                  >
+                    简短说明
+                    <span className="ml-1 font-normal text-[var(--ink-secondary)]">
+                      （可选）
+                    </span>
+                  </label>
+                  <input
+                    id="project-command-description"
+                    type="text"
+                    value={customCommandEditor.description}
+                    maxLength={120}
+                    onChange={(event) => {
+                      setCustomCommandEditor((prev) =>
+                        prev ? { ...prev, description: event.target.value } : prev
+                      )
+                      setCustomCommandError(null)
+                      setSaveError(null)
+                    }}
+                    placeholder="显示在 / 指令列表中"
+                    className="h-10 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                  />
+                </div>
+
+                <div className="space-y-1.5">
+                  <label
+                    htmlFor="project-command-prompt"
+                    className="block text-[13px] font-medium text-[var(--ink-primary)]"
+                  >
+                    指令提示词
+                  </label>
+                  <textarea
+                    id="project-command-prompt"
+                    value={customCommandEditor.prompt}
+                    rows={7}
+                    onChange={(event) => {
+                      setCustomCommandEditor((prev) =>
+                        prev ? { ...prev, prompt: event.target.value } : prev
+                      )
+                      setCustomCommandError(null)
+                      setSaveError(null)
+                    }}
+                    placeholder="例如：按项目部署流程发布 Web 服务，先检查目标主机现状与变更差异，再执行上传和服务重载，并验证健康状态。"
+                    spellCheck={false}
+                    className="min-h-[160px] w-full resize-none rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                  />
+                </div>
+
+                {customCommandError && (
+                  <div
+                    role="alert"
+                    className="rounded-lg border border-[var(--status-err-dot)]/35 bg-[var(--status-err-bg,rgba(220,38,38,0.1))] px-3 py-2 text-[12.5px] leading-relaxed text-[var(--status-err-ink)]"
+                  >
+                    {customCommandError}
+                  </div>
+                )}
+              </div>
+
+              <div className="flex shrink-0 items-center justify-end gap-2 border-t border-[var(--border-hairline)] px-5 py-3">
+                <button
+                  type="button"
+                  onClick={cancelCustomCommandEdit}
+                  className="h-9 rounded-xl px-3.5 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                >
+                  取消
+                </button>
+                <button
+                  type="button"
+                  onClick={commitCustomCommand}
+                  className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                >
+                  保存指令
+                </button>
+              </div>
+            </div>
+          </div>,
+          document.body
+        )}
     </div>,
     document.body
   )
