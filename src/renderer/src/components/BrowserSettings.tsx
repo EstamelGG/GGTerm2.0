@@ -8,6 +8,7 @@ import {
 } from 'react'
 import {
   AlertCircle,
+  ChevronRight,
   Eye,
   EyeOff,
   Globe2,
@@ -74,6 +75,16 @@ function groupCredentialsByOrigin(credentials: BrowserCredential[]): CredentialS
     else groups.set(credential.origin, [credential])
   }
   return Array.from(groups, ([origin, items]) => ({ origin, credentials: items }))
+}
+
+function formatCredentialSiteLabel(origin: string): string {
+  try {
+    const parsed = new URL(origin)
+    if (parsed.protocol === 'https:' && !parsed.port) return parsed.hostname
+    return parsed.origin
+  } catch {
+    return origin
+  }
 }
 
 function FeedbackBanner({ feedback }: { feedback: FeedbackMessage }) {
@@ -213,6 +224,7 @@ export function BrowserPasswordManagerSettings({
   const [feedback, setFeedback] = useState<FeedbackMessage | null>(null)
   const [formError, setFormError] = useState<string | null>(null)
   const [revealedIds, setRevealedIds] = useState<Set<string>>(() => new Set())
+  const [expandedOrigins, setExpandedOrigins] = useState<Set<string>>(() => new Set())
   const [editorOpen, setEditorOpen] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [draftOrigin, setDraftOrigin] = useState('')
@@ -236,6 +248,16 @@ export function BrowserPasswordManagerSettings({
       try {
         const list = await onListCredentials()
         setCredentials(list)
+        setExpandedOrigins((previous) => {
+          const availableOrigins = new Set(list.map((credential) => credential.origin))
+          let changed = false
+          const next = new Set<string>()
+          for (const origin of previous) {
+            if (availableOrigins.has(origin)) next.add(origin)
+            else changed = true
+          }
+          return changed ? next : previous
+        })
       } catch (error) {
         setLoadError(error instanceof Error ? error.message : '读取已保存密码失败')
       } finally {
@@ -313,6 +335,32 @@ export function BrowserPasswordManagerSettings({
     focusField('username')
   }
 
+  const toggleSiteExpanded = (group: CredentialSiteGroup) => {
+    if (expandedOrigins.has(group.origin)) {
+      setExpandedOrigins((previous) => {
+        if (!previous.has(group.origin)) return previous
+        const next = new Set(previous)
+        next.delete(group.origin)
+        return next
+      })
+      const credentialIds = new Set(group.credentials.map((credential) => credential.id))
+      setRevealedIds((previous) => {
+        let changed = false
+        const next = new Set(previous)
+        for (const id of credentialIds) {
+          if (next.delete(id)) changed = true
+        }
+        return changed ? next : previous
+      })
+      return
+    }
+    setExpandedOrigins((previous) => {
+      const next = new Set(previous)
+      next.add(group.origin)
+      return next
+    })
+  }
+
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
     if (saving) return
@@ -332,6 +380,12 @@ export function BrowserPasswordManagerSettings({
         return
       }
       await refreshCredentials(false)
+      setExpandedOrigins((previous) => {
+        if (previous.has(validation.value.origin)) return previous
+        const next = new Set(previous)
+        next.add(validation.value.origin)
+        return next
+      })
       if (editingId) {
         setRevealedIds((previous) => {
           if (!previous.has(editingId)) return previous
@@ -393,6 +447,17 @@ export function BrowserPasswordManagerSettings({
         return
       }
       setCredentials((previous) => previous.filter((item) => item.id !== target.id))
+      const hasRemainingAccountForOrigin = credentials.some(
+        (item) => item.origin === target.origin && item.id !== target.id
+      )
+      if (!hasRemainingAccountForOrigin) {
+        setExpandedOrigins((previous) => {
+          if (!previous.has(target.origin)) return previous
+          const next = new Set(previous)
+          next.delete(target.origin)
+          return next
+        })
+      }
       setRevealedIds((previous) => {
         if (!previous.has(target.id)) return previous
         const next = new Set(previous)
@@ -417,26 +482,35 @@ export function BrowserPasswordManagerSettings({
     <>
       <SectionHeader
         title="密码管理器"
-        description="管理内置浏览器保存的网站账号和密码，并设置哪些网站允许自动填充与保存密码。密码仅加密保存在本机。"
+        description="管理内置浏览器保存的网站账号和密码。点击网站可展开账号详情，并设置该网站是否允许自动填充与保存密码；密码仅加密保存在本机。"
       />
 
-      <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
-          <KeyRound size={14} className="text-[var(--accent-link)]" />
-          <span>
-            已保存 {siteGroups.length} 个网站 · {credentials.length} 个账号
-          </span>
-        </div>
+      <div className="flex flex-wrap items-center justify-between gap-3">
         <button
           type="button"
           data-setting-name="添加网站"
           data-setting-title
           onClick={openCreateEditor}
-          className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--btn-solid-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+          className="inline-flex h-10 items-center gap-2 rounded-full border border-[var(--accent)] px-5 text-[13.5px] font-medium text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
         >
-          <Plus size={13} />
-          添加网站
+          <Plus size={15} />
+          添加
         </button>
+        <div className="flex items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
+          <span>
+            {siteGroups.length} 个网站 · {credentials.length} 个账号
+          </span>
+          <button
+            type="button"
+            onClick={() => void refreshCredentials()}
+            disabled={loading}
+            aria-label="刷新已保存的密码"
+            title="刷新已保存的密码"
+            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+          >
+            <RefreshCw size={12} className={loading ? 'animate-spin' : undefined} />
+          </button>
+        </div>
       </div>
 
       {feedback && <FeedbackBanner feedback={feedback} />}
@@ -642,30 +716,7 @@ export function BrowserPasswordManagerSettings({
         </section>
       )}
 
-      <div className="mt-8" data-setting-name="已保存密码">
-        <div className="mb-3 flex items-center justify-between gap-3">
-          <div>
-            <h2
-              data-setting-title
-              className="inline-block text-[13px] font-medium text-[var(--ink-secondary)]"
-            >
-              已保存的网站和密码
-            </h2>
-            <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-              每个网站可单独设置是否允许使用密码管理器；右侧的“允许使用”仅影响内置浏览器的自动填充和保存提示。
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={() => void refreshCredentials()}
-            disabled={loading}
-            className="inline-flex h-7 shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-          >
-            <RefreshCw size={11} className={loading ? 'animate-spin' : undefined} />
-            刷新
-          </button>
-        </div>
-
+      <div className="mt-5" data-setting-name="已保存密码">
         {loadError && (
           <div
             role="alert"
@@ -708,134 +759,158 @@ export function BrowserPasswordManagerSettings({
             </button>
           </div>
         ) : (
-          <div className="space-y-3">
+          <div className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
             {siteGroups.map((group) => {
               const enabled = !disabledOrigins.includes(group.origin)
+              const expanded = expandedOrigins.has(group.origin)
+              const siteLabel = formatCredentialSiteLabel(group.origin)
               return (
                 <section
                   key={group.origin}
-                  className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+                  className="border-b border-[var(--border-hairline)] last:border-b-0"
                 >
-                  <div className="flex flex-col gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <Globe2
-                          size={14}
-                          className="shrink-0 text-[var(--accent-link)]"
-                        />
-                        <span
-                          className="break-all font-mono text-[12.5px] font-medium text-[var(--ink-primary)]"
-                          title={group.origin}
-                        >
-                          {group.origin}
-                        </span>
-                        <span className="rounded-full border border-[var(--border-hairline)] px-2 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                  <button
+                    type="button"
+                    aria-expanded={expanded}
+                    onClick={() => toggleSiteExpanded(group)}
+                    className="flex w-full items-center gap-3 px-4 py-4 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                  >
+                    <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                      <Globe2 size={15} />
+                    </span>
+                    <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-1">
+                      <span
+                        className="min-w-0 truncate text-[14px] font-medium text-[var(--ink-primary)]"
+                        title={group.origin}
+                      >
+                        {siteLabel}
+                      </span>
+                      {group.credentials.length > 1 && (
+                        <span className="shrink-0 text-[12.5px] text-[var(--ink-secondary)]">
                           {group.credentials.length} 个账号
                         </span>
-                        {!enabled && (
-                          <span className="rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-warn-ink)]">
-                            已停用
-                          </span>
-                        )}
-                      </div>
-                      <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                        {enabled
-                          ? '允许此网站自动填充密码并在登录后提示保存。'
-                          : '已停用：不会在此网站提示保存密码或自动填充。'}
-                      </p>
-                    </div>
-                    <div className="flex shrink-0 items-center gap-2 self-start sm:self-center">
-                      <span className="text-[11.5px] font-medium text-[var(--ink-secondary)]">
-                        {enabled ? '允许使用' : '已停用'}
-                      </span>
-                      <ToggleSwitch
-                        checked={enabled}
-                        disabled={Boolean(savingSiteOrigin)}
-                        onChange={(next) => void handleToggleSite(group.origin, next)}
-                        label={`${group.origin} 允许使用密码管理器`}
-                      />
-                    </div>
-                  </div>
+                      )}
+                      {!enabled && (
+                        <span className="shrink-0 rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-warn-ink)]">
+                          已停用
+                        </span>
+                      )}
+                    </span>
+                    <ChevronRight
+                      size={16}
+                      className={`shrink-0 text-[var(--ink-secondary)] transition-transform ${
+                        expanded ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </button>
 
-                  <div className="space-y-2 p-3 sm:p-4">
-                    {group.credentials.map((credential) => {
-                      const revealed = revealedIds.has(credential.id)
-                      return (
-                        <div
-                          key={credential.id}
-                          className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45 px-3 py-2.5"
-                        >
-                          <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                            <div className="min-w-0 flex-1">
-                              <div
-                                className="truncate font-mono text-[13px] font-medium text-[var(--ink-primary)]"
-                                title={credential.username}
-                              >
-                                {credential.username}
-                              </div>
-                              <div className="relative mt-1.5 max-w-[380px]">
-                                <input
-                                  type={revealed ? 'text' : 'password'}
-                                  value={credential.password}
-                                  readOnly
-                                  aria-label={`${credential.username} 的密码`}
-                                  autoComplete="off"
-                                  data-lpignore="true"
-                                  data-1p-ignore="true"
-                                  className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] py-0 pl-2.5 pr-9 font-mono text-[12px] text-[var(--ink-primary)] outline-none"
-                                />
-                                <button
-                                  type="button"
-                                  onMouseDown={(event) => event.preventDefault()}
-                                  onClick={() =>
-                                    setRevealedIds((previous) => {
-                                      const next = new Set(previous)
-                                      if (next.has(credential.id)) next.delete(credential.id)
-                                      else next.add(credential.id)
-                                      return next
-                                    })
-                                  }
-                                  aria-label={
-                                    revealed
-                                      ? `隐藏 ${credential.username} 的密码`
-                                      : `显示 ${credential.username} 的密码明文`
-                                  }
-                                  title={revealed ? '隐藏密码' : '显示密码明文'}
-                                  className="absolute right-0.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                                >
-                                  {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
-                                </button>
-                              </div>
-                            </div>
-
-                            <div className="flex shrink-0 items-center gap-1 self-end sm:self-center">
-                              <button
-                                type="button"
-                                disabled={Boolean(deletingId)}
-                                onClick={() => openEditEditor(credential)}
-                                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                              >
-                                <Pencil size={11} />
-                                编辑
-                              </button>
-                              <button
-                                type="button"
-                                disabled={Boolean(deletingId)}
-                                onClick={() => {
-                                  setFeedback(null)
-                                  setConfirmDelete(credential)
-                                }}
-                                className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-err-ink)] disabled:opacity-50"
-                              >
-                                <Trash2 size={11} />
-                                删除
-                              </button>
-                            </div>
+                  {expanded && (
+                    <div className="border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/20 px-4 py-3">
+                      <div className="mb-3 flex flex-col gap-2 border-b border-[var(--border-hairline)] pb-3 sm:flex-row sm:items-center sm:justify-between">
+                        <div className="min-w-0">
+                          <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">
+                            允许此网站使用密码管理器
                           </div>
+                          <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                            {enabled
+                              ? '允许自动填充密码，并在登录后提示保存账号。'
+                              : '已停用：不会在此网站提示保存密码或自动填充。'}
+                          </p>
                         </div>
-                      )
-                    })}
-                  </div>
+                        <div className="flex shrink-0 items-center gap-2 self-start sm:self-center">
+                          <span className="text-[11.5px] font-medium text-[var(--ink-secondary)]">
+                            {enabled ? '允许使用' : '已停用'}
+                          </span>
+                          <ToggleSwitch
+                            checked={enabled}
+                            disabled={Boolean(savingSiteOrigin)}
+                            onChange={(next) => void handleToggleSite(group.origin, next)}
+                            label={`${group.origin} 允许使用密码管理器`}
+                          />
+                        </div>
+                      </div>
+
+                      <div className="space-y-2">
+                        {group.credentials.map((credential) => {
+                          const revealed = revealedIds.has(credential.id)
+                          return (
+                            <div
+                              key={credential.id}
+                              className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5"
+                            >
+                              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                                <div className="min-w-0 flex-1">
+                                  <div
+                                    className="truncate font-mono text-[13px] font-medium text-[var(--ink-primary)]"
+                                    title={credential.username}
+                                  >
+                                    {credential.username}
+                                  </div>
+                                  <div className="relative mt-1.5 max-w-[380px]">
+                                    <input
+                                      type={revealed ? 'text' : 'password'}
+                                      value={credential.password}
+                                      readOnly
+                                      aria-label={`${credential.username} 的密码`}
+                                      autoComplete="off"
+                                      data-lpignore="true"
+                                      data-1p-ignore="true"
+                                      className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 py-0 pl-2.5 pr-9 font-mono text-[12px] text-[var(--ink-primary)] outline-none"
+                                    />
+                                    <button
+                                      type="button"
+                                      onMouseDown={(event) => event.preventDefault()}
+                                      onClick={() =>
+                                        setRevealedIds((previous) => {
+                                          const next = new Set(previous)
+                                          if (next.has(credential.id)) next.delete(credential.id)
+                                          else next.add(credential.id)
+                                          return next
+                                        })
+                                      }
+                                      aria-label={
+                                        revealed
+                                          ? `隐藏 ${credential.username} 的密码`
+                                          : `显示 ${credential.username} 的密码明文`
+                                      }
+                                      title={revealed ? '隐藏密码' : '显示密码明文'}
+                                      className="absolute right-0.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                                    >
+                                      {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
+                                    </button>
+                                  </div>
+                                </div>
+
+                                <div className="flex shrink-0 items-center gap-1 self-end sm:self-center">
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(deletingId)}
+                                    onClick={() => openEditEditor(credential)}
+                                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                                  >
+                                    <Pencil size={11} />
+                                    编辑
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={Boolean(deletingId)}
+                                    onClick={() => {
+                                      setFeedback(null)
+                                      setConfirmDelete(credential)
+                                    }}
+                                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-err-ink)] disabled:opacity-50"
+                                  >
+                                    <Trash2 size={11} />
+                                    删除
+                                  </button>
+                                </div>
+                              </div>
+                            </div>
+                          )
+                        })}
+                      </div>
+                    </div>
+                  )}
                 </section>
               )
             })}
