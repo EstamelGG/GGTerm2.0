@@ -511,6 +511,7 @@ export function App() {
     reorderTab: handleReorderDrawerTab,
     duplicateTab: handleDuplicateDrawerTab,
     updateTabUrl: updateDrawerTabUrl,
+    updateTabFavicon: updateDrawerTabFavicon,
     bindRemoteShellTab,
     migrateSessionDrawer,
     resetSessionDrawer
@@ -2770,6 +2771,7 @@ export function App() {
               onDuplicateTab={handleDuplicateDrawerTab}
               onOpenToolInTab={openDrawerTab}
               onUpdateTabUrl={handleUpdateTabUrl}
+              onUpdateTabFavicon={updateDrawerTabFavicon}
               onBindRemoteShellHost={(tabId, hostId, title) => {
                 bindRemoteShellTab(tabId, hostId, title)
                 void touchHosts([hostId])

@@ -46,3 +46,20 @@ test('duplicating a browser tab inserts an adjacent copy with a new id', async (
   assert.equal(duplicateBrowserDrawerTab(tabs, 'a', 'copy-a'), null)
   assert.equal(duplicateBrowserDrawerTab(tabs, 'missing', 'copy'), null)
 })
+
+test('tab favicon urls only accept safe image sources', async (t) => {
+  const load = await loadModules(t)
+  const { sanitizeTabFaviconUrl } = await load('/src/renderer/src/utils/drawer-tabs.ts')
+
+  assert.equal(
+    sanitizeTabFaviconUrl('https://example.com/favicon.ico'),
+    'https://example.com/favicon.ico'
+  )
+  assert.equal(
+    sanitizeTabFaviconUrl('data:image/png;base64,AAAA'),
+    'data:image/png;base64,AAAA'
+  )
+  assert.equal(sanitizeTabFaviconUrl('javascript:alert(1)'), undefined)
+  assert.equal(sanitizeTabFaviconUrl('file:///tmp/favicon.ico'), undefined)
+  assert.equal(sanitizeTabFaviconUrl('   '), undefined)
+})

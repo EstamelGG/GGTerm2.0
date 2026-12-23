@@ -55,6 +55,7 @@ interface BrowserPaneProps {
   onClearHistory: () => void
   onBeforeSideEffect?: () => Promise<unknown> | unknown
   onNavigate: (url: string, title: string) => void
+  onFaviconChange?: (faviconUrl?: string) => void
 }
 
 interface WebviewElement extends HTMLElement {
@@ -75,6 +76,7 @@ interface WebviewElement extends HTMLElement {
 interface WebviewEvent extends Event {
   url?: string
   title?: string
+  favicons?: string[]
   isMainFrame?: boolean
   errorCode?: number
   errorDescription?: string
@@ -84,6 +86,15 @@ interface WebviewEvent extends Event {
 function isCertificateError(errorCode?: number, errorDescription?: string): boolean {
   if (errorDescription?.toUpperCase().startsWith('ERR_CERT_')) return true
   return typeof errorCode === 'number' && errorCode <= -200 && errorCode >= -217
+}
+
+function getUrlOrigin(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null
+  try {
+    return new URL(rawUrl).origin
+  } catch {
+    return null
+  }
 }
 
 type BrowserLibraryTab = 'history' | 'favorites' | 'downloads'
@@ -138,7 +149,8 @@ export function BrowserPane({
   onToggleFavorite,
   onClearHistory,
   onBeforeSideEffect,
-  onNavigate
+  onNavigate,
+  onFaviconChange
 }: BrowserPaneProps) {
   const bridge = useMemo(() => getBridge(), [])
   const isElectronRuntime = bridge.getPlatform() !== 'web'
@@ -176,6 +188,7 @@ export function BrowserPane({
   const desiredUrlRef = useRef(normalizedUrl ?? '')
   const currentUrlRef = useRef(normalizedUrl ?? '')
   const onNavigateRef = useRef(onNavigate)
+  const onFaviconChangeRef = useRef(onFaviconChange)
   const onBeforeSideEffectRef = useRef(onBeforeSideEffect)
   const onAgentControlSyncRef = useRef(onAgentControlSync)
   const registeredRef = useRef(false)
@@ -185,6 +198,7 @@ export function BrowserPane({
   const shortcutActionRef = useRef<(action: BrowserShortcutAction) => void>(() => {})
   desiredUrlRef.current = normalizedUrl ?? ''
   onNavigateRef.current = onNavigate
+  onFaviconChangeRef.current = onFaviconChange
   onBeforeSideEffectRef.current = onBeforeSideEffect
   onAgentControlSyncRef.current = onAgentControlSync
   isActiveRef.current = isActive
@@ -386,6 +400,14 @@ export function BrowserPane({
         }
       }
       if (!resolved) return
+      const previousUrl = currentUrlRef.current
+      if (
+        previousUrl &&
+        previousUrl !== resolved &&
+        getUrlOrigin(previousUrl) !== getUrlOrigin(resolved)
+      ) {
+        onFaviconChangeRef.current?.(undefined)
+      }
       currentUrlRef.current = resolved
       setCurrentUrl(resolved)
       setAddressInput(resolved)
@@ -427,6 +449,15 @@ export function BrowserPane({
       if (pageUrl) {
         onNavigateRef.current(pageUrl, title)
       }
+    }
+
+    const handleFaviconUpdated = (event: Event) => {
+      if (disposed) return
+      const favicons = (event as WebviewEvent).favicons
+      const favicon = Array.isArray(favicons)
+        ? favicons.find((value): value is string => typeof value === 'string' && value.trim().length > 0)
+        : undefined
+      onFaviconChangeRef.current?.(favicon)
     }
 
     const handleStartLoading = () => {
@@ -510,6 +541,7 @@ export function BrowserPane({
     webview.addEventListener('did-navigate', handleNavigate)
     webview.addEventListener('did-navigate-in-page', handleNavigateInPage)
     webview.addEventListener('page-title-updated', handleTitleUpdated)
+    webview.addEventListener('page-favicon-updated', handleFaviconUpdated)
     webview.addEventListener('did-fail-load', handleFailLoad)
     webview.addEventListener('focus', handleFocus)
 
@@ -537,6 +569,7 @@ export function BrowserPane({
       webview.removeEventListener('did-navigate', handleNavigate)
       webview.removeEventListener('did-navigate-in-page', handleNavigateInPage)
       webview.removeEventListener('page-title-updated', handleTitleUpdated)
+      webview.removeEventListener('page-favicon-updated', handleFaviconUpdated)
       webview.removeEventListener('did-fail-load', handleFailLoad)
       webview.removeEventListener('focus', handleFocus)
       if (registered || webviewRef.current === webview) {
@@ -555,6 +588,9 @@ export function BrowserPane({
     const webview = webviewRef.current
     if (!webview) return
     if (normalizedUrl === currentUrlRef.current) return
+    if (getUrlOrigin(currentUrlRef.current) !== getUrlOrigin(normalizedUrl)) {
+      onFaviconChangeRef.current?.(undefined)
+    }
     currentUrlRef.current = normalizedUrl
     setLoadError(null)
     void webview.loadURL(normalizedUrl).catch((error) => {
@@ -619,6 +655,12 @@ export function BrowserPane({
     setAddressInput(normalized)
     setCurrentUrl(normalized)
     triggerSideEffect()
+    if (
+      currentUrlRef.current &&
+      getUrlOrigin(currentUrlRef.current) !== getUrlOrigin(normalized)
+    ) {
+      onFaviconChangeRef.current?.(undefined)
+    }
     onNavigateRef.current(normalized, formatBrowserTabTitle(normalized))
 
     if (isElectronRuntime) {

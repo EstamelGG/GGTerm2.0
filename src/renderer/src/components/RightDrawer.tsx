@@ -188,6 +188,11 @@ interface RightDrawerProps {
     options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
   ) => void
   onUpdateTabUrl: (tabId: string, url: string, title: string, ownerSessionKey?: string) => void
+  onUpdateTabFavicon: (
+    tabId: string,
+    faviconUrl?: string,
+    ownerSessionKey?: string
+  ) => void
   onBindRemoteShellHost: (tabId: string, hostId: string, title: string) => void
   onToggleFullscreen: () => void
   onCollapseDrawer: () => void
@@ -240,6 +245,50 @@ const TAB_CLOSE_ANIMATION_MS = 180
 
 const NET_CHART_SLOTS = 120
 const EMPTY_METRIC_HOST_SELECTION: string[] = []
+
+function BrowserTabFavicon({
+  url,
+  agentControlled
+}: {
+  url?: string
+  agentControlled: boolean
+}) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null)
+
+  useEffect(() => {
+    setFailedUrl(null)
+  }, [url])
+
+  if (url && failedUrl !== url) {
+    return (
+      <span className="relative inline-flex h-3 w-3 shrink-0 items-center justify-center">
+        <img
+          src={url}
+          alt=""
+          draggable={false}
+          onError={() => setFailedUrl(url)}
+          className="h-3 w-3 rounded-[2px] object-contain"
+        />
+        {agentControlled && (
+          <span
+            aria-hidden="true"
+            className="absolute -bottom-0.5 -right-0.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)] ring-1 ring-[var(--bg-canvas)]"
+          />
+        )}
+      </span>
+    )
+  }
+
+  return agentControlled ? (
+    <VirtualCursorIcon
+      size={12}
+      className="browser-agent-cursor-icon shrink-0 text-[var(--accent-link)]"
+      aria-hidden="true"
+    />
+  ) : (
+    <GlobeIcon size={11} />
+  )
+}
 
 function loadMetricSelectionStore(): Record<string, string[]> {
   try {
@@ -560,6 +609,7 @@ export function RightDrawer({
   onDuplicateTab,
   onOpenToolInTab,
   onUpdateTabUrl,
+  onUpdateTabFavicon,
   onBindRemoteShellHost,
   onToggleFullscreen,
   onCollapseDrawer,
@@ -1589,15 +1639,10 @@ export function RightDrawer({
                   >
                     {tab.kind === 'new-tab' && <PlusIcon size={12} />}
                     {tab.kind === 'browser' && (
-                      agentBrowserTabIds.has(tab.id) ? (
-                        <VirtualCursorIcon
-                          size={12}
-                          className="browser-agent-cursor-icon shrink-0 text-[var(--accent-link)]"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <GlobeIcon size={11} />
-                      )
+                      <BrowserTabFavicon
+                        url={tab.faviconUrl}
+                        agentControlled={agentBrowserTabIds.has(tab.id)}
+                      />
                     )}
                     {tab.kind === 'remote-shell' && <TerminalPromptIcon size={11} />}
                     {tab.kind === 'port-forward' && <PortForwardIcon size={12} />}
@@ -1725,6 +1770,9 @@ export function RightDrawer({
                     }
                     onNavigate={(nextUrl, nextTitle) =>
                       onUpdateTabUrl(entry.tab.id, nextUrl, nextTitle, entry.sessionKey)
+                    }
+                    onFaviconChange={(faviconUrl) =>
+                      onUpdateTabFavicon(entry.tab.id, faviconUrl, entry.sessionKey)
                     }
                   />
                 </div>

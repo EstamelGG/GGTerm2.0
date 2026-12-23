@@ -4,6 +4,17 @@ export const DRAWER_TAB_DRAG_MIME = 'text/ggterm-drawer-tab-id'
 
 export type DrawerTabDropPosition = 'before' | 'after'
 
+export function sanitizeTabFaviconUrl(raw: string | undefined): string | undefined {
+  const value = raw?.trim()
+  if (!value) return undefined
+  if (/^data:image\/[a-z0-9.+-]+(?:;|,)/i.test(value)) return value
+  try {
+    const parsed = new URL(value)
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') return parsed.href
+  } catch {}
+  return undefined
+}
+
 export function moveDrawerTab<T extends { id: string }>(
   tabs: readonly T[],
   draggedId: string,

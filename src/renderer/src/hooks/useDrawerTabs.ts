@@ -3,6 +3,7 @@ import type { DrawerTab, DrawerTabKind, PrimaryNavKey } from '@shared/types'
 import {
   duplicateBrowserDrawerTab,
   moveDrawerTab,
+  sanitizeTabFaviconUrl,
   type DrawerTabDropPosition
 } from '../utils/drawer-tabs'
 
@@ -173,7 +174,12 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
                         ...(options.title ? { title: options.title } : {}),
                         ...(options.hostId ? { hostId: options.hostId } : {}),
                         ...(options.subAgentId ? { subAgentId: options.subAgentId } : {}),
-                        ...(options.url ? { url: options.url } : {})
+                        ...(options.url
+                          ? {
+                              url: options.url,
+                              ...(options.url !== t.url ? { faviconUrl: undefined } : {})
+                            }
+                          : {})
                       }
                     : t
                 )
@@ -514,6 +520,37 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     [sessionKey]
   )
 
+  const updateTabFavicon = useCallback(
+    (tabId: string, faviconUrl?: string, ownerSessionKey?: string) => {
+      const normalized = sanitizeTabFaviconUrl(faviconUrl)
+      setSessionDrawerByKey((prevMap) => {
+        const targetKey =
+          ownerSessionKey && prevMap[ownerSessionKey]?.tabs.some((tab) => tab.id === tabId)
+            ? ownerSessionKey
+            : Object.keys(prevMap).find((key) =>
+                prevMap[key]?.tabs.some((tab) => tab.id === tabId)
+              )
+        if (!targetKey) return prevMap
+        const state = prevMap[targetKey]!
+        const existing = state.tabs.find((tab) => tab.id === tabId)
+        if (!existing || existing.faviconUrl === normalized) return prevMap
+        return {
+          ...prevMap,
+          [targetKey]: {
+            ...state,
+            tabs: state.tabs.map((tab) => {
+              if (tab.id !== tabId) return tab
+              if (normalized) return { ...tab, faviconUrl: normalized }
+              const { faviconUrl: _removed, ...rest } = tab
+              return rest
+            })
+          }
+        }
+      })
+    },
+    []
+  )
+
   const bindRemoteShellTab = useCallback(
     (fromTabId: string, hostId: string, title: string) => {
       updateActiveDrawer((prev) => {
@@ -608,6 +645,7 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     reorderTab,
     duplicateTab,
     updateTabUrl,
+    updateTabFavicon,
     bindRemoteShellTab,
     migrateSessionDrawer,
     resetSessionDrawer

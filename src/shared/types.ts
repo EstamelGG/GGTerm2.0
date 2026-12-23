@@ -807,6 +807,7 @@ export interface DrawerTab {
   hostId?: string
   subAgentId?: string
   url?: string
+  faviconUrl?: string
 }
 
 export interface StreamCoalescedChunk {
