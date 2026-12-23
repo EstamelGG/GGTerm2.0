@@ -114,7 +114,7 @@ test('user choice gate rejects invalid answers and settles pending choices on ab
   assert.equal(gate.isActive('tool-abort'), false)
 })
 
-test('task activity merges adjacent command and other operations with category counts', async t => {
+test('task activity merges adjacent command and host operations with category counts', async t => {
   const load = await loadModules(t)
   const { getTaskActivityLayout: layout } = await load(
     '/src/renderer/src/components/TaskActivity.tsx'
@@ -127,20 +127,20 @@ test('task activity merges adjacent command and other operations with category c
     command: `echo ${index}`,
     status: 'completed'
   }))
-  const other = {
-    id: 'other-1',
+  const hostOperation = {
+    id: 'host-1',
     type: 'execution-badge',
     toolName: 'list_hosts',
     hostAlias: '主机资产',
     command: '读取主机列表',
     status: 'completed'
   }
-  const merged = layout([...commands.slice(0, 2), other, ...commands.slice(2)])
+  const merged = layout([...commands.slice(0, 2), hostOperation, ...commands.slice(2)])
   assert.equal(merged.steps.length, 1)
   assert.equal(merged.steps[0].type, 'process')
   assert.deepEqual(merged.steps[0].segments, [
     { category: 'command', count: 4, running: 0 },
-    { category: 'other', count: 1, running: 0 }
+    { category: 'host', count: 1, running: 0 }
   ])
   assert.equal(merged.steps[0].entries.length, 5)
 

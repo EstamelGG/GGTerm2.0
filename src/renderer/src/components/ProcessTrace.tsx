@@ -4,15 +4,21 @@ import type { MessagePart } from '@shared/types'
 import { Collapse } from './Collapse'
 import {
   ActivityRingIcon,
+  AuditShieldIcon,
   CheckIcon,
   ChevronRightIcon,
+  ClockTaskIcon,
   CopyIcon,
   EditPencilIcon,
   FileTextIcon,
   GlobeIcon,
+  HostNodeIcon,
+  LightbulbPlanIcon,
   MoreHorizontalIcon,
   PluginGridIcon,
+  PortForwardIcon,
   SearchIcon,
+  SettingsGearIcon,
   TerminalPromptIcon
 } from './Icons'
 import { StatusIcon } from './StatusIcon'
@@ -31,6 +37,12 @@ export type ProcessCategory =
   | 'command'
   | 'browser'
   | 'mcp'
+  | 'host'
+  | 'workspace'
+  | 'automation'
+  | 'skill'
+  | 'network'
+  | 'permission'
   | 'other'
 
 const PROCESS_CATEGORY_ICONS = {
@@ -40,34 +52,136 @@ const PROCESS_CATEGORY_ICONS = {
   command: TerminalPromptIcon,
   browser: GlobeIcon,
   mcp: PluginGridIcon,
+  host: HostNodeIcon,
+  workspace: SettingsGearIcon,
+  automation: ClockTaskIcon,
+  skill: LightbulbPlanIcon,
+  network: PortForwardIcon,
+  permission: AuditShieldIcon,
   other: MoreHorizontalIcon
 } as const
 
+const EXACT_TOOL_CATEGORY_GROUPS: ReadonlyArray<{
+  category: ProcessCategory
+  tools: readonly string[]
+}> = [
+  {
+    category: 'read',
+    tools: [
+      'local_read_file',
+      'sftp_read',
+      'local_list_directory',
+      'sftp_list',
+      'local_open_path',
+      'local_reveal_path'
+    ]
+  },
+  {
+    category: 'write',
+    tools: [
+      'local_write_file',
+      'sftp_write',
+      'sftp_upload',
+      'sftp_download',
+      'local_mkdir',
+      'local_remove',
+      'local_rename',
+      'sftp_mkdir',
+      'sftp_remove',
+      'sftp_rename'
+    ]
+  },
+  {
+    category: 'host',
+    tools: [
+      'list_hosts',
+      'create_host',
+      'update_host',
+      'delete_host',
+      'move_host_folder',
+      'toggle_host_pin',
+      'test_host_connection',
+      'list_folders',
+      'create_folder',
+      'update_folder',
+      'delete_folder'
+    ]
+  },
+  {
+    category: 'workspace',
+    tools: [
+      'list_projects',
+      'create_project',
+      'update_project',
+      'delete_project',
+      'toggle_project_pin',
+      'set_project_archived',
+      'list_threads',
+      'create_thread',
+      'update_thread',
+      'fork_thread',
+      'delete_thread'
+    ]
+  },
+  {
+    category: 'automation',
+    tools: [
+      'list_scheduled_tasks',
+      'create_scheduled_task',
+      'update_scheduled_task',
+      'delete_scheduled_task'
+    ]
+  },
+  {
+    category: 'skill',
+    tools: ['skill_list', 'skill_read', 'skill_write', 'skill_install']
+  },
+  {
+    category: 'network',
+    tools: ['list_port_forwards', 'create_port_forward', 'close_port_forward']
+  },
+  {
+    category: 'permission',
+    tools: ['request_resource_authorization']
+  },
+  {
+    category: 'mcp',
+    tools: [
+      'list_mcp_servers',
+      'create_mcp_server',
+      'update_mcp_server',
+      'delete_mcp_server',
+      'test_mcp_server'
+    ]
+  }
+]
+
+const EXACT_TOOL_CATEGORY_BY_NAME = new Map<string, ProcessCategory>(
+  EXACT_TOOL_CATEGORY_GROUPS.flatMap((group) =>
+    group.tools.map((tool) => [tool, group.category] as const)
+  )
+)
+
+export const PROCESS_CATEGORY_PRIORITY: readonly ProcessCategory[] = [
+  'command',
+  'write',
+  'browser',
+  'mcp',
+  'network',
+  'host',
+  'workspace',
+  'automation',
+  'skill',
+  'permission',
+  'read',
+  'search',
+  'other'
+]
+
 export function getProcessCategory(entry: ProcessTraceEntry): ProcessCategory {
   const toolName = entry.part.toolName ?? ''
-  if (
-    toolName === 'local_read_file' ||
-    toolName === 'sftp_read' ||
-    toolName === 'skill_read' ||
-    toolName === 'local_list_directory' ||
-    toolName === 'sftp_list'
-  ) {
-    return 'read'
-  }
-  if (
-    toolName === 'local_write_file' ||
-    toolName === 'sftp_write' ||
-    toolName === 'sftp_upload' ||
-    toolName === 'sftp_download' ||
-    toolName === 'local_mkdir' ||
-    toolName === 'local_remove' ||
-    toolName === 'local_rename' ||
-    toolName === 'sftp_mkdir' ||
-    toolName === 'sftp_remove' ||
-    toolName === 'sftp_rename'
-  ) {
-    return 'write'
-  }
+  const exactCategory = EXACT_TOOL_CATEGORY_BY_NAME.get(toolName)
+  if (exactCategory) return exactCategory
   if (toolName.startsWith('browser_')) return 'browser'
   if (toolName.startsWith('mcp_')) return 'mcp'
   if (toolName === 'exec_command') {
@@ -113,6 +227,18 @@ export function getProcessCategoryLabel(
       return running ? '正在操作浏览器' : `已操作浏览器 ${count} 次`
     case 'mcp':
       return running ? '正在调用 MCP 工具' : `调用了 ${count} 次 MCP 工具`
+    case 'host':
+      return running ? '正在处理主机配置' : `执行了 ${count} 次主机配置操作`
+    case 'workspace':
+      return running ? '正在处理工作区操作' : `执行了 ${count} 次工作区操作`
+    case 'automation':
+      return running ? '正在处理计划任务' : `执行了 ${count} 次计划任务操作`
+    case 'skill':
+      return running ? '正在处理技能操作' : `执行了 ${count} 次技能操作`
+    case 'network':
+      return running ? '正在处理端口转发' : `执行了 ${count} 次端口转发操作`
+    case 'permission':
+      return running ? '正在处理授权操作' : `执行了 ${count} 次授权操作`
     case 'other':
       return running ? '正在处理任务' : `已执行 ${count} 次其他操作`
   }
@@ -146,8 +272,10 @@ function entryStatus(
 
 function getStatusVerb(
   category: ProcessCategory,
-  status: ReturnType<typeof entryStatus>
+  status: ReturnType<typeof entryStatus>,
+  toolName?: string
 ): string {
+  const externalMcp = category === 'mcp' && Boolean(toolName?.startsWith('mcp_'))
   if (status === 'running') {
     switch (category) {
       case 'read':
@@ -159,7 +287,13 @@ function getStatusVerb(
       case 'browser':
         return '正在操作浏览器'
       case 'mcp':
-        return '正在调用'
+        return externalMcp ? '正在调用' : '正在执行'
+      case 'host':
+      case 'workspace':
+      case 'automation':
+      case 'skill':
+      case 'network':
+      case 'permission':
       case 'other':
         return '正在执行'
       default:
@@ -177,7 +311,13 @@ function getStatusVerb(
       case 'browser':
         return '浏览器操作失败'
       case 'mcp':
-        return '调用失败'
+        return externalMcp ? '调用失败' : '执行失败'
+      case 'host':
+      case 'workspace':
+      case 'automation':
+      case 'skill':
+      case 'network':
+      case 'permission':
       case 'other':
         return '执行失败'
       default:
@@ -195,7 +335,13 @@ function getStatusVerb(
       case 'browser':
         return '已拒绝浏览器操作'
       case 'mcp':
-        return '已拒绝调用'
+        return externalMcp ? '已拒绝调用' : '已拒绝'
+      case 'host':
+      case 'workspace':
+      case 'automation':
+      case 'skill':
+      case 'network':
+      case 'permission':
       case 'other':
         return '已拒绝'
       default:
@@ -215,7 +361,13 @@ function getStatusVerb(
     case 'browser':
       return '已操作浏览器'
     case 'mcp':
-      return '已调用'
+      return externalMcp ? '已调用' : '已执行'
+    case 'host':
+    case 'workspace':
+    case 'automation':
+    case 'skill':
+    case 'network':
+    case 'permission':
     case 'other':
       return '已执行'
     default:
@@ -237,7 +389,16 @@ function getSectionLabel(toolName?: string): string {
   if (!toolName) return 'Shell'
   if (toolName.startsWith('browser_')) return 'Browser'
   if (toolName.startsWith('sftp_')) return 'SFTP'
-  if (toolName.startsWith('mcp_')) return 'MCP'
+  const exactCategory = EXACT_TOOL_CATEGORY_BY_NAME.get(toolName)
+  if (toolName.startsWith('mcp_') || exactCategory === 'mcp') {
+    return 'MCP'
+  }
+  if (exactCategory === 'host') return '主机配置'
+  if (exactCategory === 'workspace') return '工作区'
+  if (exactCategory === 'automation') return '计划任务'
+  if (exactCategory === 'skill') return '技能'
+  if (exactCategory === 'network') return '端口转发'
+  if (exactCategory === 'permission') return '授权'
   if (
     toolName === 'exec_command' ||
     toolName === 'write_stdin' ||
@@ -298,7 +459,7 @@ function ProcessEntryRow({
   const rawLiveOutput = (part.liveOutput ?? '').trimEnd()
   const displayOutput =
     status === 'running' ? rawLiveOutput : rawLiveOutput.trim() ? rawLiveOutput : output
-  const statusVerb = getStatusVerb(category, status)
+  const statusVerb = getStatusVerb(category, status, part.toolName)
   const rawItemLabel = (part.summary?.trim() || part.command).replace(/\s+/g, ' ')
   const itemLabel =
     category === 'mcp'

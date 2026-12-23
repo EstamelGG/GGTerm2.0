@@ -144,11 +144,11 @@ test('external MCP tool calls use a dedicated category, wording, and icon', asyn
   const otherPart = {
     id: 'other-1',
     type: 'execution-badge',
-    toolName: 'create_scheduled_task',
+    toolName: 'create_project',
     hostId: '',
-    hostAlias: '计划任务',
-    command: '创建计划任务',
-    summary: '创建计划任务',
+    hostAlias: '工作区',
+    command: '创建项目',
+    summary: '创建项目',
     status: 'completed',
     resultSummary: 'ok'
   }
@@ -164,7 +164,7 @@ test('external MCP tool calls use a dedicated category, wording, and icon', asyn
   assert.equal(result.steps[0].type, 'process')
   assert.deepEqual(result.steps[0].segments, [
     { category: 'mcp', count: 2, running: 0 },
-    { category: 'other', count: 1, running: 0 }
+    { category: 'workspace', count: 1, running: 0 }
   ])
 
   const html = renderToStaticMarkup(
@@ -178,4 +178,102 @@ test('external MCP tool calls use a dedicated category, wording, and icon', asyn
   assert.match(html, /已调用/)
   assert.match(html, /MCP 工具 get_ship/)
   assert.doesNotMatch(html, /已执行/)
+})
+
+test('host config and other built-in operations use dedicated categories and icons', async t => {
+  const load = await loadModules(t)
+  const React = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { getTaskActivityLayout: layout } = await load(
+    '/src/renderer/src/components/TaskActivity.tsx'
+  )
+  const {
+    ProcessTrace,
+    getProcessCategory,
+    getProcessCategoryIcon,
+    getProcessCategoryLabel
+  } = await load('/src/renderer/src/components/ProcessTrace.tsx')
+  const {
+    AuditShieldIcon,
+    ClockTaskIcon,
+    HostNodeIcon,
+    LightbulbPlanIcon,
+    PortForwardIcon,
+    SettingsGearIcon
+  } = await load('/src/renderer/src/components/Icons.tsx')
+
+  const entry = (toolName) => ({
+    kind: 'execution',
+    part: {
+      id: `part-${toolName}`,
+      type: 'execution-badge',
+      toolName,
+      hostId: '',
+      hostAlias: '主机资产',
+      command: '读取主机与连接配置列表',
+      status: 'completed',
+      resultSummary: '共 2 台主机'
+    }
+  })
+
+  assert.equal(getProcessCategory(entry('list_hosts')), 'host')
+  assert.equal(getProcessCategory(entry('test_host_connection')), 'host')
+  assert.equal(getProcessCategory(entry('create_folder')), 'host')
+  assert.equal(getProcessCategoryIcon('host'), HostNodeIcon)
+  assert.equal(getProcessCategoryLabel('host', 2, false), '执行了 2 次主机配置操作')
+
+  assert.equal(getProcessCategory(entry('create_project')), 'workspace')
+  assert.equal(getProcessCategory(entry('create_thread')), 'workspace')
+  assert.equal(getProcessCategoryIcon('workspace'), SettingsGearIcon)
+  assert.equal(getProcessCategoryLabel('workspace', 1, false), '执行了 1 次工作区操作')
+
+  assert.equal(getProcessCategory(entry('create_scheduled_task')), 'automation')
+  assert.equal(getProcessCategory(entry('list_scheduled_tasks')), 'automation')
+  assert.equal(getProcessCategoryIcon('automation'), ClockTaskIcon)
+  assert.equal(getProcessCategoryLabel('automation', 1, false), '执行了 1 次计划任务操作')
+
+  assert.equal(getProcessCategory(entry('skill_list')), 'skill')
+  assert.equal(getProcessCategory(entry('skill_read')), 'skill')
+  assert.equal(getProcessCategoryIcon('skill'), LightbulbPlanIcon)
+
+  assert.equal(getProcessCategory(entry('create_port_forward')), 'network')
+  assert.equal(getProcessCategoryIcon('network'), PortForwardIcon)
+
+  assert.equal(getProcessCategory(entry('request_resource_authorization')), 'permission')
+  assert.equal(getProcessCategoryIcon('permission'), AuditShieldIcon)
+
+  assert.equal(getProcessCategory(entry('create_mcp_server')), 'mcp')
+  assert.equal(getProcessCategory(entry('unknown_extension_tool')), 'other')
+
+  const result = layout([
+    entry('list_hosts').part,
+    entry('test_host_connection').part,
+    entry('create_project').part
+  ])
+  assert.deepEqual(result.steps[0].segments, [
+    { category: 'host', count: 2, running: 0 },
+    { category: 'workspace', count: 1, running: 0 }
+  ])
+
+  const html = renderToStaticMarkup(
+    React.createElement(ProcessTrace, {
+      entries: [entry('list_hosts')],
+      onOpenAuditDrawer: () => {},
+      onOpenExecSessionView: () => {}
+    })
+  )
+  assert.match(html, /<svg/)
+  assert.match(html, /已执行/)
+  assert.match(html, /读取主机与连接配置列表/)
+  assert.doesNotMatch(html, /其他操作/)
+
+  const mcpManagementHtml = renderToStaticMarkup(
+    React.createElement(ProcessTrace, {
+      entries: [entry('create_mcp_server')],
+      onOpenAuditDrawer: () => {},
+      onOpenExecSessionView: () => {}
+    })
+  )
+  assert.match(mcpManagementHtml, /已执行/)
+  assert.doesNotMatch(mcpManagementHtml, /已调用/)
 })

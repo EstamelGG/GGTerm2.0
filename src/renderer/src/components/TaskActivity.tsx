@@ -12,6 +12,7 @@ import {
   getProcessCategory,
   getProcessCategoryIcon,
   ProcessTrace,
+  PROCESS_CATEGORY_PRIORITY,
   type ProcessCategory,
   type ProcessTraceEntry
 } from './ProcessTrace'
@@ -270,6 +271,30 @@ function ProcessSegmentLabel({ segment }: { segment: ProcessSegment }) {
       return (
         <>调用了 <RollingNumber value={count} /> 次 MCP 工具</>
       )
+    case 'host':
+      return (
+        <>执行了 <RollingNumber value={count} /> 次主机配置操作</>
+      )
+    case 'workspace':
+      return (
+        <>执行了 <RollingNumber value={count} /> 次工作区操作</>
+      )
+    case 'automation':
+      return (
+        <>执行了 <RollingNumber value={count} /> 次计划任务操作</>
+      )
+    case 'skill':
+      return (
+        <>执行了 <RollingNumber value={count} /> 次技能操作</>
+      )
+    case 'network':
+      return (
+        <>执行了 <RollingNumber value={count} /> 次端口转发操作</>
+      )
+    case 'permission':
+      return (
+        <>执行了 <RollingNumber value={count} /> 次授权操作</>
+      )
     case 'other':
       return (
         <>执行了 <RollingNumber value={count} /> 次其他操作</>
@@ -278,18 +303,13 @@ function ProcessSegmentLabel({ segment }: { segment: ProcessSegment }) {
 }
 
 function getPrimaryProcessCategory(segments: readonly ProcessSegment[]): ProcessCategory {
-  const priority: ProcessCategory[] = [
-    'command',
-    'write',
-    'browser',
-    'mcp',
-    'read',
-    'search',
+  return (
+    PROCESS_CATEGORY_PRIORITY.find((category) =>
+      segments.some((segment) => segment.category === category)
+    ) ??
+    segments[0]?.category ??
     'other'
-  ]
-  return priority.find((category) =>
-    segments.some((segment) => segment.category === category)
-  ) ?? segments[0]?.category ?? 'other'
+  )
 }
 
 function ProcessGroupRow({
