@@ -77,6 +77,7 @@ import { userModelMessage, type SteeringPart } from './thread-turns'
 import { AgentToolExecutor, truncateText } from './tool-runtime'
 import { createAgentTools } from './tools'
 import { UserChoiceGate } from './user-choice-gate'
+import { SecretGate } from './secret-gate'
 
 const BUILTIN_SLASH_COMMAND_NAMES = SLASH_COMMANDS.map((command) => command.command).join(', ')
 
@@ -87,6 +88,7 @@ You can manage projects and conversation threads, hosts, folders, accounts, addr
 Use list_projects, list_threads, list_hosts, and list_folders before referencing existing IDs. Use fork_thread to branch a conversation when it is useful to continue from an existing context without altering the source thread. Only remote hosts explicitly authorized in this session, local directories/files explicitly authorized, and jump-chain prerequisite hosts of authorized hosts are accessible; tool calls targeting anything else are rejected. Respect the active host account scope when selecting accounts.
 When a required host, local directory, or local file is not authorized, call request_resource_authorization to open an approval card before using it. Approving grants temporary access for 15 minutes by default; pass longTerm=true when the user wants persistent access for this conversation. Jump-chain prerequisite hosts are included automatically without extra approval.
 When you need the user to decide between concrete alternatives (for example which host or scope to inspect) and the choice can be represented as 2-8 options, call ask_user_choice to show clickable option cards instead of only writing a numbered list for the user to retype. Keep the question concise, give each option a short label and optional description, and keep allowOther=true unless free-form input must be disallowed. The user's answer is returned as the tool result, so continue the task directly after receiving it; never repeat the same question. Do not use ask_user_choice in place of the approval gate for risky actions.
+When a required SSH password is missing, call request_secret to show a secure password dialog. Never ask the user to provide a password in chat and never accept or repeat plaintext passwords in tool arguments. Pass the returned secretId handle to the authorized remote tool; the password value stays in the main process and is never returned to you.
 When a task affects multiple authorized hosts, issue the corresponding tool calls in the same step so the user can review and approve them together.
 For independent, multi-host, or complex subtasks, you can autonomously delegate work to subagents via spawn_subagent, inspect configured models with list_available_models to assign a suitable modelId/reasoningEffort for each subagent, and communicate bidirectionally with subagents via message_subagent, wait_subagents, list_subagents, and stop_subagent.
 When enabled skills are listed in the runtime context, use their name and description as discovery metadata and call skill_read with the exact bracketed skillId before applying a matching skill; load the full SKILL.md first, then use skill_read's file parameter only when bundled references, scripts, or assets are actually needed. Do not load unrelated skills or files outside the skill directory. When the user asks to create or edit a skill, call skill_write with a concise structured draft (brief purpose, concrete triggers, 3-8 short steps, only essential guardrails) rather than writing a long document; for edits, inspect the existing skill first and pass its managed directory path. When the user provides an HTTPS Git repository URL and asks to import or install a skill, call skill_install directly; if multiple skills are returned, choose the matching relative path from available and call skill_install again. External MCP servers may add tools with names prefixed mcp_; inspect their descriptions and schemas and use them when relevant.
@@ -330,6 +332,18 @@ function formatMessagePartsForContext(parts: readonly MessagePart[]): string {
         }
         break
       }
+      case 'secret-request': {
+        if (part.status === 'provided') {
+          sections.push(
+            `[安全输入：已提供] ${part.question}（密码由用户直接提交至主进程，未提供给你，也不会写入会话记录）`
+          )
+        } else if (part.status === 'pending') {
+          sections.push(`[安全输入：等待用户输入密码] ${part.question}`)
+        } else {
+          sections.push(`[安全输入：${part.status === 'expired' ? '已过期' : '已取消'}] ${part.question}`)
+        }
+        break
+      }
       case 'topology': {
         sections.push(summarizeTopologyForContext(part))
         break
@@ -505,6 +519,7 @@ function buildCompactionPrompt(
 export class AgentRuntime {
   readonly approvalGate = new ApprovalGate()
   readonly userChoiceGate = new UserChoiceGate()
+  readonly secretGate = new SecretGate()
   readonly compactor = new ContextCompactor()
   private coreToolDefinitionTokens: Promise<number> | null = null
   private liveApprovalPolicy: ApprovalPolicy | null = null
@@ -529,6 +544,7 @@ export class AgentRuntime {
       browserOwnerKey: 'context-usage-preview',
       approvalGate: this.approvalGate,
       userChoiceGate: this.userChoiceGate,
+      secretGate: this.secretGate,
       model: {} as LanguageModel,
       approvalPolicy: 'readonly-auto',
       threadId: 'context-usage-preview',
@@ -692,6 +708,7 @@ export class AgentRuntime {
   dispose(): void {
     this.approvalGate.rejectAllPending()
     this.userChoiceGate.rejectAllPending()
+    this.secretGate.dispose()
   }
 
   private createAgent(params: {
@@ -724,6 +741,7 @@ export class AgentRuntime {
       browserOwnerKey: browserOwnerKeyForThread(params.threadId),
       approvalGate: this.approvalGate,
       userChoiceGate: this.userChoiceGate,
+      secretGate: this.secretGate,
       model: params.model,
       approvalPolicy: params.approvalPolicy,
       getApprovalPolicy: () => this.liveApprovalPolicy ?? params.approvalPolicy,
@@ -1250,6 +1268,14 @@ export class AgentRuntime {
           }
           parts[index] = settled
           params.onPartUpdate(settled, parts.slice())
+        } else if (part.type === 'secret-request' && part.status === 'pending') {
+          const settled = {
+            ...part,
+            status: 'cancelled' as const,
+            settledAt: Date.now()
+          }
+          parts[index] = settled
+          params.onPartUpdate(settled, parts.slice())
         } else if (part.type === 'execution-badge' && part.status === 'running') {
           const settled = {
             ...part,
@@ -1260,6 +1286,7 @@ export class AgentRuntime {
           params.onPartUpdate(settled, parts.slice())
         }
       }
+      this.secretGate.clearThreadSecrets(params.threadId)
     }
 
     const aborted = Boolean(params.abortSignal?.aborted)
@@ -1269,7 +1296,8 @@ export class AgentRuntime {
       if (
         part.type === 'execution-badge' ||
         part.type === 'approval-request' ||
-        part.type === 'user-choice-request'
+        part.type === 'user-choice-request' ||
+        part.type === 'secret-request'
       ) {
         lastToolIndex = i
         break

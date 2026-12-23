@@ -21,6 +21,7 @@ import {
   getDefaultHostAddress,
   resolveHostConnectionTarget
 } from '@shared/host-utils'
+import { compareHostAliases } from '@shared/host-sort'
 import { normalizeEntityNameKey } from '@shared/entity-names'
 import type { CreateFolderInput } from '@shared/ipc'
 import type {
@@ -568,7 +569,7 @@ export function SecondaryViews({
   } | null>(null)
   const hostContextMenuZIndex = useOverlayZIndex(hostContextMenu !== null)
   const [hostTestStatus, setHostTestStatus] = useState<
-    Record<string, { status: 'testing' | 'ok' | 'fail'; label: string }>
+    Record<string, { status: 'testing' | 'ok' | 'fail'; label: string; title?: string }>
   >({})
   const [leavingHostIds, setLeavingHostIds] = useState<Set<string>>(() => new Set())
   const [selectedHostIds, setSelectedHostIds] = useState<Set<string>>(() => new Set())
@@ -1092,11 +1093,20 @@ export function SecondaryViews({
       hops
     })
     const failed = res.steps.find((s) => !s.ok)
+    const failureStage = failed?.failure?.stage ?? res.failure?.stage
+    const label = res.ok
+      ? `${res.totalMs}ms`
+      : failureStage === 'hop_connect' || failureStage === 'hop_forward'
+        ? `跳板失败：${failed?.error ?? res.failure?.reason ?? '失败'}`
+        : failureStage === 'target_connect' || failureStage === 'target_forward'
+          ? `目标失败：${failed?.error ?? res.failure?.reason ?? '失败'}`
+          : (failed?.error ?? res.failure?.reason ?? '失败')
     setHostTestStatus((prev) => ({
       ...prev,
       [host.id]: {
         status: res.ok ? 'ok' : 'fail',
-        label: res.ok ? `${res.totalMs}ms` : (failed?.error ?? '失败')
+        label,
+        title: res.summary
       }
     }))
   }
@@ -1622,6 +1632,7 @@ export function SecondaryViews({
               )}
               {hostTestStatus[host.id] && (
                 <span
+                  title={hostTestStatus[host.id]!.title ?? hostTestStatus[host.id]!.label}
                   className={`inline-flex shrink-0 items-center gap-0.5 whitespace-nowrap rounded-md px-1.5 py-0.5 font-mono text-[11.5px] tabular-nums ${
                     hostTestStatus[host.id]!.status === 'ok'
                       ? 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]'
@@ -1741,11 +1752,13 @@ export function SecondaryViews({
       if (searchFilter && !searchFilter.matchedFolders.has(f.id)) return false
       return true
     })
-    const directHosts = hosts.filter((h) => {
-      if (h.folderId !== parentId) return false
-      if (searchFilter && !searchFilter.matchedHosts.has(h.id)) return false
-      return true
-    })
+    const directHosts = hosts
+      .filter((h) => {
+        if (h.folderId !== parentId) return false
+        if (searchFilter && !searchFilter.matchedHosts.has(h.id)) return false
+        return true
+      })
+      .sort(compareHostAliases)
 
     if (parentId !== null && childFolders.length === 0 && directHosts.length === 0) {
       return (

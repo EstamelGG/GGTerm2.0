@@ -6,6 +6,8 @@ import type {
   CreateFolderInput,
   CreateHostInput,
   CreateProjectInput,
+  SecretResponsePayload,
+  SecretResponseResult,
   UserChoiceResponsePayload,
   UserChoiceResponseResult
 } from '@shared/ipc'
@@ -2312,6 +2314,22 @@ export function App() {
     })
   }
 
+  const handleRespondSecret = async (
+    messageId: string,
+    toolCallId: string,
+    payload: SecretResponsePayload
+  ): Promise<SecretResponseResult> => {
+    if (!activeThreadId) {
+      return { accepted: false, error: '当前没有活动会话。' }
+    }
+    return bridge.respondSecret({
+      threadId: activeThreadId,
+      messageId,
+      toolCallId,
+      ...payload
+    })
+  }
+
   const handleDecideAuditApproval = async (
     entry: AuditLogEntry,
     decision: 'approve' | 'reject',
@@ -2842,6 +2860,7 @@ export function App() {
               onOpenExecSessionView={setExecSessionViewerId}
               onDecideApprovals={handleDecideApprovals}
               onRespondUserChoice={handleRespondUserChoice}
+              onRespondSecret={handleRespondSecret}
               onPredictComposer={(input) => bridge.predictComposer(input)}
               onCancelComposerPrediction={(input) => bridge.cancelComposerPrediction(input)}
             />

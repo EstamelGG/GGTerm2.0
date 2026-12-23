@@ -3,6 +3,7 @@ import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
 import { isMutatingBrowserEvalExpression } from '@shared/browser-eval-policy'
 import { errorMessage } from '@shared/error-message'
+import { applySshSecretToHop } from '@shared/ssh-errors'
 import {
   buildTestHopFromHost,
   describeHostForAgent,
@@ -41,6 +42,7 @@ import type {
   HostAddress,
   HostRecord,
   JumpChain,
+  MessagePart,
   ProjectRecord,
   ResourceScope,
   ScheduledTask,
@@ -70,6 +72,7 @@ import {
   updateManagedSkill
 } from '../plugins/skills'
 import type { UnifiedExecResult, UnifiedExecSessionSummary } from '../shell/types'
+import type { SshSftpOptions } from '../ssh/ssh-manager'
 import { SHELL_INPUT_MODES } from '../shell/shell-input'
 import { prepareShellReview } from './shell-review'
 import {
@@ -118,6 +121,12 @@ const remoteTargetSchema = {
     .boolean()
     .optional()
     .describe('Force a direct connection and bypass the default jump chain.'),
+  secretId: z
+    .string()
+    .optional()
+    .describe(
+      'Opaque secret handle from request_secret. Use this for missing SSH passwords; never pass plaintext passwords.'
+    ),
   connectTimeoutMs: z
     .number()
     .int()
@@ -553,16 +562,30 @@ function requireOwnedExecSession(
   return { ok: false, error: `未找到命令会话：${sessionId}` }
 }
 
-function remoteOptions(executor: AgentToolExecutor, input: {
-  addressId?: string
-  accountId?: string
-  jumpChainId?: string
-  direct?: boolean
-  connectTimeoutMs?: number
-}) {
+function remoteOptions(
+  executor: AgentToolExecutor,
+  host: HostRecord,
+  input: {
+    addressId?: string
+    accountId?: string
+    jumpChainId?: string
+    direct?: boolean
+    connectTimeoutMs?: number
+    secretId?: string
+  }
+): SshSftpOptions | ToolFailure {
+  const secret = executor.resolveSecretForUse(input.secretId, host.id)
+  if (isFailure(secret)) return secret
   return {
-    ...input,
-    allHosts: executor.listHostsForExecution()
+    ...(input.addressId ? { addressId: input.addressId } : {}),
+    ...(input.accountId ? { accountId: input.accountId } : {}),
+    ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
+    ...(input.direct !== undefined ? { direct: input.direct } : {}),
+    ...(input.connectTimeoutMs !== undefined
+      ? { connectTimeoutMs: input.connectTimeoutMs }
+      : {}),
+    allHosts: executor.listHostsForExecution(),
+    ...(secret.secretOverride ? { secretOverride: secret.secretOverride } : {})
   }
 }
 
@@ -610,6 +633,109 @@ export function createAgentTools(
 
   const userChoiceTools: ToolSet = allowUserChoice
     ? {
+        request_secret: tool({
+          description:
+            'Ask the user to enter a password in a secure password dialog. The value is submitted directly to the main process and is never returned to you, stored in conversation messages, database records, AI debug logs, or audit logs. The tool returns an opaque secretId handle; pass it as secretId to authorized remote tools (exec_command, test_host_connection, SFTP tools, create_port_forward). Never ask the user to type a password in chat and never put plaintext passwords in tool arguments.',
+          inputSchema: z.object({
+            title: z
+              .string()
+              .trim()
+              .min(1)
+              .max(80)
+              .optional()
+              .describe('Short heading shown in the password dialog'),
+            question: z
+              .string()
+              .trim()
+              .min(1)
+              .max(400)
+              .describe('Explain why the password is needed and which account it is for'),
+            hostId: z
+              .string()
+              .min(1)
+              .optional()
+              .describe('Target or jump host ID this password is for. Recommended.'),
+            username: z
+              .string()
+              .trim()
+              .min(1)
+              .max(120)
+              .optional()
+              .describe('SSH username this password belongs to'),
+            purpose: z
+              .enum(['ssh_password', 'generic'])
+              .optional()
+              .describe('Why the secret is needed; shown to the user only')
+          }),
+          execute: async (input, { toolCallId, abortSignal }) => {
+            const gate = executor.deps.secretGate
+            if (!gate) {
+              return {
+                ok: false,
+                error: '当前执行环境不支持安全密码输入。'
+              } satisfies ToolFailure
+            }
+            const host = input.hostId ? executor.getAuthorizedHost(input.hostId) : null
+            if (input.hostId && !host) {
+              return {
+                ok: false,
+                error: `主机不存在或未授权，无法请求其密码：${input.hostId}`
+              } satisfies ToolFailure
+            }
+            const purpose = input.purpose ?? 'ssh_password'
+            const title = input.title?.trim()
+            const username = input.username?.trim()
+            const question = input.question.trim()
+            const part: MessagePart = {
+              id: `part-secret-${randomUUID().slice(0, 8)}`,
+              type: 'secret-request',
+              toolCallId,
+              ...(title ? { title } : {}),
+              question,
+              purpose,
+              ...(host ? { hostId: host.id, hostAlias: host.alias } : {}),
+              ...(username ? { username } : {}),
+              status: 'pending',
+              requestedAt: Date.now()
+            }
+            executor.deps.upsertPart(part)
+            const outcome = await gate.waitForResponse(
+              {
+                threadId: executor.deps.threadId,
+                messageId: executor.deps.messageId,
+                toolCallId,
+                ...(title ? { title } : {}),
+                question,
+                purpose,
+                ...(host ? { hostId: host.id, hostAlias: host.alias } : {}),
+                ...(username ? { username } : {})
+              },
+              abortSignal
+            )
+            if (outcome.outcome === 'provided') {
+              executor.deps.upsertPart({
+                ...part,
+                status: 'provided',
+                settledAt: Date.now()
+              })
+              return {
+                ok: true,
+                provided: true,
+                secretId: outcome.secretId,
+                expiresAt: outcome.expiresAt
+              }
+            }
+            executor.deps.upsertPart({
+              ...part,
+              status: 'cancelled',
+              settledAt: Date.now()
+            })
+            return {
+              ok: false,
+              error: '用户未提供密码，操作已取消。'
+            } satisfies ToolFailure
+          }
+        }),
         ask_user_choice: tool({
           description:
             'Ask the user to choose from 2-8 concrete options and pause until they click one or enter a custom answer. Renders an interactive choice card in the conversation, with an optional free-input "Other" option enabled by default. Use this when a user decision is needed to continue, such as choosing a target host or scope; do not use it in place of approval cards for risky operations. The selected label or custom text is returned as the tool result.',
@@ -1303,6 +1429,8 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const secret = executor.resolveSecretForUse(input.secretId, host.id)
+        if (isFailure(secret)) return secret
         return executor.runGated({
           toolName: 'test_host_connection',
           toolCallId,
@@ -1348,12 +1476,22 @@ export function createAgentTools(
                 error: `跳板链所需的跳板主机不存在：${missingHopIds.join('、')}`
               }
             }
-            const hops = hopHostIds.map((hostId) => buildTestHopFromHost(hostById.get(hostId)!))
+            const hops = hopHostIds.map((hostId) =>
+              applySshSecretToHop(
+                buildTestHopFromHost(hostById.get(hostId)!),
+                hostId,
+                secret.secretOverride
+              )
+            )
             return sshManager.testConnection({
-              target: buildTestHopFromHost(host, {
-                address: target.address,
-                account: target.account
-              }),
+              target: applySshSecretToHop(
+                buildTestHopFromHost(host, {
+                  address: target.address,
+                  account: target.account
+                }),
+                host.id,
+                secret.secretOverride
+              ),
               hops,
               timeoutMs: input.connectTimeoutMs ?? input.timeoutMs
             })
@@ -2341,6 +2479,8 @@ export function createAgentTools(
         if (hostId !== LOCAL_EXECUTION_HOST_ID) {
           const host = requireAuthorizedHost(executor, hostId, input.accountId)
           if (isFailure(host)) return host
+          const options = remoteOptions(executor, host, input)
+          if (isFailure(options)) return options
           return executor.runGated({
             toolName: 'exec_command',
             toolCallId,
@@ -2352,7 +2492,7 @@ export function createAgentTools(
             hostAlias: host.alias,
             execute: async (onOutput) =>
               sshManager.execUnified(host, input.command, {
-                ...remoteOptions(executor, input),
+                ...options,
                 cwd: input.cwd,
                 tty: input.tty,
                 yieldMs: input.yieldMs,
@@ -2569,6 +2709,8 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const options = remoteOptions(executor, host, input)
+        if (isFailure(options)) return options
         return executor.runGated({
           toolName: 'sftp_list',
           toolCallId,
@@ -2580,7 +2722,7 @@ export function createAgentTools(
           hostAlias: host.alias,
           audit: false,
           execute: async () =>
-            sshManager.listDirectory(host, input.path, remoteOptions(executor, input)),
+            sshManager.listDirectory(host, input.path, options),
           summarize: (value) =>
             value.ok && 'entries' in value
               ? `目录 ${value.path} 共 ${value.total} 项`
@@ -2602,6 +2744,8 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const options = remoteOptions(executor, host, input)
+        if (isFailure(options)) return options
         return executor.runGated({
           toolName: 'sftp_read',
           toolCallId,
@@ -2618,7 +2762,7 @@ export function createAgentTools(
               input.path,
               input.encoding ?? 'auto',
               {
-                ...remoteOptions(executor, input),
+                ...options,
                 maxBytes: input.maxBytes
               }
             )
@@ -2649,6 +2793,8 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const options = remoteOptions(executor, host, input)
+        if (isFailure(options)) return options
         const bytes = Buffer.byteLength(
           input.content,
           input.encoding === 'base64' ? 'base64' : 'utf8'
@@ -2668,7 +2814,7 @@ export function createAgentTools(
               input.path,
               input.content,
               input.encoding ?? 'utf8',
-              remoteOptions(executor, input)
+              options
             ),
           summarize: (value) =>
             value.ok && 'path' in value ? `已写入 ${value.path}` : '写入远程文件失败'
@@ -2687,6 +2833,8 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const options = remoteOptions(executor, host, input)
+        if (isFailure(options)) return options
         const localPath = resolveScopedLocalPath(executor, input.localPath, {
           kind: 'file',
           mustExist: true
@@ -2702,7 +2850,7 @@ export function createAgentTools(
           hostId: host.id,
           hostAlias: host.alias,
           execute: async () =>
-            sshManager.uploadFile(host, localPath, input.remotePath, remoteOptions(executor, input)),
+            sshManager.uploadFile(host, localPath, input.remotePath, options),
           summarize: (value) =>
             value.ok ? `已上传到 ${input.remotePath}` : '上传文件失败'
         })
@@ -2720,6 +2868,8 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const options = remoteOptions(executor, host, input)
+        if (isFailure(options)) return options
         const localPath = resolveScopedLocalPath(executor, input.localPath, {
           kind: 'any'
         })
@@ -2734,7 +2884,7 @@ export function createAgentTools(
           hostId: host.id,
           hostAlias: host.alias,
           execute: async () =>
-            sshManager.downloadFile(host, input.remotePath, localPath, remoteOptions(executor, input)),
+            sshManager.downloadFile(host, input.remotePath, localPath, options),
           summarize: (value) =>
             value.ok ? `已下载到 ${localPath}` : '下载文件失败'
         })
@@ -2752,6 +2902,8 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const options = remoteOptions(executor, host, input)
+        if (isFailure(options)) return options
         return executor.runGated({
           toolName: 'sftp_mkdir',
           toolCallId,
@@ -2766,7 +2918,7 @@ export function createAgentTools(
               host,
               input.path,
               input.recursive ?? true,
-              remoteOptions(executor, input)
+              options
             ),
           summarize: (value) =>
             value.ok ? `已创建目录 ${input.path}` : '创建远程目录失败'
@@ -2785,6 +2937,8 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const options = remoteOptions(executor, host, input)
+        if (isFailure(options)) return options
         return executor.runGated({
           toolName: 'sftp_remove',
           toolCallId,
@@ -2799,7 +2953,7 @@ export function createAgentTools(
               host,
               input.path,
               input.recursive ?? false,
-              remoteOptions(executor, input)
+              options
             ),
           summarize: (value) =>
             value.ok ? `已删除 ${input.path}` : '删除远程路径失败'
@@ -2818,6 +2972,8 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const options = remoteOptions(executor, host, input)
+        if (isFailure(options)) return options
         return executor.runGated({
           toolName: 'sftp_rename',
           toolCallId,
@@ -2828,7 +2984,7 @@ export function createAgentTools(
           hostId: host.id,
           hostAlias: host.alias,
           execute: async () =>
-            sshManager.renamePath(host, input.fromPath, input.toPath, remoteOptions(executor, input)),
+            sshManager.renamePath(host, input.fromPath, input.toPath, options),
           summarize: (value) =>
             value.ok ? `已重命名为 ${value.toPath}` : '重命名远程路径失败'
         })
@@ -4479,6 +4635,8 @@ export function createAgentTools(
         }
         const host = requireAuthorizedHost(executor, input.hostId, input.accountId)
         if (isFailure(host)) return host
+        const secret = executor.resolveSecretForUse(input.secretId, host.id)
+        if (isFailure(secret)) return secret
         const normalized = normalizePortForwardInput(input)
         if (!normalized.ok) return normalized satisfies ToolFailure
         const value = normalized.value
@@ -4513,7 +4671,8 @@ export function createAgentTools(
                 ...(input.direct !== undefined ? { direct: input.direct } : {})
               },
               executor.listAllHosts(),
-              input.connectTimeoutMs
+              input.connectTimeoutMs,
+              secret.secretOverride
             ),
           summarize: (result) =>
             result.ok && 'forward' in result && result.forward

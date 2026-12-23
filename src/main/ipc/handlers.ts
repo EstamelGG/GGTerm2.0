@@ -46,6 +46,8 @@ import {
   type MoveThreadsToProjectInput,
   type ReadRemoteFileInput,
   type ReadRemoteFileResult,
+  type SecretResponseInput,
+  type SecretResponseResult,
   type TurnUpdate,
   type SendMessageInput,
   type SendMessageResult,
@@ -82,6 +84,7 @@ import { resolveModelContextWindow } from '@shared/context-window'
 import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
 import { getLocalFileMediaFormat } from '@shared/local-file-format'
 import { discoverAvailableModels } from '@shared/model-discovery'
+import { getSshFailure } from '@shared/ssh-errors'
 import {
   normalizeReasoningEffort,
   resolveFastReasoningEffortForModel,
@@ -751,6 +754,18 @@ export function registerIpcHandlers(
             }
           }
           if (
+            part.type === 'secret-request' &&
+            part.status === 'pending' &&
+            !runtime.secretGate.isActive(part.toolCallId)
+          ) {
+            changed = true
+            return {
+              ...part,
+              status: 'expired' as const,
+              settledAt: Date.now()
+            }
+          }
+          if (
             part.type === 'execution-badge' &&
             part.status === 'running' &&
             (!part.toolCallId || !runtime.approvalGate.isActive(part.toolCallId))
@@ -775,7 +790,10 @@ export function registerIpcHandlers(
               runtime.approvalGate.isActive(part.toolCallId!)) ||
             (part.type === 'user-choice-request' &&
               part.status === 'pending' &&
-              runtime.userChoiceGate.isActive(part.toolCallId))
+              runtime.userChoiceGate.isActive(part.toolCallId)) ||
+            (part.type === 'secret-request' &&
+              part.status === 'pending' &&
+              runtime.secretGate.isActive(part.toolCallId))
         )
         const nextIsStreaming = hasLivePending ? Boolean(msg.isStreaming) : false
         const nextCompletedAt =
@@ -1432,9 +1450,11 @@ export function registerIpcHandlers(
         })
         return { ok: true, sessionId: session.id, label: session.label }
       } catch (error) {
+        const failure = getSshFailure(error)
         return {
           ok: false,
-          error: errorMessage(error)
+          error: errorMessage(error),
+          ...(failure ? { failure } : {})
         }
       }
     }
@@ -1761,6 +1781,7 @@ export function registerIpcHandlers(
       localShellManager.closeShellSessionsForThread(threadId)
       runtime.approvalGate.clearThread(threadId)
       runtime.userChoiceGate.clearThread(threadId)
+      runtime.secretGate.clearThread(threadId)
       removeSessionTempDir(threadId)
       aiDebugStore.clear(threadId)
       db.reclaimSpace()
@@ -2500,7 +2521,10 @@ export function registerIpcHandlers(
             runtime.approvalGate.isActive(part.toolCallId!)) ||
           (part.type === 'user-choice-request' &&
             part.status === 'pending' &&
-            runtime.userChoiceGate.isActive(part.toolCallId))
+            runtime.userChoiceGate.isActive(part.toolCallId)) ||
+          (part.type === 'secret-request' &&
+            part.status === 'pending' &&
+            runtime.secretGate.isActive(part.toolCallId))
       )
       const nextIsStreaming = Boolean(targetMessage.isStreaming && hasLivePending)
       const completedAt =
@@ -2526,6 +2550,80 @@ export function registerIpcHandlers(
         })
       }
       return result
+    }
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.SECRET_RESPOND,
+    (_event, input: SecretResponseInput): SecretResponseResult => {
+      const result = runtime.secretGate.respond(input)
+      if (result.accepted || runtime.secretGate.isActive(input.toolCallId)) {
+        return result
+      }
+
+      const targetMessage = db
+        .listMessagesByThread(input.threadId)
+        .find((message) => message.id === input.messageId)
+      if (!targetMessage) return result
+      const stalePart = targetMessage.parts.find(
+        (part) =>
+          part.type === 'secret-request' &&
+          part.toolCallId === input.toolCallId &&
+          part.status === 'pending'
+      )
+      if (!stalePart || stalePart.type !== 'secret-request') return result
+
+      const settledPart: MessagePart = {
+        ...stalePart,
+        status: 'expired',
+        settledAt: Date.now()
+      }
+      const nextParts = targetMessage.parts.map((part) =>
+        part.id === settledPart.id ? settledPart : part
+      )
+      const hasLivePending = nextParts.some(
+        (part) =>
+          (part.type === 'approval-request' &&
+            (part.status === 'pending' || part.status === 'approved') &&
+            runtime.approvalGate.isActive(part.toolCallId)) ||
+          (part.type === 'execution-badge' &&
+            part.status === 'running' &&
+            Boolean(part.toolCallId) &&
+            runtime.approvalGate.isActive(part.toolCallId!)) ||
+          (part.type === 'user-choice-request' &&
+            part.status === 'pending' &&
+            runtime.userChoiceGate.isActive(part.toolCallId)) ||
+          (part.type === 'secret-request' &&
+            part.status === 'pending' &&
+            runtime.secretGate.isActive(part.toolCallId))
+      )
+      const nextIsStreaming = Boolean(targetMessage.isStreaming && hasLivePending)
+      const completedAt =
+        !nextIsStreaming && targetMessage.completedAt === undefined
+          ? Date.now()
+          : targetMessage.completedAt
+      db.upsertMessage({
+        ...targetMessage,
+        parts: nextParts,
+        isStreaming: nextIsStreaming,
+        ...(completedAt !== undefined ? { completedAt } : {})
+      })
+      sendPartUpdate({
+        threadId: input.threadId,
+        messageId: input.messageId,
+        part: settledPart
+      })
+      if (!nextIsStreaming) {
+        sendStreamDone({
+          threadId: input.threadId,
+          messageId: input.messageId,
+          completedAt
+        })
+      }
+      return {
+        accepted: false,
+        error: result.error ?? '该密码请求已失效，请等待 Agent 重新发起。'
+      }
     }
   )
 
@@ -2556,6 +2654,7 @@ export function registerIpcHandlers(
       if (!turns.stop(input.threadId)) {
         return { ok: false, error: '当前会话没有正在执行的任务' }
       }
+      runtime.secretGate.clearThread(input.threadId)
       sshManager.closeShellSessionsForThread(input.threadId)
       localShellManager.closeShellSessionsForThread(input.threadId)
       browserController.releaseAgentControlForThread(input.threadId)

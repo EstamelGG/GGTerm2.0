@@ -46,7 +46,7 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
     argHint: '@主机 任务描述',
     aliases: ['ssh', 'server'],
     promptDirective:
-      '聚焦远程主机运维与排障：优先核对目标主机并调用 exec_command / write_stdin 获取真实输出；若引用了未保存的主机且缺少账号凭据，先向用户确认登录信息，不要编造命令结果。'
+      '聚焦远程主机运维与排障：优先核对目标主机并调用 exec_command / write_stdin 获取真实输出；若引用了未保存的主机且缺少账号凭据，先向用户确认登录信息；缺少密码时调用 request_secret 弹出安全输入框，绝不要让用户在对话里发送明文密码，也不要编造命令结果。'
   },
   {
     id: 'inspect',
@@ -1065,7 +1065,7 @@ export function buildTurnDirectiveLines(
           .filter(Boolean)
           .join('，')
         mentionLines.push(
-          `  - ${mention.raw} -> 未保存的远程主机（${targetDesc}）。当前资产库未匹配到该地址；如需登录，请先确认是否已有相近主机，若确实未建档且消息中未提供登录凭据，请直接询问用户提供账号与认证方式（若已提供完整凭据，可调用 create_host 建档，但需要用户将该主机加入当前会话授权后才能连接），不要编造输出。`
+          `  - ${mention.raw} -> 未保存的远程主机（${targetDesc}）。当前资产库未匹配到该地址；如需登录，请先确认是否已有相近主机，若确实未建档且消息中未提供登录凭据，请先询问账号与认证方式；需要密码时调用 request_secret 弹出安全输入框，不要让用户在对话里提供明文密码（若已提供完整凭据，可调用 create_host 建档，但需要用户将该主机加入当前会话授权后才能连接），不要编造输出。`
         )
       } else if (mention.kind === 'url') {
         mentionLines.push(

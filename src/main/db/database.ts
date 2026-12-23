@@ -42,6 +42,7 @@ import {
   normalizeHostDefaultConnectionMode,
   normalizeHostNotes
 } from '@shared/host-utils'
+import { compareHostAliases } from '@shared/host-sort'
 import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
 import { normalizeProjectPrompt } from '@shared/records'
@@ -1489,7 +1490,7 @@ export class GGTermDatabase {
       )
       .all() as Array<Record<string, unknown>>
 
-    return rows.map((row) => {
+    const hosts = rows.map((row) => {
       const rawAccounts = JSON.parse(
         this.decString('hosts', 'accounts_json', String(row.accounts_json || '[]'))
       ) as HostAccount[]
@@ -1525,6 +1526,7 @@ export class GGTermDatabase {
         updatedAt: Number(row.updated_at)
       }
     })
+    return hosts.sort(compareHostAliases)
   }
 
   insertHost(host: HostRecord): HostRecord {

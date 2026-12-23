@@ -136,6 +136,160 @@ test('connection test retries transient timeout and reports the successful attem
   assert.match(result.summary, /第 2 次尝试/)
 })
 
+test('structured SSH failures identify the failing stage, hop and reason', async t => {
+  const load = await loadModules(t)
+  const { createSshFailure, formatSshFailure } = await load('/src/shared/ssh-errors.ts')
+
+  const hopAuth = createSshFailure({
+    error: new Error('All configured authentication methods failed'),
+    stage: 'hop_connect',
+    hopIndex: 0,
+    hopCount: 2,
+    hopAlias: 'PG-240',
+    endpoint: '10.240.0.1:22',
+    username: 'root'
+  })
+  assert.equal(hopAuth.code, 'auth_failed')
+  assert.equal(hopAuth.stage, 'hop_connect')
+  assert.equal(hopAuth.retryable, false)
+  assert.equal(
+    formatSshFailure(hopAuth),
+    '跳板 1「PG-240」（root@10.240.0.1:22）认证失败'
+  )
+
+  const targetTimeout = createSshFailure({
+    error: new Error('connect ETIMEDOUT 10.204.0.1:22'),
+    stage: 'target_connect',
+    hostAlias: 'PG-204',
+    endpoint: '10.204.0.1:22',
+    username: 'root'
+  })
+  assert.equal(targetTimeout.code, 'timeout')
+  assert.equal(targetTimeout.retryable, true)
+  assert.equal(
+    formatSshFailure(targetTimeout),
+    '目标主机「PG-204」（root@10.204.0.1:22）连接超时'
+  )
+
+  const targetForward = createSshFailure({
+    error: new Error('connect ECONNREFUSED 10.204.0.1:22'),
+    stage: 'target_forward',
+    fromAlias: 'PG-240',
+    hostAlias: 'PG-204',
+    endpoint: '10.204.0.1:22',
+    username: 'root'
+  })
+  assert.equal(targetForward.code, 'connection_refused')
+  assert.equal(
+    formatSshFailure(targetForward),
+    '跳板「PG-240」无法转发到目标主机「PG-204」（root@10.204.0.1:22）：连接被拒绝'
+  )
+})
+
+test('normal jump-chain connections report whether the hop or target failed', async t => {
+  const load = await loadModules(t)
+  const { SshManager } = await load('/src/main/ssh/ssh-manager.ts')
+  const { createHostRecord } = await load('/src/shared/records.ts')
+  const { PassThrough } = await import('node:stream')
+
+  const hop = createHostRecord('hop-240', {
+    alias: 'PG-240',
+    hostname: '10.240.0.1',
+    port: 22,
+    username: 'root',
+    authMethod: 'password',
+    password: 'secret'
+  })
+  const target = createHostRecord('target-204', {
+    alias: 'PG-204',
+    hostname: '10.204.0.1',
+    port: 22,
+    username: 'root',
+    authMethod: 'password',
+    password: 'secret',
+    addresses: [
+      {
+        id: 'addr-204',
+        label: '管理地址',
+        hostname: '10.204.0.1',
+        port: 22,
+        isDefault: true
+      }
+    ],
+    jumpChains: [
+      {
+        id: 'jump-240',
+        name: '经 240',
+        addressId: 'addr-204',
+        hopHostIds: ['hop-240'],
+        isDefault: true
+      }
+    ]
+  })
+
+  const hopAuthManager = new SshManager()
+  hopAuthManager.connectClient = async () => {
+    throw new Error('All configured authentication methods failed')
+  }
+  const hopAuth = await hopAuthManager.openDedicatedClient(
+    target,
+    { allHosts: [hop, target] },
+    1_000
+  )
+  assert.equal(hopAuth.ok, false)
+  assert.equal(hopAuth.failure?.code, 'auth_failed')
+  assert.equal(hopAuth.failure?.stage, 'hop_connect')
+  assert.equal(hopAuth.failure?.hopAlias, 'PG-240')
+  assert.match(hopAuth.error, /跳板 1「PG-240」/)
+  assert.match(hopAuth.error, /认证失败/)
+
+  const targetAuthManager = new SshManager()
+  let targetAuthCalls = 0
+  targetAuthManager.connectClient = async () => {
+    targetAuthCalls += 1
+    if (targetAuthCalls === 1) {
+      return {
+        end() {},
+        forwardOut(_bindHost, _bindPort, _dstHost, _dstPort, callback) {
+          callback(null, new PassThrough())
+        }
+      }
+    }
+    throw new Error('All configured authentication methods failed')
+  }
+  const targetAuth = await targetAuthManager.openDedicatedClient(
+    target,
+    { allHosts: [hop, target] },
+    1_000
+  )
+  assert.equal(targetAuth.ok, false)
+  assert.equal(targetAuth.failure?.code, 'auth_failed')
+  assert.equal(targetAuth.failure?.stage, 'target_connect')
+  assert.equal(targetAuth.failure?.hostAlias, 'PG-204')
+  assert.match(targetAuth.error, /目标主机「PG-204」/)
+  assert.match(targetAuth.error, /认证失败/)
+
+  const forwardManager = new SshManager()
+  forwardManager.connectClient = async () => ({
+    end() {},
+    forwardOut(_bindHost, _bindPort, _dstHost, _dstPort, callback) {
+      callback(new Error('connect ECONNREFUSED 10.204.0.1:22'))
+    }
+  })
+  const forward = await forwardManager.openDedicatedClient(
+    target,
+    { allHosts: [hop, target] },
+    1_000
+  )
+  assert.equal(forward.ok, false)
+  assert.equal(forward.failure?.code, 'connection_refused')
+  assert.equal(forward.failure?.stage, 'target_forward')
+  assert.equal(forward.failure?.fromAlias, 'PG-240')
+  assert.equal(forward.failure?.hostAlias, 'PG-204')
+  assert.match(forward.error, /跳板「PG-240」无法转发到目标主机「PG-204」/)
+  assert.match(forward.error, /连接被拒绝/)
+})
+
 test('execTimeoutMs terminates a running command and marks it as timed out', async t => {
   const load = await loadModules(t)
   const { LocalShellManager } = await load('/src/main/local/local-shell-manager.ts')

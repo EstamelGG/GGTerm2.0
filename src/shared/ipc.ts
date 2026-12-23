@@ -2,6 +2,7 @@ import type { ComposerMode } from './composer-directives'
 import type { BrowserShortcutEvent } from './browser-shortcuts'
 import type { AiDebugRound, AiDebugRoundSummary } from './ai-debug'
 export type { AiDebugRound, AiDebugRoundSummary } from './ai-debug'
+import type { SshFailureDetail } from './ssh-errors'
 import type {
   AppSettings,
   ApprovalPolicy,
@@ -95,6 +96,7 @@ export const IPC_CHANNELS = {
   SUBAGENT_SEND_MESSAGE: 'ggterm:subagent:send-message',
   COMPOSER_PREDICT: 'ggterm:composer:predict',
   COMPOSER_PREDICT_CANCEL: 'ggterm:composer:predict-cancel',
+  SECRET_RESPOND: 'ggterm:secret:respond',
   STREAM_DELTA: 'ggterm:stream:delta',
   STREAM_PART_UPDATE: 'ggterm:stream:part-update',
   STREAM_DONE: 'ggterm:stream:done',
@@ -238,6 +240,7 @@ export interface ShellStartResult {
   sessionId?: string
   label?: string
   error?: string
+  failure?: SshFailureDetail
 }
 
 export interface ShellRemoteProgressEvent {
@@ -315,6 +318,7 @@ export interface PortForwardCreateResult {
   ok: boolean
   forward?: PortForwardRecord
   error?: string
+  failure?: SshFailureDetail
 }
 
 export interface PortForwardCloseResult {
@@ -505,6 +509,7 @@ export interface TestConnectionStepResult {
   ok: boolean
   latencyMs: number
   error?: string
+  failure?: SshFailureDetail
 }
 
 export interface HostMetricsSampleResult {
@@ -518,6 +523,7 @@ export interface TestHostConnectionResult {
   totalMs: number
   steps: TestConnectionStepResult[]
   summary: string
+  failure?: SshFailureDetail
   isSimulated?: boolean
 }
 
@@ -620,6 +626,23 @@ export interface UserChoiceResponseResult {
   answer?: string
   selectedOptionId?: string
   isCustom?: boolean
+  error?: string
+}
+
+export interface SecretResponsePayload {
+  value?: string
+  cancelled?: boolean
+}
+
+export interface SecretResponseInput extends SecretResponsePayload {
+  threadId: string
+  messageId: string
+  toolCallId: string
+}
+
+export interface SecretResponseResult {
+  accepted: boolean
+  status?: 'provided' | 'cancelled'
   error?: string
 }
 
@@ -777,6 +800,7 @@ export interface GGTermBridgeAPI {
   respondUserChoice: (
     input: UserChoiceResponseInput
   ) => Promise<UserChoiceResponseResult>
+  respondSecret: (input: SecretResponseInput) => Promise<SecretResponseResult>
   updateApprovalPolicy: (
     input: UpdateAgentApprovalPolicyInput
   ) => Promise<{ ok: boolean }>

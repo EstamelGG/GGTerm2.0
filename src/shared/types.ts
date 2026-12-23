@@ -381,6 +381,20 @@ export type MessagePart =
     }
   | {
       id: string
+      type: 'secret-request'
+      toolCallId: string
+      title?: string
+      question: string
+      purpose?: 'ssh_password' | 'generic'
+      hostId?: string
+      hostAlias?: string
+      username?: string
+      status: 'pending' | 'provided' | 'cancelled' | 'expired'
+      requestedAt?: number
+      settledAt?: number
+    }
+  | {
+      id: string
       type: 'execution-badge'
       toolCallId?: string
       toolName?: string

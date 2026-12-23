@@ -8,6 +8,14 @@ import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from
 import type { Duplex } from 'node:stream'
 import { errorMessage } from '@shared/error-message'
 import {
+  classifySshError,
+  createSshFailure,
+  formatSshFailure,
+  SshConnectionError,
+  type SshFailureDetail,
+  type SshSecretOverride
+} from '@shared/ssh-errors'
+import {
   buildTestHopFromHost,
   getHostAccounts,
   getHostAddresses,
@@ -40,6 +48,8 @@ export interface SshSftpOptions {
   timeoutMs?: number
   operationTimeoutMs?: number
   onConnectRetry?: (attempt: number, totalAttempts: number) => void
+  /** Main-process-only one-time password override. Never serialize or return to the model. */
+  secretOverride?: SshSecretOverride
 }
 
 export interface SshFileEntry {
@@ -60,6 +70,7 @@ export interface SshSftpListResult {
   total: number
   truncated: boolean
   error?: string
+  failure?: SshFailureDetail
 }
 
 export interface SshSftpReadResult {
@@ -71,6 +82,7 @@ export interface SshSftpReadResult {
   binary?: boolean
   errorCode?: 'directory' | 'too-large'
   error?: string
+  failure?: SshFailureDetail
 }
 
 export interface SshSftpWriteResult {
@@ -78,6 +90,7 @@ export interface SshSftpWriteResult {
   path: string
   bytes?: number
   error?: string
+  failure?: SshFailureDetail
 }
 
 class SftpReadError extends Error {
@@ -94,6 +107,7 @@ export interface SshSftpRenameResult {
   fromPath: string
   toPath: string
   error?: string
+  failure?: SshFailureDetail
 }
 
 export interface SshSftpTransferResult {
@@ -102,16 +116,25 @@ export interface SshSftpTransferResult {
   remotePath?: string
   bytes?: number
   error?: string
+  failure?: SshFailureDetail
 }
 
 function transferResult(
   localPath: string,
   remotePath: string,
-  result: { ok: true; value: number } | { ok: false; error: string }
+  result:
+    | { ok: true; value: number }
+    | { ok: false; error: string; failure?: SshFailureDetail }
 ): SshSftpTransferResult {
   return result.ok
     ? { ok: true, localPath, remotePath, bytes: result.value }
-    : { ok: false, localPath, remotePath, error: result.error }
+    : {
+        ok: false,
+        localPath,
+        remotePath,
+        error: result.error,
+        ...(result.failure ? { failure: result.failure } : {})
+      }
 }
 
 export interface SshShellStartOptions extends SshSftpOptions {
@@ -122,7 +145,7 @@ export interface SshShellStartOptions extends SshSftpOptions {
 
 export type SshDedicatedClientResult =
   | { ok: true; client: Client; close: () => void }
-  | { ok: false; error: string }
+  | { ok: false; error: string; failure: SshFailureDetail }
 
 interface SshUnifiedExecOptions extends SshSftpOptions, ExecOptions {
   term?: string
@@ -162,19 +185,101 @@ export function buildSshConnectAttemptTimeouts(totalTimeoutMs?: number): number[
 }
 
 export function isRetryableSshConnectError(error: unknown): boolean {
-  const raw = errorMessage(error).trim()
-  if (!raw) return false
-  const lower = raw.toLowerCase()
-  if (
-    /auth|password|passphrase|private key|permission denied|host key|verification|enotfound|econnrefused|invalid|not found|认证|密码|私钥|权限|不存在|无效|拒绝|域名|解析/.test(
-      lower
-    )
-  ) {
-    return false
+  return classifySshError(error).retryable
+}
+
+function hopEndpoint(hop: TestConnectionHopInput): string {
+  return `${hop.hostname.trim() || '未填'}:${hop.port}`
+}
+
+function applySecretOverrideToHop(
+  hop: TestConnectionHopInput,
+  hostId: string | undefined,
+  override?: SshSecretOverride
+): TestConnectionHopInput {
+  if (!override || !hostId || override.hostId !== hostId) return hop
+  return {
+    ...hop,
+    ...(override.username?.trim() ? { username: override.username.trim() } : {}),
+    authMethod: 'password',
+    password: override.password
   }
-  return /timeout|timed out|连接超时|etimedout|econnreset|econnaborted|ehostunreach|enetunreach|connection lost|handshake|reset by peer|不可达/.test(
-    lower
-  )
+}
+
+function connectFailureForHop(params: {
+  role: 'hop' | 'target'
+  hop: TestConnectionHopInput
+  hopIndex: number
+  hopCount: number
+  hostAlias: string
+  error?: unknown
+  timeout?: boolean
+}): SshFailureDetail {
+  return createSshFailure({
+    ...(params.timeout
+      ? { code: 'timeout' as const, reason: '连接超时', retryable: true }
+      : { error: params.error }),
+    stage: params.role === 'hop' ? 'hop_connect' : 'target_connect',
+    endpoint: hopEndpoint(params.hop),
+    username: params.hop.username,
+    ...(params.role === 'hop'
+      ? {
+          hopIndex: params.hopIndex,
+          hopCount: params.hopCount,
+          hopAlias: params.hop.alias
+        }
+      : { hostAlias: params.hostAlias })
+  })
+}
+
+function forwardFailureForHop(params: {
+  role: 'hop' | 'target'
+  hop: TestConnectionHopInput
+  hopIndex: number
+  hopCount: number
+  hostAlias: string
+  fromAlias?: string
+  error?: unknown
+  timeout?: boolean
+}): SshFailureDetail {
+  return createSshFailure({
+    ...(params.timeout
+      ? { code: 'timeout' as const, reason: '连接超时', retryable: true }
+      : { error: params.error }),
+    stage: params.role === 'hop' ? 'hop_forward' : 'target_forward',
+    hopCount: params.hopCount,
+    ...(params.fromAlias ? { fromAlias: params.fromAlias } : {}),
+    ...(params.role === 'hop'
+      ? { hopIndex: params.hopIndex, hopAlias: params.hop.alias }
+      : { hostAlias: params.hostAlias }),
+    endpoint: hopEndpoint(params.hop),
+    username: params.hop.username
+  })
+}
+
+function configFailureForHop(params: {
+  role: 'hop' | 'target'
+  hop: TestConnectionHopInput
+  hopIndex: number
+  hopCount: number
+  hostAlias: string
+  reason: string
+}): SshFailureDetail {
+  return createSshFailure({
+    code: 'config_invalid',
+    reason: params.reason,
+    stage: 'config',
+    retryable: false,
+    ...(params.role === 'hop'
+      ? {
+          hopIndex: params.hopIndex,
+          hopCount: params.hopCount,
+          hopAlias: params.hop.alias
+        }
+      : { hostAlias: params.hostAlias }),
+    endpoint: hopEndpoint(params.hop),
+    username: params.hop.username
+  })
 }
 
 function withTimeout<T>(promise: Promise<T>, timeoutMs: number, message: string): Promise<T> {
@@ -274,11 +379,11 @@ interface PooledChainLease {
 
 type OpenChainResult =
   | { ok: true; chain: SshChainHandle }
-  | { ok: false; error: string }
+  | { ok: false; error: string; failure: SshFailureDetail }
 
 type AcquirePoolResult =
   | { ok: true; lease: PooledChainLease }
-  | { ok: false; error: string }
+  | { ok: false; error: string; failure: SshFailureDetail }
 
 /**
  * Manages ssh2 connections in the Electron main process, including multi-hop
@@ -303,12 +408,21 @@ export class SshManager extends ShellSessionManager {
     for (const hopId of jumpChain?.hopHostIds ?? []) {
       const hopHost = allHostsMap.get(hopId)
       if (!hopHost) return null
-      const hop = buildTestHopFromHost(hopHost)
+      const hop = applySecretOverrideToHop(
+        buildTestHopFromHost(hopHost),
+        hopHost.id,
+        opts.secretOverride
+      )
       hopParts.push(
         `${hop.hostname}:${hop.port}:${hop.username}:${hop.authMethod}:${hop.privateKeyPath ?? ''}:${hashSecret(hop.password)}:${hashSecret(hop.privateKey)}`
       )
     }
-    const targetPart = `${host.id}|${address.hostname}:${address.port}|${account.username}|${account.authMethod}|${account.privateKeyPath ?? ''}|${hashSecret(account.password)}|${hashSecret(account.privateKey)}`
+    const targetHop = applySecretOverrideToHop(
+      buildTestHopFromHost(host, { address, account }),
+      host.id,
+      opts.secretOverride
+    )
+    const targetPart = `${host.id}|${address.hostname}:${address.port}|${targetHop.username}|${targetHop.authMethod}|${targetHop.privateKeyPath ?? ''}|${hashSecret(targetHop.password)}|${hashSecret(targetHop.privateKey)}`
     return `${hopParts.join('->')}==>${targetPart}`
   }
 
@@ -421,11 +535,16 @@ export class SshManager extends ShellSessionManager {
     host: HostRecord,
     command: string,
     options: SshSftpOptions & { timeoutMs?: number } = {}
-  ): Promise<{ ok: true; stdout: string; stderr: string; exitCode: number } | { ok: false; error: string }> {
+  ): Promise<
+    | { ok: true; stdout: string; stderr: string; exitCode: number }
+    | { ok: false; error: string; failure?: SshFailureDetail }
+  > {
     const timeoutMs = Math.max(2_000, Math.min(15_000, options.timeoutMs ?? 8_000))
     const connectTimeoutMs = clampSshConnectTimeout(options.connectTimeoutMs)
     const acquired = await this.acquirePooledChain(host, options, connectTimeoutMs)
-    if (!acquired.ok) return { ok: false, error: acquired.error }
+    if (!acquired.ok) {
+      return { ok: false, error: acquired.error, failure: acquired.failure }
+    }
     const { lease } = acquired
 
     return new Promise((resolve) => {
@@ -497,7 +616,10 @@ export class SshManager extends ShellSessionManager {
 
     const acquired = await this.acquirePooledChain(host, options, connectTimeout)
     if (!acquired.ok) {
-      return execStartFailure(acquired.error, started, tty, host, 'start_failed')
+      return {
+        ...execStartFailure(acquired.error, started, tty, host, 'start_failed'),
+        failure: acquired.failure
+      }
     }
 
     const { lease } = acquired
@@ -512,11 +634,13 @@ export class SshManager extends ShellSessionManager {
       : {}
 
     const streamResult = await new Promise<
-      { ok: true; stream: ClientChannel } | { ok: false; error: string }
+      | { ok: true; stream: ClientChannel }
+      | { ok: false; error: string; failure: SshFailureDetail }
     >((resolve) => {
       lease.targetClient.exec(finalCommand, execOptions, (error, stream) => {
         if (error) {
-          resolve({ ok: false, error: this.formatSshError(error) })
+          const failure = createSshFailure({ error, stage: 'operation' })
+          resolve({ ok: false, error: formatSshFailure(failure), failure })
           return
         }
         resolve({ ok: true, stream })
@@ -525,7 +649,17 @@ export class SshManager extends ShellSessionManager {
 
     if (!streamResult.ok) {
       lease.invalidate()
-      return execStartFailure(streamResult.error, started, tty, host, 'failed', 'transport')
+      return {
+        ...execStartFailure(
+          streamResult.error,
+          started,
+          tty,
+          host,
+          'failed',
+          'transport'
+        ),
+        failure: streamResult.failure
+      }
     }
 
     const stream = streamResult.stream
@@ -584,7 +718,13 @@ export class SshManager extends ShellSessionManager {
     totalTimeoutMs = DEFAULT_SSH_CONNECT_TIMEOUT_MS
   ): Promise<OpenChainResult> {
     const attempts = buildSshConnectAttemptTimeouts(totalTimeoutMs)
-    let lastError = '连接超时'
+    let lastFailure = createSshFailure({
+      code: 'timeout',
+      reason: '连接超时',
+      retryable: true,
+      stage: 'target_connect',
+      hostAlias: host.alias
+    })
     for (let index = 0; index < attempts.length; index += 1) {
       if (index > 0) {
         try {
@@ -593,15 +733,21 @@ export class SshManager extends ShellSessionManager {
       }
       const result = await this.openChainAttempt(host, opts, attempts[index]!)
       if (result.ok) return result
-      lastError = result.error
-      if (index === attempts.length - 1 || !isRetryableSshConnectError(result.error)) {
+      lastFailure = result.failure
+      if (index === attempts.length - 1 || !result.failure.retryable) {
+        const message = formatSshFailure(result.failure)
         return {
           ok: false,
-          error: index > 0 ? `${lastError}（已重试 ${index} 次）` : lastError
+          error: index > 0 ? `${message}（已重试 ${index} 次）` : message,
+          failure: result.failure
         }
       }
     }
-    return { ok: false, error: lastError }
+    return {
+      ok: false,
+      error: formatSshFailure(lastFailure),
+      failure: lastFailure
+    }
   }
 
   private async openChainAttempt(
@@ -610,16 +756,37 @@ export class SshManager extends ShellSessionManager {
     timeoutMs: number
   ): Promise<OpenChainResult> {
     if (opts.addressId && !getHostAddresses(host).some((item) => item.id === opts.addressId)) {
-      return { ok: false, error: `地址不存在：${opts.addressId}` }
+      const failure = createSshFailure({
+        code: 'config_invalid',
+        reason: `地址不存在：${opts.addressId}`,
+        stage: 'config',
+        retryable: false,
+        hostAlias: host.alias
+      })
+      return { ok: false, error: formatSshFailure(failure), failure }
     }
     if (opts.accountId && !getHostAccounts(host).some((item) => item.id === opts.accountId)) {
-      return { ok: false, error: `账号不存在：${opts.accountId}` }
+      const failure = createSshFailure({
+        code: 'config_invalid',
+        reason: `账号不存在：${opts.accountId}`,
+        stage: 'config',
+        retryable: false,
+        hostAlias: host.alias
+      })
+      return { ok: false, error: formatSshFailure(failure), failure }
     }
     if (
       opts.jumpChainId &&
       !getHostJumpChains(host).some((item) => item.id === opts.jumpChainId)
     ) {
-      return { ok: false, error: `跳板链不存在：${opts.jumpChainId}` }
+      const failure = createSshFailure({
+        code: 'config_invalid',
+        reason: `跳板链不存在：${opts.jumpChainId}`,
+        stage: 'config',
+        retryable: false,
+        hostAlias: host.alias
+      })
+      return { ok: false, error: formatSshFailure(failure), failure }
     }
 
     const { address, account, jumpChain } = resolveHostConnectionTarget(host, {
@@ -634,15 +801,26 @@ export class SshManager extends ShellSessionManager {
     const hopHostIds = jumpChain?.hopHostIds ?? []
     const missingHopIds = hopHostIds.filter((id) => !allHostsMap.has(id))
     if (missingHopIds.length > 0) {
-      return {
-        ok: false,
-        error: `跳板链所需的跳板主机不存在：${missingHopIds.join('、')}`
-      }
+      const failure = createSshFailure({
+        code: 'hop_missing',
+        reason: `跳板链所需的跳板主机不存在：${missingHopIds.join('、')}`,
+        stage: 'config',
+        retryable: false
+      })
+      return { ok: false, error: formatSshFailure(failure), failure }
     }
     const hopInputs: TestConnectionHopInput[] = hopHostIds.map((id) =>
-      buildTestHopFromHost(allHostsMap.get(id)!)
+      applySecretOverrideToHop(
+        buildTestHopFromHost(allHostsMap.get(id)!),
+        id,
+        opts.secretOverride
+      )
     )
-    const targetInput = buildTestHopFromHost(host, { address, account })
+    const targetInput = applySecretOverrideToHop(
+      buildTestHopFromHost(host, { address, account }),
+      host.id,
+      opts.secretOverride
+    )
     const chain: Array<{ role: 'hop' | 'target'; hop: TestConnectionHopInput }> = [
       ...hopInputs.map((hop) => ({ role: 'hop' as const, hop })),
       { role: 'target' as const, hop: targetInput }
@@ -674,13 +852,24 @@ export class SshManager extends ShellSessionManager {
     const deadline = Date.now() + timeoutMs
     let previousClient: Client | null = null
     for (let index = 0; index < chain.length; index += 1) {
-      const { hop } = chain[index]!
+      const { role, hop } = chain[index]!
+      const hopCount = hopInputs.length
+      const fromAlias = index > 0 ? chain[index - 1]?.hop.alias : undefined
       let tunnelSock: Duplex | undefined
       if (previousClient) {
         const remaining = deadline - Date.now()
         if (remaining <= 0) {
           cleanup()
-          return { ok: false, error: '连接超时' }
+          const failure = forwardFailureForHop({
+            role,
+            hop,
+            hopIndex: index,
+            hopCount,
+            hostAlias: host.alias,
+            fromAlias,
+            timeout: true
+          })
+          return { ok: false, error: formatSshFailure(failure), failure }
         }
         try {
           tunnelSock = await this.forwardHop(
@@ -692,19 +881,44 @@ export class SshManager extends ShellSessionManager {
           tunnels.push(tunnelSock)
         } catch (error) {
           cleanup()
-          return { ok: false, error: this.formatSshError(error) }
+          const failure = forwardFailureForHop({
+            role,
+            hop,
+            hopIndex: index,
+            hopCount,
+            hostAlias: host.alias,
+            fromAlias,
+            error
+          })
+          return { ok: false, error: formatSshFailure(failure), failure }
         }
       }
 
       const remaining = deadline - Date.now()
       if (remaining <= 0) {
         cleanup()
-        return { ok: false, error: '连接超时' }
+        const failure = connectFailureForHop({
+          role,
+          hop,
+          hopIndex: index,
+          hopCount,
+          hostAlias: host.alias,
+          timeout: true
+        })
+        return { ok: false, error: formatSshFailure(failure), failure }
       }
       const built = this.buildConnectConfig(hop, remaining, tunnelSock)
       if (!built.config) {
         cleanup()
-        return { ok: false, error: built.error ?? 'Invalid SSH connection config' }
+        const failure = configFailureForHop({
+          role,
+          hop,
+          hopIndex: index,
+          hopCount,
+          hostAlias: host.alias,
+          reason: built.error ?? '配置无效'
+        })
+        return { ok: false, error: formatSshFailure(failure), failure }
       }
       try {
         const nextClient = await this.connectClient(built.config, remaining)
@@ -713,14 +927,29 @@ export class SshManager extends ShellSessionManager {
         previousClient = nextClient
       } catch (error) {
         cleanup()
-        return { ok: false, error: this.formatSshError(error) }
+        const failure = connectFailureForHop({
+          role,
+          hop,
+          hopIndex: index,
+          hopCount,
+          hostAlias: host.alias,
+          error
+        })
+        return { ok: false, error: formatSshFailure(failure), failure }
       }
     }
 
     const targetClient = openedClients[openedClients.length - 1]
     if (!targetClient) {
       cleanup()
-      return { ok: false, error: 'No target client available' }
+      const failure = createSshFailure({
+        code: 'unknown',
+        reason: '未能建立目标主机连接',
+        stage: 'target_connect',
+        retryable: false,
+        hostAlias: host.alias
+      })
+      return { ok: false, error: formatSshFailure(failure), failure }
     }
     return {
       ok: true,
@@ -857,18 +1086,7 @@ export class SshManager extends ShellSessionManager {
   }
 
   private formatSshError(error: unknown): string {
-    const raw = errorMessage(error)
-    const lower = raw.toLowerCase()
-    if (lower.includes('all configured authentication methods failed')) return '认证失败'
-    if (lower.includes('econnrefused')) return '连接被拒绝'
-    if (lower.includes('etimedout') || lower.includes('timed out') || raw === '连接超时') {
-      return '连接超时'
-    }
-    if (lower.includes('enotfound')) return '域名解析失败'
-    if (lower.includes('ehostunreach') || lower.includes('enetunreach')) return '网络不可达'
-    if (lower.includes('no such file')) return '远程路径不存在'
-    if (lower.includes('permission denied')) return '权限不足'
-    return raw.length > 160 ? `${raw.slice(0, 160)}...` : raw
+    return formatSshFailure(createSshFailure({ error, stage: 'operation' }))
   }
 
   private getSftp(client: Client): Promise<SFTPWrapper> {
@@ -884,7 +1102,10 @@ export class SshManager extends ShellSessionManager {
     host: HostRecord,
     opts: SshSftpOptions,
     operation: (sftp: SFTPWrapper) => Promise<T>
-  ): Promise<{ ok: true; value: T } | { ok: false; error: string; code?: string }> {
+  ): Promise<
+    | { ok: true; value: T }
+    | { ok: false; error: string; code?: string; failure?: SshFailureDetail }
+  > {
     const connectTimeoutMs = clampSshConnectTimeout(opts.connectTimeoutMs ?? opts.timeoutMs)
     const acquired = await this.acquirePooledChain(host, opts, connectTimeoutMs)
     if (!acquired.ok) return acquired
@@ -904,9 +1125,11 @@ export class SshManager extends ShellSessionManager {
       return { ok: true, value }
     } catch (error) {
       failed = true
+      const failure = createSshFailure({ error, stage: 'operation' })
       return {
         ok: false,
-        error: this.formatSshError(error),
+        error: formatSshFailure(failure),
+        failure,
         ...(error instanceof SftpReadError ? { code: error.code } : {})
       }
     } finally {
@@ -949,7 +1172,15 @@ export class SshManager extends ShellSessionManager {
     })
 
     if (!result.ok) {
-      return { ok: false, path: targetPath, entries: [], total: 0, truncated: false, error: result.error }
+      return {
+        ok: false,
+        path: targetPath,
+        entries: [],
+        total: 0,
+        truncated: false,
+        error: result.error,
+        ...(result.failure ? { failure: result.failure } : {})
+      }
     }
 
     const normalized = result.value
@@ -1029,6 +1260,7 @@ export class SshManager extends ShellSessionManager {
         ok: false,
         path: targetPath,
         error: result.error,
+        ...(result.failure ? { failure: result.failure } : {}),
         ...(result.code === 'directory' || result.code === 'too-large'
           ? { errorCode: result.code }
           : {})
@@ -1064,7 +1296,14 @@ export class SshManager extends ShellSessionManager {
       })
       return data.length
     })
-    if (!result.ok) return { ok: false, path: targetPath, error: result.error }
+    if (!result.ok) {
+      return {
+        ok: false,
+        path: targetPath,
+        error: result.error,
+        ...(result.failure ? { failure: result.failure } : {})
+      }
+    }
     return { ok: true, path: targetPath, bytes: result.value }
   }
 
@@ -1167,7 +1406,14 @@ export class SshManager extends ShellSessionManager {
         await create(current)
       }
     })
-    if (!result.ok) return { ok: false, path: targetPath, error: result.error }
+    if (!result.ok) {
+      return {
+        ok: false,
+        path: targetPath,
+        error: result.error,
+        ...(result.failure ? { failure: result.failure } : {})
+      }
+    }
     return { ok: true, path: targetPath }
   }
 
@@ -1224,7 +1470,14 @@ export class SshManager extends ShellSessionManager {
       }
       await removeOne(targetPath)
     })
-    if (!result.ok) return { ok: false, path: targetPath, error: result.error }
+    if (!result.ok) {
+      return {
+        ok: false,
+        path: targetPath,
+        error: result.error,
+        ...(result.failure ? { failure: result.failure } : {})
+      }
+    }
     return { ok: true, path: targetPath }
   }
 
@@ -1264,7 +1517,13 @@ export class SshManager extends ShellSessionManager {
       })
     })
     if (!result.ok) {
-      return { ok: false, fromPath: sourcePath, toPath: targetPath, error: result.error }
+      return {
+        ok: false,
+        fromPath: sourcePath,
+        toPath: targetPath,
+        error: result.error,
+        ...(result.failure ? { failure: result.failure } : {})
+      }
     }
     return { ok: true, fromPath: sourcePath, toPath: targetPath }
   }
@@ -1276,7 +1535,7 @@ export class SshManager extends ShellSessionManager {
     const timeoutMs = clampSshConnectTimeout(options.connectTimeoutMs ?? options.timeoutMs)
     const acquired = await this.acquirePooledChain(host, options, timeoutMs)
     if (!acquired.ok) {
-      throw new Error(acquired.error)
+      throw new SshConnectionError(acquired.failure)
     }
     const { lease } = acquired
     const targetClient = lease.targetClient
@@ -1437,8 +1696,11 @@ export class SshManager extends ShellSessionManager {
               : `连通 · ${totalMs}ms`
         }
       }
-      const lastStepError = result.steps.at(-1)?.error ?? result.summary
-      if (index === attempts.length - 1 || !isRetryableSshConnectError(lastStepError)) {
+      const lastStep = result.steps.at(-1)
+      const retryable =
+        lastStep?.failure?.retryable ??
+        isRetryableSshConnectError(lastStep?.error ?? result.summary)
+      if (index === attempts.length - 1 || !retryable) {
         return {
           ...result,
           totalMs,
@@ -1473,7 +1735,7 @@ export class SshManager extends ShellSessionManager {
       hop: TestConnectionHopInput,
       endpoint: string,
       stepStart: number,
-      msg: string
+      failure: SshFailureDetail
     ): TestHostConnectionResult => {
       steps.push({
         index,
@@ -1483,13 +1745,15 @@ export class SshManager extends ShellSessionManager {
         username: hop.username,
         ok: false,
         latencyMs: Date.now() - stepStart,
-        error: msg
+        error: failure.reason,
+        failure
       })
       return {
         ok: false,
         totalMs: Date.now() - startedAt,
         steps,
-        summary: `${hop.alias}: ${msg}`
+        summary: formatSshFailure(failure),
+        failure
       }
     }
 
@@ -1498,14 +1762,31 @@ export class SshManager extends ShellSessionManager {
       let prevClient: Client | null = null
       for (let i = 0; i < chain.length; i += 1) {
         const { role, hop } = chain[i]!
+        const hopCount = hops.length
+        const fromAlias = i > 0 ? chain[i - 1]?.hop.alias : undefined
         const stepStart = Date.now()
-        const endpoint = `${hop.hostname.trim() || '未填'}:${hop.port}`
+        const endpoint = hopEndpoint(hop)
 
         let tunnelSock: Duplex | undefined
         if (prevClient) {
           const remaining = deadline - Date.now()
           if (remaining <= 0) {
-            return failStep(i, role, hop, endpoint, stepStart, '连接超时')
+            return failStep(
+              i,
+              role,
+              hop,
+              endpoint,
+              stepStart,
+              forwardFailureForHop({
+                role,
+                hop,
+                hopIndex: i,
+                hopCount,
+                hostAlias: input.target.alias,
+                fromAlias,
+                timeout: true
+              })
+            )
           }
           try {
             tunnelSock = await this.forwardHop(
@@ -1515,17 +1796,60 @@ export class SshManager extends ShellSessionManager {
               remaining
             )
           } catch (error) {
-            return failStep(i, role, hop, endpoint, stepStart, this.formatSshError(error))
+            return failStep(
+              i,
+              role,
+              hop,
+              endpoint,
+              stepStart,
+              forwardFailureForHop({
+                role,
+                hop,
+                hopIndex: i,
+                hopCount,
+                hostAlias: input.target.alias,
+                fromAlias,
+                error
+              })
+            )
           }
         }
 
         const remaining = deadline - Date.now()
         if (remaining <= 0) {
-          return failStep(i, role, hop, endpoint, stepStart, '连接超时')
+          return failStep(
+            i,
+            role,
+            hop,
+            endpoint,
+            stepStart,
+            connectFailureForHop({
+              role,
+              hop,
+              hopIndex: i,
+              hopCount,
+              hostAlias: input.target.alias,
+              timeout: true
+            })
+          )
         }
         const built = this.buildConnectConfig(hop, remaining, tunnelSock)
         if (!built.config) {
-          return failStep(i, role, hop, endpoint, stepStart, built.error ?? '配置无效')
+          return failStep(
+            i,
+            role,
+            hop,
+            endpoint,
+            stepStart,
+            configFailureForHop({
+              role,
+              hop,
+              hopIndex: i,
+              hopCount,
+              hostAlias: input.target.alias,
+              reason: built.error ?? '配置无效'
+            })
+          )
         }
 
         try {
@@ -1543,7 +1867,21 @@ export class SshManager extends ShellSessionManager {
             latencyMs: Date.now() - stepStart
           })
         } catch (error) {
-          return failStep(i, role, hop, endpoint, stepStart, this.formatSshError(error))
+          return failStep(
+            i,
+            role,
+            hop,
+            endpoint,
+            stepStart,
+            connectFailureForHop({
+              role,
+              hop,
+              hopIndex: i,
+              hopCount,
+              hostAlias: input.target.alias,
+              error
+            })
+          )
         }
       }
 

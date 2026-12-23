@@ -11,6 +11,7 @@ import type {
   PortForwardCreateResult,
   PortForwardUpdateEvent
 } from '@shared/ipc'
+import type { SshFailureDetail, SshSecretOverride } from '@shared/ssh-errors'
 import type { HostRecord, PortForwardDirection, PortForwardRecord } from '@shared/types'
 
 export interface ForwardConnectionOptions {
@@ -20,6 +21,7 @@ export interface ForwardConnectionOptions {
   direct?: boolean
   allHosts?: HostRecord[]
   timeoutMs?: number
+  secretOverride?: SshSecretOverride
 }
 
 export type OpenDedicatedForwardClient = (
@@ -27,7 +29,7 @@ export type OpenDedicatedForwardClient = (
   options: ForwardConnectionOptions
 ) => Promise<
   | { ok: true; client: Client; close: () => void }
-  | { ok: false; error: string }
+  | { ok: false; error: string; failure?: SshFailureDetail }
 >
 
 interface ManagedPortForward {
@@ -121,7 +123,8 @@ export class PortForwardManager {
     host: HostRecord,
     input: CreatePortForwardInput,
     allHosts: HostRecord[] = [],
-    connectTimeoutMs?: number
+    connectTimeoutMs?: number,
+    secretOverride?: SshSecretOverride
   ): Promise<PortForwardCreateResult> {
     const normalized = normalizePortForwardInput(input)
     if (!normalized.ok) return { ok: false, error: normalized.error }
@@ -160,6 +163,7 @@ export class PortForwardManager {
       ...(input.accountId ? { accountId: input.accountId } : {}),
       ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
       ...(input.direct !== undefined ? { direct: input.direct } : {}),
+      ...(secretOverride ? { secretOverride } : {}),
       allHosts,
       timeoutMs:
         typeof connectTimeoutMs === 'number' && Number.isFinite(connectTimeoutMs)
@@ -170,7 +174,10 @@ export class PortForwardManager {
       this.removeForward(id)
       return {
         ok: false,
-        error: `无法连接 SSH 主机 ${host.alias}：${opened.error}`
+        error: opened.failure
+          ? opened.error
+          : `无法连接 SSH 主机 ${host.alias}：${opened.error}`,
+        ...(opened.failure ? { failure: opened.failure } : {})
       }
     }
     if (managed.closed || this.forwards.get(id) !== managed) {

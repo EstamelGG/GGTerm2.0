@@ -4,6 +4,7 @@ import type {
   TestHostConnectionInput,
   TestHostConnectionResult
 } from './ipc'
+import { createSshFailure, formatSshFailure } from './ssh-errors'
 
 export interface SimulatedTestOptions {
   /** Base delay in ms per hop step (keeps preview tests visibly progressive). */
@@ -34,6 +35,23 @@ export async function runSimulatedConnectionTest(
     error: string,
     latencyMs = 0
   ): TestHostConnectionResult => {
+    const isTimeout = error === '连接超时'
+    const isMissingCredential = error === '未填密码'
+    const failure = createSshFailure({
+      code: isTimeout ? 'timeout' : isMissingCredential ? 'auth_failed' : 'config_invalid',
+      reason: error,
+      retryable: isTimeout,
+      stage: isMissingCredential
+        ? 'config'
+        : role === 'hop'
+          ? 'hop_connect'
+          : 'target_connect',
+      ...(role === 'hop'
+        ? { hopIndex: index, hopCount: hops.length, hopAlias: hop.alias }
+        : { hostAlias: hop.alias }),
+      endpoint,
+      username: hop.username
+    })
     steps.push({
       index,
       role,
@@ -42,13 +60,15 @@ export async function runSimulatedConnectionTest(
       username: hop.username,
       ok: false,
       latencyMs,
-      error
+      error: failure.reason,
+      failure
     })
     return {
       ok: false,
       totalMs: steps.reduce((sum, s) => sum + s.latencyMs, 0),
       steps,
-      summary: `${hop.alias}: ${error}`,
+      summary: formatSshFailure(failure),
+      failure,
       isSimulated: true
     }
   }

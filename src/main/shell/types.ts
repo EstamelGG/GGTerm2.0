@@ -1,3 +1,5 @@
+import type { SshFailureDetail } from '@shared/ssh-errors'
+
 export interface ShellSessionOutput {
   output: string
   closed: boolean
@@ -47,6 +49,7 @@ export interface UnifiedExecResult {
   hostAlias: string
   error?: string
   errorKind?: ExecErrorKind
+  failure?: SshFailureDetail
 }
 
 export interface UnifiedExecSessionSummary {

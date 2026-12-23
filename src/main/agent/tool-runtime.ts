@@ -37,6 +37,8 @@ import type {
   SubAgentParentContext
 } from './subagent-manager'
 import type { UserChoiceGate } from './user-choice-gate'
+import type { SecretGate } from './secret-gate'
+import type { SshSecretOverride } from '@shared/ssh-errors'
 
 const MAX_SUMMARY_CHARS = 800
 const MAX_LIVE_OUTPUT_CHARS = 12_000
@@ -65,6 +67,7 @@ export interface AgentToolRuntimeDeps {
   browserOwnerKey: string
   approvalGate: ApprovalGate
   userChoiceGate?: UserChoiceGate
+  secretGate?: SecretGate
   model: LanguageModel
   approvalPolicy: ApprovalPolicy
   getApprovalPolicy?: () => ApprovalPolicy
@@ -344,6 +347,36 @@ export class AgentToolExecutor {
       this.authorizedHosts.has(hostId) ||
       this.deps.approvalGate.isHostTemporarilyAuthorized(this.deps.threadId, hostId)
     )
+  }
+
+  resolveSecretForUse(
+    secretId: string | undefined,
+    defaultHostId?: string
+  ): { ok: true; secretOverride?: SshSecretOverride } | ToolFailure {
+    const id = secretId?.trim()
+    if (!id) return { ok: true }
+    const gate = this.deps.secretGate
+    if (!gate) {
+      return { ok: false, error: '当前执行环境不支持安全密码输入。' }
+    }
+    const hostIds = this.listHostsForExecution().map((host) => host.id)
+    const resolved = gate.resolveForUse(id, {
+      threadId: this.deps.threadId,
+      ...(defaultHostId ? { defaultHostId } : {}),
+      allowedHostIds: hostIds
+    })
+    if (!resolved.ok) return { ok: false, error: resolved.error }
+    if (!this.isHostAuthorized(resolved.hostId)) {
+      return { ok: false, error: '该密码凭据关联的主机未授权访问。' }
+    }
+    return {
+      ok: true,
+      secretOverride: {
+        hostId: resolved.hostId,
+        ...(resolved.username ? { username: resolved.username } : {}),
+        password: resolved.password
+      }
+    }
   }
 
   isHostLongTermAuthorized(hostId: string): boolean {

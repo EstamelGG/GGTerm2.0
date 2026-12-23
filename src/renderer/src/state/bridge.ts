@@ -27,6 +27,8 @@ import type {
   PortForwardCreateResult,
   PortForwardUpdateEvent,
   ReadRemoteFileInput,
+  SecretResponseInput,
+  SecretResponseResult,
   SendMessageInput,
   ShellLocalStartInput,
   ShellResizeInput,
@@ -1086,6 +1088,12 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         ...(isCustom ? {} : { selectedOptionId })
       }
     },
+    respondSecret: async (
+      _input: SecretResponseInput
+    ): Promise<SecretResponseResult> => ({
+      accepted: false,
+      error: '浏览器预览模式不支持安全密码输入，请在桌面端使用。'
+    }),
     updateApprovalPolicy: async () => ({ ok: true }),
     toggleSubAgentPause: async (runId: string) => {
       let updated: SubAgentRun | null = null

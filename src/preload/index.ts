@@ -28,6 +28,7 @@ import {
   type PortForwardCloseResult,
   type PortForwardCreateResult,
   type ReadRemoteFileInput,
+  type SecretResponseInput,
   type SendMessageInput,
   type ShellLocalStartInput,
   type ShellRemoteStartInput,
@@ -146,6 +147,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.APPROVAL_DECIDE, input),
   respondUserChoice: (input: UserChoiceResponseInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.USER_CHOICE_RESPOND, input),
+  respondSecret: (input: SecretResponseInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.SECRET_RESPOND, input),
   updateApprovalPolicy: (input: UpdateAgentApprovalPolicyInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.AGENT_APPROVAL_POLICY_UPDATE, input),
   toggleSubAgentPause: (runId: string) =>

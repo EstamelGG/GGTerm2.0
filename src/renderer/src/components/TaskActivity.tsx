@@ -19,6 +19,7 @@ import {
 type TextPart = Extract<MessagePart, { type: 'text' }>
 type SubAgentPart = Extract<MessagePart, { type: 'subagent-summary' }>
 type UserChoicePart = Extract<MessagePart, { type: 'user-choice-request' }>
+type SecretRequestPart = Extract<MessagePart, { type: 'secret-request' }>
 type TopologyPart = Extract<MessagePart, { type: 'topology' }>
 type ChartPart = Extract<MessagePart, { type: 'chart' }>
 interface ProcessSegment {
@@ -40,6 +41,7 @@ type Step =
   | SteeringPart
   | SubAgentPart
   | UserChoicePart
+  | SecretRequestPart
   | Extract<MessagePart, { type: 'context-compaction' }>
   | ProcessGroup
 type TimelineItem = Step | TopologyPart | ChartPart
@@ -54,6 +56,7 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
   let failedCount = 0
   let pendingApproval = false
   let pendingChoice = false
+  let pendingSecret = false
   let busy = false
   let thinking = true
   const flushAnswer = () => {
@@ -110,6 +113,15 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
       }
       continue
     }
+    if (part.type === 'secret-request') {
+      steps.push(part)
+      timeline.push(part)
+      if (part.status === 'pending') {
+        pendingSecret = true
+        busy = true
+      }
+      continue
+    }
     if (part.status === 'pending') {
       pendingApproval = true
       continue
@@ -150,7 +162,8 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
     }
   }
   let status: string | null = null
-  if (pendingChoice) status = '等待你的选择'
+  if (pendingSecret) status = '等待输入密码'
+  else if (pendingChoice) status = '等待你的选择'
   else if (pendingApproval) status = '等待确认'
   // Keep the thinking indicator mounted while a tool is running as well. Tool
   // calls are part of the model's current turn, and removing this row between
@@ -181,6 +194,7 @@ interface TaskActivityProps {
   renderSteering: (part: SteeringPart) => ReactNode
   renderSubAgents: (part: SubAgentPart) => ReactNode
   renderUserChoice: (part: UserChoicePart) => ReactNode
+  renderSecretRequest: (part: SecretRequestPart) => ReactNode
   onOpenAuditDrawer: (hostId?: string) => void
   onOpenExecSessionView: (sessionId: string) => void
 }
@@ -329,6 +343,7 @@ export function TaskActivity({
   renderSteering,
   renderSubAgents,
   renderUserChoice,
+  renderSecretRequest,
   onOpenAuditDrawer,
   onOpenExecSessionView
 }: TaskActivityProps) {
@@ -367,6 +382,8 @@ export function TaskActivity({
         return renderSubAgents(item)
       case 'user-choice-request':
         return renderUserChoice(item)
+      case 'secret-request':
+        return renderSecretRequest(item)
       case 'context-compaction':
         return <ContextCompactionNotice key={item.id} part={item} />
       case 'process':

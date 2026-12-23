@@ -51,6 +51,8 @@ import type {
   ComposerPredictInput,
   ComposerPredictResult,
   ContextUsageProfile,
+  SecretResponsePayload,
+  SecretResponseResult,
   UserChoiceResponsePayload,
   UserChoiceResponseResult
 } from '@shared/ipc'
@@ -114,6 +116,7 @@ import { SessionSummaryButton } from './SessionSummaryButton'
 import { AiDebugTool } from './AiDebugTool'
 import { TaskActivity } from './TaskActivity'
 import { UserChoiceCard } from './UserChoiceCard'
+import { SecretPromptModal, SecretRequestCard } from './SecretRequest'
 import { VirtualMessageList } from './VirtualMessageList'
 import { useDismissable } from '../hooks/useDismissable'
 import { getBridge } from '../state/bridge'
@@ -197,6 +200,11 @@ interface CenterStageProps {
     toolCallId: string,
     payload: UserChoiceResponsePayload
   ) => Promise<UserChoiceResponseResult>
+  onRespondSecret: (
+    messageId: string,
+    toolCallId: string,
+    payload: SecretResponsePayload
+  ) => Promise<SecretResponseResult>
   onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
   onCancelComposerPrediction?: (
     input: ComposerPredictCancelInput
@@ -449,6 +457,7 @@ export function CenterStage({
   onOpenSettings,
   onDecideApprovals,
   onRespondUserChoice,
+  onRespondSecret,
   onPredictComposer,
   onCancelComposerPrediction
 }: CenterStageProps) {
@@ -984,6 +993,12 @@ export function CenterStage({
             .filter(Boolean)
             .join('\n')
           buckets.tools += estimateTextTokens(section)
+        } else if (part.type === 'secret-request') {
+          buckets.conversation += estimateTextTokens(
+            [part.title ?? '', part.question, part.hostAlias ?? '', part.username ?? '']
+              .filter(Boolean)
+              .join(' ')
+          )
         } else if (part.type === 'subagent-summary') {
           buckets.subagents += estimateTextTokens(`[子任务摘要] ${part.label}`)
         }
@@ -1095,6 +1110,20 @@ export function CenterStage({
       }
     }
     return items
+  }, [messages])
+
+  const pendingSecretRequest = useMemo(() => {
+    for (let messageIndex = messages.length - 1; messageIndex >= 0; messageIndex -= 1) {
+      const message = messages[messageIndex]
+      if (!message || message.role !== 'assistant') continue
+      for (let partIndex = message.parts.length - 1; partIndex >= 0; partIndex -= 1) {
+        const part = message.parts[partIndex]
+        if (part?.type === 'secret-request' && part.status === 'pending') {
+          return { messageId: message.id, part }
+        }
+      }
+    }
+    return null
   }, [messages])
 
   const handleCopyCommand = (id: string, command: string) => {
@@ -1949,6 +1978,9 @@ export function CenterStage({
                           onRespondUserChoice(msg.id, part.toolCallId, payload)
                         }
                       />
+                    )}
+                    renderSecretRequest={(part) => (
+                      <SecretRequestCard key={part.id} part={part} />
                     )}
                   />
                   {!msg.isStreaming &&
@@ -3138,6 +3170,27 @@ export function CenterStage({
           </div>
         </div>
       </div>
+      <SecretPromptModal
+        part={pendingSecretRequest?.part ?? null}
+        onSubmit={(value) =>
+          pendingSecretRequest
+            ? onRespondSecret(
+                pendingSecretRequest.messageId,
+                pendingSecretRequest.part.toolCallId,
+                { value }
+              )
+            : Promise.resolve({ accepted: false, error: '该密码请求已失效。' })
+        }
+        onCancel={() =>
+          pendingSecretRequest
+            ? onRespondSecret(
+                pendingSecretRequest.messageId,
+                pendingSecretRequest.part.toolCallId,
+                { cancelled: true }
+              )
+            : undefined
+        }
+      />
       <ImageLightbox image={imagePreview} onClose={() => setImagePreview(null)} />
     </main>
   )
