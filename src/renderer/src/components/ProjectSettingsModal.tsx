@@ -1077,7 +1077,7 @@ export function ProjectSettingsModal({
               role="dialog"
               aria-modal="true"
               aria-labelledby="project-command-dialog-title"
-              className="@container flex max-h-[min(600px,88dvh)] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+              className="@container flex max-h-[min(600px,88dvh)] w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
               style={{ boxShadow: 'var(--shadow-popover)' }}
             >
               <div className="flex shrink-0 items-center justify-between px-5 pb-3 pt-4">
@@ -1099,72 +1099,16 @@ export function ProjectSettingsModal({
 
               <div className="flex min-h-0 flex-1 flex-col gap-3.5 overflow-y-auto overscroll-contain px-5 pb-4">
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="project-command-name"
-                    className="block text-[13px] font-medium text-[var(--ink-primary)]"
-                  >
-                    指令名称
-                  </label>
-                  <div className="flex items-start gap-2.5">
-                    <div className="min-w-0 flex-1 space-y-1.5">
-                      <div
-                        className={`flex h-10 items-center overflow-hidden rounded-xl border bg-[var(--bg-canvas)] transition-colors focus-within:ring-2 ${
-                          visibleCustomCommandNameError
-                            ? 'border-[var(--status-err-dot)] focus-within:ring-[var(--status-err-dot)]/15'
-                            : 'border-[var(--border-hairline)] focus-within:border-[var(--accent)] focus-within:ring-[var(--accent)]/20'
-                        }`}
-                      >
-                        <span className="pl-3 font-mono text-[14px] text-[var(--accent-link)]">
-                          /
-                        </span>
-                        <input
-                          ref={customCommandNameRef}
-                          id="project-command-name"
-                          type="text"
-                          autoFocus
-                          value={customCommandEditor.command}
-                          aria-invalid={Boolean(visibleCustomCommandNameError)}
-                          aria-describedby={
-                            visibleCustomCommandNameError
-                              ? 'project-command-name-error'
-                              : 'project-command-name-help'
-                          }
-                          onChange={(event) => {
-                            setCustomCommandEditor((prev) =>
-                              prev
-                                ? {
-                                    ...prev,
-                                    command: event.target.value
-                                      .replace(/^\//, '')
-                                      .toLowerCase()
-                                  }
-                                : prev
-                            )
-                            setCustomCommandTouched((prev) =>
-                              prev.name ? prev : { ...prev, name: true }
-                            )
-                            setSaveError(null)
-                          }}
-                          onBlur={() =>
-                            setCustomCommandTouched((prev) =>
-                              prev.name ? prev : { ...prev, name: true }
-                            )
-                          }
-                          placeholder="deploy_web"
-                          spellCheck={false}
-                          className="h-full min-w-0 flex-1 bg-transparent px-2 font-mono text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:outline-none"
-                        />
-                      </div>
-                      <div
-                        id="project-command-name-help"
-                        className="text-[11.5px] leading-relaxed text-[var(--ink-secondary)]"
-                      >
-                        以字母开头，支持字母、数字、下划线和连字符，最多 32 个字符；不可与系统指令重名。
-                      </div>
-                    </div>
+                  <div className="flex items-start justify-between gap-3">
+                    <label
+                      htmlFor="project-command-name"
+                      className="shrink-0 text-[13px] font-medium text-[var(--ink-primary)]"
+                    >
+                      指令名称
+                    </label>
                     <div
                       aria-live="polite"
-                      className="flex min-h-10 w-[160px] shrink-0 items-center text-[11.5px] leading-[1.35] text-[var(--ink-secondary)]"
+                      className="min-w-0 text-right text-[11.5px] leading-snug text-[var(--ink-secondary)]"
                     >
                       {visibleCustomCommandNameError ? (
                         <span
@@ -1180,6 +1124,60 @@ export function ProjectSettingsModal({
                         </span>
                       )}
                     </div>
+                  </div>
+                  <div
+                    className={`flex h-10 w-full items-center overflow-hidden rounded-xl border bg-[var(--bg-canvas)] transition-colors focus-within:ring-2 ${
+                      visibleCustomCommandNameError
+                        ? 'border-[var(--status-err-dot)] focus-within:ring-[var(--status-err-dot)]/15'
+                        : 'border-[var(--border-hairline)] focus-within:border-[var(--accent)] focus-within:ring-[var(--accent)]/20'
+                    }`}
+                  >
+                    <span className="pl-3 font-mono text-[14px] text-[var(--accent-link)]">
+                      /
+                    </span>
+                    <input
+                      ref={customCommandNameRef}
+                      id="project-command-name"
+                      type="text"
+                      autoFocus
+                      value={customCommandEditor.command}
+                      aria-invalid={Boolean(visibleCustomCommandNameError)}
+                      aria-describedby={
+                        visibleCustomCommandNameError
+                          ? 'project-command-name-error'
+                          : 'project-command-name-help'
+                      }
+                      onChange={(event) => {
+                        setCustomCommandEditor((prev) =>
+                          prev
+                            ? {
+                                ...prev,
+                                command: event.target.value
+                                  .replace(/^\//, '')
+                                  .toLowerCase()
+                              }
+                            : prev
+                        )
+                        setCustomCommandTouched((prev) =>
+                          prev.name ? prev : { ...prev, name: true }
+                        )
+                        setSaveError(null)
+                      }}
+                      onBlur={() =>
+                        setCustomCommandTouched((prev) =>
+                          prev.name ? prev : { ...prev, name: true }
+                        )
+                      }
+                      placeholder="deploy_web"
+                      spellCheck={false}
+                      className="h-full min-w-0 flex-1 bg-transparent px-2 font-mono text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:outline-none"
+                    />
+                  </div>
+                  <div
+                    id="project-command-name-help"
+                    className="text-[11.5px] leading-relaxed text-[var(--ink-secondary)]"
+                  >
+                    以字母开头，支持字母、数字、下划线和连字符，最多 32 个字符；不可与系统指令重名。
                   </div>
                 </div>
 
@@ -1210,49 +1208,16 @@ export function ProjectSettingsModal({
                 </div>
 
                 <div className="space-y-1.5">
-                  <label
-                    htmlFor="project-command-prompt"
-                    className="block text-[13px] font-medium text-[var(--ink-primary)]"
-                  >
-                    指令提示词
-                  </label>
-                  <div className="flex items-start gap-2.5">
-                    <textarea
-                      ref={customCommandPromptRef}
-                      id="project-command-prompt"
-                      value={customCommandEditor.prompt}
-                      rows={7}
-                      aria-invalid={Boolean(visibleCustomCommandPromptError)}
-                      aria-describedby={
-                        visibleCustomCommandPromptError
-                          ? 'project-command-prompt-error'
-                          : undefined
-                      }
-                      onChange={(event) => {
-                        setCustomCommandEditor((prev) =>
-                          prev ? { ...prev, prompt: event.target.value } : prev
-                        )
-                        setCustomCommandTouched((prev) =>
-                          prev.prompt ? prev : { ...prev, prompt: true }
-                        )
-                        setSaveError(null)
-                      }}
-                      onBlur={() =>
-                        setCustomCommandTouched((prev) =>
-                          prev.prompt ? prev : { ...prev, prompt: true }
-                        )
-                      }
-                      placeholder="例如：按项目部署流程发布 Web 服务，先检查目标主机现状与变更差异，再执行上传和服务重载，并验证健康状态。"
-                      spellCheck={false}
-                      className={`min-h-[160px] min-w-0 flex-1 resize-none rounded-xl border bg-[var(--bg-canvas)] px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:outline-none focus:ring-2 ${
-                        visibleCustomCommandPromptError
-                          ? 'border-[var(--status-err-dot)] focus:ring-[var(--status-err-dot)]/15'
-                          : 'border-[var(--border-hairline)] focus:border-[var(--accent)] focus:ring-[var(--accent)]/20'
-                      }`}
-                    />
+                  <div className="flex items-start justify-between gap-3">
+                    <label
+                      htmlFor="project-command-prompt"
+                      className="shrink-0 text-[13px] font-medium text-[var(--ink-primary)]"
+                    >
+                      指令提示词
+                    </label>
                     <div
                       aria-live="polite"
-                      className="min-h-[160px] w-[160px] shrink-0 pt-2.5 text-[11.5px] leading-[1.35] text-[var(--ink-secondary)]"
+                      className="min-w-0 text-right text-[11.5px] leading-snug text-[var(--ink-secondary)]"
                     >
                       {visibleCustomCommandPromptError ? (
                         <span
@@ -1269,6 +1234,39 @@ export function ProjectSettingsModal({
                       )}
                     </div>
                   </div>
+                  <textarea
+                    ref={customCommandPromptRef}
+                    id="project-command-prompt"
+                    value={customCommandEditor.prompt}
+                    rows={7}
+                    aria-invalid={Boolean(visibleCustomCommandPromptError)}
+                    aria-describedby={
+                      visibleCustomCommandPromptError
+                        ? 'project-command-prompt-error'
+                        : undefined
+                    }
+                    onChange={(event) => {
+                      setCustomCommandEditor((prev) =>
+                        prev ? { ...prev, prompt: event.target.value } : prev
+                      )
+                      setCustomCommandTouched((prev) =>
+                        prev.prompt ? prev : { ...prev, prompt: true }
+                      )
+                      setSaveError(null)
+                    }}
+                    onBlur={() =>
+                      setCustomCommandTouched((prev) =>
+                        prev.prompt ? prev : { ...prev, prompt: true }
+                      )
+                    }
+                    placeholder="例如：按项目部署流程发布 Web 服务，先检查目标主机现状与变更差异，再执行上传和服务重载，并验证健康状态。"
+                    spellCheck={false}
+                    className={`min-h-[160px] w-full resize-none rounded-xl border bg-[var(--bg-canvas)] px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:outline-none focus:ring-2 ${
+                      visibleCustomCommandPromptError
+                        ? 'border-[var(--status-err-dot)] focus:ring-[var(--status-err-dot)]/15'
+                        : 'border-[var(--border-hairline)] focus:border-[var(--accent)] focus:ring-[var(--accent)]/20'
+                    }`}
+                  />
                 </div>
               </div>
 
