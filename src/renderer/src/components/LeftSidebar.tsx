@@ -2194,7 +2194,9 @@ export function LeftSidebar({
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
-                <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+                  <EditPencilIcon size={13} className="text-[var(--ink-secondary)]" />
+                </span>
                 <span>编辑</span>
               </button>
             )}
@@ -2208,11 +2210,13 @@ export function LeftSidebar({
                 }}
                 className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
-                {projectMenuAllPinned ? (
-                  <PinOffIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                ) : (
-                  <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-                )}
+                <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+                  {projectMenuAllPinned ? (
+                    <PinOffIcon size={13} className="text-[var(--ink-secondary)]" />
+                  ) : (
+                    <PinIcon size={13} className="text-[var(--ink-secondary)]" />
+                  )}
+                </span>
                 <span>
                   {projectMenuIsMulti
                     ? projectMenuAllPinned
@@ -2234,11 +2238,13 @@ export function LeftSidebar({
               }}
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
-              {projectMenuAllArchived ? (
-                <ArchiveRestoreIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-              ) : (
-                <ArchiveIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-              )}
+              <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+                {projectMenuAllArchived ? (
+                  <ArchiveRestoreIcon size={13} className="text-[var(--ink-secondary)]" />
+                ) : (
+                  <ArchiveIcon size={13} className="text-[var(--ink-secondary)]" />
+                )}
+              </span>
               <span>
                 {projectMenuIsMulti
                   ? projectMenuAllArchived
@@ -2261,7 +2267,9 @@ export function LeftSidebar({
                   }}
                   className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg)]"
                 >
-                  <TrashIcon size={13} className="shrink-0" />
+                  <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
+                    <TrashIcon size={13} />
+                  </span>
                   <span>
                     {projectMenuIsMulti
                       ? `永久删除 ${projectMenuTargets.length} 个项目`
