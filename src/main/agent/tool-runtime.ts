@@ -179,6 +179,79 @@ function summarizeValue(value: unknown): string {
   }
 }
 
+function sanitizeDisplayValue(
+  value: unknown,
+  depth = 0,
+  seen = new WeakSet<object>()
+): unknown {
+  if (depth > 6) return '[嵌套层级过深]'
+  if (typeof value === 'bigint') return value.toString()
+  if (value === null || typeof value !== 'object') return value
+  if (seen.has(value)) return '[循环引用]'
+  seen.add(value)
+  try {
+    if (Array.isArray(value)) {
+      return value
+        .slice(0, 200)
+        .map((item) => sanitizeDisplayValue(item, depth + 1, seen))
+    }
+    const sanitized: Record<string, unknown> = {}
+    for (const [key, item] of Object.entries(value as Record<string, unknown>)) {
+      if (key === 'imageBase64') continue
+      sanitized[key] = sanitizeDisplayValue(item, depth + 1, seen)
+    }
+    return sanitized
+  } finally {
+    seen.delete(value)
+  }
+}
+
+function formatToolResultOutputForUi(result: unknown): string | null {
+  if (typeof result === 'string') {
+    return result.trim() ? truncateText(result, MAX_LIVE_OUTPUT_CHARS) : null
+  }
+  if (!result || typeof result !== 'object' || Array.isArray(result)) return null
+  const record = result as Record<string, unknown>
+  if (record.ok === false) return null
+  for (const key of ['text', 'content', 'formatted', 'snapshot'] as const) {
+    const value = record[key]
+    if (typeof value === 'string' && value.trim()) {
+      return truncateText(value, MAX_LIVE_OUTPUT_CHARS)
+    }
+  }
+  const output = [record.stdout, record.output]
+    .filter((value): value is string => typeof value === 'string' && value.trim().length > 0)
+    .join('\n')
+  const stderr =
+    typeof record.stderr === 'string' && record.stderr.trim() ? record.stderr : ''
+  if (output || stderr) {
+    return truncateText([output, stderr].filter(Boolean).join('\n'), MAX_LIVE_OUTPUT_CHARS)
+  }
+  if ('state' in record && 'running' in record) return null
+  const displayRecord: Record<string, unknown> = {}
+  for (const [key, value] of Object.entries(record)) {
+    if (
+      key === 'ok' ||
+      key === 'summary' ||
+      key === 'message' ||
+      key === 'imageBase64' ||
+      value === undefined
+    ) {
+      continue
+    }
+    displayRecord[key] = sanitizeDisplayValue(value)
+  }
+  if (Object.keys(displayRecord).length === 0) return null
+  try {
+    const json = JSON.stringify(displayRecord, null, 2)
+    return json && json !== '{}'
+      ? truncateText(json, MAX_LIVE_OUTPUT_CHARS)
+      : null
+  } catch {
+    return null
+  }
+}
+
 interface ResultOutcome {
   status: 'running' | 'completed' | 'failed' | 'cancelled'
   running: boolean
@@ -1009,6 +1082,8 @@ export class AgentToolExecutor {
             ? '操作完成'
             : '执行失败')
     const summaryForUi = truncateText(rawSummary, MAX_SUMMARY_CHARS)
+    const partOutput =
+      liveOutput || (toolOk ? formatToolResultOutputForUi(result) : '')
     const auditOutput: AuditOutputDetails = collectedOutput
       ? {
           preview: rawSummary,
@@ -1064,7 +1139,7 @@ export class AgentToolExecutor {
             : 'failed',
         resultSummary: summaryForUi,
         ...(finalExecSessionId ? { execSessionId: finalExecSessionId } : {}),
-        ...(liveOutput ? { liveOutput } : {}),
+        ...(partOutput ? { liveOutput: partOutput } : {}),
         ...(resultExitCode !== undefined ? { exitCode: resultExitCode } : {}),
         ...(effectiveOutcome.status === 'running' ? { background: true } : {})
       })
@@ -1075,7 +1150,7 @@ export class AgentToolExecutor {
         resultSummary: summaryForUi,
         ...(finalExecSessionId ? { execSessionId: finalExecSessionId } : {}),
         ...(resultExitCode !== undefined ? { exitCode: resultExitCode } : {}),
-        ...(liveOutput ? { liveOutput } : {}),
+        ...(partOutput ? { liveOutput: partOutput } : {}),
         ...(effectiveOutcome.status === 'running' ? { background: true } : {})
       })
     }
