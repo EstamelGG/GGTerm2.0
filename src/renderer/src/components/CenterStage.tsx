@@ -1711,12 +1711,12 @@ export function CenterStage({
                       <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-link)]">
                         <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
                       </span>
-                      <span className="min-w-0">
-                        <span className="flex items-center gap-1.5 text-[13px] font-medium leading-snug text-[var(--ink-primary)]">
-                          <span className="font-mono text-[12.5px] text-[var(--accent-link)]">
-                            /{cmd.command}
-                          </span>
-                          <span>{cmd.title}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-mono text-[12px] leading-snug text-[var(--accent-link)]">
+                          /{cmd.command}
+                        </span>
+                        <span className="mt-0.5 block text-[13px] font-medium leading-snug text-[var(--ink-primary)]">
+                          {cmd.title}
                         </span>
                         <span className="mt-0.5 block text-[12px] leading-snug text-[var(--ink-secondary)]">
                           {cmd.description}
