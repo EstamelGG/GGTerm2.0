@@ -22,6 +22,7 @@ import {
   type BrowserShortcutAction
 } from '@shared/browser-shortcuts'
 import {
+  BROWSER_AUTOFILL_ANCHOR_CHANNEL,
   BROWSER_LOGIN_CAPTURE_CHANNEL,
   buildBrowserCredentialFillScript,
   normalizeBrowserCredentialOrigin,
@@ -100,6 +101,12 @@ interface WebviewEvent extends Event {
 interface WebviewIpcEvent extends Event {
   channel: string
   args: unknown[]
+}
+
+interface BrowserAutofillAnchorState {
+  inputKind: 'username' | 'password'
+  rect: { x: number; y: number; width: number; height: number }
+  viewport: { width: number; height: number }
 }
 
 function isCertificateError(errorCode?: number, errorDescription?: string): boolean {
@@ -207,12 +214,15 @@ export function BrowserPane({
     username: string
     password: string
   } | null>(null)
+  const [autofillAnchor, setAutofillAnchor] =
+    useState<BrowserAutofillAnchorState | null>(null)
   const [credentialNotice, setCredentialNotice] = useState<{
     tone: 'ok' | 'error'
     message: string
   } | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
+  const paneRootRef = useRef<HTMLDivElement>(null)
   const addressInputRef = useRef<HTMLInputElement>(null)
   const lockOverlayRef = useRef<HTMLDivElement>(null)
   const webviewRef = useRef<WebviewElement | null>(null)
@@ -221,6 +231,7 @@ export function BrowserPane({
   const credentialRequestSeqRef = useRef(0)
   const credentialDialogOpenRef = useRef(false)
   const credentialsRef = useRef<BrowserCredential[]>([])
+  const suppressAutofillUntilRef = useRef(0)
   const activeOriginRef = useRef<string | null>(null)
   const credentialNoticeTimerRef = useRef<number | null>(null)
   const desiredUrlRef = useRef(normalizedUrl ?? '')
@@ -305,12 +316,14 @@ export function BrowserPane({
     if (isActive) return
     setCredentialDialogOpen(false)
     setLoginCapture(null)
+    setAutofillAnchor(null)
   }, [isActive])
 
   useEffect(() => {
     if (!agentLocked) return
     setCredentialDialogOpen(false)
     setLoginCapture(null)
+    setAutofillAnchor(null)
   }, [agentLocked])
 
   useEffect(() => {
@@ -492,6 +505,7 @@ export function BrowserPane({
       currentUrlRef.current = resolved
       setCurrentUrl(resolved)
       setAddressInput(resolved)
+      setAutofillAnchor(null)
       syncHistoryState()
       if (resolved !== 'about:blank') {
         onNavigateRef.current(resolved, formatBrowserTabTitle(resolved))
@@ -546,6 +560,7 @@ export function BrowserPane({
       tryRegisterView()
       setIsLoading(true)
       setLoadError(null)
+      setAutofillAnchor(null)
     }
 
     const handleStopLoading = () => {
@@ -593,8 +608,72 @@ export function BrowserPane({
     const handleIpcMessage = (event: Event) => {
       if (disposed) return
       const detail = event as WebviewIpcEvent
-      if (detail.channel !== BROWSER_LOGIN_CAPTURE_CHANNEL) return
       const payload = detail.args[0]
+      if (detail.channel === BROWSER_AUTOFILL_ANCHOR_CHANNEL) {
+        if (!payload || typeof payload !== 'object') return
+        const record = payload as Record<string, unknown>
+        if (record.visible !== true) {
+          setAutofillAnchor(null)
+          return
+        }
+        if (
+          agentLockedRef.current ||
+          performance.now() < suppressAutofillUntilRef.current
+        ) {
+          setAutofillAnchor(null)
+          return
+        }
+        const currentOrigin = getUrlOrigin(currentUrlRef.current)
+        if (!currentOrigin) {
+          setAutofillAnchor(null)
+          return
+        }
+        const rect = record.rect
+        const viewport = record.viewport
+        if (
+          !rect ||
+          typeof rect !== 'object' ||
+          !viewport ||
+          typeof viewport !== 'object'
+        ) {
+          return
+        }
+        const rectRecord = rect as Record<string, unknown>
+        const viewportRecord = viewport as Record<string, unknown>
+        const values = [
+          rectRecord.x,
+          rectRecord.y,
+          rectRecord.width,
+          rectRecord.height,
+          viewportRecord.width,
+          viewportRecord.height
+        ]
+        if (
+          values.some((value) => typeof value !== 'number' || !Number.isFinite(value)) ||
+          Number(rectRecord.width) <= 0 ||
+          Number(rectRecord.height) <= 0 ||
+          Number(viewportRecord.width) <= 0 ||
+          Number(viewportRecord.height) <= 0
+        ) {
+          setAutofillAnchor(null)
+          return
+        }
+        setAutofillAnchor({
+          inputKind: record.inputKind === 'password' ? 'password' : 'username',
+          rect: {
+            x: Number(rectRecord.x),
+            y: Number(rectRecord.y),
+            width: Number(rectRecord.width),
+            height: Number(rectRecord.height)
+          },
+          viewport: {
+            width: Number(viewportRecord.width),
+            height: Number(viewportRecord.height)
+          }
+        })
+        return
+      }
+      if (detail.channel !== BROWSER_LOGIN_CAPTURE_CHANNEL) return
       if (!payload || typeof payload !== 'object') return
       const record = payload as Record<string, unknown>
       if (
@@ -619,6 +698,7 @@ export function BrowserPane({
         username,
         password: record.password
       })
+      setAutofillAnchor(null)
       setCredentialDialogOpen(false)
       setLibraryOpen(false)
     }
@@ -757,6 +837,7 @@ export function BrowserPane({
     setCredentialsError(null)
     setLoginCapture(null)
     setCredentialDialogOpen(false)
+    setAutofillAnchor(null)
     if (!activeOrigin || !isElectronRuntime) {
       setCredentialsLoading(false)
       return
@@ -781,6 +862,7 @@ export function BrowserPane({
     closeLibrary()
     setLoginCapture(null)
     setCredentialNotice(null)
+    setAutofillAnchor(null)
     setCredentialDialogOpen(true)
     void refreshCredentials(activeOrigin)
   }
@@ -815,6 +897,8 @@ export function BrowserPane({
       }
       const webview = webviewRef.current
       if (!webview) return { ok: false, error: '网页视图尚未就绪' }
+      suppressAutofillUntilRef.current = performance.now() + 900
+      setAutofillAnchor(null)
       try {
         const raw = await webview.executeJavaScript(
           buildBrowserCredentialFillScript(credential.username, credential.password),
@@ -901,6 +985,7 @@ export function BrowserPane({
     }
     setCredentialDialogOpen(false)
     setLoginCapture(null)
+    setAutofillAnchor(null)
     setLibraryTab('history')
     setConfirmClearHistory(false)
     setLibraryNotice(null)
@@ -1156,9 +1241,62 @@ export function BrowserPane({
         (credential) => credential.username === loginCapture.username
       )
   )
+  const autofillPlacement =
+    autofillAnchor &&
+    !agentLocked &&
+    !credentialDialogOpen &&
+    !libraryOpen &&
+    isElectronRuntime &&
+    activeOriginCredentials.length > 0
+      ? (() => {
+          const container = containerRef.current
+          const paneRoot = paneRootRef.current
+          if (!container || !paneRoot) return null
+          const containerRect = container.getBoundingClientRect()
+          const paneRect = paneRoot.getBoundingClientRect()
+          const containerWidth = containerRect.width
+          const containerHeight = containerRect.height
+          const offsetX = containerRect.left - paneRect.left
+          const offsetY = containerRect.top - paneRect.top
+          const { rect, viewport } = autofillAnchor
+          if (
+            containerWidth <= 0 ||
+            containerHeight <= 0 ||
+            viewport.width <= 0 ||
+            viewport.height <= 0
+          ) {
+            return null
+          }
+          const scaleX = containerWidth / viewport.width
+          const scaleY = containerHeight / viewport.height
+          const width = Math.min(
+            Math.max(rect.width * scaleX, 260),
+            Math.max(220, containerWidth - 16)
+          )
+          const left = Math.min(
+            Math.max(offsetX + 8, offsetX + rect.x * scaleX),
+            offsetX + Math.max(8, containerWidth - width - 8)
+          )
+          const topEdge = offsetY + rect.y * scaleY
+          const bottomEdge = offsetY + (rect.y + rect.height) * scaleY
+          const estimatedHeight =
+            Math.min(activeOriginCredentials.length, 4) * 48 + 42
+          let showAbove = bottomEdge + estimatedHeight + 8 > offsetY + containerHeight
+          if (showAbove && topEdge - estimatedHeight - 6 < offsetY + 8) {
+            showAbove = false
+          }
+          return {
+            left,
+            top: showAbove ? topEdge - 6 : bottomEdge + 6,
+            width,
+            showAbove
+          }
+        })()
+      : null
 
   return (
     <div
+      ref={paneRootRef}
       className="relative flex h-full flex-col bg-[var(--bg-canvas)]"
       onKeyDown={handleKeyDown}
     >
@@ -1584,6 +1722,69 @@ export function BrowserPane({
           style={{ boxShadow: 'var(--shadow-popover)' }}
         >
           {credentialNotice.message}
+        </div>
+      )}
+
+      {autofillPlacement && (
+        <div
+          role="listbox"
+          aria-label="填入已保存的网站账号"
+          className="absolute z-[38] flex flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
+          style={{
+            left: autofillPlacement.left,
+            top: autofillPlacement.top,
+            width: autofillPlacement.width,
+            transform: autofillPlacement.showAbove ? 'translateY(-100%)' : undefined,
+            boxShadow: 'var(--shadow-popover)'
+          }}
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <div className="min-h-0 overflow-y-auto p-1" style={{ maxHeight: 192 }}>
+            {activeOriginCredentials.map((credential) => (
+              <button
+                key={credential.id}
+                type="button"
+                role="option"
+                aria-selected={false}
+                onMouseDown={(event) => event.preventDefault()}
+                onClick={() => {
+                  setAutofillAnchor(null)
+                  void handleFillCredential(credential)
+                }}
+                className="flex w-full min-w-0 items-center gap-2 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+              >
+                <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
+                  <KeyRound size={11} />
+                </span>
+                <span className="min-w-0 flex-1">
+                  <span className="block truncate font-mono text-[12px] font-medium text-[var(--ink-primary)]">
+                    {credential.username}
+                  </span>
+                  <span className="mt-0.5 block font-mono text-[10px] tracking-[0.2em] text-[var(--ink-secondary)]">
+                    ••••••••
+                  </span>
+                </span>
+                <span className="shrink-0 text-[11px] font-medium text-[var(--accent-link)]">
+                  填入
+                </span>
+              </button>
+            ))}
+          </div>
+          <button
+            type="button"
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => {
+              setAutofillAnchor(null)
+              handleToggleCredentials()
+            }}
+            className="flex shrink-0 items-center gap-2 border-t border-[var(--border-hairline)] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+          >
+            <KeyRound size={11} />
+            <span className="min-w-0 flex-1 truncate">管理已保存账号…</span>
+            <span className="shrink-0 font-mono text-[10.5px] tabular-nums opacity-70">
+              {activeOriginCredentials.length}
+            </span>
+          </button>
         </div>
       )}
 

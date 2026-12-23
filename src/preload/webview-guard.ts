@@ -1,7 +1,10 @@
 /// <reference lib="dom" />
 
 import { ipcRenderer, webFrame } from 'electron'
-import { BROWSER_LOGIN_CAPTURE_CHANNEL } from '@shared/browser-credentials'
+import {
+  BROWSER_AUTOFILL_ANCHOR_CHANNEL,
+  BROWSER_LOGIN_CAPTURE_CHANNEL
+} from '@shared/browser-credentials'
 
 // Prevent embedded webview pages from stealing OS window focus or host
 // keyboard focus before any page script executes.
@@ -200,3 +203,156 @@ window.addEventListener(
   },
   true
 )
+
+type AutofillInputKind = 'username' | 'password'
+
+let activeAutofillInput: HTMLInputElement | null = null
+let activeAutofillKind: AutofillInputKind | null = null
+let autofillHideTimer: number | null = null
+let autofillFrame: number | null = null
+
+function clearAutofillHideTimer(): void {
+  if (autofillHideTimer === null) return
+  window.clearTimeout(autofillHideTimer)
+  autofillHideTimer = null
+}
+
+function resolveAutofillTarget(
+  target: EventTarget | null
+): { input: HTMLInputElement; kind: AutofillInputKind } | null {
+  if (!(target instanceof HTMLInputElement) || !isUsableInput(target)) return null
+  if (target.type !== 'password' && !isTextInput(target)) return null
+
+  const scope =
+    target.form ??
+    (target.closest('form') as HTMLFormElement | null) ??
+    document
+  const inputs = Array.from(scope.querySelectorAll<HTMLInputElement>('input'))
+  const passwordInput = inputs.find(
+    (input) => input.type === 'password' && isUsableInput(input)
+  )
+  if (!passwordInput) return null
+  if (target === passwordInput) {
+    return { input: target, kind: 'password' }
+  }
+  return { input: target, kind: 'username' }
+}
+
+function emitAutofillAnchor(
+  visible: boolean,
+  kind?: AutofillInputKind,
+  input?: HTMLInputElement | null
+): void {
+  if (
+    !visible ||
+    !kind ||
+    !input ||
+    !document.contains(input) ||
+    !isUsableInput(input)
+  ) {
+    ipcRenderer.sendToHost(BROWSER_AUTOFILL_ANCHOR_CHANNEL, { visible: false })
+    return
+  }
+  const rect = input.getBoundingClientRect()
+  ipcRenderer.sendToHost(BROWSER_AUTOFILL_ANCHOR_CHANNEL, {
+    visible: true,
+    inputKind: kind,
+    rect: {
+      x: rect.left,
+      y: rect.top,
+      width: rect.width,
+      height: rect.height
+    },
+    viewport: {
+      width: window.innerWidth,
+      height: window.innerHeight
+    }
+  })
+}
+
+function updateAutofillAnchor(): void {
+  if (autofillFrame !== null) return
+  autofillFrame = window.requestAnimationFrame(() => {
+    autofillFrame = null
+    if (!activeAutofillInput || !activeAutofillKind) return
+    if (!document.contains(activeAutofillInput) || !isUsableInput(activeAutofillInput)) {
+      activeAutofillInput = null
+      activeAutofillKind = null
+      emitAutofillAnchor(false)
+      return
+    }
+    emitAutofillAnchor(true, activeAutofillKind, activeAutofillInput)
+  })
+}
+
+function showAutofillAnchor(target: EventTarget | null): void {
+  const resolved = resolveAutofillTarget(target)
+  if (!resolved) {
+    scheduleHideAutofillAnchor()
+    return
+  }
+  clearAutofillHideTimer()
+  activeAutofillInput = resolved.input
+  activeAutofillKind = resolved.kind
+  updateAutofillAnchor()
+}
+
+function scheduleHideAutofillAnchor(delayMs = 140): void {
+  clearAutofillHideTimer()
+  autofillHideTimer = window.setTimeout(() => {
+    autofillHideTimer = null
+    activeAutofillInput = null
+    activeAutofillKind = null
+    emitAutofillAnchor(false)
+  }, delayMs)
+}
+
+window.addEventListener(
+  'focusin',
+  (event) => {
+    showAutofillAnchor(event.target)
+  },
+  true
+)
+
+window.addEventListener(
+  'mousedown',
+  (event) => {
+    if (
+      event.target instanceof HTMLInputElement &&
+      resolveAutofillTarget(event.target)
+    ) {
+      showAutofillAnchor(event.target)
+      return
+    }
+    scheduleHideAutofillAnchor()
+  },
+  true
+)
+
+window.addEventListener(
+  'focusout',
+  () => {
+    scheduleHideAutofillAnchor()
+  },
+  true
+)
+
+window.addEventListener(
+  'scroll',
+  () => {
+    if (activeAutofillInput) updateAutofillAnchor()
+  },
+  true
+)
+
+window.addEventListener('resize', () => {
+  if (activeAutofillInput) updateAutofillAnchor()
+})
+
+window.addEventListener('pagehide', () => {
+  clearAutofillHideTimer()
+  activeAutofillInput = null
+  activeAutofillKind = null
+  emitAutofillAnchor(false)
+})
