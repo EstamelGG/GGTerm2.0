@@ -4,6 +4,7 @@ import path from 'node:path'
 import { app, session } from 'electron'
 import { BROWSER_SESSION_PARTITION } from '@shared/browser-url'
 import type { BrowserDownloadEntry, BrowserDownloadState } from '@shared/ipc'
+import { configureBrowserWebAuthn } from './browser-webauthn'
 
 const MAX_DOWNLOAD_RECORDS = 200
 const DOWNLOAD_STATES = new Set<BrowserDownloadState>([
@@ -101,6 +102,7 @@ export function configureBrowserSession(options?: {
 }): BrowserDownloadTracker {
   const tracker = new BrowserDownloadTracker()
   const browserSession = session.fromPartition(BROWSER_SESSION_PARTITION)
+  configureBrowserWebAuthn(browserSession)
   if (options?.shouldTrustCertificateHost) {
     browserSession.setCertificateVerifyProc((request, callback) => {
       if (options.shouldTrustCertificateHost?.(request.hostname)) callback(0)

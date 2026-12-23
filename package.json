@@ -11,7 +11,7 @@
     "dev": "electron-vite dev",
     "dev:web": "vite --config vite.renderer.config.ts",
     "build": "electron-vite build",
-    "dist:mac": "pnpm build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir --arm64 -c.electronDist=node_modules/electron/dist -c.electronVersion=45.8.0 && node scripts/patch-mac-uuid.mjs dist/mac-arm64/GGTerm2.app && codesign --force --deep --sign \"${GGTERM_MAC_SIGN_IDENTITY:-Apple Development: Zhongxu Ji (APC4742JQU)}\" dist/mac-arm64/GGTerm2.app && ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm2.app dist/GGTerm2-$npm_package_version-arm64-mac.zip",
+    "dist:mac": "pnpm build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir --arm64 -c.electronDist=node_modules/electron/dist -c.electronVersion=45.8.0 && node scripts/patch-mac-uuid.mjs dist/mac-arm64/GGTerm2.app && node scripts/sign-mac-app.mjs dist/mac-arm64/GGTerm2.app && ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm2.app dist/GGTerm2-$npm_package_version-arm64-mac.zip",
     "dist:win": "pnpm build && electron-builder --win --x64",
     "release:local": "node scripts/release-local.mjs",
     "ship": "node scripts/ship-local.mjs",
