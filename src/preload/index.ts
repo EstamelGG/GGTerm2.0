@@ -8,6 +8,9 @@ import {
   type AuditLogOutputResult,
   type AuditLogOutputSearchInput,
   type AuditLogOutputSearchResult,
+  type BrowserCredential,
+  type BrowserCredentialDeleteResult,
+  type BrowserCredentialMutationResult,
   type BrowserRegisterViewInput,
   type ComposerPredictCancelInput,
   type ComposerPredictInput,
@@ -28,6 +31,7 @@ import {
   type PortForwardCloseResult,
   type PortForwardCreateResult,
   type ReadRemoteFileInput,
+  type SaveBrowserCredentialInput,
   type SecretResponseInput,
   type SendMessageInput,
   type ShellLocalStartInput,
@@ -197,6 +201,14 @@ const bridge: GGTermBridgeAPI = {
     subscribe(IPC_CHANNELS.BROWSER_DOWNLOAD_UPDATE, listener),
   onBrowserShortcut: (listener) =>
     subscribe(IPC_CHANNELS.BROWSER_SHORTCUT, listener),
+  listBrowserCredentials: (origin?: string): Promise<BrowserCredential[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CREDENTIALS_LIST, origin),
+  saveBrowserCredential: (
+    input: SaveBrowserCredentialInput
+  ): Promise<BrowserCredentialMutationResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CREDENTIALS_SAVE, input),
+  deleteBrowserCredential: (id: string): Promise<BrowserCredentialDeleteResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.BROWSER_CREDENTIALS_DELETE, id),
   onDataChanged: (listener) => subscribe(IPC_CHANNELS.DATA_CHANGED, listener),
   onThreadTitleUpdated: (listener) =>
     subscribe(IPC_CHANNELS.THREAD_TITLE_UPDATED, listener),

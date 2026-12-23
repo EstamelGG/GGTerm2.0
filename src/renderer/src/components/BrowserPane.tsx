@@ -7,14 +7,26 @@ import {
   type FormEvent,
   type KeyboardEvent as ReactKeyboardEvent
 } from 'react'
-import { FolderOpen, History, ShieldAlert, Star } from 'lucide-react'
+import { FolderOpen, History, KeyRound, ShieldAlert, Star } from 'lucide-react'
 import { errorMessage } from '@shared/error-message'
 import { formatByteSize } from '@shared/local-file-format'
-import type { BrowserDownloadEntry } from '@shared/ipc'
+import type {
+  BrowserCredential,
+  BrowserCredentialDeleteResult,
+  BrowserCredentialMutationResult,
+  BrowserDownloadEntry,
+  SaveBrowserCredentialInput
+} from '@shared/ipc'
 import {
   resolveBrowserShortcut,
   type BrowserShortcutAction
 } from '@shared/browser-shortcuts'
+import {
+  BROWSER_LOGIN_CAPTURE_CHANNEL,
+  buildBrowserCredentialFillScript,
+  normalizeBrowserCredentialOrigin,
+  type BrowserCredentialFillResult
+} from '@shared/browser-credentials'
 import { getBridge } from '../state/bridge'
 import { useDismissable } from '../hooks/useDismissable'
 import {
@@ -39,6 +51,7 @@ import {
   GlobeIcon,
   RefreshIcon
 } from './Icons'
+import { BrowserCredentialsModal } from './BrowserCredentialsModal'
 
 interface BrowserPaneProps {
   tabId: string
@@ -59,6 +72,7 @@ interface BrowserPaneProps {
 }
 
 interface WebviewElement extends HTMLElement {
+  executeJavaScript: (code: string, userGesture?: boolean) => Promise<unknown>
   loadURL: (url: string) => Promise<void>
   reload: () => void
   reloadIgnoringCache?: () => void
@@ -81,6 +95,11 @@ interface WebviewEvent extends Event {
   errorCode?: number
   errorDescription?: string
   validatedURL?: string
+}
+
+interface WebviewIpcEvent extends Event {
+  channel: string
+  args: unknown[]
 }
 
 function isCertificateError(errorCode?: number, errorDescription?: string): boolean {
@@ -178,6 +197,20 @@ export function BrowserPane({
   const [libraryTab, setLibraryTab] = useState<BrowserLibraryTab>('history')
   const [confirmClearHistory, setConfirmClearHistory] = useState(false)
   const [libraryNotice, setLibraryNotice] = useState<string | null>(null)
+  const [credentialDialogOpen, setCredentialDialogOpen] = useState(false)
+  const [credentials, setCredentials] = useState<BrowserCredential[]>([])
+  const [credentialsLoading, setCredentialsLoading] = useState(false)
+  const [credentialsError, setCredentialsError] = useState<string | null>(null)
+  const [credentialMutationBusy, setCredentialMutationBusy] = useState(false)
+  const [loginCapture, setLoginCapture] = useState<{
+    origin: string
+    username: string
+    password: string
+  } | null>(null)
+  const [credentialNotice, setCredentialNotice] = useState<{
+    tone: 'ok' | 'error'
+    message: string
+  } | null>(null)
 
   const containerRef = useRef<HTMLDivElement>(null)
   const addressInputRef = useRef<HTMLInputElement>(null)
@@ -185,6 +218,11 @@ export function BrowserPane({
   const webviewRef = useRef<WebviewElement | null>(null)
   const libraryButtonRef = useRef<HTMLButtonElement>(null)
   const libraryPanelRef = useRef<HTMLDivElement>(null)
+  const credentialRequestSeqRef = useRef(0)
+  const credentialDialogOpenRef = useRef(false)
+  const credentialsRef = useRef<BrowserCredential[]>([])
+  const activeOriginRef = useRef<string | null>(null)
+  const credentialNoticeTimerRef = useRef<number | null>(null)
   const desiredUrlRef = useRef(normalizedUrl ?? '')
   const currentUrlRef = useRef(normalizedUrl ?? '')
   const onNavigateRef = useRef(onNavigate)
@@ -203,13 +241,49 @@ export function BrowserPane({
   onAgentControlSyncRef.current = onAgentControlSync
   isActiveRef.current = isActive
   sessionKeyRef.current = sessionKey
+  credentialDialogOpenRef.current = credentialDialogOpen
+  credentialsRef.current = credentials
   const agentLocked = agentControlled || agentControl !== null
   agentLockedRef.current = agentLocked
+
+  const clearFaviconIfOriginChanged = useCallback((nextUrl?: string) => {
+    const previousUrl = currentUrlRef.current
+    if (
+      previousUrl &&
+      nextUrl &&
+      previousUrl !== nextUrl &&
+      getUrlOrigin(previousUrl) !== getUrlOrigin(nextUrl)
+    ) {
+      onFaviconChangeRef.current?.(undefined)
+    }
+  }, [])
 
   const triggerSideEffect = () => {
     if (!isActiveRef.current) return
     void Promise.resolve(onBeforeSideEffectRef.current?.()).catch(() => {})
   }
+
+  const showCredentialNotice = useCallback(
+    (message: string, tone: 'ok' | 'error' = 'ok') => {
+      setCredentialNotice({ tone, message })
+      if (credentialNoticeTimerRef.current !== null) {
+        window.clearTimeout(credentialNoticeTimerRef.current)
+      }
+      credentialNoticeTimerRef.current = window.setTimeout(() => {
+        credentialNoticeTimerRef.current = null
+        setCredentialNotice(null)
+      }, 2600)
+    },
+    []
+  )
+
+  useEffect(() => {
+    return () => {
+      if (credentialNoticeTimerRef.current !== null) {
+        window.clearTimeout(credentialNoticeTimerRef.current)
+      }
+    }
+  }, [])
 
   const closeLibrary = useCallback(() => {
     setLibraryOpen(false)
@@ -226,6 +300,18 @@ export function BrowserPane({
   useEffect(() => {
     if (!isActive && libraryOpen) closeLibrary()
   }, [closeLibrary, isActive, libraryOpen])
+
+  useEffect(() => {
+    if (isActive) return
+    setCredentialDialogOpen(false)
+    setLoginCapture(null)
+  }, [isActive])
+
+  useEffect(() => {
+    if (!agentLocked) return
+    setCredentialDialogOpen(false)
+    setLoginCapture(null)
+  }, [agentLocked])
 
   useEffect(() => {
     return bridge.onBrowserAgentControl((event) => {
@@ -254,7 +340,8 @@ export function BrowserPane({
     const syncWebviewInert = () => {
       const webview = webviewRef.current
       if (!webview) return
-      const shouldBlockFocus = shouldRelinquishBrowserViewFocus(isActive, agentLocked)
+      const shouldBlockFocus =
+        credentialDialogOpen || shouldRelinquishBrowserViewFocus(isActive, agentLocked)
       webview.inert = shouldBlockFocus
       if (shouldBlockFocus) {
         try {
@@ -265,7 +352,7 @@ export function BrowserPane({
       }
     }
     syncWebviewInert()
-  }, [agentLocked, isActive])
+  }, [agentLocked, credentialDialogOpen, isActive])
 
   useEffect(() => {
     if (!isElectronRuntime || !isActive || !registeredRef.current) return
@@ -298,6 +385,7 @@ export function BrowserPane({
     if (!initialUrl) return
 
     const shouldRelinquishFocus = () =>
+      credentialDialogOpenRef.current ||
       shouldRelinquishBrowserViewFocus(isActiveRef.current, agentLockedRef.current)
     const blurIfNeeded = () => {
       const relinquish = shouldRelinquishFocus()
@@ -400,14 +488,7 @@ export function BrowserPane({
         }
       }
       if (!resolved) return
-      const previousUrl = currentUrlRef.current
-      if (
-        previousUrl &&
-        previousUrl !== resolved &&
-        getUrlOrigin(previousUrl) !== getUrlOrigin(resolved)
-      ) {
-        onFaviconChangeRef.current?.(undefined)
-      }
+      clearFaviconIfOriginChanged(resolved)
       currentUrlRef.current = resolved
       setCurrentUrl(resolved)
       setAddressInput(resolved)
@@ -509,6 +590,39 @@ export function BrowserPane({
       }
     }
 
+    const handleIpcMessage = (event: Event) => {
+      if (disposed) return
+      const detail = event as WebviewIpcEvent
+      if (detail.channel !== BROWSER_LOGIN_CAPTURE_CHANNEL) return
+      const payload = detail.args[0]
+      if (!payload || typeof payload !== 'object') return
+      const record = payload as Record<string, unknown>
+      if (
+        typeof record.origin !== 'string' ||
+        typeof record.username !== 'string' ||
+        typeof record.password !== 'string'
+      ) {
+        return
+      }
+      const currentOrigin = getUrlOrigin(currentUrlRef.current)
+      if (!currentOrigin || record.origin !== currentOrigin) return
+      if (agentLockedRef.current) return
+      const username = record.username.trim()
+      if (!username || record.password.length === 0) return
+      const existing = credentialsRef.current.find(
+        (credential) =>
+          credential.origin === currentOrigin && credential.username === username
+      )
+      if (existing?.password === record.password) return
+      setLoginCapture({
+        origin: currentOrigin,
+        username,
+        password: record.password
+      })
+      setCredentialDialogOpen(false)
+      setLibraryOpen(false)
+    }
+
     const handleDomReady = () => {
       if (disposed) return
       blurIfNeeded()
@@ -544,6 +658,7 @@ export function BrowserPane({
     webview.addEventListener('page-favicon-updated', handleFaviconUpdated)
     webview.addEventListener('did-fail-load', handleFailLoad)
     webview.addEventListener('focus', handleFocus)
+    webview.addEventListener('ipc-message', handleIpcMessage)
 
     container.replaceChildren(webview)
     webviewRef.current = webview
@@ -572,6 +687,7 @@ export function BrowserPane({
       webview.removeEventListener('page-favicon-updated', handleFaviconUpdated)
       webview.removeEventListener('did-fail-load', handleFailLoad)
       webview.removeEventListener('focus', handleFocus)
+      webview.removeEventListener('ipc-message', handleIpcMessage)
       if (registered || webviewRef.current === webview) {
         registeredRef.current = false
         bridge.unregisterBrowserView(tabId)
@@ -581,16 +697,14 @@ export function BrowserPane({
         webviewRef.current = null
       }
     }
-  }, [bridge, hasUrl, isElectronRuntime, tabId])
+  }, [bridge, clearFaviconIfOriginChanged, hasUrl, isElectronRuntime, tabId])
 
   useEffect(() => {
     if (!isElectronRuntime || !normalizedUrl) return
     const webview = webviewRef.current
     if (!webview) return
     if (normalizedUrl === currentUrlRef.current) return
-    if (getUrlOrigin(currentUrlRef.current) !== getUrlOrigin(normalizedUrl)) {
-      onFaviconChangeRef.current?.(undefined)
-    }
+    clearFaviconIfOriginChanged(normalizedUrl)
     currentUrlRef.current = normalizedUrl
     setLoadError(null)
     void webview.loadURL(normalizedUrl).catch((error) => {
@@ -599,9 +713,163 @@ export function BrowserPane({
         setLoadError(message)
       }
     })
-  }, [isElectronRuntime, normalizedUrl])
+  }, [clearFaviconIfOriginChanged, isElectronRuntime, normalizedUrl])
 
   const activeUrl = currentUrl || normalizedUrl || ''
+  const activeOrigin = useMemo(
+    () => normalizeBrowserCredentialOrigin(activeUrl),
+    [activeUrl]
+  )
+  activeOriginRef.current = activeOrigin
+
+  const refreshCredentials = useCallback(
+    async (originOverride?: string | null) => {
+      const origin =
+        originOverride === undefined ? activeOriginRef.current : originOverride
+      const requestSeq = ++credentialRequestSeqRef.current
+      if (!origin || !isElectronRuntime) {
+        setCredentials([])
+        setCredentialsLoading(false)
+        setCredentialsError(null)
+        return
+      }
+      setCredentialsLoading(true)
+      setCredentialsError(null)
+      try {
+        const list = await bridge.listBrowserCredentials(origin)
+        if (requestSeq !== credentialRequestSeqRef.current) return
+        setCredentials(list)
+      } catch (error) {
+        if (requestSeq !== credentialRequestSeqRef.current) return
+        setCredentialsError(error instanceof Error ? error.message : '读取网站账号失败')
+      } finally {
+        if (requestSeq === credentialRequestSeqRef.current) {
+          setCredentialsLoading(false)
+        }
+      }
+    },
+    [bridge, isElectronRuntime]
+  )
+
+  useEffect(() => {
+    credentialRequestSeqRef.current += 1
+    setCredentials([])
+    setCredentialsError(null)
+    setLoginCapture(null)
+    setCredentialDialogOpen(false)
+    if (!activeOrigin || !isElectronRuntime) {
+      setCredentialsLoading(false)
+      return
+    }
+    void refreshCredentials(activeOrigin)
+  }, [activeOrigin, isElectronRuntime, refreshCredentials])
+
+  const activeOriginCredentials = useMemo(
+    () =>
+      activeOrigin
+        ? credentials.filter((credential) => credential.origin === activeOrigin)
+        : [],
+    [activeOrigin, credentials]
+  )
+
+  const handleToggleCredentials = () => {
+    if (agentLocked || !isElectronRuntime || !activeOrigin) return
+    if (credentialDialogOpen) {
+      setCredentialDialogOpen(false)
+      return
+    }
+    closeLibrary()
+    setLoginCapture(null)
+    setCredentialNotice(null)
+    setCredentialDialogOpen(true)
+    void refreshCredentials(activeOrigin)
+  }
+
+  const handleSaveCredential = useCallback(
+    async (input: SaveBrowserCredentialInput): Promise<BrowserCredentialMutationResult> => {
+      const origin = activeOriginRef.current
+      if (!origin) return { ok: false, error: '当前页面不是可保存账号的网站' }
+      const result = await bridge.saveBrowserCredential({ ...input, origin })
+      if (result.ok) await refreshCredentials(origin)
+      return result
+    },
+    [bridge, refreshCredentials]
+  )
+
+  const handleDeleteCredential = useCallback(
+    async (id: string): Promise<BrowserCredentialDeleteResult> => {
+      const result = await bridge.deleteBrowserCredential(id)
+      if (result.ok) await refreshCredentials(activeOriginRef.current)
+      return result
+    },
+    [bridge, refreshCredentials]
+  )
+
+  const handleFillCredential = useCallback(
+    async (credential: BrowserCredential): Promise<{ ok: boolean; error?: string }> => {
+      if (agentLockedRef.current) {
+        return { ok: false, error: 'Agent 正在操作网页，暂时无法填充账号' }
+      }
+      if (!isElectronRuntime) {
+        return { ok: false, error: '浏览器预览模式不支持填充网站账号' }
+      }
+      const webview = webviewRef.current
+      if (!webview) return { ok: false, error: '网页视图尚未就绪' }
+      try {
+        const raw = await webview.executeJavaScript(
+          buildBrowserCredentialFillScript(credential.username, credential.password),
+          true
+        )
+        const result =
+          raw && typeof raw === 'object'
+            ? (raw as BrowserCredentialFillResult)
+            : null
+        if (!result?.ok) {
+          return {
+            ok: false,
+            error:
+              result?.reason === 'password-input-not-found'
+                ? '当前页面未找到可见的密码输入框'
+                : '无法填充账号，请刷新页面后重试'
+          }
+        }
+        setCredentialDialogOpen(false)
+        showCredentialNotice(
+          result.filledUsername
+            ? `已填充账号 ${credential.username}`
+            : '已填充密码（未找到账号输入框）'
+        )
+        return { ok: true }
+      } catch {
+        return { ok: false, error: '无法填充账号，请确认页面已加载完成' }
+      }
+    },
+    [isElectronRuntime, showCredentialNotice]
+  )
+
+  const handleSaveCapturedLogin = async () => {
+    const capture = loginCapture
+    if (!capture || credentialMutationBusy) return
+    setCredentialMutationBusy(true)
+    try {
+      const result = await bridge.saveBrowserCredential(capture)
+      if (!result.ok) {
+        showCredentialNotice(result.error ?? '保存账号失败', 'error')
+        return
+      }
+      setLoginCapture(null)
+      await refreshCredentials(capture.origin)
+      showCredentialNotice(result.updated ? '已更新网站账号' : '已保存网站账号')
+    } catch (error) {
+      showCredentialNotice(
+        error instanceof Error ? error.message : '保存账号失败',
+        'error'
+      )
+    } finally {
+      setCredentialMutationBusy(false)
+    }
+  }
+
   const favoriteUrlSet = useMemo(
     () => new Set(browserFavorites.map((favorite) => favorite.url)),
     [browserFavorites]
@@ -631,6 +899,8 @@ export function BrowserPane({
       closeLibrary()
       return
     }
+    setCredentialDialogOpen(false)
+    setLoginCapture(null)
     setLibraryTab('history')
     setConfirmClearHistory(false)
     setLibraryNotice(null)
@@ -655,12 +925,7 @@ export function BrowserPane({
     setAddressInput(normalized)
     setCurrentUrl(normalized)
     triggerSideEffect()
-    if (
-      currentUrlRef.current &&
-      getUrlOrigin(currentUrlRef.current) !== getUrlOrigin(normalized)
-    ) {
-      onFaviconChangeRef.current?.(undefined)
-    }
+    clearFaviconIfOriginChanged(normalized)
     onNavigateRef.current(normalized, formatBrowserTabTitle(normalized))
 
     if (isElectronRuntime) {
@@ -885,6 +1150,13 @@ export function BrowserPane({
     }
   }
 
+  const loginCaptureIsUpdate = Boolean(
+    loginCapture &&
+      activeOriginCredentials.some(
+        (credential) => credential.username === loginCapture.username
+      )
+  )
+
   return (
     <div
       className="relative flex h-full flex-col bg-[var(--bg-canvas)]"
@@ -969,6 +1241,36 @@ export function BrowserPane({
             </a>
           </>
         )}
+        <button
+          type="button"
+          onClick={handleToggleCredentials}
+          disabled={agentLocked || !isElectronRuntime || !activeOrigin}
+          aria-label="网站账号密码"
+          title={
+            !isElectronRuntime
+              ? '桌面端支持保存网站账号'
+              : !activeOrigin
+                ? '打开网站后可保存账号'
+                : activeOriginCredentials.length > 0
+                  ? `网站账号（已保存 ${activeOriginCredentials.length} 个）`
+                  : '保存网站账号密码'
+          }
+          aria-expanded={credentialDialogOpen}
+          aria-haspopup="dialog"
+          className={`relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30 ${
+            credentialDialogOpen
+              ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+              : 'text-[var(--ink-secondary)]'
+          }`}
+        >
+          <KeyRound size={13} strokeWidth={1.6} />
+          {activeOriginCredentials.length > 0 && (
+            <span
+              aria-hidden="true"
+              className="absolute right-0.5 top-0.5 h-1.5 w-1.5 rounded-full bg-[var(--accent)]"
+            />
+          )}
+        </button>
         <button
           ref={libraryButtonRef}
           type="button"
@@ -1270,6 +1572,85 @@ export function BrowserPane({
           </div>
         </>
       )}
+
+      {credentialNotice && (
+        <div
+          role="status"
+          className={`pointer-events-none absolute bottom-3 right-2 z-[45] rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12px] ${
+            credentialNotice.tone === 'error'
+              ? 'text-[var(--status-err-ink)]'
+              : 'text-[var(--ink-primary)]'
+          }`}
+          style={{ boxShadow: 'var(--shadow-popover)' }}
+        >
+          {credentialNotice.message}
+        </div>
+      )}
+
+      {loginCapture && !libraryOpen && !credentialDialogOpen && !agentLocked && (
+        <div
+          role="status"
+          className="absolute right-2 top-[40px] z-40 w-[min(330px,calc(100%-16px))] rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3 text-[var(--ink-primary)]"
+          style={{ boxShadow: 'var(--shadow-popover)' }}
+        >
+          <div className="flex items-start gap-2">
+            <span className="mt-0.5 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
+              <KeyRound size={13} />
+            </span>
+            <div className="min-w-0 flex-1">
+              <div className="text-[12.5px] font-medium">
+                {loginCaptureIsUpdate ? '更新网站账号密码？' : '保存此网站账号？'}
+              </div>
+              <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--ink-secondary)]">
+                {loginCapture.username} · {loginCapture.origin}
+              </div>
+            </div>
+            <button
+              type="button"
+              onClick={() => setLoginCapture(null)}
+              aria-label="忽略保存账号"
+              className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            >
+              <CloseIcon size={9} />
+            </button>
+          </div>
+          <div className="mt-2.5 flex items-center justify-end gap-1.5">
+            <button
+              type="button"
+              disabled={credentialMutationBusy}
+              onClick={() => setLoginCapture(null)}
+              className="inline-flex h-7 items-center rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+            >
+              忽略
+            </button>
+            <button
+              type="button"
+              disabled={credentialMutationBusy}
+              onClick={() => void handleSaveCapturedLogin()}
+              className="inline-flex h-7 items-center rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
+            >
+              {credentialMutationBusy
+                ? '保存中…'
+                : loginCaptureIsUpdate
+                  ? '更新账号'
+                  : '保存账号'}
+            </button>
+          </div>
+        </div>
+      )}
+
+      <BrowserCredentialsModal
+        open={credentialDialogOpen && Boolean(activeOrigin)}
+        origin={activeOrigin ?? ''}
+        credentials={activeOriginCredentials}
+        loading={credentialsLoading}
+        loadError={credentialsError}
+        onClose={() => setCredentialDialogOpen(false)}
+        onRefresh={() => void refreshCredentials(activeOrigin)}
+        onSave={handleSaveCredential}
+        onDelete={handleDeleteCredential}
+        onFill={handleFillCredential}
+      />
 
       {loadError && (
         <div className="pointer-events-none absolute inset-x-0 top-10 z-30 flex justify-center px-3">

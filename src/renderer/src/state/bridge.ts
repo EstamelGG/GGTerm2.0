@@ -4,6 +4,9 @@ import type {
   AiDebugRoundSummary,
   ApprovalDecisionInput,
   AuditLogListQuery,
+  BrowserCredential,
+  BrowserCredentialDeleteResult,
+  BrowserCredentialMutationResult,
   BrowserOpenRequestEvent,
   BrowserRevealRequestEvent,
   BrowserRegisterViewInput,
@@ -27,6 +30,7 @@ import type {
   PortForwardCreateResult,
   PortForwardUpdateEvent,
   ReadRemoteFileInput,
+  SaveBrowserCredentialInput,
   SecretResponseInput,
   SecretResponseResult,
   SendMessageInput,
@@ -1254,6 +1258,19 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     listBrowserDownloads: async () => [],
     onBrowserDownloadUpdate: () => () => {},
     onBrowserShortcut: () => () => {},
+    listBrowserCredentials: async (): Promise<BrowserCredential[]> => [],
+    saveBrowserCredential: async (
+      _input: SaveBrowserCredentialInput
+    ): Promise<BrowserCredentialMutationResult> => ({
+      ok: false,
+      error: '浏览器预览模式不支持保存网站账号，请在桌面端使用。'
+    }),
+    deleteBrowserCredential: async (
+      _id: string
+    ): Promise<BrowserCredentialDeleteResult> => ({
+      ok: false,
+      error: '浏览器预览模式不支持删除网站账号，请在桌面端使用。'
+    }),
     onDataChanged: (_listener: (scope: DataChangedScope) => void) => () => {},
     onThreadTitleUpdated: (_listener: (thread: ThreadRecord) => void) => () => {},
     onOpenLocalPathRequest: (_listener: (event: LocalOpenRequestEvent) => void) => () => {},

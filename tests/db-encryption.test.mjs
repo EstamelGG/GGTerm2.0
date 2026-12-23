@@ -151,7 +151,8 @@ test('sensitive database fields are encrypted at rest and decrypt through the da
     subagentResult: 'secret-subagent-result-o5p6',
     subagentMessage: 'secret-subagent-message-q7r8',
     secretSetting: 'secret-provider-api-key-s9t0',
-    secretJsonSetting: 'secret-json-setting-u1v2'
+    secretJsonSetting: 'secret-json-setting-u1v2',
+    browserCredentialPassword: 'secret-browser-credential-password-z9y8'
   }
   const now = 1_700_000_000_000
   const db = trackDb(new GGTermDatabase(dbPath))
@@ -347,6 +348,19 @@ test('sensitive database fields are encrypted at rest and decrypt through the da
   })
   db.saveSecret('secret_provider_key', secrets.secretSetting)
   db.saveSecret('secret_json_setting', JSON.stringify({ token: secrets.secretJsonSetting }))
+  db.saveSecret(
+    'browser_credentials_v1',
+    JSON.stringify([
+      {
+        id: 'credential-1',
+        origin: 'https://example.internal',
+        username: 'alice',
+        password: secrets.browserCredentialPassword,
+        createdAt: now,
+        updatedAt: now
+      }
+    ])
+  )
   db.saveSettings({ fontSize: 'large' })
 
   assert.equal(db.getAuditLogOutput('audit-inline'), inlineOutput)
@@ -442,6 +456,10 @@ test('sensitive database fields are encrypted at rest and decrypt through the da
   assert.deepEqual(JSON.parse(reopened.getSecret('secret_json_setting')), {
     token: secrets.secretJsonSetting
   })
+  assert.equal(
+    JSON.parse(reopened.getSecret('browser_credentials_v1'))[0].password,
+    secrets.browserCredentialPassword
+  )
   assert.equal(reopened.getSettings().fontSize, 'large')
 })
 

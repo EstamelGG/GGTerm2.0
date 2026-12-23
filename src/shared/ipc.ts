@@ -1,7 +1,19 @@
 import type { ComposerMode } from './composer-directives'
 import type { BrowserShortcutEvent } from './browser-shortcuts'
+import type {
+  BrowserCredential,
+  BrowserCredentialDeleteResult,
+  BrowserCredentialMutationResult,
+  SaveBrowserCredentialInput
+} from './browser-credentials'
 import type { AiDebugRound, AiDebugRoundSummary } from './ai-debug'
 export type { AiDebugRound, AiDebugRoundSummary } from './ai-debug'
+export type {
+  BrowserCredential,
+  BrowserCredentialDeleteResult,
+  BrowserCredentialMutationResult,
+  SaveBrowserCredentialInput
+} from './browser-credentials'
 import type { SshFailureDetail } from './ssh-errors'
 import type {
   AppSettings,
@@ -122,6 +134,9 @@ export const IPC_CHANNELS = {
   BROWSER_DOWNLOAD_UPDATE: 'ggterm:browser:download-update',
   BROWSER_ALLOW_CERTIFICATE: 'ggterm:browser:allow-certificate',
   BROWSER_SHORTCUT: 'ggterm:browser:shortcut',
+  BROWSER_CREDENTIALS_LIST: 'ggterm:browser:credentials-list',
+  BROWSER_CREDENTIALS_SAVE: 'ggterm:browser:credentials-save',
+  BROWSER_CREDENTIALS_DELETE: 'ggterm:browser:credentials-delete',
   LOCAL_OPEN_REQUEST: 'ggterm:local:open-request',
   SHELL_REMOTE_START: 'ggterm:shell:remote-start',
   SHELL_REMOTE_PROGRESS: 'ggterm:shell:remote-progress',
@@ -845,6 +860,11 @@ export interface GGTermBridgeAPI {
   onBrowserDownloadUpdate: (listener: (entry: BrowserDownloadEntry) => void) => () => void
   onBrowserShortcut: (listener: (event: BrowserShortcutEvent) => void) => () => void
   allowBrowserCertificate: (tabId: string, url: string) => Promise<boolean>
+  listBrowserCredentials: (origin?: string) => Promise<BrowserCredential[]>
+  saveBrowserCredential: (
+    input: SaveBrowserCredentialInput
+  ) => Promise<BrowserCredentialMutationResult>
+  deleteBrowserCredential: (id: string) => Promise<BrowserCredentialDeleteResult>
   onDataChanged: (listener: (scope: DataChangedScope) => void) => () => void
   onThreadTitleUpdated: (listener: (thread: ThreadRecord) => void) => () => void
   onOpenLocalPathRequest: (listener: (event: LocalOpenRequestEvent) => void) => () => void

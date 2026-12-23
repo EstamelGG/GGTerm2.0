@@ -18,6 +18,8 @@ import {
   type AuditLogOutputResult,
   type AuditLogOutputSearchInput,
   type AuditLogOutputSearchResult,
+  type BrowserCredentialDeleteResult,
+  type BrowserCredentialMutationResult,
   type BrowserRegisterViewInput,
   type CreateFolderInput,
   type CreatePortForwardInput,
@@ -46,6 +48,7 @@ import {
   type MoveThreadsToProjectInput,
   type ReadRemoteFileInput,
   type ReadRemoteFileResult,
+  type SaveBrowserCredentialInput,
   type SecretResponseInput,
   type SecretResponseResult,
   type TurnUpdate,
@@ -138,6 +141,7 @@ import {
   browserOwnerKeyForThread,
   type BrowserController
 } from '../browser/browser-controller'
+import { BrowserCredentialStore } from '../browser/browser-credentials'
 import type { BrowserDownloadTracker } from '../browser/browser-session'
 import type { GGTermDatabase } from '../db/database'
 import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
@@ -329,6 +333,7 @@ export function registerIpcHandlers(
 ): void {
   const API_KEY_SECRET = 'model_api_key'
   const metricsCollector = new HostMetricsCollector()
+  const browserCredentials = new BrowserCredentialStore(db)
 
   const readStoredApiKey = (): string => {
     const stored = db.getSecret(API_KEY_SECRET)
@@ -1458,6 +1463,23 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.BROWSER_DOWNLOADS_LIST, () => browserDownloads.list())
 
   browserDownloads.onUpdate((entry) => sendToWindow(IPC_CHANNELS.BROWSER_DOWNLOAD_UPDATE, entry))
+
+  ipcMain.handle(
+    IPC_CHANNELS.BROWSER_CREDENTIALS_LIST,
+    (_event, origin?: string) =>
+      browserCredentials.list(typeof origin === 'string' ? origin : undefined)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.BROWSER_CREDENTIALS_SAVE,
+    (_event, input: SaveBrowserCredentialInput): BrowserCredentialMutationResult =>
+      browserCredentials.save(input)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.BROWSER_CREDENTIALS_DELETE,
+    (_event, id: string): BrowserCredentialDeleteResult => browserCredentials.delete(id)
+  )
 
   ipcMain.handle(
     IPC_CHANNELS.SHELL_REMOTE_START,

@@ -29,6 +29,16 @@ interface DrawerTabState {
   unseenTabIds?: string[]
 }
 
+interface OpenDrawerTabOptions {
+  tabId?: string
+  hostId?: string
+  subAgentId?: string
+  title?: string
+  url?: string
+  forceNew?: boolean
+  background?: boolean
+}
+
 const DEFAULT_SESSION_DRAWER: DrawerTabState = {
   tabs: [{ id: 'tab-initial', kind: 'new-tab', title: '新标签页' }],
   activeTabId: 'tab-initial',
@@ -52,6 +62,33 @@ function appendUnseenTabId(unseenTabIds: string[] | undefined, tabId: string): s
   return unseenTabIds.includes(tabId) ? unseenTabIds : [...unseenTabIds, tabId]
 }
 
+function createTabId(suffix?: string): string {
+  return `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}${
+    suffix ? `-${suffix}` : ''
+  }`
+}
+
+function findSessionDrawerTab(
+  drawers: Readonly<Record<string, DrawerTabState>>,
+  tabId: string,
+  ownerSessionKey?: string
+): { key: string; state: DrawerTabState; index: number } | null {
+  if (ownerSessionKey) {
+    const preferred = drawers[ownerSessionKey]
+    if (preferred) {
+      const preferredIndex = preferred.tabs.findIndex((tab) => tab.id === tabId)
+      if (preferredIndex >= 0) {
+        return { key: ownerSessionKey, state: preferred, index: preferredIndex }
+      }
+    }
+  }
+  for (const [key, state] of Object.entries(drawers)) {
+    const index = state.tabs.findIndex((tab) => tab.id === tabId)
+    if (index >= 0) return { key, state, index }
+  }
+  return null
+}
+
 export function getShellPaneKey(
   contextMode: 'session' | 'asset',
   tab: Pick<DrawerTab, 'id' | 'kind'>
@@ -61,9 +98,93 @@ export function getShellPaneKey(
 
 function createBlankTab(): DrawerTab {
   return {
-    id: `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+    id: createTabId(),
     kind: 'new-tab',
     title: '新标签页'
+  }
+}
+
+function applyDrawerTabOpen(
+  prev: DrawerTabState,
+  kind: Exclude<DrawerTabKind, 'new-tab'>,
+  options: OpenDrawerTabOptions | undefined,
+  isVisibleNow: boolean
+): DrawerTabState {
+  const createId = () =>
+    options?.tabId ??
+    createTabId(`${kind}${options?.hostId ? `-${options.hostId}` : ''}`)
+  const existing =
+    kind === 'remote-shell'
+      ? options?.hostId
+        ? prev.tabs.find((tab) => tab.kind === 'remote-shell' && tab.hostId === options.hostId)
+        : prev.tabs.find((tab) => tab.kind === 'remote-shell' && !tab.hostId)
+      : kind === 'browser'
+        ? !options?.forceNew && options?.url
+          ? prev.tabs.find((tab) => tab.kind === 'browser' && tab.url === options.url)
+          : undefined
+        : prev.tabs.find((tab) => tab.kind === kind)
+
+  if (existing) {
+    const updatedTabs =
+      options?.hostId || options?.subAgentId || options?.title || options?.url
+        ? prev.tabs.map((tab) =>
+            tab.id === existing.id
+              ? {
+                  ...tab,
+                  ...(options.title ? { title: options.title } : {}),
+                  ...(options.hostId ? { hostId: options.hostId } : {}),
+                  ...(options.subAgentId ? { subAgentId: options.subAgentId } : {}),
+                  ...(options.url
+                    ? {
+                        url: options.url,
+                        ...(options.url !== tab.url ? { faviconUrl: undefined } : {})
+                      }
+                    : {})
+                }
+              : tab
+          )
+        : prev.tabs
+    return {
+      tabs: updatedTabs,
+      activeTabId: existing.id,
+      unseenTabIds: isVisibleNow ? [] : prev.unseenTabIds
+    }
+  }
+
+  const activeIsNewTab = prev.tabs.find((tab) => tab.id === prev.activeTabId)?.kind === 'new-tab'
+  if (activeIsNewTab) {
+    const nextId = createId()
+    return {
+      activeTabId: nextId,
+      tabs: prev.tabs.map((tab) =>
+        tab.id === prev.activeTabId
+          ? {
+              ...tab,
+              id: nextId,
+              kind,
+              title: options?.title ?? TAB_TITLES[kind],
+              hostId: options?.hostId,
+              subAgentId: options?.subAgentId,
+              url: options?.url
+            }
+          : tab
+      ),
+      unseenTabIds: isVisibleNow ? [] : appendUnseenTabId(prev.unseenTabIds, nextId)
+    }
+  }
+
+  const newTab: DrawerTab = {
+    id: createId(),
+    kind,
+    title: options?.title ?? TAB_TITLES[kind],
+    hostId: options?.hostId,
+    subAgentId: options?.subAgentId,
+    url: options?.url
+  }
+  return {
+    tabs: [...prev.tabs, newTab],
+    activeTabId: options?.background ? prev.activeTabId : newTab.id,
+    unseenTabIds: isVisibleNow ? [] : appendUnseenTabId(prev.unseenTabIds, newTab.id)
   }
 }
 
@@ -132,15 +253,7 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     (
       stack: 'session' | 'asset',
       kind: Exclude<DrawerTabKind, 'new-tab'>,
-      options?: {
-        tabId?: string
-        hostId?: string
-        subAgentId?: string
-        title?: string
-        url?: string
-        forceNew?: boolean
-        background?: boolean
-      },
+      options?: OpenDrawerTabOptions,
       behavior?: { revealDrawer?: boolean }
     ) => {
       const willReveal = behavior?.revealDrawer !== false
@@ -152,94 +265,10 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
         (drawerOpenRef.current &&
           (stack === 'asset' ? activeNavRef.current === 'hosts' : activeNavRef.current === 'chat'))
 
-      const applyTabOpen = (prev: DrawerTabState): DrawerTabState => {
-        const existing =
-          kind === 'remote-shell'
-            ? options?.hostId
-              ? prev.tabs.find((t) => t.kind === 'remote-shell' && t.hostId === options.hostId)
-              : prev.tabs.find((t) => t.kind === 'remote-shell' && !t.hostId)
-            : kind === 'browser'
-              ? !options?.forceNew && options?.url
-                ? prev.tabs.find((t) => t.kind === 'browser' && t.url === options.url)
-                : undefined
-              : prev.tabs.find((t) => t.kind === kind)
-
-        if (existing) {
-          const updatedTabs =
-            options?.hostId || options?.subAgentId || options?.title || options?.url
-              ? prev.tabs.map((t) =>
-                  t.id === existing.id
-                    ? {
-                        ...t,
-                        ...(options.title ? { title: options.title } : {}),
-                        ...(options.hostId ? { hostId: options.hostId } : {}),
-                        ...(options.subAgentId ? { subAgentId: options.subAgentId } : {}),
-                        ...(options.url
-                          ? {
-                              url: options.url,
-                              ...(options.url !== t.url ? { faviconUrl: undefined } : {})
-                            }
-                          : {})
-                      }
-                    : t
-                )
-              : prev.tabs
-          return {
-            tabs: updatedTabs,
-            activeTabId: existing.id,
-            unseenTabIds: isVisibleNow ? [] : prev.unseenTabIds
-          }
-        }
-
-        const activeIsNewTab = prev.tabs.find((t) => t.id === prev.activeTabId)?.kind === 'new-tab'
-        if (activeIsNewTab) {
-          const nextId =
-            options?.tabId ??
-            `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${kind}${
-              options?.hostId ? `-${options.hostId}` : ''
-            }`
-          return {
-            activeTabId: nextId,
-            tabs: prev.tabs.map((t) =>
-              t.id === prev.activeTabId
-                ? {
-                    ...t,
-                    id: nextId,
-                    kind,
-                    title: options?.title ?? TAB_TITLES[kind],
-                    hostId: options?.hostId,
-                    subAgentId: options?.subAgentId,
-                    url: options?.url
-                  }
-                : t
-            ),
-            unseenTabIds: isVisibleNow ? [] : appendUnseenTabId(prev.unseenTabIds, nextId)
-          }
-        }
-
-        const newTab: DrawerTab = {
-          id:
-            options?.tabId ??
-            `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-${kind}${
-              options?.hostId ? `-${options.hostId}` : ''
-            }`,
-          kind,
-          title: options?.title ?? TAB_TITLES[kind],
-          hostId: options?.hostId,
-          subAgentId: options?.subAgentId,
-          url: options?.url
-        }
-        return {
-          tabs: [...prev.tabs, newTab],
-          activeTabId: options?.background ? prev.activeTabId : newTab.id,
-          unseenTabIds: isVisibleNow ? [] : appendUnseenTabId(prev.unseenTabIds, newTab.id)
-        }
-      }
-
       if (stack === 'asset') {
-        setAssetDrawer(applyTabOpen)
+        setAssetDrawer((prev) => applyDrawerTabOpen(prev, kind, options, isVisibleNow))
       } else {
-        updateSessionDrawer(applyTabOpen)
+        updateSessionDrawer((prev) => applyDrawerTabOpen(prev, kind, options, isVisibleNow))
       }
     },
     [updateSessionDrawer]
@@ -269,7 +298,7 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
       options: { url: string; title?: string },
       behavior?: { reveal?: boolean }
     ): string => {
-      const nextId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-browser`
+      const nextId = createTabId('browser')
       if (behavior?.reveal && targetSessionKey === sessionKey) {
         openTabInStack('session', 'browser', {
           tabId: nextId,
@@ -286,43 +315,20 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
           drawerOpenRef.current &&
           activeNavRef.current === 'chat' &&
           targetSessionKey === sessionKeyRef.current
-        const nextUnseenTabIds = isVisibleNow
-          ? []
-          : appendUnseenTabId(current.unseenTabIds, nextId)
-        const activeTab = current.tabs.find((tab) => tab.id === current.activeTabId)
-        if (activeTab?.kind === 'new-tab') {
-          return {
-            ...prevMap,
-            [targetSessionKey]: {
-              activeTabId: nextId,
-              tabs: current.tabs.map((tab) =>
-                tab.id === current.activeTabId
-                  ? {
-                      ...tab,
-                      id: nextId,
-                      kind: 'browser',
-                      title: options.title ?? TAB_TITLES.browser,
-                      url: options.url
-                    }
-                  : tab
-              ),
-              unseenTabIds: nextUnseenTabIds
-            }
-          }
-        }
-        const newTab: DrawerTab = {
-          id: nextId,
-          kind: 'browser',
-          title: options.title ?? TAB_TITLES.browser,
-          url: options.url
-        }
         return {
           ...prevMap,
-          [targetSessionKey]: {
-            tabs: [...current.tabs, newTab],
-            activeTabId: current.activeTabId,
-            unseenTabIds: nextUnseenTabIds
-          }
+          [targetSessionKey]: applyDrawerTabOpen(
+            current,
+            'browser',
+            {
+              tabId: nextId,
+              url: options.url,
+              title: options.title,
+              forceNew: true,
+              background: true
+            },
+            isVisibleNow
+          )
         }
       })
       return nextId
@@ -362,11 +368,7 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   )
 
   const addNewTab = useCallback(() => {
-    const newTab: DrawerTab = {
-      id: `tab-${Date.now()}`,
-      kind: 'new-tab',
-      title: '新标签页'
-    }
+    const newTab = createBlankTab()
     const isVisibleNow =
       drawerOpenRef.current &&
       (activeNav === 'hosts' || activeNavRef.current === 'chat')
@@ -472,8 +474,11 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   const duplicateTab = useCallback(
     (tabId: string) => {
       updateActiveDrawer((prev) => {
-        const newId = `tab-${Date.now()}-${Math.random().toString(36).slice(2, 7)}-browser`
-        const duplicated = duplicateBrowserDrawerTab(prev.tabs, tabId, newId)
+        const duplicated = duplicateBrowserDrawerTab(
+          prev.tabs,
+          tabId,
+          createTabId('browser')
+        )
         if (!duplicated) return prev
         return {
           tabs: duplicated.tabs,
@@ -488,63 +493,37 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   const updateTabUrl = useCallback(
     (tabId: string, url: string, title: string, ownerSessionKey?: string) => {
       setSessionDrawerByKey((prevMap) => {
-        const targetKey =
-          ownerSessionKey && prevMap[ownerSessionKey]?.tabs.some((t) => t.id === tabId)
-            ? ownerSessionKey
-            : Object.keys(prevMap).find((key) =>
-                prevMap[key]?.tabs.some((t) => t.id === tabId)
-              )
-        if (!targetKey) {
-          const current = prevMap[sessionKey] ?? DEFAULT_SESSION_DRAWER
-          if (!current.tabs.some((t) => t.id === tabId)) return prevMap
-          return {
-            ...prevMap,
-            [sessionKey]: {
-              ...current,
-              tabs: current.tabs.map((t) => (t.id === tabId ? { ...t, url, title } : t))
-            }
-          }
-        }
-        const state = prevMap[targetKey]!
-        const existing = state.tabs.find((t) => t.id === tabId)
-        if (existing && existing.url === url && existing.title === title) return prevMap
+        const location = findSessionDrawerTab(prevMap, tabId, ownerSessionKey)
+        if (!location) return prevMap
+        const existing = location.state.tabs[location.index]!
+        if (existing.url === url && existing.title === title) return prevMap
+        const tabs = [...location.state.tabs]
+        tabs[location.index] = { ...existing, url, title }
         return {
           ...prevMap,
-          [targetKey]: {
-            ...state,
-            tabs: state.tabs.map((t) => (t.id === tabId ? { ...t, url, title } : t))
-          }
+          [location.key]: { ...location.state, tabs }
         }
       })
     },
-    [sessionKey]
+    []
   )
 
   const updateTabFavicon = useCallback(
     (tabId: string, faviconUrl?: string, ownerSessionKey?: string) => {
       const normalized = sanitizeTabFaviconUrl(faviconUrl)
       setSessionDrawerByKey((prevMap) => {
-        const targetKey =
-          ownerSessionKey && prevMap[ownerSessionKey]?.tabs.some((tab) => tab.id === tabId)
-            ? ownerSessionKey
-            : Object.keys(prevMap).find((key) =>
-                prevMap[key]?.tabs.some((tab) => tab.id === tabId)
-              )
-        if (!targetKey) return prevMap
-        const state = prevMap[targetKey]!
-        const existing = state.tabs.find((tab) => tab.id === tabId)
-        if (!existing || existing.faviconUrl === normalized) return prevMap
+        const location = findSessionDrawerTab(prevMap, tabId, ownerSessionKey)
+        if (!location) return prevMap
+        const existing = location.state.tabs[location.index]!
+        if (existing.faviconUrl === normalized) return prevMap
+        const nextTab = { ...existing }
+        if (normalized) nextTab.faviconUrl = normalized
+        else delete nextTab.faviconUrl
+        const tabs = [...location.state.tabs]
+        tabs[location.index] = nextTab
         return {
           ...prevMap,
-          [targetKey]: {
-            ...state,
-            tabs: state.tabs.map((tab) => {
-              if (tab.id !== tabId) return tab
-              if (normalized) return { ...tab, faviconUrl: normalized }
-              const { faviconUrl: _removed, ...rest } = tab
-              return rest
-            })
-          }
+          [location.key]: { ...location.state, tabs }
         }
       })
     },

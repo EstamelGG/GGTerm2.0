@@ -8,25 +8,19 @@ import {
 } from 'react'
 import { isReducedMotion } from '../utils/motion'
 import {
-  SCROLL_INTENT_TTL_MS,
   captureVirtualScrollAnchor,
-  clearProgrammaticScrollMarker,
-  findNestedVerticalScroller,
-  getActiveProgrammaticScrollMarker,
   hasVerticalOverflow,
   isAtScrollBottom,
   isEditableEventTarget,
   isNearBottom,
-  isScrollbarPointer,
-  normalizeWheelDirection,
-  resolveFollowTailAfterIntent,
-  resolveFollowTailState,
   resolveVirtualAnchorScrollTop,
   scrollKeyDirection,
-  type ProgrammaticScrollKind,
-  type ScrollDirection,
   type VirtualScrollAnchor
 } from '../utils/scroll-follow'
+import {
+  JUMP_SCROLL_MARKER_MS,
+  useFollowTailScroll
+} from '../hooks/useFollowTailScroll'
 
 export interface VirtualMessageListOverlayContext {
   scrollTop: number
@@ -58,8 +52,6 @@ interface VirtualMessageListProps<T> {
 
 const DISCLOSURE_TOP_MARGIN = 12
 const DISCLOSURE_BOTTOM_MARGIN = 16
-const PROGRAMMATIC_FOLLOW_MS = 180
-const PROGRAMMATIC_JUMP_MS = 1500
 const PROGRAMMATIC_REVEAL_MS = 700
 const PROGRAMMATIC_ANCHOR_MS = 220
 
@@ -106,13 +98,6 @@ export function VirtualMessageList<T>({
   const heightsRef = useRef<Map<string, number>>(new Map())
   const observersRef = useRef<Map<Element, ResizeObserver>>(new Map())
 
-  const followTailRef = useRef(true)
-  const [followTail, setFollowTailState] = useState(true)
-  const atBottomRef = useRef(true)
-  const [atBottom, setAtBottomState] = useState(true)
-  const lastScrollTopRef = useRef(0)
-  const touchLastYRef = useRef<number | null>(null)
-
   const appliedResetKeyRef = useRef(resetKey)
   const pendingThreadResetRef = useRef(false)
   const rafScrollRef = useRef<number | null>(null)
@@ -125,16 +110,7 @@ export function VirtualMessageList<T>({
     trigger: HTMLElement
     atBottom: boolean
     until: number
-    token: number
   } | null>(null)
-
-  const programmaticScrollRef = useRef<{
-    kind: ProgrammaticScrollKind
-    token: number
-    until: number
-  } | null>(null)
-  const programmaticTokenRef = useRef(0)
-  const recentIntentRef = useRef<{ direction: ScrollDirection; at: number } | null>(null)
 
   const layoutRef = useRef<{
     offsets: number[]
@@ -165,65 +141,7 @@ export function VirtualMessageList<T>({
     heightsRef.current.clear()
     pendingThreadResetRef.current = true
     anchorRef.current = null
-    programmaticScrollRef.current = null
-    recentIntentRef.current = null
   }
-
-  const setFollowTail = useCallback((next: boolean) => {
-    if (followTailRef.current === next) return
-    followTailRef.current = next
-    setFollowTailState(next)
-    if (next) anchorRef.current = null
-  }, [])
-
-  const syncAtBottomState = useCallback((element: HTMLElement) => {
-    const next = !hasVerticalOverflow(element) || isAtScrollBottom(element)
-    if (atBottomRef.current === next) return
-    atBottomRef.current = next
-    setAtBottomState(next)
-  }, [])
-
-  const markProgrammatic = useCallback(
-    (kind: ProgrammaticScrollKind, durationMs: number): number => {
-      programmaticTokenRef.current += 1
-      programmaticScrollRef.current = {
-        kind,
-        token: programmaticTokenRef.current,
-        until: performance.now() + durationMs
-      }
-      return programmaticTokenRef.current
-    },
-    []
-  )
-
-  const getActiveProgrammatic = useCallback(() => {
-    const active = getActiveProgrammaticScrollMarker(programmaticScrollRef.current)
-    if (!active && programmaticScrollRef.current) {
-      programmaticScrollRef.current = null
-    }
-    return active
-  }, [])
-
-  const clearProgrammatic = useCallback((kind?: ProgrammaticScrollKind) => {
-    programmaticScrollRef.current = clearProgrammaticScrollMarker(
-      programmaticScrollRef.current,
-      kind
-    )
-  }, [])
-
-  const noteIntent = useCallback((direction: ScrollDirection) => {
-    recentIntentRef.current = { direction, at: performance.now() }
-  }, [])
-
-  const getRecentIntent = useCallback((): ScrollDirection | null => {
-    const current = recentIntentRef.current
-    if (!current) return null
-    if (performance.now() - current.at > SCROLL_INTENT_TTL_MS) {
-      recentIntentRef.current = null
-      return null
-    }
-    return current.direction
-  }, [])
 
   const captureCurrentAnchor = useCallback((element?: HTMLElement | null) => {
     const node = element ?? containerRef.current
@@ -243,40 +161,50 @@ export function VirtualMessageList<T>({
       cancelAnimationFrame(revealFrameRef.current)
       revealFrameRef.current = null
     }
-    clearProgrammatic('reveal')
-  }, [clearProgrammatic])
+  }, [])
 
-  const pauseAutoFollow = useCallback(() => {
-    cancelDisclosureReveal()
-    clearProgrammatic()
-    const element = containerRef.current
-    if (element && hasVerticalOverflow(element)) captureCurrentAnchor(element)
-    setFollowTail(false)
-  }, [cancelDisclosureReveal, captureCurrentAnchor, clearProgrammatic, setFollowTail])
+  const scheduleScrollTopSync = useCallback(() => {
+    if (rafScrollRef.current !== null) return
+    rafScrollRef.current = requestAnimationFrame(() => {
+      rafScrollRef.current = null
+      const node = containerRef.current
+      if (node) setScrollTop(node.scrollTop)
+    })
+  }, [])
 
-  const scrollToBottomProgrammatic = useCallback(
-    (behavior: 'instant' | 'smooth' = 'instant') => {
-      const element = containerRef.current
-      if (!element) return
-      cancelDisclosureReveal()
-      setFollowTail(true)
-      anchorRef.current = null
-      const smooth = behavior === 'smooth' && !isReducedMotion()
-      markProgrammatic(
-        smooth ? 'jump' : 'follow',
-        smooth ? PROGRAMMATIC_JUMP_MS : PROGRAMMATIC_FOLLOW_MS
-      )
-      if (smooth) {
-        element.scrollTo({ top: element.scrollHeight, behavior: 'smooth' })
-        return
-      }
-      element.scrollTop = element.scrollHeight
-      lastScrollTopRef.current = element.scrollTop
-      syncAtBottomState(element)
-      setScrollTop(element.scrollTop)
+  const syncScrollTopNow = useCallback((element: HTMLDivElement) => {
+    setScrollTop(element.scrollTop)
+  }, [])
+
+  const {
+    followTail,
+    atBottom,
+    followTailRef,
+    setFollowTail,
+    syncAtBottomState,
+    markProgrammatic,
+    getActiveProgrammatic,
+    clearProgrammatic,
+    scrollToBottom,
+    pauseAutoFollow,
+    handleScroll,
+    handleWheel,
+    handleTouchStart,
+    handleTouchMove,
+    handleTouchEnd,
+    handleKeyDirection,
+    handleScrollbarPointerDown,
+    resetInteractionState
+  } = useFollowTailScroll<HTMLDivElement>({
+    containerRef,
+    cancelOnInteract: cancelDisclosureReveal,
+    onFollowChange: (following) => {
+      if (following) anchorRef.current = null
     },
-    [cancelDisclosureReveal, markProgrammatic, setFollowTail, syncAtBottomState]
-  )
+    onPause: (element) => captureCurrentAnchor(element),
+    onPausedScroll: (element) => captureCurrentAnchor(element),
+    onScrollTopChange: scheduleScrollTopSync
+  })
 
   const scrollToOffset = useCallback(
     (targetTop: number) => {
@@ -295,18 +223,23 @@ export function VirtualMessageList<T>({
       const smooth = !isReducedMotion()
       markProgrammatic(
         smooth ? 'jump' : 'anchor',
-        smooth ? PROGRAMMATIC_JUMP_MS : PROGRAMMATIC_ANCHOR_MS
+        smooth ? JUMP_SCROLL_MARKER_MS : PROGRAMMATIC_ANCHOR_MS
       )
       if (smooth) {
         element.scrollTo({ top: nextTop, behavior: 'smooth' })
         return
       }
       element.scrollTop = nextTop
-      lastScrollTopRef.current = element.scrollTop
       syncAtBottomState(element)
-      setScrollTop(element.scrollTop)
+      syncScrollTopNow(element)
     },
-    [cancelDisclosureReveal, markProgrammatic, setFollowTail, syncAtBottomState]
+    [
+      cancelDisclosureReveal,
+      markProgrammatic,
+      setFollowTail,
+      syncAtBottomState,
+      syncScrollTopNow
+    ]
   )
 
   useEffect(() => {
@@ -319,21 +252,6 @@ export function VirtualMessageList<T>({
     setViewportHeight(element.clientHeight)
     return () => observer.disconnect()
   }, [])
-
-  useEffect(() => {
-    const element = containerRef.current
-    if (!element) return
-    const handleScrollEnd = () => {
-      const active = programmaticScrollRef.current
-      if (!active || active.kind === 'reveal') return
-      programmaticScrollRef.current = null
-      syncAtBottomState(element)
-      lastScrollTopRef.current = element.scrollTop
-      if (!followTailRef.current) captureCurrentAnchor(element)
-    }
-    element.addEventListener('scrollend', handleScrollEnd)
-    return () => element.removeEventListener('scrollend', handleScrollEnd)
-  }, [captureCurrentAnchor, syncAtBottomState])
 
   useEffect(() => {
     const handleKeyDown = (event: KeyboardEvent) => {
@@ -350,30 +268,11 @@ export function VirtualMessageList<T>({
       ) {
         return
       }
-      if (findNestedVerticalScroller(target, element, direction)) return
-      cancelDisclosureReveal()
-      clearProgrammatic()
-      noteIntent(direction)
-      const nextFollow = resolveFollowTailAfterIntent(
-        followTailRef.current,
-        element,
-        direction
-      )
-      if (!nextFollow) {
-        if (followTailRef.current) pauseAutoFollow()
-      } else if (!followTailRef.current) {
-        setFollowTail(true)
-      }
+      handleKeyDirection(direction, target, element)
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [
-    cancelDisclosureReveal,
-    clearProgrammatic,
-    noteIntent,
-    pauseAutoFollow,
-    setFollowTail
-  ])
+  }, [handleKeyDirection])
 
   useEffect(() => {
     return () => {
@@ -382,7 +281,6 @@ export function VirtualMessageList<T>({
       if (rafScrollRef.current !== null) cancelAnimationFrame(rafScrollRef.current)
       if (revealFrameRef.current !== null) cancelAnimationFrame(revealFrameRef.current)
       revealStateRef.current = null
-      programmaticScrollRef.current = null
     }
   }, [])
 
@@ -432,12 +330,11 @@ export function VirtualMessageList<T>({
 
   const scheduleRevealAfterExpand = (trigger: HTMLElement, atBottomBeforeExpand: boolean) => {
     cancelDisclosureReveal()
-    const token = markProgrammatic('reveal', PROGRAMMATIC_REVEAL_MS)
+    markProgrammatic('reveal', PROGRAMMATIC_REVEAL_MS)
     const state = {
       trigger,
       atBottom: atBottomBeforeExpand,
-      until: performance.now() + 420,
-      token
+      until: performance.now() + 420
     }
     revealStateRef.current = state
     const tick = () => {
@@ -462,9 +359,8 @@ export function VirtualMessageList<T>({
         const clamped = Math.max(0, Math.min(maxScroll, target))
         if (Math.abs(clamped - element.scrollTop) >= 0.5) {
           element.scrollTop = clamped
-          lastScrollTopRef.current = element.scrollTop
           syncAtBottomState(element)
-          setScrollTop(element.scrollTop)
+          syncScrollTopNow(element)
         }
       }
       if (performance.now() >= state.until) {
@@ -503,28 +399,24 @@ export function VirtualMessageList<T>({
     if (pendingThreadResetRef.current) {
       pendingThreadResetRef.current = false
       prevLengthRef.current = items.length
+      resetInteractionState()
       setFollowTail(true)
       anchorRef.current = null
-      clearProgrammatic()
-      markProgrammatic('reset', PROGRAMMATIC_FOLLOW_MS)
-      element.scrollTop = element.scrollHeight
-      lastScrollTopRef.current = element.scrollTop
-      syncAtBottomState(element)
-      setScrollTop(element.scrollTop)
+      scrollToBottom('instant')
+      syncScrollTopNow(element)
       return
     }
     if (items.length > prevLengthRef.current && followTailRef.current) {
-      scrollToBottomProgrammatic('instant')
+      scrollToBottom('instant')
     }
     prevLengthRef.current = items.length
   }, [
-    clearProgrammatic,
     items.length,
-    markProgrammatic,
     resetKey,
-    scrollToBottomProgrammatic,
+    resetInteractionState,
+    scrollToBottom,
     setFollowTail,
-    syncAtBottomState
+    syncScrollTopNow
   ])
 
   useLayoutEffect(() => {
@@ -535,8 +427,8 @@ export function VirtualMessageList<T>({
       return
     }
     prevPinSignalRef.current = pinToBottomSignal
-    scrollToBottomProgrammatic('instant')
-  }, [pinToBottomSignal, scrollToBottomProgrammatic])
+    scrollToBottom('instant')
+  }, [pinToBottomSignal, scrollToBottom])
 
   useLayoutEffect(() => {
     if (
@@ -547,8 +439,8 @@ export function VirtualMessageList<T>({
     }
     prevFollowStreamingRef.current = followStreamingSignal
     if (!followStreamingSignal || !followTailRef.current) return
-    scrollToBottomProgrammatic('instant')
-  }, [followStreamingSignal, scrollToBottomProgrammatic])
+    scrollToBottom('instant')
+  }, [followStreamingSignal, scrollToBottom])
 
   const measureRef = useCallback((key: string, node: HTMLDivElement | null) => {
     if (!node) return
@@ -632,7 +524,7 @@ export function VirtualMessageList<T>({
     }
 
     if (followTailRef.current) {
-      if (layoutChanged) scrollToBottomProgrammatic('instant')
+      if (layoutChanged) scrollToBottom('instant')
       anchorRef.current = null
       return
     }
@@ -663,41 +555,9 @@ export function VirtualMessageList<T>({
     if (Math.abs(clamped - element.scrollTop) < 0.5) return
     markProgrammatic('anchor', PROGRAMMATIC_ANCHOR_MS)
     element.scrollTop = clamped
-    lastScrollTopRef.current = element.scrollTop
     syncAtBottomState(element)
-    setScrollTop(element.scrollTop)
+    syncScrollTopNow(element)
   })
-
-  const handleScroll = () => {
-    const element = containerRef.current
-    if (!element) return
-    const nextTop = element.scrollTop
-    const previousTop = lastScrollTopRef.current
-    syncAtBottomState(element)
-
-    if (!getActiveProgrammatic()) {
-      const nextFollow = resolveFollowTailState({
-        following: followTailRef.current,
-        previousScrollTop: previousTop,
-        current: {
-          scrollTop: nextTop,
-          scrollHeight: element.scrollHeight,
-          clientHeight: element.clientHeight
-        },
-        recentIntent: getRecentIntent()
-      })
-      if (nextFollow !== followTailRef.current) setFollowTail(nextFollow)
-      if (!nextFollow) captureCurrentAnchor(element)
-    }
-
-    lastScrollTopRef.current = nextTop
-    if (rafScrollRef.current !== null) return
-    rafScrollRef.current = requestAnimationFrame(() => {
-      rafScrollRef.current = null
-      const node = containerRef.current
-      if (node) setScrollTop(node.scrollTop)
-    })
-  }
 
   return (
     <div className="relative min-h-0 flex-1">
@@ -707,69 +567,14 @@ export function VirtualMessageList<T>({
         onScroll={handleScroll}
         onPointerDown={(event) => {
           handleDisclosureInteraction(event)
-          const element = containerRef.current
-          if (!element) return
-          if (isScrollbarPointer(event, element)) {
-            cancelDisclosureReveal()
-            clearProgrammatic()
-            recentIntentRef.current = null
-            if (hasVerticalOverflow(element)) pauseAutoFollow()
-          }
+          handleScrollbarPointerDown(event)
         }}
         onClick={handleDisclosureClick}
-        onWheel={(event) => {
-          const element = containerRef.current
-          if (!element) return
-          const direction = normalizeWheelDirection(event)
-          if (!direction) return
-          if (findNestedVerticalScroller(event.target, element, direction)) return
-          cancelDisclosureReveal()
-          clearProgrammatic()
-          noteIntent(direction)
-          const nextFollow = resolveFollowTailAfterIntent(
-            followTailRef.current,
-            element,
-            direction
-          )
-          if (!nextFollow) {
-            if (followTailRef.current) pauseAutoFollow()
-          } else if (!followTailRef.current) {
-            setFollowTail(true)
-          }
-        }}
-        onTouchStart={(event) => {
-          touchLastYRef.current = event.touches[0]?.clientY ?? null
-        }}
-        onTouchMove={(event) => {
-          const element = containerRef.current
-          const currentY = event.touches[0]?.clientY
-          const lastY = touchLastYRef.current
-          if (!element || lastY === null || currentY === undefined) return
-          const deltaY = currentY - lastY
-          if (Math.abs(deltaY) < 1) return
-          touchLastYRef.current = currentY
-          const direction: ScrollDirection = deltaY > 0 ? 'up' : 'down'
-          if (findNestedVerticalScroller(event.target, element, direction)) return
-          cancelDisclosureReveal()
-          clearProgrammatic()
-          noteIntent(direction)
-          const nextFollow = resolveFollowTailAfterIntent(
-            followTailRef.current,
-            element,
-            direction
-          )
-          if (!nextFollow) {
-            if (followTailRef.current) pauseAutoFollow()
-          } else if (!followTailRef.current) {
-            setFollowTail(true)
-          }
-        }}
-        onTouchEnd={() => {
-          touchLastYRef.current = null
-        }}
-        onTouchCancel={() => {
-          touchLastYRef.current = null
-        }}
+        onWheel={handleWheel}
+        onTouchStart={handleTouchStart}
+        onTouchMove={handleTouchMove}
+        onTouchEnd={handleTouchEnd}
+        onTouchCancel={handleTouchEnd}
         className={`h-full overflow-y-auto ${className}`}
       >
         <div
@@ -807,7 +612,7 @@ export function VirtualMessageList<T>({
         isFollowing: followTail,
         scrollToOffset,
         scrollToBottom: () =>
-          scrollToBottomProgrammatic(isReducedMotion() ? 'instant' : 'smooth')
+          scrollToBottom(isReducedMotion() ? 'instant' : 'smooth')
       })}
     </div>
   )
