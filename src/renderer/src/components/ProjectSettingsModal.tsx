@@ -2,15 +2,27 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import { createPortal } from 'react-dom'
 import type { DeleteProjectResult } from '@shared/ipc'
 import { getHostAccounts } from '@shared/host-utils'
-import type { HostRecord, ProjectRecord } from '@shared/types'
+import {
+  normalizeProjectCustomCommandName,
+  validateProjectCustomCommandName,
+  validateProjectCustomCommands
+} from '@shared/composer-directives'
+import type {
+  HostRecord,
+  ProjectCustomCommand,
+  ProjectRecord
+} from '@shared/types'
 import {
   CheckIcon,
   CloseIcon,
+  CommandTraceIcon,
+  EditPencilIcon,
   FileTextIcon,
   FolderIcon,
   FolderPlusIcon,
   HostNodeIcon,
-  PlusIcon
+  PlusIcon,
+  TrashIcon
 } from './Icons'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { useDismissable } from '../hooks/useDismissable'
@@ -35,6 +47,7 @@ interface ProjectSettingsModalProps {
   onCreate: (input: {
     name: string
     prompt?: string
+    customCommands?: ProjectCustomCommand[]
     localDirs: string[]
     localFiles: string[]
     hostIds: string[]
@@ -45,6 +58,7 @@ interface ProjectSettingsModalProps {
     patch: {
       name: string
       prompt?: string
+      customCommands?: ProjectCustomCommand[]
       localDirs: string[]
       localFiles: string[]
       hostIds: string[]
@@ -53,8 +67,16 @@ interface ProjectSettingsModalProps {
   ) => Promise<void>
 }
 
-type ProjectSettingsTab = 'folders' | 'hosts' | 'prompt'
+type ProjectSettingsTab = 'folders' | 'hosts' | 'prompt' | 'commands'
 type PromptEditorMode = 'edit' | 'preview'
+
+interface CustomCommandEditorState {
+  originalId: string | null
+  id: string
+  command: string
+  description: string
+  prompt: string
+}
 
 export function ProjectSettingsModal({
   open,
@@ -78,6 +100,10 @@ export function ProjectSettingsModal({
   const [name, setName] = useState('')
   const [prompt, setPrompt] = useState('')
   const [promptMode, setPromptMode] = useState<PromptEditorMode>('edit')
+  const [customCommands, setCustomCommands] = useState<ProjectCustomCommand[]>([])
+  const [customCommandEditor, setCustomCommandEditor] =
+    useState<CustomCommandEditorState | null>(null)
+  const [customCommandError, setCustomCommandError] = useState<string | null>(null)
   const [localDirs, setLocalDirs] = useState<string[]>([])
   const [localFiles, setLocalFiles] = useState<string[]>([])
   const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
@@ -86,6 +112,7 @@ export function ProjectSettingsModal({
   const [nameInvalid, setNameInvalid] = useState(false)
   const [nameShaking, setNameShaking] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
   const [deleteError, setDeleteError] = useState<string | null>(null)
   const nameInputRef = useRef<HTMLInputElement>(null)
   const shakeTimerRef = useRef<number | null>(null)
@@ -121,10 +148,14 @@ export function ProjectSettingsModal({
     setPromptMode('edit')
     setNameInvalid(false)
     setNameShaking(false)
+    setSaveError(null)
     setDeleteError(null)
+    setCustomCommandEditor(null)
+    setCustomCommandError(null)
     if (project) {
       setName(project.name)
       setPrompt(project.prompt ?? '')
+      setCustomCommands((project.customCommands ?? []).map((item) => ({ ...item })))
       setLocalDirs(project.localDirs)
       setLocalFiles(project.localFiles ?? [])
       setSelectedHostIds(project.hostIds)
@@ -132,6 +163,7 @@ export function ProjectSettingsModal({
     } else {
       setName('')
       setPrompt('')
+      setCustomCommands([])
       setLocalDirs(initialLocalDirs)
       setLocalFiles(initialLocalFiles)
       setSelectedHostIds(initialHostIds)
@@ -203,10 +235,100 @@ export function ProjectSettingsModal({
     })
   }
 
+  const openAddCustomCommand = () => {
+    setCustomCommandError(null)
+    setSaveError(null)
+    setCustomCommandEditor({
+      originalId: null,
+      id: `pcmd-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`,
+      command: '',
+      description: '',
+      prompt: ''
+    })
+  }
+
+  const openEditCustomCommand = (command: ProjectCustomCommand) => {
+    setCustomCommandError(null)
+    setSaveError(null)
+    setCustomCommandEditor({
+      originalId: command.id,
+      id: command.id,
+      command: command.command,
+      description: command.description ?? '',
+      prompt: command.prompt
+    })
+  }
+
+  const cancelCustomCommandEdit = () => {
+    setCustomCommandError(null)
+    setSaveError(null)
+    setCustomCommandEditor(null)
+  }
+
+  const commitCustomCommand = () => {
+    if (!customCommandEditor) return
+    const command = normalizeProjectCustomCommandName(customCommandEditor.command)
+    const nameError = validateProjectCustomCommandName(command)
+    if (nameError) {
+      setCustomCommandError(nameError)
+      return
+    }
+    if (
+      customCommands.some(
+        (item) =>
+          item.id !== customCommandEditor.originalId &&
+          normalizeProjectCustomCommandName(item.command) === command
+      )
+    ) {
+      setCustomCommandError(`项目内已存在同名指令：/${command}`)
+      return
+    }
+    const prompt = customCommandEditor.prompt.trim()
+    if (!prompt) {
+      setCustomCommandError('请输入指令提示词')
+      return
+    }
+    const description = customCommandEditor.description.trim()
+    const next: ProjectCustomCommand = {
+      id: customCommandEditor.originalId ?? customCommandEditor.id,
+      command,
+      ...(description ? { description } : {}),
+      prompt
+    }
+    setCustomCommands((previous) =>
+      customCommandEditor.originalId
+        ? previous.map((item) =>
+            item.id === customCommandEditor.originalId ? next : item
+          )
+        : [...previous, next]
+    )
+    setCustomCommandError(null)
+    setSaveError(null)
+    setCustomCommandEditor(null)
+  }
+
+  const removeCustomCommand = (commandId: string) => {
+    setCustomCommands((previous) => previous.filter((item) => item.id !== commandId))
+    if (customCommandEditor?.originalId === commandId) {
+      setCustomCommandEditor(null)
+      setCustomCommandError(null)
+    }
+  }
+
   const handleSubmit = async () => {
     const trimmedName = name.trim()
     if (!trimmedName) {
       triggerNameInvalid()
+      return
+    }
+    if (customCommandEditor) {
+      setSaveError('请先保存或取消正在编辑的自定义指令')
+      return
+    }
+    const commandError = validateProjectCustomCommands(customCommands)
+    if (commandError) {
+      setSaveError(commandError)
+      setActiveTab('commands')
       return
     }
     const selectedSet = new Set(selectedHostIds)
@@ -219,6 +341,7 @@ export function ProjectSettingsModal({
     const payload = {
       name: trimmedName,
       prompt: prompt.trim().length > 0 ? prompt : '',
+      customCommands: customCommands.map((item) => ({ ...item })),
       localDirs,
       localFiles,
       hostIds: selectedHostIds,
@@ -226,6 +349,7 @@ export function ProjectSettingsModal({
     }
 
     setSaving(true)
+    setSaveError(null)
     try {
       if (isCreateMode) {
         await onCreate(payload)
@@ -233,6 +357,8 @@ export function ProjectSettingsModal({
         await onSave(project.id, payload)
       }
       onClose()
+    } catch (error) {
+      setSaveError(error instanceof Error ? error.message : '保存项目失败')
     } finally {
       setSaving(false)
     }
@@ -263,7 +389,7 @@ export function ProjectSettingsModal({
   const handleTabListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight') return
     event.preventDefault()
-    const order: ProjectSettingsTab[] = ['folders', 'hosts', 'prompt']
+    const order: ProjectSettingsTab[] = ['folders', 'hosts', 'prompt', 'commands']
     const currentIndex = order.indexOf(activeTab)
     const delta = event.key === 'ArrowRight' ? 1 : -1
     const nextTab = order[(currentIndex + delta + order.length) % order.length]!
@@ -354,7 +480,7 @@ export function ProjectSettingsModal({
             role="tablist"
             aria-label="项目设置"
             onKeyDown={handleTabListKeyDown}
-            className="grid shrink-0 grid-cols-3 gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1"
+            className="grid shrink-0 grid-cols-4 gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1"
           >
             <button
               id="project-tab-folders"
@@ -457,6 +583,40 @@ export function ProjectSettingsModal({
                   }`}
                 />
               )}
+            </button>
+
+            <button
+              id="project-tab-commands"
+              type="button"
+              role="tab"
+              aria-selected={activeTab === 'commands'}
+              aria-controls="project-tabpanel-commands"
+              tabIndex={activeTab === 'commands' ? 0 : -1}
+              onClick={() => setActiveTab('commands')}
+              className={`flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg px-2 text-[13.5px] font-medium transition-colors ${
+                activeTab === 'commands'
+                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              <CommandTraceIcon
+                size={14}
+                className={`shrink-0 ${
+                  activeTab === 'commands'
+                    ? 'text-[var(--accent)]'
+                    : 'text-[var(--ink-secondary)]'
+                }`}
+              />
+              <span className="truncate">指令</span>
+              <span
+                className={`inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[11.5px] leading-none tabular-nums ${
+                  activeTab === 'commands'
+                    ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                    : 'bg-[var(--bg-active)] text-[var(--ink-secondary)]'
+                }`}
+              >
+                {customCommands.length}
+              </span>
             </button>
           </div>
 
@@ -655,7 +815,7 @@ export function ProjectSettingsModal({
                 <span>选择主机</span>
               </button>
             </section>
-          ) : (
+          ) : activeTab === 'prompt' ? (
             <section
               id="project-tabpanel-prompt"
               role="tabpanel"
@@ -730,6 +890,225 @@ export function ProjectSettingsModal({
                 该项目下所有会话及子代理自动携带此提示词；会话移入自动生效，移出后自动移除。
               </div>
             </section>
+          ) : (
+            <section
+              id="project-tabpanel-commands"
+              role="tabpanel"
+              aria-labelledby="project-tab-commands"
+              className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
+            >
+              <div className="min-h-0 flex-1 space-y-2.5 overflow-y-auto overscroll-contain p-3">
+                {customCommandEditor && (
+                  <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-subtle)]/70 p-3">
+                    <div className="mb-2.5 flex items-center justify-between gap-2">
+                      <span className="text-[13px] font-medium text-[var(--ink-primary)]">
+                        {customCommandEditor.originalId
+                          ? '编辑自定义指令'
+                          : '添加自定义指令'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={cancelCustomCommandEdit}
+                        aria-label="取消编辑自定义指令"
+                        className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                      >
+                        <CloseIcon size={11} />
+                      </button>
+                    </div>
+                    <div className="space-y-2.5">
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="project-command-name"
+                          className="block text-[12px] font-medium text-[var(--ink-primary)]"
+                        >
+                          指令名称
+                        </label>
+                        <div className="flex h-9 items-center overflow-hidden rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-colors focus-within:border-[var(--accent)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20">
+                          <span className="pl-2.5 font-mono text-[13px] text-[var(--accent-link)]">
+                            /
+                          </span>
+                          <input
+                            id="project-command-name"
+                            type="text"
+                            value={customCommandEditor.command}
+                            onChange={(event) => {
+                              setCustomCommandEditor((prev) =>
+                                prev
+                                  ? {
+                                      ...prev,
+                                      command: event.target.value
+                                        .replace(/^\//, '')
+                                        .toLowerCase()
+                                    }
+                                  : prev
+                              )
+                              setCustomCommandError(null)
+                              setSaveError(null)
+                            }}
+                            placeholder="deploy_web"
+                            spellCheck={false}
+                            className="h-full min-w-0 flex-1 bg-transparent px-1.5 font-mono text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:outline-none"
+                          />
+                        </div>
+                        <div className="text-[11px] leading-relaxed text-[var(--ink-secondary)]">
+                          以字母开头，支持字母、数字、下划线和连字符，最多 32 个字符；不可与系统指令重名。
+                        </div>
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="project-command-description"
+                          className="block text-[12px] font-medium text-[var(--ink-primary)]"
+                        >
+                          简短说明
+                          <span className="ml-1 font-normal text-[var(--ink-secondary)]">
+                            （可选）
+                          </span>
+                        </label>
+                        <input
+                          id="project-command-description"
+                          type="text"
+                          value={customCommandEditor.description}
+                          maxLength={120}
+                          onChange={(event) => {
+                            setCustomCommandEditor((prev) =>
+                              prev ? { ...prev, description: event.target.value } : prev
+                            )
+                            setCustomCommandError(null)
+                            setSaveError(null)
+                          }}
+                          placeholder="显示在 / 指令列表中"
+                          className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                        />
+                      </div>
+                      <div className="space-y-1">
+                        <label
+                          htmlFor="project-command-prompt"
+                          className="block text-[12px] font-medium text-[var(--ink-primary)]"
+                        >
+                          指令提示词
+                        </label>
+                        <textarea
+                          id="project-command-prompt"
+                          value={customCommandEditor.prompt}
+                          rows={5}
+                          onChange={(event) => {
+                            setCustomCommandEditor((prev) =>
+                              prev ? { ...prev, prompt: event.target.value } : prev
+                            )
+                            setCustomCommandError(null)
+                            setSaveError(null)
+                          }}
+                          placeholder="例如：按项目部署流程发布 Web 服务，先检查目标主机现状与变更差异，再执行上传和服务重载，并验证健康状态。"
+                          spellCheck={false}
+                          className="w-full resize-none rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-[12.5px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
+                        />
+                      </div>
+                      {customCommandError && (
+                        <div
+                          role="alert"
+                          className="rounded-lg border border-[var(--status-err-dot)]/35 bg-[var(--status-err-bg,rgba(220,38,38,0.1))] px-2.5 py-1.5 text-[12px] leading-relaxed text-[var(--status-err-ink)]"
+                        >
+                          {customCommandError}
+                        </div>
+                      )}
+                      <div className="flex justify-end gap-2">
+                        <button
+                          type="button"
+                          onClick={cancelCustomCommandEdit}
+                          className="h-8 rounded-lg px-2.5 text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                        >
+                          取消
+                        </button>
+                        <button
+                          type="button"
+                          onClick={commitCustomCommand}
+                          className="h-8 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                        >
+                          保存指令
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                )}
+
+                {customCommands.length === 0 && !customCommandEditor ? (
+                  <div className="flex h-full min-h-[180px] flex-col items-center justify-center gap-2.5 px-6 text-center">
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                      <CommandTraceIcon size={18} />
+                    </span>
+                    <div>
+                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">
+                        暂无自定义指令
+                      </div>
+                      <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
+                        添加项目专用指令后，可在输入框中通过 / 指令名快速调用。
+                      </div>
+                    </div>
+                  </div>
+                ) : customCommands.length > 0 ? (
+                  <div className="space-y-2">
+                    {customCommands.map((item) => {
+                      const promptPreview = item.prompt.replace(/\s+/g, ' ')
+                      return (
+                        <div
+                          key={item.id}
+                          className="flex items-start justify-between gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5"
+                        >
+                          <div className="min-w-0">
+                            <div className="flex min-w-0 items-center gap-2">
+                              <span className="shrink-0 font-mono text-[12.5px] font-medium text-[var(--accent-link)]">
+                                /{item.command}
+                              </span>
+                              {item.description && (
+                                <span className="truncate text-[12px] text-[var(--ink-secondary)]">
+                                  {item.description}
+                                </span>
+                              )}
+                            </div>
+                            <div
+                              className="mt-1 truncate text-[12px] text-[var(--ink-secondary)]"
+                              title={item.prompt}
+                            >
+                              {promptPreview}
+                            </div>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-1">
+                            <button
+                              type="button"
+                              onClick={() => openEditCustomCommand(item)}
+                              aria-label={`编辑指令 /${item.command}`}
+                              title="编辑"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                            >
+                              <EditPencilIcon size={12} />
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => removeCustomCommand(item.id)}
+                              aria-label={`删除指令 /${item.command}`}
+                              title="删除"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err-ink)]"
+                            >
+                              <TrashIcon size={12} />
+                            </button>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                disabled={customCommandEditor !== null}
+                onClick={openAddCustomCommand}
+                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)] disabled:cursor-not-allowed disabled:opacity-45"
+              >
+                <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
+                <span>添加自定义指令</span>
+              </button>
+            </section>
           )}
         </div>
 
@@ -750,7 +1129,11 @@ export function ProjectSettingsModal({
                 删除项目
               </button>
             )}
-            {deleteError ? (
+            {saveError ? (
+              <span role="alert" className="min-w-0 text-[12px] leading-snug text-[var(--status-err-ink)]">
+                {saveError}
+              </span>
+            ) : deleteError ? (
               <span role="alert" className="min-w-0 text-[12px] leading-snug text-[var(--status-err-ink)]">
                 {deleteError}
               </span>

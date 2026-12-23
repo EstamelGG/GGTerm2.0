@@ -40,6 +40,7 @@ CREATE TABLE IF NOT EXISTS projects (
   id TEXT PRIMARY KEY,
   name TEXT NOT NULL,
   prompt TEXT NOT NULL DEFAULT '',
+  custom_commands_json TEXT NOT NULL DEFAULT '[]',
   local_dirs_json TEXT NOT NULL DEFAULT '[]',
   local_files_json TEXT NOT NULL DEFAULT '[]',
   host_ids_json TEXT NOT NULL DEFAULT '[]',

@@ -1,5 +1,6 @@
 import { generateText } from 'ai'
 import { deriveThreadTitleFromPrompt } from '@shared/composer-directives'
+import type { ProjectCustomCommand } from '@shared/types'
 import { buildReasoningProviderOptions, createOpenAICompatibleModel } from './llm-helpers'
 import type {
   ComposerPredictionConfig,
@@ -80,13 +81,19 @@ export function normalizeThreadTitle(raw: string): string | null {
 }
 
 export function deriveFallbackThreadTitle(
-  messages: readonly ComposerPredictionMessage[]
+  messages: readonly ComposerPredictionMessage[],
+  projectCommands: readonly ProjectCustomCommand[] = []
 ): string | null {
   const firstUserMessage = messages.find(
     (message) => message.role === 'user' && message.content.trim().length > 0
   )
   if (!firstUserMessage) return null
-  const title = deriveThreadTitleFromPrompt(firstUserMessage.content)
+  const title = deriveThreadTitleFromPrompt(
+    firstUserMessage.content,
+    [],
+    [],
+    projectCommands
+  )
     .replace(/\s+/g, ' ')
     .trim()
   return title || null

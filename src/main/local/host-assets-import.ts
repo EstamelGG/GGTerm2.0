@@ -6,7 +6,10 @@ import {
   normalizeHostDefaultConnectionMode,
   normalizeHostNotes
 } from '@shared/host-utils'
-import { normalizeProjectPrompt } from '@shared/records'
+import {
+  normalizeProjectCustomCommands,
+  normalizeProjectPrompt
+} from '@shared/records'
 import type {
   HostAccount,
   HostAddress,
@@ -651,6 +654,7 @@ function normalizeProjects(
     const prompt = normalizeProjectPrompt(
       typeof item.prompt === 'string' ? item.prompt : undefined
     )
+    const customCommands = normalizeProjectCustomCommands(item.customCommands)
     const createdAt = isValidTimestamp(item.createdAt) ? item.createdAt : now
     const updatedAt = isValidTimestamp(item.updatedAt) ? item.updatedAt : createdAt
     if (!isValidTimestamp(item.createdAt) || !isValidTimestamp(item.updatedAt)) {
@@ -660,6 +664,7 @@ function normalizeProjects(
       id,
       name,
       ...(prompt !== undefined ? { prompt } : {}),
+      ...(customCommands ? { customCommands } : {}),
       localDirs: readStringList(item.localDirs),
       localFiles: readStringList(item.localFiles),
       hostIds: projectHostIds,

@@ -46,7 +46,10 @@ import {
 import { compareHostAliases } from '@shared/host-sort'
 import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
-import { normalizeProjectPrompt } from '@shared/records'
+import {
+  normalizeProjectCustomCommands,
+  normalizeProjectPrompt
+} from '@shared/records'
 import {
   getProjectScopeChanges,
   mergeResourceScopes,
@@ -89,6 +92,7 @@ const ENCRYPTED_STRING_COLUMNS: ReadonlyArray<{
     columns: [
       'name',
       'prompt',
+      'custom_commands_json',
       'local_dirs_json',
       'local_files_json',
       'host_ids_json',
@@ -301,6 +305,14 @@ export class GGTermDatabase {
     }
     if (!hostColumns.some((column) => column.name === 'default_connection_mode')) {
       this.db.exec('ALTER TABLE hosts ADD COLUMN default_connection_mode TEXT')
+    }
+    const projectColumns = this.db.prepare('PRAGMA table_info(projects)').all() as Array<{
+      name?: string
+    }>
+    if (!projectColumns.some((column) => column.name === 'custom_commands_json')) {
+      this.db.exec(
+        "ALTER TABLE projects ADD COLUMN custom_commands_json TEXT NOT NULL DEFAULT '[]'"
+      )
     }
     this.encryptStoredDataIfNeeded()
   }
@@ -576,6 +588,7 @@ export class GGTermDatabase {
                    ${col(columns, 'id', 'NULL')} AS id,
                    ${col(columns, 'name', "'未命名项目'")} AS name,
                    ${col(columns, 'prompt', "''")} AS prompt,
+                   ${col(columns, 'custom_commands_json', "'[]'")} AS custom_commands_json,
                    ${col(columns, 'local_dirs_json', "'[]'")} AS local_dirs_json,
                    ${col(columns, 'local_files_json', "'[]'")} AS local_files_json,
                    ${col(columns, 'host_ids_json', "'[]'")} AS host_ids_json,
@@ -677,9 +690,9 @@ export class GGTermDatabase {
 
         const insertProject = this.db.prepare(
           `INSERT OR IGNORE INTO projects (
-             id, name, prompt, local_dirs_json, local_files_json, host_ids_json,
+             id, name, prompt, custom_commands_json, local_dirs_json, local_files_json, host_ids_json,
              host_account_scope_json, is_pinned, is_archived, created_at, updated_at
-           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+           ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
         )
         for (const row of projectRows) {
           const id = row.id ? String(row.id) : ''
@@ -696,6 +709,17 @@ export class GGTermDatabase {
               'projects',
               'prompt',
               legacyText('projects', 'prompt', row.prompt ?? '')
+            ),
+            this.encString(
+              'projects',
+              'custom_commands_json',
+              arrayJson(
+                legacyText(
+                  'projects',
+                  'custom_commands_json',
+                  row.custom_commands_json ?? '[]'
+                )
+              )
             ),
             this.encString(
               'projects',
@@ -1070,6 +1094,7 @@ export class GGTermDatabase {
           if (Object.keys(scope).length > 0) hostAccountScope = scope
         }
         const prompt = normalizeProjectPrompt(project.prompt)
+        const customCommands = normalizeProjectCustomCommands(project.customCommands)
         const createdAt =
           Number.isFinite(project.createdAt) && project.createdAt > 0 ? project.createdAt : now
         const updatedAt =
@@ -1083,6 +1108,7 @@ export class GGTermDatabase {
               ? project.name.trim()
               : '未命名项目',
           ...(prompt !== undefined ? { prompt } : {}),
+          ...(customCommands ? { customCommands } : {}),
           localDirs: Array.isArray(project.localDirs)
             ? project.localDirs.filter((item): item is string => typeof item === 'string' && item.length > 0)
             : [],
@@ -1129,7 +1155,7 @@ export class GGTermDatabase {
   listProjects(): ProjectRecord[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, prompt, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, is_pinned, is_archived, created_at, updated_at
+        `SELECT id, name, prompt, custom_commands_json, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, is_pinned, is_archived, created_at, updated_at
          FROM projects
          ORDER BY is_pinned DESC, updated_at DESC`
       )
@@ -1144,10 +1170,25 @@ export class GGTermDatabase {
           ? this.decString('projects', 'prompt', row.prompt)
           : undefined
       )
+      let customCommands
+      try {
+        customCommands = normalizeProjectCustomCommands(
+          JSON.parse(
+            this.decString(
+              'projects',
+              'custom_commands_json',
+              String(row.custom_commands_json || '[]')
+            )
+          )
+        )
+      } catch {
+        customCommands = undefined
+      }
       return {
         id: String(row.id),
         name: this.decString('projects', 'name', String(row.name)),
         ...(prompt !== undefined ? { prompt } : {}),
+        ...(customCommands ? { customCommands } : {}),
         localDirs: JSON.parse(
           this.decString('projects', 'local_dirs_json', String(row.local_dirs_json))
         ) as string[],
@@ -1169,15 +1210,21 @@ export class GGTermDatabase {
 
   insertProject(project: ProjectRecord): ProjectRecord {
     const prompt = normalizeProjectPrompt(project.prompt)
+    const customCommands = normalizeProjectCustomCommands(project.customCommands)
     this.db
       .prepare(
-        `INSERT INTO projects (id, name, prompt, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, is_pinned, created_at, updated_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+        `INSERT INTO projects (id, name, prompt, custom_commands_json, local_dirs_json, local_files_json, host_ids_json, host_account_scope_json, is_pinned, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
       )
       .run(
         project.id,
         this.encString('projects', 'name', project.name),
         this.encString('projects', 'prompt', prompt ?? ''),
+        this.encString(
+          'projects',
+          'custom_commands_json',
+          JSON.stringify(customCommands ?? [])
+        ),
         this.encString('projects', 'local_dirs_json', JSON.stringify(project.localDirs)),
         this.encString(
           'projects',
@@ -1194,7 +1241,14 @@ export class GGTermDatabase {
         project.createdAt,
         project.updatedAt
       )
-    return prompt !== undefined ? { ...project, prompt } : { ...project, prompt: undefined }
+    const normalized: ProjectRecord = {
+      ...project,
+      ...(prompt !== undefined ? { prompt } : {}),
+      ...(customCommands ? { customCommands } : {})
+    }
+    if (prompt === undefined) delete normalized.prompt
+    if (!customCommands) delete normalized.customCommands
+    return normalized
   }
 
   private writeProject(
@@ -1208,10 +1262,15 @@ export class GGTermDatabase {
     const normalizedScope = rawScope && Object.keys(rawScope).length > 0 ? rawScope : undefined
     const nextPrompt =
       patch.prompt !== undefined ? normalizeProjectPrompt(patch.prompt) : existing.prompt
+    const nextCustomCommands =
+      patch.customCommands !== undefined
+        ? normalizeProjectCustomCommands(patch.customCommands)
+        : existing.customCommands
     const updated: ProjectRecord = {
       ...existing,
       name: patch.name !== undefined ? patch.name : existing.name,
       prompt: nextPrompt,
+      customCommands: nextCustomCommands,
       localDirs: patch.localDirs !== undefined ? patch.localDirs : existing.localDirs,
       localFiles: patch.localFiles !== undefined ? patch.localFiles : existing.localFiles,
       hostIds: patch.hostIds !== undefined ? patch.hostIds : existing.hostIds,
@@ -1219,13 +1278,19 @@ export class GGTermDatabase {
       updatedAt: Date.now()
     }
     if (updated.prompt === undefined) delete updated.prompt
+    if (updated.customCommands === undefined) delete updated.customCommands
     this.db
       .prepare(
-        `UPDATE projects SET name = ?, prompt = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, updated_at = ? WHERE id = ?`
+        `UPDATE projects SET name = ?, prompt = ?, custom_commands_json = ?, local_dirs_json = ?, local_files_json = ?, host_ids_json = ?, host_account_scope_json = ?, updated_at = ? WHERE id = ?`
       )
       .run(
         this.encString('projects', 'name', updated.name),
         this.encString('projects', 'prompt', updated.prompt ?? ''),
+        this.encString(
+          'projects',
+          'custom_commands_json',
+          JSON.stringify(updated.customCommands ?? [])
+        ),
         this.encString('projects', 'local_dirs_json', JSON.stringify(updated.localDirs)),
         this.encString('projects', 'local_files_json', JSON.stringify(updated.localFiles)),
         this.encString('projects', 'host_ids_json', JSON.stringify(updated.hostIds)),

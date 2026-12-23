@@ -6,9 +6,14 @@ import {
   getHostAddresses
 } from './host-utils'
 import { getPathDisplayName, isLikelyLocalPath } from './local-path'
-import type { HostAddress, HostFolder, HostRecord } from './types'
+import type {
+  HostAddress,
+  HostFolder,
+  HostRecord,
+  ProjectCustomCommand
+} from './types'
 
-export type SlashCommandId =
+export type BuiltinSlashCommandId =
   | 'host'
   | 'inspect'
   | 'deploy'
@@ -17,6 +22,8 @@ export type SlashCommandId =
   | 'plan'
   | 'goal'
   | 'compact'
+
+export type SlashCommandId = BuiltinSlashCommandId | `project:${string}`
 
 export type ComposerMode = 'plan' | 'goal'
 
@@ -35,6 +42,9 @@ export interface SlashCommandDef {
   promptDirective: string
   /** If true, forces context compaction before generating a reply. */
   forceCompaction?: boolean
+  source?: 'system' | 'project'
+  projectId?: string
+  projectCommandId?: string
 }
 
 export const SLASH_COMMANDS: SlashCommandDef[] = [
@@ -117,6 +127,74 @@ export const SLASH_COMMANDS: SlashCommandDef[] = [
       '已请求压缩当前会话历史。若用户仅发送了 /compact 而无额外任务，请简短确认上下文已整理并列出当前保留的关键目标与主机状态；若附带了新任务，请直接继续执行。'
   }
 ]
+
+const SYSTEM_SLASH_COMMAND_NAMES = new Set(
+  SLASH_COMMANDS.flatMap((command) => [
+    command.command.toLowerCase(),
+    ...(command.aliases ?? []).map((alias) => alias.toLowerCase())
+  ])
+)
+
+export function normalizeProjectCustomCommandName(raw: string): string {
+  return raw.trim().replace(/^\/+/, '').toLowerCase()
+}
+
+export function validateProjectCustomCommandName(raw: string): string | null {
+  const command = normalizeProjectCustomCommandName(raw)
+  if (!command) return '请输入指令名称'
+  if (command.length > 32) return '指令名称不能超过 32 个字符'
+  if (!/^[a-z][a-z0-9_-]*$/.test(command)) {
+    return '指令名称需以字母开头，只能包含字母、数字、下划线和连字符'
+  }
+  if (SYSTEM_SLASH_COMMAND_NAMES.has(command)) {
+    return `指令 /${command} 与系统指令同名，请更换名称`
+  }
+  return null
+}
+
+export function validateProjectCustomCommands(
+  commands: readonly ProjectCustomCommand[]
+): string | null {
+  const seen = new Set<string>()
+  for (const item of commands) {
+    const command = normalizeProjectCustomCommandName(item.command ?? '')
+    const nameError = validateProjectCustomCommandName(command)
+    if (nameError) return nameError
+    if (seen.has(command)) return `项目内已存在同名指令：/${command}`
+    if (!item.prompt?.trim()) return `指令 /${command} 缺少提示词`
+    seen.add(command)
+  }
+  return null
+}
+
+export function buildProjectSlashCommands(
+  commands: readonly ProjectCustomCommand[] | undefined,
+  projectId?: string
+): SlashCommandDef[] {
+  if (!commands?.length) return []
+  const result: SlashCommandDef[] = []
+  for (const item of commands) {
+    const command = normalizeProjectCustomCommandName(item.command)
+    if (validateProjectCustomCommandName(command)) continue
+    const prompt = item.prompt.trim()
+    if (!prompt) continue
+    const description =
+      item.description?.trim() ||
+      prompt.split(/\r?\n/).find((line) => line.trim())?.trim().slice(0, 120) ||
+      '项目自定义指令'
+    result.push({
+      id: `project:${item.id}`,
+      command,
+      title: '项目指令',
+      description,
+      promptDirective: prompt,
+      source: 'project',
+      ...(projectId ? { projectId } : {}),
+      projectCommandId: item.id
+    })
+  }
+  return result
+}
 
 /** Commands surfaced on the empty conversation home screen. */
 export const HOME_SLASH_COMMAND_IDS: SlashCommandId[] = [
@@ -282,13 +360,20 @@ function getSlashCommandById(id: SlashCommandId): SlashCommandDef | undefined {
   return SLASH_COMMANDS.find((item) => item.id === id)
 }
 
-const COMMAND_LINK_URI_RE = /^ggterm:\/\/command\/([a-z][a-z0-9-]*)\/?$/i
+const COMMAND_LINK_URI_RE = /^ggterm:\/\/command\/([a-z][a-z0-9_-]*)\/?$/i
 
-function findSlashCommandByName(name: string): SlashCommandDef | undefined {
+function findSlashCommandByName(
+  name: string,
+  projectCommands: readonly ProjectCustomCommand[] = []
+): SlashCommandDef | undefined {
   const token = name.trim().replace(/^\/+/, '').toLowerCase()
   if (!token) return undefined
-  return SLASH_COMMANDS.find(
+  const builtin = SLASH_COMMANDS.find(
     (item) => item.command === token || item.aliases?.includes(token)
+  )
+  if (builtin) return builtin
+  return buildProjectSlashCommands(projectCommands).find(
+    (item) => item.command === token
   )
 }
 
@@ -298,14 +383,39 @@ export function parseCommandLinkUrl(url: string): SlashCommandDef | null {
   return findSlashCommandByName(match[1] ?? '') ?? null
 }
 
-export function filterSlashCommands(query: string): SlashCommandDef[] {
+export function filterSlashCommands(
+  query: string,
+  projectCommands: readonly ProjectCustomCommand[] = []
+): SlashCommandDef[] {
   const q = query.trim().toLowerCase()
-  if (!q) return SLASH_COMMANDS
-  return SLASH_COMMANDS.filter((def) => {
+  const commands = [...SLASH_COMMANDS, ...buildProjectSlashCommands(projectCommands)]
+  if (!q) return commands
+  return commands.filter((def) => {
     if (def.command.startsWith(q) || def.title.toLowerCase().includes(q)) return true
     if (def.description.toLowerCase().includes(q)) return true
     return def.aliases?.some((alias) => alias.startsWith(q)) ?? false
   })
+}
+
+export interface SlashCommandGroup {
+  id: 'system' | 'project'
+  label: string
+  commands: SlashCommandDef[]
+}
+
+export function groupSlashCommands(
+  commands: readonly SlashCommandDef[]
+): SlashCommandGroup[] {
+  const system = commands.filter((command) => command.source !== 'project')
+  const project = commands.filter((command) => command.source === 'project')
+  const groups: SlashCommandGroup[] = []
+  if (system.length > 0) {
+    groups.push({ id: 'system', label: '系统指令', commands: system })
+  }
+  if (project.length > 0) {
+    groups.push({ id: 'project', label: '项目指令', commands: project })
+  }
+  return groups
 }
 
 /**
@@ -314,7 +424,7 @@ export function filterSlashCommands(query: string): SlashCommandDef[] {
 export function getSlashTrigger(input: string, caret: number): AutocompleteTrigger | null {
   const safeCaret = Math.max(0, Math.min(caret, input.length))
   const beforeCaret = input.slice(0, safeCaret)
-  const match = beforeCaret.match(/^(\s*)\/([a-zA-Z0-9-]*)$/)
+  const match = beforeCaret.match(/^(\s*)\/([a-zA-Z0-9_-]*)$/)
   if (!match) return null
   // Ensure there isn't already another non-whitespace character right after caret without space
   const start = match[1]!.length
@@ -713,16 +823,17 @@ export function parseComposerInput(
   localDirs: readonly string[] = [],
   explicitModes: readonly ComposerMode[] = [],
   draftUrlMentions: readonly DraftUrlMention[] = [],
-  localFiles: readonly string[] = []
+  localFiles: readonly string[] = [],
+  projectCommands: readonly ProjectCustomCommand[] = []
 ): ParsedComposerInput {
   let slashCommand: SlashCommandDef | null = null
   let commandSpan: { start: number; end: number } | null = null
   let cleanPrompt = raw.trim()
   let scanOffset = 0
 
-  const leadingMatch = raw.match(/^(\s*)(\/([a-zA-Z][a-zA-Z0-9-]*))(?=\s|$)/)
+  const leadingMatch = raw.match(/^(\s*)(\/([a-zA-Z][a-zA-Z0-9_-]*))(?=\s|$)/)
   if (leadingMatch) {
-    const def = findSlashCommandByName(leadingMatch[3]!)
+    const def = findSlashCommandByName(leadingMatch[3]!, projectCommands)
     if (def) {
       slashCommand = def
       const start = leadingMatch[1]!.length
@@ -1011,8 +1122,12 @@ export function buildTurnDirectiveLines(
   const lines: string[] = []
 
   if (parsed.slashCommand) {
+    const commandLabel =
+      parsed.slashCommand.source === 'project'
+        ? '项目自定义指令'
+        : parsed.slashCommand.title
     lines.push(
-      `- 生效指令：/${parsed.slashCommand.command}（${parsed.slashCommand.title}）`,
+      `- 生效指令：/${parsed.slashCommand.command}（${commandLabel}）`,
       `  执行要求：${parsed.slashCommand.promptDirective}`
     )
   }
@@ -1122,9 +1237,10 @@ export function expandDraftUrlMentions(
 export function deriveThreadTitleFromPrompt(
   raw: string,
   hosts: readonly HostRecord[] = [],
-  localDirs: readonly string[] = []
+  localDirs: readonly string[] = [],
+  projectCommands: readonly ProjectCustomCommand[] = []
 ): string {
-  const parsed = parseComposerInput(raw, hosts, localDirs)
+  const parsed = parseComposerInput(raw, hosts, localDirs, [], [], [], projectCommands)
   const base = (parsed.cleanPrompt || raw.trim()).replace(
     /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi,
     '$1'

@@ -134,6 +134,14 @@ function fullPayload(encryption) {
         id: 'proj-core',
         name: '核心业务',
         prompt: '维护核心业务',
+        customCommands: [
+          {
+            id: 'cmd-deploy-web',
+            command: 'deploy_web',
+            description: '部署 Web 服务',
+            prompt: '发布 Web 服务并验证健康状态'
+          }
+        ],
         localDirs: ['D:/work/core'],
         localFiles: ['D:/work/readme.md'],
         hostIds: ['host-target', 'host-jump'],
@@ -247,6 +255,14 @@ test('encrypted asset import round-trips hosts, folders, projects and credential
   const project = projects[0]
   assert.equal(project.name, '核心业务')
   assert.equal(project.prompt, '维护核心业务')
+  assert.deepEqual(project.customCommands, [
+    {
+      id: 'cmd-deploy-web',
+      command: 'deploy_web',
+      description: '部署 Web 服务',
+      prompt: '发布 Web 服务并验证健康状态'
+    }
+  ])
   assert.deepEqual(project.localDirs, ['D:/work/core'])
   assert.deepEqual(project.localFiles, ['D:/work/readme.md'])
   assert.deepEqual(project.hostIds, [target.id, jump.id])

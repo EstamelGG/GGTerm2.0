@@ -22,6 +22,7 @@ import {
   RotateCcw,
   Server,
   ServerCog,
+  Sparkles,
   Target,
   type LucideIcon
 } from 'lucide-react'
@@ -38,6 +39,7 @@ import type {
   ModelPreset,
   PendingMessage,
   PendingMessageAction,
+  ProjectCustomCommand,
   ProjectRecord,
   ReasoningEffort,
   SendShortcut,
@@ -70,17 +72,18 @@ import {
   getMentionCandidates,
   getMentionTrigger,
   getSlashTrigger,
+  groupSlashCommands,
   HOME_SLASH_COMMAND_IDS,
   parseComposerInput,
   parseStandaloneUrl,
   sanitizeUrlMentionTitle,
   SLASH_COMMANDS,
+  type BuiltinSlashCommandId,
   type ComposerMode,
   type DraftUrlMention,
   type MentionCandidate,
   type ResolvedMention,
-  type SlashCommandDef,
-  type SlashCommandId
+  type SlashCommandDef
 } from '@shared/composer-directives'
 import {
   ActivityRingIcon,
@@ -214,7 +217,7 @@ interface CenterStageProps {
 
 const POLICY_OPTIONS = APPROVAL_POLICY_OPTIONS
 
-const COMMAND_ICONS: Record<SlashCommandId, LucideIcon> = {
+const COMMAND_ICONS: Record<BuiltinSlashCommandId, LucideIcon> = {
   host: Server,
   inspect: Activity,
   deploy: Rocket,
@@ -223,6 +226,11 @@ const COMMAND_ICONS: Record<SlashCommandId, LucideIcon> = {
   plan: Lightbulb,
   goal: Target,
   compact: Minimize2
+}
+
+function getCommandIcon(id: SlashCommandDef['id']): LucideIcon {
+  if (id.startsWith('project:')) return Sparkles
+  return COMMAND_ICONS[id as BuiltinSlashCommandId] ?? Sparkles
 }
 
 const HOME_COMMANDS = HOME_SLASH_COMMAND_IDS.map(
@@ -251,9 +259,18 @@ function renderHighlightedUserMessage(
   localDirs: readonly string[],
   localFiles: readonly string[],
   onOpenHostShell: (hostId: string) => void,
-  keyPrefix = 'user'
+  keyPrefix = 'user',
+  projectCommands: readonly ProjectCustomCommand[] = []
 ): ReactNode {
-  const parsed = parseComposerInput(text, hosts, localDirs, [], [], localFiles)
+  const parsed = parseComposerInput(
+    text,
+    hosts,
+    localDirs,
+    [],
+    [],
+    localFiles,
+    projectCommands
+  )
   const spans: Array<
     | { start: number; end: number; kind: 'command'; title: string }
     | {
@@ -651,9 +668,22 @@ export function CenterStage({
   }, [mentionQuery])
 
   const slashMatches = useMemo(
-    () => (slashTrigger !== null ? filterSlashCommands(slashTrigger.query) : []),
-    [slashTrigger]
+    () =>
+      slashTrigger !== null
+        ? filterSlashCommands(slashTrigger.query, activeProject?.customCommands)
+        : [],
+    [slashTrigger, activeProject?.customCommands]
   )
+  const slashGroups = useMemo(() => {
+    let optionIndex = 0
+    return groupSlashCommands(slashMatches).map((group) => ({
+      ...group,
+      items: group.commands.map((command) => ({
+        command,
+        optionIndex: optionIndex++
+      }))
+    }))
+  }, [slashMatches])
   const mentionMatches = useMemo(
     () =>
       mentionTrigger !== null
@@ -779,7 +809,8 @@ export function CenterStage({
         selectedLocalDirs,
         activeModes,
         draftUrlMentions,
-        selectedLocalFiles
+        selectedLocalFiles,
+        activeProject?.customCommands ?? []
       ),
     [
       composerDraft,
@@ -787,7 +818,8 @@ export function CenterStage({
       selectedLocalDirs,
       selectedLocalFiles,
       activeModes,
-      draftUrlMentions
+      draftUrlMentions,
+      activeProject?.customCommands
     ]
   )
 
@@ -1658,7 +1690,8 @@ export function CenterStage({
                   selectedLocalDirs,
                   selectedLocalFiles,
                   onOpenHostShell,
-                  keyPrefix
+                  keyPrefix,
+                  activeProject?.customCommands ?? []
                 )
               }
             />
@@ -1761,7 +1794,7 @@ export function CenterStage({
               </div>
               <div className="grid gap-2 @[520px]:grid-cols-2">
                 {HOME_COMMANDS.map((cmd) => {
-                  const Icon = COMMAND_ICONS[cmd.id]
+                  const Icon = getCommandIcon(cmd.id)
                   return (
                     <button
                       key={cmd.id}
@@ -2228,38 +2261,56 @@ export function CenterStage({
                 <span>Agent 指令</span>
                 <span className="font-mono">↑↓ 选择 · Enter / Tab 插入 · Esc 关闭</span>
               </div>
-              <div ref={slashListRef} className="max-h-[280px] overflow-y-auto p-1">
-                {slashMatches.map((def, idx) => {
-                  const Icon = COMMAND_ICONS[def.id]
-                  const active = idx === safeSlashIndex
-                  return (
-                    <button
-                      key={def.id}
-                      type="button"
-                      role="option"
-                      data-option-index={idx}
-                      aria-selected={active}
-                      onMouseEnter={() => setSlashIndex(idx)}
-                      onClick={() => insertSlashCommand(def)}
-                      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
-                        active ? 'bg-[var(--bg-hover)]' : ''
-                      }`}
-                    >
-                      <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
-                        <Icon size={13} strokeWidth={1.8} aria-hidden="true" />
-                      </span>
-                      <span className="shrink-0 font-mono text-[13px] font-medium text-[var(--accent-link)]">
-                        /{def.command}
-                      </span>
-                      <span className="shrink-0 text-[13.5px] font-medium text-[var(--ink-primary)]">
-                        {def.title}
-                      </span>
-                      <span className="min-w-0 flex-1 truncate text-right text-[12px] text-[var(--ink-secondary)]">
-                        {def.description}
-                      </span>
-                    </button>
-                  )
-                })}
+              <div ref={slashListRef} className="max-h-[320px] overflow-y-auto p-1">
+                {slashGroups.map((group, groupIndex) => (
+                  <div
+                    key={group.id}
+                    role="group"
+                    aria-label={group.label}
+                    className={
+                      groupIndex > 0
+                        ? 'mt-1 border-t border-[var(--border-hairline)]/70 pt-1'
+                        : ''
+                    }
+                  >
+                    <div className="px-2 pb-0.5 pt-1 text-[10.5px] font-semibold tracking-wide text-[var(--ink-secondary)]/80">
+                      {group.label}
+                    </div>
+                    {group.items.map(({ command: def, optionIndex }) => {
+                      const Icon = getCommandIcon(def.id)
+                      const active = optionIndex === safeSlashIndex
+                      return (
+                        <button
+                          key={def.id}
+                          type="button"
+                          role="option"
+                          data-option-index={optionIndex}
+                          aria-selected={active}
+                          onMouseEnter={() => setSlashIndex(optionIndex)}
+                          onClick={() => insertSlashCommand(def)}
+                          className={`flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors ${
+                            active ? 'bg-[var(--bg-hover)]' : ''
+                          }`}
+                        >
+                          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                            <Icon size={12} strokeWidth={1.8} aria-hidden="true" />
+                          </span>
+                          <span className="shrink-0 font-mono text-[12.5px] font-medium text-[var(--accent-link)]">
+                            /{def.command}
+                          </span>
+                          {def.source !== 'project' && (
+                            <span className="shrink-0 text-[13px] font-medium text-[var(--ink-primary)]">
+                              {def.title}
+                            </span>
+                          )}
+                          <span className="min-w-0 flex-1 truncate text-right text-[11.5px] text-[var(--ink-secondary)]">
+                            {def.description}
+                          </span>
+                        </button>
+                      )
+                    })}
+                  </div>
+                ))}
               </div>
             </div>
           )}

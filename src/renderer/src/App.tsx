@@ -36,6 +36,7 @@ import type {
   MessagePart,
   ModelPreset,
   PendingMessage,
+  ProjectCustomCommand,
   ProjectRecord,
   ReasoningEffort,
   ScheduledTask,
@@ -1424,6 +1425,7 @@ export function App() {
     patch: {
       name: string
       prompt?: string
+      customCommands?: ProjectCustomCommand[]
       localDirs: string[]
       localFiles: string[]
       hostIds: string[]
@@ -2117,7 +2119,8 @@ export function App() {
         selectedLocalDirs,
         activeModes ?? [],
         [],
-        selectedLocalFiles
+        selectedLocalFiles,
+        activeProject?.customCommands ?? []
       )
       const effectiveHostIds = Array.from(
         new Set([...selectedHostIds, ...parsed.mentionedHostIds])
@@ -2162,7 +2165,12 @@ export function App() {
       let threadId = activeThreadId
       if (!threadId) {
         const title = trimmed
-          ? deriveThreadTitleFromPrompt(trimmed, hosts, selectedLocalDirs)
+          ? deriveThreadTitleFromPrompt(
+              trimmed,
+              hosts,
+              selectedLocalDirs,
+              activeProject?.customCommands ?? []
+            )
           : '图片分析'
         const created = await bridge.createThread({
           projectId: activeProjectId,

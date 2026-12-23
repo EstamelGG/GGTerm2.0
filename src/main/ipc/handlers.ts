@@ -71,7 +71,8 @@ import {
   formatFallbackUrlTitle,
   parseComposerInput,
   parseStandaloneUrl,
-  sanitizeUrlMentionTitle
+  sanitizeUrlMentionTitle,
+  validateProjectCustomCommands
 } from '@shared/composer-directives'
 import {
   createFolderRecord,
@@ -603,6 +604,15 @@ export function registerIpcHandlers(
   }
 
   const autoTitleInFlight = new Set<string>()
+
+  const projectCustomCommands = (projectId: string | null | undefined) =>
+    projectId
+      ? db.listProjects().find((project) => project.id === projectId)?.customCommands ?? []
+      : []
+  const threadProjectCustomCommands = (threadId: string) => {
+    const thread = db.listThreads().find((item) => item.id === threadId)
+    return projectCustomCommands(thread?.projectId)
+  }
   let titleBackfillStarted = false
 
   const maybeAutoSummarizeThreadTitle = async (threadId: string): Promise<void> => {
@@ -627,7 +637,10 @@ export function registerIpcHandlers(
     if (messages.length === 0) return
 
     if (isThreadTitleGenerationFailure(thread.title)) {
-      const fallbackTitle = deriveFallbackThreadTitle(messages)
+      const fallbackTitle = deriveFallbackThreadTitle(
+        messages,
+        projectCustomCommands(thread.projectId)
+      )
       if (!fallbackTitle) return
       if (thread.title === fallbackTitle) {
         db.markThreadTitleAutoRound(threadId, roundCount)
@@ -678,7 +691,8 @@ export function registerIpcHandlers(
             reasoningEffort
           },
           abortSignal: controller.signal
-        })) ?? deriveFallbackThreadTitle(messages)
+        })) ??
+        deriveFallbackThreadTitle(messages, projectCustomCommands(thread.projectId))
       if (!title) return
 
       const currentThread = db.listThreads().find((item) => item.id === threadId)
@@ -1156,6 +1170,8 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.MCP_GATEWAY_STATUS, () => mcpGateway.getStatus())
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_CREATE, (_event, input: CreateProjectInput): ProjectRecord => {
+    const commandError = validateProjectCustomCommands(input.customCommands ?? [])
+    if (commandError) throw new Error(commandError)
     const record = createProjectRecord(`proj-${randomUUID().slice(0, 8)}`, input)
     const created = db.insertProject(record)
     sendDataChanged('projects')
@@ -1165,6 +1181,10 @@ export function registerIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.PROJECT_UPDATE,
     (_event, projectId: string, patch: Partial<CreateProjectInput>) => {
+      if (patch.customCommands !== undefined) {
+        const commandError = validateProjectCustomCommands(patch.customCommands)
+        if (commandError) throw new Error(commandError)
+      }
       const updated = db.updateProject(projectId, patch)
       if (updated) sendDataChanged('projects')
       return updated
@@ -2007,7 +2027,13 @@ export function registerIpcHandlers(
     if (input.resume) return { pending: true }
     const hosts = db.listHosts()
     const parsed = parseComposerInput(
-      input.content, hosts, input.localDirs, input.activeModes, [], input.localFiles
+      input.content,
+      hosts,
+      input.localDirs,
+      input.activeModes,
+      [],
+      input.localFiles,
+      threadProjectCustomCommands(input.threadId)
     )
     const directives = buildTurnDirectiveLines(parsed, new Map(hosts.map(host => [host.id, host])))
     const prompt = [...directives, input.content].join('\n')
@@ -2044,7 +2070,8 @@ export function registerIpcHandlers(
           current.localDirs,
           current.activeModes,
           [],
-          current.localFiles
+          current.localFiles,
+          threadProjectCustomCommands(threadId)
         )
         const directives = buildTurnDirectiveLines(
           parsed,
@@ -2248,7 +2275,8 @@ export function registerIpcHandlers(
       input.localDirs,
       input.activeModes ?? [],
       [],
-      input.localFiles
+      input.localFiles,
+      projectCustomCommands(thread.projectId)
     )
     const effectiveHostIds = getHostIdsWithJumpDependencies(
       allHosts,

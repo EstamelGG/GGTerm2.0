@@ -147,10 +147,18 @@ export interface ResourceScope {
   hostAccountScope?: Record<string, string[]>
 }
 
+export interface ProjectCustomCommand {
+  id: string
+  command: string
+  description?: string
+  prompt: string
+}
+
 export interface ProjectRecord extends ResourceScope {
   id: string
   name: string
   prompt?: string
+  customCommands?: ProjectCustomCommand[]
   isPinned: boolean
   isArchived?: boolean
   activeSubAgentCount: number

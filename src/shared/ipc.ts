@@ -23,6 +23,7 @@ import type {
   McpServerConnectionTestResult,
   ModelDiscoveryResult,
   PortForwardRecord,
+  ProjectCustomCommand,
   ProjectRecord,
   PendingMessage,
   PendingMessageAction,
@@ -411,6 +412,7 @@ export interface FetchUrlTitleResult {
 export interface CreateProjectInput extends ResourceScope {
   name: string
   prompt?: string
+  customCommands?: ProjectCustomCommand[]
 }
 
 export interface CreateThreadInput extends ResourceScope {

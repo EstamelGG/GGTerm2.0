@@ -41,7 +41,11 @@ import type {
   UserChoiceResponseInput,
   UserChoiceResponseResult
 } from '@shared/ipc'
-import { formatFallbackUrlTitle, parseStandaloneUrl } from '@shared/composer-directives'
+import {
+  formatFallbackUrlTitle,
+  parseStandaloneUrl,
+  validateProjectCustomCommands
+} from '@shared/composer-directives'
 import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
 import { createEmptyBootstrapPayload, DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import {
@@ -49,6 +53,7 @@ import {
   createHostRecord,
   createProjectRecord,
   createThreadRecord,
+  normalizeProjectCustomCommands,
   normalizeProjectPrompt
 } from '@shared/records'
 import {
@@ -339,11 +344,17 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       port: 3927
     }),
     createProject: async (input: CreateProjectInput) => {
+      const commandError = validateProjectCustomCommands(input.customCommands ?? [])
+      if (commandError) throw new Error(commandError)
       const project = createProjectRecord(`proj-${Math.random().toString(36).slice(2, 10)}`, input)
       state = { ...state, projects: [project, ...state.projects] }
       return project
     },
     updateProject: async (projectId: string, patch: Partial<CreateProjectInput>) => {
+      if (patch.customCommands !== undefined) {
+        const commandError = validateProjectCustomCommands(patch.customCommands)
+        if (commandError) throw new Error(commandError)
+      }
       let target: ProjectRecord | null = null
       state = {
         ...state,
@@ -351,13 +362,19 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
           if (p.id !== projectId) return p
           const nextPrompt =
             patch.prompt !== undefined ? normalizeProjectPrompt(patch.prompt) : p.prompt
+          const nextCustomCommands =
+            patch.customCommands !== undefined
+              ? normalizeProjectCustomCommands(patch.customCommands)
+              : p.customCommands
           const next: ProjectRecord = {
             ...p,
             ...patch,
             prompt: nextPrompt,
+            customCommands: nextCustomCommands,
             updatedAt: Date.now()
           }
           if (next.prompt === undefined) delete next.prompt
+          if (next.customCommands === undefined) delete next.customCommands
           target = next
           return next
         })
