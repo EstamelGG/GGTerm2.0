@@ -396,6 +396,25 @@
     font-family: var(--font-family-mono);
   }
 
+  .syntax-token {
+    color: var(--syntax-light-color, inherit);
+    background-color: var(--syntax-light-background-color, transparent);
+    font-style: var(--syntax-light-font-style, inherit);
+    font-weight: var(--syntax-light-font-weight, inherit);
+    text-decoration-line: var(--syntax-light-text-decoration, none);
+    transition:
+      color 140ms ease,
+      background-color 140ms ease;
+  }
+
+  [data-theme='dark'] .syntax-token {
+    color: var(--syntax-dark-color, inherit);
+    background-color: var(--syntax-dark-background-color, transparent);
+    font-style: var(--syntax-dark-font-style, inherit);
+    font-weight: var(--syntax-dark-font-weight, inherit);
+    text-decoration-line: var(--syntax-dark-text-decoration, none);
+  }
+
   .placeholder-ui::placeholder {
     font-family: inherit;
     letter-spacing: normal;

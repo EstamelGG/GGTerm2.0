@@ -1,4 +1,13 @@
-import { Fragment, memo, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  Fragment,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type CSSProperties,
+  type ReactNode
+} from 'react'
 import { formatPathMiddleEllipsis, getPathDisplayName } from '@shared/local-path'
 import { parseResourceLinkUrl, type ResourceLink } from '@shared/resource-links'
 import type { SlashCommandDef } from '@shared/composer-directives'
@@ -12,6 +21,11 @@ import {
 } from './Icons'
 import { useLocalFileActions } from './LocalFileActions'
 import { useSmoothStreamingText } from '../hooks/useSmoothStreamingText'
+import type {
+  HighlightedLines,
+  HighlightedToken,
+  HighlightedTokenStyle
+} from '../utils/code-highlight'
 import { formatTableForClipboard } from '../utils/markdown-table-copy'
 
 type TableAlignment = 'left' | 'center' | 'right' | null
@@ -439,6 +453,66 @@ function renderFadeNodes(
   return nodes
 }
 
+type SyntaxTokenStyle = CSSProperties &
+  Partial<Record<`--syntax-${string}`, string>>
+
+function buildSyntaxTokenStyle(token: HighlightedToken): SyntaxTokenStyle | undefined {
+  const vars: Partial<Record<`--syntax-${string}`, string>> = {}
+  const applyVariant = (
+    prefix: '--syntax-light' | '--syntax-dark',
+    style: HighlightedTokenStyle | undefined
+  ) => {
+    if (!style) return
+    if (style.color) vars[`${prefix}-color`] = style.color
+    if (style.backgroundColor) {
+      vars[`${prefix}-background-color`] = style.backgroundColor
+    }
+    if (style.fontStyle) vars[`${prefix}-font-style`] = style.fontStyle
+    if (style.fontWeight) vars[`${prefix}-font-weight`] = style.fontWeight
+    if (style.textDecorationLine) {
+      vars[`${prefix}-text-decoration`] = style.textDecorationLine
+    }
+  }
+  applyVariant('--syntax-light', token.light)
+  applyVariant('--syntax-dark', token.dark)
+  return Object.keys(vars).length > 0 ? vars : undefined
+}
+
+function renderHighlightedCode(
+  lines: HighlightedLines,
+  keyPrefix: string,
+  fade?: InlineFadeOptions
+): ReactNode {
+  const nodes: ReactNode[] = []
+  let offset = 0
+  lines.forEach((line, lineIndex) => {
+    if (lineIndex > 0) {
+      const newlineKey = `${keyPrefix}-newline-${lineIndex}`
+      nodes.push(
+        <Fragment key={newlineKey}>
+          {renderFadeNodes('\n', newlineKey, offset, fade)}
+        </Fragment>
+      )
+      offset += 1
+    }
+    line.forEach((token, tokenIndex) => {
+      const tokenKey = `${keyPrefix}-token-${lineIndex}-${tokenIndex}-${offset}`
+      const style = buildSyntaxTokenStyle(token)
+      nodes.push(
+        <span
+          key={tokenKey}
+          className={style ? 'syntax-token' : undefined}
+          style={style}
+        >
+          {renderFadeNodes(token.content, tokenKey, offset, fade)}
+        </span>
+      )
+      offset += token.content.length
+    })
+  })
+  return nodes
+}
+
 function renderPlainTextWithUrls(
   text: string,
   keyPrefix: string,
@@ -658,7 +732,23 @@ const MemoMarkdownBlock = memo(
     onSelectCommand
   }: BlockViewProps) {
     const [copied, setCopied] = useState(false)
+    const [highlightedCode, setHighlightedCode] = useState<{
+      key: string
+      lines: HighlightedLines | null
+    } | null>(null)
     const copiedResetTimerRef = useRef<number | null>(null)
+    const highlightLanguage =
+      block.kind === 'code' && !deferCodeDecor ? block.language : ''
+    const highlightCodeText =
+      block.kind === 'code' && !deferCodeDecor ? block.code : ''
+    const highlightKey =
+      highlightLanguage && highlightCodeText
+        ? `${highlightLanguage}\u0000${highlightCodeText}`
+        : ''
+    const activeHighlightedCode =
+      highlightKey && highlightedCode?.key === highlightKey
+        ? highlightedCode.lines
+        : null
 
     useEffect(() => {
       return () => {
@@ -667,6 +757,25 @@ const MemoMarkdownBlock = memo(
         }
       }
     }, [])
+    useEffect(() => {
+      if (!highlightKey) return
+      let cancelled = false
+      void import('../utils/code-highlight')
+        .then(({ highlightCode }) => highlightCode(highlightLanguage, highlightCodeText))
+        .then((lines) => {
+          if (!cancelled) {
+            setHighlightedCode({ key: highlightKey, lines })
+          }
+        })
+        .catch(() => {
+          if (!cancelled) {
+            setHighlightedCode({ key: highlightKey, lines: null })
+          }
+        })
+      return () => {
+        cancelled = true
+      }
+    }, [highlightCodeText, highlightKey, highlightLanguage])
     const copyWithFeedback = (text: string) => {
       void navigator.clipboard?.writeText(text)
       setCopied(true)
@@ -842,7 +951,11 @@ const MemoMarkdownBlock = memo(
             )}
           </div>
           <pre className="overflow-x-auto p-3 font-mono text-[13px] leading-[1.6] text-[var(--ink-primary)]">
-            <code>{renderFadeNodes(block.code, 'code', 0, fadeFor('code'))}</code>
+            <code>
+              {activeHighlightedCode
+                ? renderHighlightedCode(activeHighlightedCode, 'code', fadeFor('code'))
+                : renderFadeNodes(block.code, 'code', 0, fadeFor('code'))}
+            </code>
           </pre>
         </div>
       )
