@@ -154,6 +154,7 @@ interface SshUnifiedExecOptions extends SshSftpOptions, ExecOptions {
 const MAX_SFTP_LIST_ENTRIES = 500
 const MAX_SFTP_READ_BYTES = 4 * 1024 * 1024
 const SSH_POOL_IDLE_TTL_MS = 180_000
+const KEYBOARD_PASSWORD_PROMPT_PATTERN = /password|passwd|passphrase|密码|口令/i
 export const SSH_CONNECT_ATTEMPT_TIMEOUTS_MS = [5_000, 15_000, 30_000] as const
 export const DEFAULT_SSH_CONNECT_TIMEOUT_MS = 50_000
 export const MIN_SSH_CONNECT_TIMEOUT_MS = 1_000
@@ -1019,12 +1020,17 @@ export class SshManager extends ShellSessionManager {
       }
     }
 
+    if (config.password) {
+      config.tryKeyboard = true
+    }
+
     return { config }
   }
 
   private connectClient(config: ConnectConfig, timeoutMs: number): Promise<Client> {
     return new Promise((resolve, reject) => {
       const client = new Client()
+      const keyboardPassword = config.password
       let settled = false
       const timer = setTimeout(() => {
         if (settled) return
@@ -1032,6 +1038,27 @@ export class SshManager extends ShellSessionManager {
         client.end()
         reject(new Error('连接超时'))
       }, timeoutMs)
+
+      if (config.tryKeyboard && keyboardPassword) {
+        let promptRounds = 0
+        client.on(
+          'keyboard-interactive',
+          (_name, _instructions, _lang, prompts, finish) => {
+            promptRounds += 1
+            const prompt = prompts.length === 1 ? prompts[0] : undefined
+            if (
+              promptRounds === 1 &&
+              prompt &&
+              !prompt.echo &&
+              KEYBOARD_PASSWORD_PROMPT_PATTERN.test(prompt.prompt)
+            ) {
+              finish([keyboardPassword])
+              return
+            }
+            finish([])
+          }
+        )
+      }
 
       client
         .on('ready', () => {
