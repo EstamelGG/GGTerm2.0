@@ -154,6 +154,60 @@ test('port forward input normalization and endpoint formatting', async (t) => {
   )
 })
 
+test('port forward panel shows add button and per-rule switches without inline form', async (t) => {
+  const load = await loadModules(t)
+  const React = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { PortForwardPanel } = await load(
+    '/src/renderer/src/components/PortForwardPanel.tsx'
+  )
+  const host = {
+    id: 'host-1',
+    alias: '测试主机',
+    hostname: '10.0.0.1',
+    port: 22,
+    username: 'root',
+    folderId: null,
+    authMethod: 'password',
+    isPinned: false,
+    activeSubAgentCount: 0,
+    lastUsedAt: 0,
+    createdAt: 0,
+    updatedAt: 0
+  }
+  const html = renderToStaticMarkup(
+    React.createElement(PortForwardPanel, {
+      hosts: [host],
+      preferredHostIds: [],
+      forwards: [
+        {
+          id: 'pf-1',
+          direction: 'local',
+          hostId: host.id,
+          hostAlias: host.alias,
+          bindAddress: '127.0.0.1',
+          bindPort: 8080,
+          targetHost: '127.0.0.1',
+          targetPort: 80,
+          status: 'stopped',
+          createdAt: 1
+        }
+      ],
+      loading: false,
+      onCreate: async () => ({ ok: true }),
+      onSetEnabled: async () => ({ ok: true }),
+      onCloseForward: async () => ({ ok: true }),
+      onRefresh: () => {}
+    })
+  )
+
+  assert.match(html, /添加转发规则/)
+  assert.match(html, /role="switch"/)
+  assert.match(html, /aria-checked="false"/)
+  assert.match(html, /已停用/)
+  assert.doesNotMatch(html, /本机监听地址/)
+})
+
 test('port forward manager creates local forwarding, forwards TCP, and cleans up', async (t) => {
   const load = await loadModules(t)
   const { PortForwardManager } = await load('/src/main/ssh/port-forward-manager.ts')
@@ -224,6 +278,127 @@ test('port forward manager creates local forwarding, forwards TCP, and cleans up
   assert.equal(manager.list().length, 0)
   assert.equal(clients[0].closed, true)
   assert.equal(events.at(-1).type, 'remove')
+})
+
+test('port forward manager stops and re-enables a rule without removing it', async (t) => {
+  const load = await loadModules(t)
+  const { PortForwardManager } = await load('/src/main/ssh/port-forward-manager.ts')
+
+  const echoServer = net.createServer((socket) => socket.pipe(socket))
+  const echoPort = await listen(echoServer)
+  t.after(() => closeServer(echoServer))
+  const localPort = await reservePort()
+  const clients = []
+  const manager = new PortForwardManager(async () => {
+    const client = new FakeSshClient()
+    clients.push(client)
+    return {
+      ok: true,
+      client,
+      close: () => {
+        client.closed = true
+      }
+    }
+  })
+  t.after(() => manager.disposeAll())
+
+  const host = { id: 'host-1', alias: '测试主机' }
+  const created = await manager.create(
+    host,
+    {
+      hostId: host.id,
+      direction: 'local',
+      bindPort: localPort,
+      targetHost: '127.0.0.1',
+      targetPort: echoPort
+    },
+    [host]
+  )
+  assert.equal(created.ok, true)
+  assert.equal(created.forward.status, 'active')
+
+  const disabled = await manager.setEnabled(created.forward.id, false)
+  assert.equal(disabled.ok, true)
+  assert.equal(disabled.forward.status, 'stopped')
+  assert.equal(manager.list().length, 1)
+  assert.equal(manager.get(created.forward.id)?.status, 'stopped')
+  assert.equal(clients[0].closed, true)
+
+  const reenabled = await manager.setEnabled(created.forward.id, true)
+  assert.equal(reenabled.ok, true)
+  assert.equal(reenabled.forward.status, 'active')
+  assert.equal(manager.list().length, 1)
+  assert.equal(clients.length, 2)
+
+  const clientSocket = net.connect({ host: '127.0.0.1', port: localPort })
+  const echoed = waitForData(clientSocket, 'reenabled')
+  clientSocket.write('reenabled')
+  assert.equal(await echoed, 'reenabled')
+  clientSocket.destroy()
+
+  await manager.setEnabled(created.forward.id, false)
+  const duplicateWhileStopped = await manager.create(
+    host,
+    {
+      hostId: host.id,
+      direction: 'local',
+      bindPort: localPort,
+      targetHost: '127.0.0.1',
+      targetPort: echoPort
+    },
+    [host]
+  )
+  assert.equal(duplicateWhileStopped.ok, true)
+  assert.equal(manager.list().length, 2)
+  assert.equal(manager.close(created.forward.id), true)
+  assert.equal(manager.list().length, 1)
+})
+
+test('port forward manager keeps a rule in error state when re-enable fails', async (t) => {
+  const load = await loadModules(t)
+  const { PortForwardManager } = await load('/src/main/ssh/port-forward-manager.ts')
+  const localPort = await reservePort()
+  let available = true
+  const manager = new PortForwardManager(async () => {
+    if (!available) return { ok: false, error: '认证失败' }
+    const client = new FakeSshClient()
+    return {
+      ok: true,
+      client,
+      close: () => {
+        client.closed = true
+      }
+    }
+  })
+  t.after(() => manager.disposeAll())
+
+  const host = { id: 'host-1', alias: '测试主机' }
+  const created = await manager.create(
+    host,
+    {
+      hostId: host.id,
+      direction: 'local',
+      bindPort: localPort,
+      targetHost: '127.0.0.1',
+      targetPort: 3000
+    },
+    [host]
+  )
+  assert.equal(created.ok, true)
+  await manager.setEnabled(created.forward.id, false)
+
+  available = false
+  const failed = await manager.setEnabled(created.forward.id, true)
+  assert.equal(failed.ok, false)
+  assert.match(failed.error, /认证失败/)
+  assert.equal(manager.get(created.forward.id)?.status, 'error')
+  assert.equal(manager.list().length, 1)
+
+  available = true
+  const retried = await manager.setEnabled(created.forward.id, true)
+  assert.equal(retried.ok, true)
+  assert.equal(retried.forward.status, 'active')
+  assert.equal(manager.list().length, 1)
 })
 
 test('port forward manager supports remote forwarding back to a local target', async (t) => {

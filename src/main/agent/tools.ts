@@ -4589,6 +4589,7 @@ export function createAgentTools(
           execute: async () => {
             const forwards = manager
               .list()
+              .filter((item) => item.status !== 'stopped')
               .filter((item) => executor.isHostAuthorized(item.hostId))
               .filter((item) => !input.hostId || item.hostId === input.hostId)
             return { ok: true, total: forwards.length, forwards }

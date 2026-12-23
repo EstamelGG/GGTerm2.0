@@ -131,6 +131,7 @@ export const IPC_CHANNELS = {
   SHELL_RESIZE: 'ggterm:shell:resize',
   PORT_FORWARD_LIST: 'ggterm:port-forward:list',
   PORT_FORWARD_CREATE: 'ggterm:port-forward:create',
+  PORT_FORWARD_SET_ENABLED: 'ggterm:port-forward:set-enabled',
   PORT_FORWARD_CLOSE: 'ggterm:port-forward:close',
   PORT_FORWARD_UPDATE: 'ggterm:port-forward:update',
   EXEC_SESSION_VIEW_GET: 'ggterm:exec-session:view-get',
@@ -853,6 +854,10 @@ export interface GGTermBridgeAPI {
   closeShellSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
   listPortForwards: () => Promise<PortForwardRecord[]>
   createPortForward: (input: CreatePortForwardInput) => Promise<PortForwardCreateResult>
+  setPortForwardEnabled: (
+    forwardId: string,
+    enabled: boolean
+  ) => Promise<PortForwardCreateResult>
   closePortForward: (forwardId: string) => Promise<PortForwardCloseResult>
   onPortForwardUpdate: (listener: (event: PortForwardUpdateEvent) => void) => () => void
   getExecSessionView: (sessionId: string, after?: number) => Promise<ExecSessionViewResult>

@@ -216,6 +216,11 @@ const bridge: GGTermBridgeAPI = {
   listPortForwards: () => ipcRenderer.invoke(IPC_CHANNELS.PORT_FORWARD_LIST),
   createPortForward: (input: CreatePortForwardInput): Promise<PortForwardCreateResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.PORT_FORWARD_CREATE, input),
+  setPortForwardEnabled: (
+    forwardId: string,
+    enabled: boolean
+  ): Promise<PortForwardCreateResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.PORT_FORWARD_SET_ENABLED, forwardId, enabled),
   closePortForward: (forwardId: string): Promise<PortForwardCloseResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.PORT_FORWARD_CLOSE, forwardId),
   onPortForwardUpdate: (listener) =>

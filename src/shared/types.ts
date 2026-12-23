@@ -64,7 +64,7 @@ export type DrawerTabKind =
   | 'port-forward'
 
 export type PortForwardDirection = 'local' | 'remote'
-export type PortForwardStatus = 'starting' | 'active' | 'error'
+export type PortForwardStatus = 'starting' | 'active' | 'stopped' | 'error'
 
 export interface PortForwardRecord {
   id: string

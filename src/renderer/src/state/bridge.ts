@@ -1274,7 +1274,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       const value = normalized.value
       const duplicate = webPortForwards.find(
         (item) =>
-          item.status !== 'error' &&
+          (item.status === 'active' || item.status === 'starting') &&
           item.direction === value.direction &&
           item.bindAddress === value.bindAddress &&
           item.bindPort === value.bindPort &&
@@ -1303,6 +1303,54 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       webPortForwards = [...webPortForwards, forward]
       emitPortForwardUpdate({ type: 'upsert', forward: structuredClone(forward) })
       return { ok: true, forward: structuredClone(forward) }
+    },
+    setPortForwardEnabled: async (
+      forwardId: string,
+      enabled: boolean
+    ): Promise<PortForwardCreateResult> => {
+      const current = webPortForwards.find((item) => item.id === forwardId)
+      if (!current) return { ok: false, error: '端口映射不存在' }
+      if (!enabled) {
+        const stopped: PortForwardRecord = {
+          ...current,
+          status: 'stopped',
+          error: undefined
+        }
+        webPortForwards = webPortForwards.map((item) =>
+          item.id === forwardId ? stopped : item
+        )
+        emitPortForwardUpdate({ type: 'upsert', forward: structuredClone(stopped) })
+        return { ok: true, forward: structuredClone(stopped) }
+      }
+      const host = state.hosts.find((item) => item.id === current.hostId)
+      if (!host) return { ok: false, error: `主机不存在：${current.hostId}` }
+      const duplicate = webPortForwards.find(
+        (item) =>
+          item.id !== forwardId &&
+          (item.status === 'active' || item.status === 'starting') &&
+          item.direction === current.direction &&
+          item.bindAddress === current.bindAddress &&
+          item.bindPort === current.bindPort &&
+          (current.direction === 'local' || item.hostId === current.hostId)
+      )
+      if (duplicate) {
+        return {
+          ok: false,
+          error: `监听端点 ${duplicate.bindAddress}:${duplicate.bindPort} 已有活动映射`
+        }
+      }
+      const active: PortForwardRecord = {
+        ...current,
+        hostAlias: host.alias,
+        status: 'active',
+        error: undefined,
+        startedAt: Date.now()
+      }
+      webPortForwards = webPortForwards.map((item) =>
+        item.id === forwardId ? active : item
+      )
+      emitPortForwardUpdate({ type: 'upsert', forward: structuredClone(active) })
+      return { ok: true, forward: structuredClone(active) }
     },
     closePortForward: async (forwardId: string): Promise<PortForwardCloseResult> => {
       if (!webPortForwards.some((item) => item.id === forwardId)) {

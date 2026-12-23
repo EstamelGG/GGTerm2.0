@@ -1214,7 +1214,7 @@ export function SettingsContent({
             variant="elevated"
             pill
             minMenuWidth={180}
-            className="min-w-[144px]"
+            className="w-[144px]"
           />
         </SettingRow>
 
@@ -1237,7 +1237,7 @@ export function SettingsContent({
             variant="elevated"
             pill
             minMenuWidth={180}
-            className="min-w-[132px]"
+            className="w-[144px]"
           />
           {settings.accentColor === 'custom' && (
             <ColorPill
@@ -1260,7 +1260,7 @@ export function SettingsContent({
             variant="elevated"
             pill
             minMenuWidth={180}
-            className="min-w-[124px]"
+            className="w-[144px]"
           />
         </SettingRow>
       </SettingGroup>

@@ -631,6 +631,21 @@ export function RightDrawer({
     [upsertPortForward]
   )
 
+  const handleSetPortForwardEnabled = useCallback(
+    async (
+      forwardId: string,
+      enabled: boolean
+    ): Promise<PortForwardCreateResult> => {
+      const result = await getBridge().setPortForwardEnabled(forwardId, enabled)
+      if (result.forward) {
+        upsertPortForward(result.forward)
+      }
+      if (result.ok) setPortForwardsError(null)
+      return result
+    },
+    [upsertPortForward]
+  )
+
   const handleClosePortForward = useCallback(
     async (forwardId: string): Promise<PortForwardCloseResult> => {
       const result = await getBridge().closePortForward(forwardId)
@@ -1854,6 +1869,7 @@ export function RightDrawer({
             loading={portForwardsLoading}
             error={portForwardsError}
             onCreate={handleCreatePortForward}
+            onSetEnabled={handleSetPortForwardEnabled}
             onCloseForward={handleClosePortForward}
             onRefresh={refreshPortForwards}
           />

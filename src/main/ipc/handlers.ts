@@ -1720,6 +1720,35 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(
+    IPC_CHANNELS.PORT_FORWARD_SET_ENABLED,
+    async (
+      _event,
+      forwardId: string,
+      enabled: boolean
+    ): Promise<PortForwardCreateResult> => {
+      if (typeof forwardId !== 'string' || !forwardId.trim()) {
+        return { ok: false, error: '映射 ID 无效' }
+      }
+      if (typeof enabled !== 'boolean') {
+        return { ok: false, error: '启用状态无效' }
+      }
+      if (!enabled) {
+        return portForwardManager.setEnabled(forwardId, false)
+      }
+      const forward = portForwardManager.get(forwardId)
+      if (!forward) {
+        return { ok: false, error: '端口映射不存在' }
+      }
+      const allHosts = db.listHosts()
+      const host = allHosts.find((item) => item.id === forward.hostId)
+      if (!host) {
+        return { ok: false, error: `主机不存在：${forward.hostId}` }
+      }
+      return portForwardManager.setEnabled(forwardId, true, host, allHosts)
+    }
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.PORT_FORWARD_CLOSE,
     (_event, forwardId: string): PortForwardCloseResult => {
       if (typeof forwardId !== 'string' || !forwardId.trim()) {
