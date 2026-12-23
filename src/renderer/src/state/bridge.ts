@@ -301,6 +301,12 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       applyAutoArchive()
       return { ...state.settings }
     },
+    getStoredApiKey: async () => {
+      const apiKey = savedApiKey.trim()
+      return apiKey
+        ? { ok: true, apiKey }
+        : { ok: false, error: '尚未保存 API Key' }
+    },
     discoverModels: async (input: DiscoverModelsInput) =>
       discoverAvailableModels({
         apiBaseURL: input.apiBaseURL,

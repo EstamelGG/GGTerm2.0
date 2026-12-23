@@ -1012,6 +1012,20 @@ export function registerIpcHandlers(
   )
 
   ipcMain.handle(
+    IPC_CHANNELS.SETTINGS_GET_API_KEY,
+    () => {
+      const apiKey = readStoredApiKey().trim()
+      if (!apiKey) {
+        return {
+          ok: false,
+          error: '未读取到已保存的 API Key，请重新输入并保存'
+        }
+      }
+      return { ok: true, apiKey }
+    }
+  )
+
+  ipcMain.handle(
     IPC_CHANNELS.SETTINGS_UPDATE,
     async (_event, patch: Partial<AppSettings> & { apiKey?: string }): Promise<AppSettings> => {
       const { apiKey, ...rest } = patch

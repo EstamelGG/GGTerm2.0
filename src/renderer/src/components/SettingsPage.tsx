@@ -22,6 +22,7 @@ import type {
   ThemeMode,
   ThemePreset
 } from '@shared/types'
+import type { GetStoredApiKeyResult } from '@shared/ipc'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
 import {
   DEFAULT_COMMAND_BLACKLIST,
@@ -92,6 +93,7 @@ interface SettingsContentProps {
   onPendingJumpHandled: () => void
   models: ModelPreset[]
   onSave: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<void>
+  onGetStoredApiKey: () => Promise<GetStoredApiKeyResult>
   onDiscoverModels: (input: DiscoverModelsInput) => Promise<ModelDiscoveryResult>
   onScanSkills: () => Promise<SkillScanResult>
   onCreateSkill: (input: SkillCreateInput) => Promise<SkillMutationResult>
@@ -658,6 +660,7 @@ export function SettingsContent({
   onPendingJumpHandled,
   models,
   onSave,
+  onGetStoredApiKey,
   onDiscoverModels,
   onScanSkills,
   onCreateSkill,
@@ -668,6 +671,8 @@ export function SettingsContent({
   onPickDirectory
 }: SettingsContentProps) {
   const [showApiKey, setShowApiKey] = useState(false)
+  const [apiKeyRevealLoading, setApiKeyRevealLoading] = useState(false)
+  const [revealedSavedApiKey, setRevealedSavedApiKey] = useState(false)
   const [urlShaking, setUrlShaking] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
@@ -790,7 +795,8 @@ export function SettingsContent({
   const activeContextWindow = resolvedContext.contextWindow
   const activeReasoningEfforts = getModelReasoningEfforts(selectedModel)
   const actualApiKeyConfigured = settings.apiKeyConfigured
-  const apiKeyPending = (watchedApiKey ?? '').trim().length > 0
+  const apiKeyPending =
+    !revealedSavedApiKey && (watchedApiKey ?? '').trim().length > 0
   const modelBusy = scanState !== 'idle'
   const showApiKeyConfirmed =
     apiKeyConfirmed && actualApiKeyConfigured && !apiKeyPending && !modelBusy
@@ -933,7 +939,7 @@ export function SettingsContent({
 
     const values = getValues()
     const rawBaseURL = values.apiBaseURL.trim()
-    const typedApiKey = values.apiKey.trim()
+    const typedApiKey = revealedSavedApiKey ? '' : values.apiKey.trim()
     if (!typedApiKey && !settings.apiKeyConfigured) {
       setScanError('请先填写 API Key 再扫描模型')
       return
@@ -955,7 +961,10 @@ export function SettingsContent({
           ...(typedApiKey ? { apiKey: typedApiKey } : {})
         })
         if (runId !== scanRunIdRef.current || !saved) return
-        if (typedApiKey) setValue('apiKey', '', { shouldDirty: false })
+        if (typedApiKey) {
+          setRevealedSavedApiKey(false)
+          setValue('apiKey', '', { shouldDirty: false })
+        }
       }
 
       setScanState('scanning')
@@ -974,7 +983,7 @@ export function SettingsContent({
 
     const values = getValues()
     const rawURL = values.apiBaseURL.trim()
-    const typedApiKey = values.apiKey.trim()
+    const typedApiKey = revealedSavedApiKey ? '' : values.apiKey.trim()
     const endpointChanged =
       normalizeEndpoint(rawURL) !== normalizeEndpoint(settings.apiBaseURL)
     const keyProvided = typedApiKey.length > 0
@@ -982,6 +991,7 @@ export function SettingsContent({
     const shouldSave = endpointChanged || keyProvided
     const shouldScan = keyAvailable && (shouldSave || !scannedOnceRef.current)
 
+    if (revealedSavedApiKey && !endpointChanged) return
     if (!shouldSave && !shouldScan) return
     if (!shouldSave && scanState !== 'idle') return
 
@@ -1007,6 +1017,7 @@ export function SettingsContent({
           return
         }
         if (keyProvided) {
+          setRevealedSavedApiKey(false)
           setValue('apiKey', '', { shouldDirty: false })
         }
       }
@@ -1021,6 +1032,45 @@ export function SettingsContent({
       if (runId === scanRunIdRef.current) {
         setScanState('idle')
       }
+    }
+  }
+
+  const handleToggleApiKeyVisibility = async () => {
+    if (showApiKey) {
+      setShowApiKey(false)
+      return
+    }
+
+    const currentValue = (getValues('apiKey') ?? '').trim()
+    if (currentValue || !actualApiKeyConfigured) {
+      setShowApiKey(true)
+      return
+    }
+    if (apiKeyRevealLoading) return
+
+    setApiKeyRevealLoading(true)
+    setScanError(null)
+    try {
+      const result = await onGetStoredApiKey()
+      if ((getValues('apiKey') ?? '').trim()) {
+        setShowApiKey(true)
+        return
+      }
+      if (!result.ok || !result.apiKey?.trim()) {
+        setScanError(result.error ?? '未读取到已保存的 API Key，请重新输入并保存')
+        return
+      }
+      setRevealedSavedApiKey(true)
+      setValue('apiKey', result.apiKey, {
+        shouldDirty: false,
+        shouldTouch: false,
+        shouldValidate: false
+      })
+      setShowApiKey(true)
+    } catch (error) {
+      setScanError(error instanceof Error ? error.message : '读取已保存的 API Key 失败')
+    } finally {
+      setApiKeyRevealLoading(false)
     }
   }
 
@@ -1574,7 +1624,9 @@ export function SettingsContent({
       <span id="settings-baseurl-hint">OpenAI 兼容接口地址，通常以 /v1 结尾。</span>
     )
     const tokenDescription = (
-      <span id="settings-apikey-hint">仅保存在本机；失焦后自动保存并扫描。</span>
+      <span id="settings-apikey-hint">
+        仅保存在本机；失焦后自动保存并扫描，点击眼睛可查看已保存内容。
+      </span>
     )
     const modelDescription = errors.modelId ? (
       <span role="alert" className="flex items-center gap-1.5 text-[var(--status-err-ink)]">
@@ -1671,6 +1723,7 @@ export function SettingsContent({
                 placeholder={actualApiKeyConfigured ? 'API Key 已配置，留空保持不变' : 'sk-...'}
                 {...register('apiKey', {
                   onChange: () => {
+                    setRevealedSavedApiKey(false)
                     handleConnectionInputChange()
                     setApiKeyConfirmed(false)
                   },
@@ -1686,12 +1739,31 @@ export function SettingsContent({
               <button
                 type="button"
                 onMouseDown={(event) => event.preventDefault()}
-                onClick={() => setShowApiKey((visible) => !visible)}
-                aria-label={showApiKey ? '隐藏 API Key' : '显示 API Key'}
-                title={showApiKey ? '隐藏 API Key' : '显示 API Key'}
-                className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                onClick={() => void handleToggleApiKeyVisibility()}
+                disabled={apiKeyRevealLoading}
+                aria-label={
+                  apiKeyRevealLoading
+                    ? '正在读取 API Key'
+                    : showApiKey
+                      ? '隐藏 API Key'
+                      : '显示 API Key'
+                }
+                title={
+                  apiKeyRevealLoading
+                    ? '正在读取 API Key'
+                    : showApiKey
+                      ? '隐藏 API Key'
+                      : '显示 API Key'
+                }
+                className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
               >
-                {showApiKey ? <EyeOff size={13} /> : <Eye size={13} />}
+                {apiKeyRevealLoading ? (
+                  <Loader2 size={13} className="animate-spin" />
+                ) : showApiKey ? (
+                  <EyeOff size={13} />
+                ) : (
+                  <Eye size={13} />
+                )}
               </button>
             </div>
           </SettingRow>

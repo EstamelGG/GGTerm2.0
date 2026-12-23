@@ -48,6 +48,7 @@ export const IPC_CHANNELS = {
   APP_MENU_ACTION: 'ggterm:app:menu-action',
   CONTEXT_USAGE_GET: 'ggterm:context:usage-get',
   SETTINGS_UPDATE: 'ggterm:settings:update',
+  SETTINGS_GET_API_KEY: 'ggterm:settings:get-api-key',
   MODELS_DISCOVER: 'ggterm:models:discover',
   SKILLS_SCAN: 'ggterm:skills:scan',
   SKILL_CREATE: 'ggterm:skills:create',
@@ -735,11 +736,18 @@ export interface ContextUsageProfile {
   compactedMessageIds: string[]
 }
 
+export interface GetStoredApiKeyResult {
+  ok: boolean
+  apiKey?: string
+  error?: string
+}
+
 export interface GGTermBridgeAPI {
   bootstrap: () => Promise<BootstrapPayload>
   onAppMenuAction: (listener: (action: AppMenuAction) => void) => () => void
   getContextUsageProfile: (query: ContextUsageQuery) => Promise<ContextUsageProfile>
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<AppSettings>
+  getStoredApiKey: () => Promise<GetStoredApiKeyResult>
   discoverModels: (input: DiscoverModelsInput) => Promise<ModelDiscoveryResult>
   scanSkills: () => Promise<SkillScanResult>
   createSkill: (input: SkillCreateInput) => Promise<SkillMutationResult>

@@ -5,11 +5,12 @@ import {
   useRef,
   useState,
   type ChangeEvent,
+  type CSSProperties,
   type DragEvent as ReactDragEvent,
   type FormEvent
 } from 'react'
 import { createPortal } from 'react-dom'
-import { GripVertical } from 'lucide-react'
+import { Eye, EyeOff, GripVertical } from 'lucide-react'
 import {
   buildTestHopsFromIds,
   getDefaultHostAddress,
@@ -61,6 +62,7 @@ import { isReducedMotion } from '../utils/motion'
 const JUMP_HOP_DRAG_MIME = 'application/x-ggterm-jump-hop'
 const JUMP_HOP_REORDER_DURATION_MS = 260
 const JUMP_HOP_REORDER_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)'
+const HIDDEN_SECRET_TEXT_STYLE = { WebkitTextSecurity: 'disc' } as CSSProperties
 
 interface HostEditorModalProps {
   open: boolean
@@ -276,6 +278,10 @@ export function HostEditorModal({
   const [accTests, setAccTests] = useState<Record<string, InlineTestState>>({})
   const [chainTests, setChainTests] = useState<Record<string, InlineTestState>>({})
   const [keyEditingIds, setKeyEditingIds] = useState<Set<string>>(() => new Set())
+  const [revealedPasswordIds, setRevealedPasswordIds] = useState<Set<string>>(() => new Set())
+  const [revealedPrivateKeyIds, setRevealedPrivateKeyIds] = useState<Set<string>>(
+    () => new Set()
+  )
   const [keyErrors, setKeyErrors] = useState<Record<string, string>>({})
   const [keyImportAccountId, setKeyImportAccountId] = useState<string | null>(null)
   const [draggingKeyAccountId, setDraggingKeyAccountId] = useState<string | null>(null)
@@ -429,6 +435,8 @@ export function HostEditorModal({
     setAccTests({})
     setChainTests({})
     setKeyErrors({})
+    setRevealedPasswordIds(new Set())
+    setRevealedPrivateKeyIds(new Set())
     setKeyImportAccountId(null)
     setDraggingKeyAccountId(null)
     setJumpPickerChainId(null)
@@ -789,6 +797,35 @@ export function HostEditorModal({
     setKeyEditingIds((prev) => new Set(prev).add(accountId))
   }
 
+  const hidePrivateKey = (accountId: string) => {
+    setRevealedPrivateKeyIds((prev) => {
+      if (!prev.has(accountId)) return prev
+      const next = new Set(prev)
+      next.delete(accountId)
+      return next
+    })
+  }
+
+  const togglePrivateKeyVisibility = (accountId: string) => {
+    const shouldReveal = !revealedPrivateKeyIds.has(accountId)
+    setRevealedPrivateKeyIds((prev) => {
+      const next = new Set(prev)
+      if (shouldReveal) next.add(accountId)
+      else next.delete(accountId)
+      return next
+    })
+    if (shouldReveal) openKeyEditor(accountId)
+  }
+
+  const togglePasswordVisibility = (accountId: string) => {
+    setRevealedPasswordIds((prev) => {
+      const next = new Set(prev)
+      if (next.has(accountId)) next.delete(accountId)
+      else next.add(accountId)
+      return next
+    })
+  }
+
   const updatePrivateKeyDraft = (accountId: string, value: string) => {
     clearAccountTest(accountId)
     clearKeyError(accountId)
@@ -832,6 +869,7 @@ export function HostEditorModal({
       next.delete(accountId)
       return next
     })
+    hidePrivateKey(accountId)
     return true
   }
 
@@ -870,6 +908,7 @@ export function HostEditorModal({
         account.id === accountId ? { ...account, privateKey: undefined } : account
       )
     )
+    hidePrivateKey(accountId)
     openKeyEditor(accountId)
   }
 
@@ -1772,6 +1811,13 @@ export function HostEditorModal({
                           value={acc.authMethod}
                           options={authMethodOptions}
                           onChange={(nextVal) => {
+                            setRevealedPasswordIds((prev) => {
+                              if (!prev.has(acc.id)) return prev
+                              const next = new Set(prev)
+                              next.delete(acc.id)
+                              return next
+                            })
+                            hidePrivateKey(acc.id)
                             setAccTests((prev) => {
                               if (!prev[acc.id]) return prev
                               const next = { ...prev }
@@ -1795,27 +1841,53 @@ export function HostEditorModal({
                           minMenuWidth={96}
                         />
                         {acc.authMethod === 'password' ? (
-                          <input
-                            type="password"
-                            aria-label="密码"
-                            value={acc.password ?? ''}
-                            onChange={(e) => {
-                              setAccTests((prev) => {
-                                if (!prev[acc.id]) return prev
-                                const next = { ...prev }
-                                delete next[acc.id]
-                                return next
-                              })
-                              setAccounts((prev) =>
-                                prev.map((a) =>
-                                  a.id === acc.id ? { ...a, password: e.target.value } : a
+                          <div className="relative min-w-[120px] flex-1">
+                            <input
+                              type={
+                                revealedPasswordIds.has(acc.id) ? 'text' : 'password'
+                              }
+                              aria-label="密码"
+                              value={acc.password ?? ''}
+                              onChange={(e) => {
+                                setAccTests((prev) => {
+                                  if (!prev[acc.id]) return prev
+                                  const next = { ...prev }
+                                  delete next[acc.id]
+                                  return next
+                                })
+                                setAccounts((prev) =>
+                                  prev.map((a) =>
+                                    a.id === acc.id ? { ...a, password: e.target.value } : a
+                                  )
                                 )
-                              )
-                            }}
-                            placeholder="密码"
-                            autoComplete="off"
-                            className="h-8 min-w-[120px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none"
-                          />
+                              }}
+                              placeholder="密码"
+                              autoComplete="off"
+                              className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] py-0 pl-2.5 pr-8 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none"
+                            />
+                            <button
+                              type="button"
+                              onMouseDown={(event) => event.preventDefault()}
+                              onClick={() => togglePasswordVisibility(acc.id)}
+                              aria-label={
+                                revealedPasswordIds.has(acc.id)
+                                  ? '隐藏密码'
+                                  : '显示密码'
+                              }
+                              title={
+                                revealedPasswordIds.has(acc.id)
+                                  ? '隐藏密码'
+                                  : '显示密码'
+                              }
+                              className="absolute right-0.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                            >
+                              {revealedPasswordIds.has(acc.id) ? (
+                                <EyeOff size={13} />
+                              ) : (
+                                <Eye size={13} />
+                              )}
+                            </button>
+                          </div>
                         ) : (
                           <input
                             type="text"
@@ -1924,8 +1996,30 @@ export function HostEditorModal({
                                 <>
                                   <button
                                     type="button"
+                                    onClick={() => togglePrivateKeyVisibility(acc.id)}
+                                    aria-label={
+                                      revealedPrivateKeyIds.has(acc.id)
+                                        ? '隐藏私钥内容'
+                                        : '显示私钥内容'
+                                    }
+                                    title={
+                                      revealedPrivateKeyIds.has(acc.id)
+                                        ? '隐藏私钥内容'
+                                        : '显示私钥内容'
+                                    }
+                                    className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                                  >
+                                    {revealedPrivateKeyIds.has(acc.id) ? (
+                                      <EyeOff size={13} />
+                                    ) : (
+                                      <Eye size={13} />
+                                    )}
+                                  </button>
+                                  <button
+                                    type="button"
                                     onClick={() => {
                                       if (keyEditingIds.has(acc.id)) {
+                                        hidePrivateKey(acc.id)
                                         setKeyEditingIds((prev) => {
                                           const next = new Set(prev)
                                           next.delete(acc.id)
@@ -1957,6 +2051,11 @@ export function HostEditorModal({
                               value={acc.privateKey ?? ''}
                               onChange={(event) =>
                                 updatePrivateKeyDraft(acc.id, event.target.value)
+                              }
+                              style={
+                                revealedPrivateKeyIds.has(acc.id)
+                                  ? undefined
+                                  : HIDDEN_SECRET_TEXT_STYLE
                               }
                               placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"
                               spellCheck={false}

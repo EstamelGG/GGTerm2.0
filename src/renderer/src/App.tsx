@@ -2784,6 +2784,7 @@ export function App() {
               onPendingJumpHandled={handleSettingsPendingJumpHandled}
               models={modelPresets}
               onSave={handleSaveSettings}
+              onGetStoredApiKey={() => bridge.getStoredApiKey()}
               onDiscoverModels={(input) => bridge.discoverModels(input)}
               onScanSkills={() => bridge.scanSkills()}
               onCreateSkill={(input) => bridge.createSkill(input)}

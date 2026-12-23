@@ -68,6 +68,7 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.CONTEXT_USAGE_GET, query),
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) =>
     ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_UPDATE, patch),
+  getStoredApiKey: () => ipcRenderer.invoke(IPC_CHANNELS.SETTINGS_GET_API_KEY),
   discoverModels: (input: DiscoverModelsInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.MODELS_DISCOVER, input),
   scanSkills: () => ipcRenderer.invoke(IPC_CHANNELS.SKILLS_SCAN),
