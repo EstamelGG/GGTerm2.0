@@ -2,10 +2,10 @@ import { randomUUID } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import path from 'node:path'
 import {
+  BrowserWindow,
   clipboard,
   nativeImage,
   webContents,
-  type BrowserWindow,
   type NativeImage,
   type WebContents
 } from 'electron'
@@ -24,6 +24,7 @@ import {
   type AgentCursorRect,
   type AgentCursorUpdate
 } from './virtual-cursor'
+import { isAllowedBrowserPopupUrl } from './browser-popup-policy'
 import {
   assignMissingAccessibilityRefs,
   buildAccessibilitySnapshot,
@@ -959,13 +960,46 @@ export class BrowserController {
   private attachWindowOpenHandler(contents: WebContents): void {
     try {
       contents.setWindowOpenHandler(({ url }) => {
-        const normalized = normalizeBrowserUrl(url)
-        if (normalized) void contents.loadURL(normalized).catch(() => {})
-        return { action: 'deny' }
+        if (!isAllowedBrowserPopupUrl(url)) {
+          return { action: 'deny' }
+        }
+        const ownerWindow = BrowserWindow.fromWebContents(contents)
+        const parentWindow =
+          ownerWindow && !ownerWindow.isDestroyed() ? ownerWindow : this.getWindow()
+        return {
+          action: 'allow',
+          overrideBrowserWindowOptions: {
+            ...(parentWindow && !parentWindow.isDestroyed() ? { parent: parentWindow } : {}),
+            width: 540,
+            height: 760,
+            minWidth: 360,
+            minHeight: 420,
+            show: true,
+            autoHideMenuBar: true,
+            backgroundColor: '#ffffff',
+            webPreferences: {
+              contextIsolation: true,
+              nodeIntegration: false,
+              sandbox: true,
+              webSecurity: true
+            }
+          }
+        }
+      })
+      contents.on('did-create-window', (window) => {
+        this.configurePopupWindow(window)
       })
     } catch {
       // Guest webContents may already be attached or destroyed.
     }
+  }
+
+  private configurePopupWindow(window: BrowserWindow): void {
+    const contents = window.webContents
+    this.attachWindowOpenHandler(contents)
+    contents.on('will-navigate', (event, url) => {
+      if (!isAllowedBrowserPopupUrl(url)) event.preventDefault()
+    })
   }
 
   private getActiveWebContents(): WebContents | null {
