@@ -9,6 +9,7 @@ import {
   type AuditLogOutputSearchInput,
   type AuditLogOutputSearchResult,
   type BrowserRegisterViewInput,
+  type ComposerPredictCancelInput,
   type ComposerPredictInput,
   type CreateFolderInput,
   type CreateHostInput,
@@ -153,6 +154,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SUBAGENT_SEND_MESSAGE, input),
   predictComposer: (input: ComposerPredictInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.COMPOSER_PREDICT, input),
+  cancelComposerPrediction: (input: ComposerPredictCancelInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.COMPOSER_PREDICT_CANCEL, input),
   onStreamDelta: (listener) => subscribe(IPC_CHANNELS.STREAM_DELTA, listener),
   onStreamPartUpdate: (listener) => subscribe(IPC_CHANNELS.STREAM_PART_UPDATE, listener),
   onStreamDone: (listener) => subscribe(IPC_CHANNELS.STREAM_DONE, listener),

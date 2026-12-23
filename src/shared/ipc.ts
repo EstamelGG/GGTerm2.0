@@ -94,6 +94,7 @@ export const IPC_CHANNELS = {
   SUBAGENT_TOGGLE_PAUSE: 'ggterm:subagent:toggle-pause',
   SUBAGENT_SEND_MESSAGE: 'ggterm:subagent:send-message',
   COMPOSER_PREDICT: 'ggterm:composer:predict',
+  COMPOSER_PREDICT_CANCEL: 'ggterm:composer:predict-cancel',
   STREAM_DELTA: 'ggterm:stream:delta',
   STREAM_PART_UPDATE: 'ggterm:stream:part-update',
   STREAM_DONE: 'ggterm:stream:done',
@@ -270,6 +271,11 @@ export interface SubAgentUserMessageResult {
 export interface ComposerPredictInput {
   threadId?: string
   subagentRunId?: string
+  requestId?: string
+}
+
+export interface ComposerPredictCancelInput {
+  requestId: string
 }
 
 export interface ComposerPredictResult {
@@ -777,6 +783,9 @@ export interface GGTermBridgeAPI {
   toggleSubAgentPause: (runId: string) => Promise<SubAgentRun | null>
   sendSubAgentMessage: (input: SubAgentUserMessageInput) => Promise<SubAgentUserMessageResult>
   predictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
+  cancelComposerPrediction: (
+    input: ComposerPredictCancelInput
+  ) => Promise<{ ok: boolean }>
   onStreamDelta: (listener: (chunk: StreamCoalescedChunk) => void) => () => void
   onStreamPartUpdate: (listener: (event: StreamPartUpdate) => void) => () => void
   onStreamDone: (listener: (event: StreamDoneEvent) => void) => () => void

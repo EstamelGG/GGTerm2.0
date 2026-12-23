@@ -26,6 +26,7 @@ import type {
 } from '@shared/types'
 import type {
   BrowserDownloadEntry,
+  ComposerPredictCancelInput,
   ComposerPredictInput,
   ComposerPredictResult,
   CreatePortForwardInput,
@@ -185,6 +186,9 @@ interface RightDrawerProps {
     message: string
   ) => Promise<{ ok: boolean; error?: string; run?: SubAgentRun }>
   onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
+  onCancelComposerPrediction?: (
+    input: ComposerPredictCancelInput
+  ) => Promise<{ ok: boolean }> | void
   onAddLocalDir: () => void
   onAddLocalFiles: () => void
   onRemoveLocalDir: (dirPath: string) => void
@@ -549,6 +553,7 @@ export function RightDrawer({
   onCollapseDrawer,
   onSendSubAgentMessage,
   onPredictComposer,
+  onCancelComposerPrediction,
   onAddLocalDir,
   onAddLocalFiles,
   onRemoveLocalDir,
@@ -1525,6 +1530,7 @@ export function RightDrawer({
               contextMode={contextMode}
               onSendMessage={onSendSubAgentMessage}
               onPredictComposer={onPredictComposer}
+              onCancelComposerPrediction={onCancelComposerPrediction}
             />
           </div>
         )}

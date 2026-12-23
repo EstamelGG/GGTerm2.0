@@ -205,3 +205,15 @@ export function resolveReasoningEffortForModel(
   )
   return matched ?? 'default'
 }
+
+export function resolveFastReasoningEffortForModel(
+  model: Pick<ModelPreset, 'reasoningEfforts'> | null | undefined
+): ReasoningEffort {
+  const efforts = model?.reasoningEfforts?.map((effort) => effort.trim()).filter(Boolean) ?? []
+  if (efforts.length === 0) return 'default'
+  for (const preferred of ['none', 'minimal', 'low']) {
+    const matched = efforts.find((effort) => effort.toLowerCase() === preferred)
+    if (matched) return matched
+  }
+  return efforts[0] ?? 'default'
+}

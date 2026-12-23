@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
 import { extname, join, resolve } from 'node:path'
@@ -24,6 +24,7 @@ import {
   type CreateHostInput,
   type CreateProjectInput,
   type CreateThreadInput,
+  type ComposerPredictCancelInput,
   type ComposerPredictInput,
   type ComposerPredictResult,
   type ContextUsageQuery,
@@ -83,6 +84,7 @@ import { getLocalFileMediaFormat } from '@shared/local-file-format'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import {
   normalizeReasoningEffort,
+  resolveFastReasoningEffortForModel,
   resolveReasoningEffortForModel
 } from '@shared/reasoning-effort'
 import { isUserStoppedAssistantMessage } from '@shared/streaming'
@@ -116,7 +118,11 @@ import type {
 import type { AgentRuntime } from '../agent/runtime'
 import { aiDebugStore } from '../agent/ai-debug-store'
 import { ThreadTurns } from '../agent/thread-turns'
-import { predictNextUserMessage } from '../agent/composer-prediction'
+import {
+  findFastPredictionModelPreset,
+  predictNextUserMessage,
+  selectComposerPredictionText
+} from '../agent/composer-prediction'
 import {
   deriveFallbackThreadTitle,
   isThreadTitleGenerationFailure,
@@ -2580,27 +2586,94 @@ export function registerIpcHandlers(
     }
   )
 
-  const predictionCache = new Map<string, string>()
+  const PREDICTION_CACHE_TTL_MS = 5 * 60_000
+  const PREDICTION_TIMEOUT_MS = 6_000
+  const predictionCache = new Map<string, { suggestion: string; expiresAt: number }>()
   const predictionInFlight = new Map<string, Promise<string | null>>()
+  const predictionControllers = new Map<string, AbortController>()
+  const predictionScopeKeys = new Map<string, string>()
+  const predictionRequestKeys = new Map<string, string>()
+
+  const isLocalAssistantNotice = (text: string): boolean =>
+    /^(?:当前尚未配置模型 API Key|模型接口认证失败|模型接口或模型不存在|模型接口触发限流|模型服务暂时不可用|模型接口请求失败|无法连接模型接口|Agent 执行(?:失败|已中止))/i.test(
+      text.trim()
+    )
+
+  const extractPredictionContent = (message: ChatMessage): string =>
+    selectComposerPredictionText(
+      message.role,
+      message.parts
+        .filter((part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text')
+        .map((part) => part.text)
+    )
+
+  const buildThreadPredictionHistory = (
+    rawMessages: readonly ChatMessage[]
+  ): Array<{ role: 'user' | 'assistant'; content: string }> =>
+    rawMessages.flatMap((message) => {
+      if (message.isStreaming || message.status === 'failed') return []
+      const content = extractPredictionContent(message)
+      if (!content) return []
+      if (
+        message.role === 'assistant' &&
+        message.status !== 'completed' &&
+        isLocalAssistantNotice(content)
+      ) {
+        return []
+      }
+      return [{ role: message.role, content }]
+    })
+
+  const predictionHistoryKey = (
+    messages: readonly { role: 'user' | 'assistant'; content: string }[]
+  ): string =>
+    createHash('sha256')
+      .update(messages.map((message) => `${message.role}:${message.content}`).join('\n'))
+      .digest('hex')
+      .slice(0, 16)
 
   const runComposerPrediction = async (
     key: string,
     history: Array<{ role: 'user' | 'assistant'; content: string }>,
     contextLabel: string,
-    modelSeed: string
+    modelSeed: string,
+    scope: string,
+    requestId?: string
   ): Promise<string | null> => {
-    const cached = predictionCache.get(key)
-    if (cached) return cached
-    const inFlight = predictionInFlight.get(key)
-    if (inFlight) return inFlight
     const settings = db.getSettings()
     const apiKey = readStoredApiKey().trim()
     if (!apiKey || !settings.apiBaseURL.trim()) return null
-    const runtimeModel = resolveRuntimeModel(settings, modelSeed || settings.selectedModelId)
+    const currentRuntimeModel = resolveRuntimeModel(
+      settings,
+      modelSeed || settings.selectedModelId
+    )
+    if (!currentRuntimeModel.modelId) return null
+    const fastPreset = findFastPredictionModelPreset(
+      settings.discoveredModels,
+      currentRuntimeModel,
+      settings.apiBaseURL
+    )
+    const runtimeModel = fastPreset
+      ? resolveRuntimeModel(settings, fastPreset.id)
+      : currentRuntimeModel
     if (!runtimeModel.modelId) return null
-    const reasoningEffort = resolveReasoningEffortForModel(runtimeModel, 'none')
+    const reasoningEffort = resolveFastReasoningEffortForModel(runtimeModel)
+    const finalKey = `${key}:${runtimeModel.baseURL}:${runtimeModel.modelId}:${reasoningEffort}`
+    const cached = predictionCache.get(finalKey)
+    if (cached && cached.expiresAt > Date.now()) return cached.suggestion
+    if (cached) predictionCache.delete(finalKey)
+    const inFlight = predictionInFlight.get(finalKey)
+    const inFlightController = predictionControllers.get(finalKey)
+    if (inFlight && inFlightController && !inFlightController.signal.aborted) {
+      if (requestId) predictionRequestKeys.set(requestId, finalKey)
+      return inFlight
+    }
+    const previousScopeKey = predictionScopeKeys.get(scope)
+    if (previousScopeKey && previousScopeKey !== finalKey) {
+      predictionControllers.get(previousScopeKey)?.abort()
+    }
     const controller = new AbortController()
-    const timer = setTimeout(() => controller.abort(), 9_000)
+    const timer = setTimeout(() => controller.abort(), PREDICTION_TIMEOUT_MS)
     const task = predictNextUserMessage({
       messages: history,
       contextLabel,
@@ -2616,19 +2689,45 @@ export function registerIpcHandlers(
       .catch(() => null)
       .finally(() => {
         clearTimeout(timer)
-        predictionInFlight.delete(key)
+        if (predictionControllers.get(finalKey) === controller) {
+          predictionInFlight.delete(finalKey)
+          predictionControllers.delete(finalKey)
+          if (predictionScopeKeys.get(scope) === finalKey) predictionScopeKeys.delete(scope)
+          for (const [registeredRequestId, registeredKey] of predictionRequestKeys) {
+            if (registeredKey === finalKey) predictionRequestKeys.delete(registeredRequestId)
+          }
+        }
       })
-    predictionInFlight.set(key, task)
+    predictionInFlight.set(finalKey, task)
+    predictionControllers.set(finalKey, controller)
+    predictionScopeKeys.set(scope, finalKey)
+    if (requestId) predictionRequestKeys.set(requestId, finalKey)
     const suggestion = await task
     if (suggestion) {
       if (predictionCache.size >= 120) {
         const oldest = predictionCache.keys().next().value
         if (oldest !== undefined) predictionCache.delete(oldest)
       }
-      predictionCache.set(key, suggestion)
+      predictionCache.set(finalKey, {
+        suggestion,
+        expiresAt: Date.now() + PREDICTION_CACHE_TTL_MS
+      })
     }
     return suggestion
   }
+
+  ipcMain.handle(
+    IPC_CHANNELS.COMPOSER_PREDICT_CANCEL,
+    (_event, input: ComposerPredictCancelInput) => {
+      const requestId = input?.requestId?.trim()
+      if (!requestId) return { ok: false }
+      const key = predictionRequestKeys.get(requestId)
+      if (!key) return { ok: true }
+      predictionRequestKeys.delete(requestId)
+      predictionControllers.get(key)?.abort()
+      return { ok: true }
+    }
+  )
 
   ipcMain.handle(
     IPC_CHANNELS.COMPOSER_PREDICT,
@@ -2644,13 +2743,27 @@ export function registerIpcHandlers(
             role: message.from === 'subagent' ? ('assistant' as const) : ('user' as const),
             content: message.content
           }))
-          const key = `sub:${run.id}:${last.id}:${last.content.length}:${rawMessages.length}`
+          const key = `sub:${run.id}:${last.id}:${predictionHistoryKey(history)}`
           const suggestion = await runComposerPrediction(
             key,
             history,
             `${run.title} · ${run.hostAlias}`,
-            run.modelId ?? ''
+            run.modelId ?? '',
+            `sub:${run.id}`,
+            input.requestId
           )
+          const refreshedRun = subAgentManager.getRun(input.subagentRunId)
+          const refreshedMessages = refreshedRun?.messages ?? []
+          const refreshedLast = refreshedMessages[refreshedMessages.length - 1]
+          if (
+            !refreshedRun ||
+            !refreshedLast ||
+            refreshedLast.from !== 'subagent' ||
+            refreshedLast.id !== last.id ||
+            refreshedLast.content.length !== last.content.length
+          ) {
+            return { ok: true }
+          }
           return suggestion ? { ok: true, suggestion } : { ok: true }
         }
 
@@ -2658,18 +2771,7 @@ export function registerIpcHandlers(
           const thread = db.listThreads().find((item) => item.id === input.threadId)
           if (!thread) return { ok: false, error: '会话不存在' }
           const rawMessages = db.listMessagesByThread(thread.id)
-          const history = rawMessages
-            .map((message) => ({
-              role: message.role,
-              content: message.parts
-                .filter(
-                  (part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text'
-                )
-                .map((part) => part.text)
-                .join('\n')
-                .trim()
-            }))
-            .filter((message) => message.content.length > 0)
+          const history = buildThreadPredictionHistory(rawMessages)
           const lastMessage = [...rawMessages]
             .reverse()
             .find((message) =>
@@ -2678,17 +2780,46 @@ export function registerIpcHandlers(
           if (!lastMessage || lastMessage.role !== 'assistant' || lastMessage.isStreaming) {
             return { ok: true }
           }
-          const lastHistory = history[history.length - 1]
-          if (!lastHistory || lastMessage.status === 'failed') {
+          const lastMessageText = extractPredictionContent(lastMessage)
+          if (
+            !lastMessageText ||
+            lastMessage.status === 'failed' ||
+            (lastMessage.status !== 'completed' && isLocalAssistantNotice(lastMessageText))
+          ) {
             return { ok: true }
           }
-          const key = `thread:${thread.id}:${lastMessage.id}:${lastHistory.content.length}:${lastMessage.parts.length}`
+          const lastHistory = history[history.length - 1]
+          if (
+            !lastHistory ||
+            lastHistory.role !== 'assistant' ||
+            lastHistory.content !== lastMessageText
+          ) {
+            return { ok: true }
+          }
+          const key = `thread:${thread.id}:${lastMessage.id}:${predictionHistoryKey(history)}`
           const suggestion = await runComposerPrediction(
             key,
             history,
             thread.title || '当前会话',
-            thread.modelId ?? ''
+            thread.modelId ?? '',
+            `thread:${thread.id}`,
+            input.requestId
           )
+          const refreshedMessages = db.listMessagesByThread(thread.id)
+          const refreshedLast = [...refreshedMessages]
+            .reverse()
+            .find((message) =>
+              message.parts.some((part) => part.type === 'text' && part.text.trim())
+            )
+          if (
+            !refreshedLast ||
+            refreshedLast.id !== lastMessage.id ||
+            refreshedLast.isStreaming ||
+            refreshedLast.status === 'failed' ||
+            extractPredictionContent(refreshedLast) !== lastMessageText
+          ) {
+            return { ok: true }
+          }
           return suggestion ? { ok: true, suggestion } : { ok: true }
         }
         return { ok: false, error: '缺少会话上下文' }

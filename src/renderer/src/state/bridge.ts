@@ -1131,6 +1131,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       return { ok: true, run: updated }
     },
     predictComposer: async () => ({ ok: false }),
+    cancelComposerPrediction: async () => ({ ok: false }),
     onStreamDelta: (listener) => {
       streamListeners.add(listener)
       return () => streamListeners.delete(listener)

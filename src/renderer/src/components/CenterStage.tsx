@@ -47,6 +47,7 @@ import type {
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
 import { AUTO_COMPACTION_WARNING_RATIO } from '@shared/context-window'
 import type {
+  ComposerPredictCancelInput,
   ComposerPredictInput,
   ComposerPredictResult,
   ContextUsageProfile,
@@ -122,6 +123,7 @@ import {
 } from '../utils/image-attachments'
 import { buildConversationTurns } from '../utils/conversation-turns'
 import { continueOrderedList } from '../utils/composer-list-continuation'
+import { createComposerPredictionRequestId } from '../utils/composer-prediction'
 
 interface CenterStageProps {
   activeProject: ProjectRecord | null
@@ -196,6 +198,9 @@ interface CenterStageProps {
     payload: UserChoiceResponsePayload
   ) => Promise<UserChoiceResponseResult>
   onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
+  onCancelComposerPrediction?: (
+    input: ComposerPredictCancelInput
+  ) => Promise<{ ok: boolean }> | void
   execSessionViewerId?: string | null
 }
 
@@ -444,7 +449,8 @@ export function CenterStage({
   onOpenSettings,
   onDecideApprovals,
   onRespondUserChoice,
-  onPredictComposer
+  onPredictComposer,
+  onCancelComposerPrediction
 }: CenterStageProps) {
   const [policyPopoverOpen, setPolicyPopoverOpen] = useState(false)
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false)
@@ -497,6 +503,8 @@ export function CenterStage({
   draftUrlMentionsRef.current = draftUrlMentions
   const onPredictComposerRef = useRef(onPredictComposer)
   onPredictComposerRef.current = onPredictComposer
+  const onCancelComposerPredictionRef = useRef(onCancelComposerPrediction)
+  onCancelComposerPredictionRef.current = onCancelComposerPrediction
 
   useEffect(() => {
     return () => {
@@ -585,7 +593,7 @@ export function CenterStage({
     !hasPendingApproval &&
     lastAssistantText.length > 0 &&
     lastAssistantMessage.status !== 'failed'
-      ? `${activeThread.id}:${lastAssistantMessage.id}`
+      ? `${activeThread.id}:${lastAssistantMessage.id}:${lastAssistantText.length}:${lastAssistantMessage.parts.length}:${lastAssistantMessage.completedAt ?? 0}:${selectedModelId}:${reasoningEffort}`
       : null
 
   useEffect(() => {
@@ -685,11 +693,15 @@ export function CenterStage({
       return
     }
     let cancelled = false
+    let requestStarted = false
+    let settled = false
+    const requestId = createComposerPredictionRequestId()
     const timer = window.setTimeout(() => {
       if (cancelled) return
+      requestStarted = true
       setPredictionLoading(true)
       void onPredictComposerRef
-        .current({ threadId: activeThread.id })
+        .current({ threadId: activeThread.id, requestId })
         .then((result) => {
           if (cancelled) return
           setPredictionLoading(false)
@@ -703,13 +715,25 @@ export function CenterStage({
         .catch(() => {
           if (!cancelled) setPredictionLoading(false)
         })
-    }, 800)
+        .finally(() => {
+          settled = true
+        })
+    }, 200)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
       setPredictionLoading(false)
+      if (requestStarted && !settled) {
+        void onCancelComposerPredictionRef.current?.({ requestId })
+      }
     }
-  }, [predictionContextKey, predictionDismissedKey, activeThread?.id])
+  }, [
+    predictionContextKey,
+    predictionDismissedKey,
+    activeThread?.id,
+    reasoningEffort,
+    selectedModelId
+  ])
 
   const visiblePrediction =
     replyPrediction &&

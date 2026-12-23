@@ -2747,6 +2747,7 @@ export function App() {
               }}
               onSendSubAgentMessage={handleSendSubAgentMessage}
               onPredictComposer={(input) => bridge.predictComposer(input)}
+              onCancelComposerPrediction={(input) => bridge.cancelComposerPrediction(input)}
               onAddLocalDir={() => void handleAddLocalDirFromDrawer()}
               onAddLocalFiles={() => void handleAddLocalFilesFromDrawer()}
               onRemoveLocalDir={handleRemoveLocalDir}
@@ -2842,6 +2843,7 @@ export function App() {
               onDecideApprovals={handleDecideApprovals}
               onRespondUserChoice={handleRespondUserChoice}
               onPredictComposer={(input) => bridge.predictComposer(input)}
+              onCancelComposerPrediction={(input) => bridge.cancelComposerPrediction(input)}
             />
           ) : (
             <SecondaryViews

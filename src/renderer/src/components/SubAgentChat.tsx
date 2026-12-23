@@ -1,7 +1,11 @@
 import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
 import { isSubAgentActive } from '@shared/subagent-status'
 import type { SubAgentMessage, SubAgentRun } from '@shared/types'
-import type { ComposerPredictInput, ComposerPredictResult } from '@shared/ipc'
+import type {
+  ComposerPredictCancelInput,
+  ComposerPredictInput,
+  ComposerPredictResult
+} from '@shared/ipc'
 import {
   ActivityRingIcon,
   ArrowUpIcon,
@@ -10,6 +14,7 @@ import {
 import { Collapse } from './Collapse'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { StatusIcon } from './StatusIcon'
+import { createComposerPredictionRequestId } from '../utils/composer-prediction'
 
 interface SubAgentChatProps {
   runs: SubAgentRun[]
@@ -20,6 +25,9 @@ interface SubAgentChatProps {
     message: string
   ) => Promise<{ ok: boolean; error?: string; run?: SubAgentRun }>
   onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
+  onCancelComposerPrediction?: (
+    input: ComposerPredictCancelInput
+  ) => Promise<{ ok: boolean }> | void
 }
 
 function SubAgentStepIcon({ status }: { status: SubAgentRun['steps'][number]['status'] }) {
@@ -42,7 +50,8 @@ export function SubAgentChat({
   focusRunId,
   contextMode,
   onSendMessage,
-  onPredictComposer
+  onPredictComposer,
+  onCancelComposerPrediction
 }: SubAgentChatProps) {
   const [stepsOpen, setStepsOpen] = useState(false)
   const [draft, setDraft] = useState('')
@@ -60,6 +69,8 @@ export function SubAgentChat({
   const lastRunIdRef = useRef<string | null>(null)
   const onPredictComposerRef = useRef(onPredictComposer)
   onPredictComposerRef.current = onPredictComposer
+  const onCancelComposerPredictionRef = useRef(onCancelComposerPrediction)
+  onCancelComposerPredictionRef.current = onCancelComposerPrediction
 
   const selectedRun =
     (focusRunId ? runs.find((run) => run.id === focusRunId) : undefined) ?? runs[0] ?? null
@@ -103,7 +114,7 @@ export function SubAgentChat({
     selectedRun &&
     lastSubMessage?.from === 'subagent' &&
     !isSubAgentActive(selectedRun)
-      ? `${selectedRun.id}:${lastSubMessage.id}:${lastSubMessage.content.length}`
+      ? `${selectedRun.id}:${lastSubMessage.id}:${lastSubMessage.content.length}:${selectedRun.modelId ?? ''}`
       : null
 
   useEffect(() => {
@@ -112,11 +123,15 @@ export function SubAgentChat({
       return
     }
     let cancelled = false
+    let requestStarted = false
+    let settled = false
+    const requestId = createComposerPredictionRequestId()
     const timer = window.setTimeout(() => {
       if (cancelled) return
+      requestStarted = true
       setPredictionLoading(true)
       void onPredictComposerRef
-        .current({ subagentRunId: selectedRun.id })
+        .current({ subagentRunId: selectedRun.id, requestId })
         .then((result) => {
           if (cancelled) return
           setPredictionLoading(false)
@@ -130,13 +145,19 @@ export function SubAgentChat({
         .catch(() => {
           if (!cancelled) setPredictionLoading(false)
         })
-    }, 700)
+        .finally(() => {
+          settled = true
+        })
+    }, 200)
     return () => {
       cancelled = true
       window.clearTimeout(timer)
       setPredictionLoading(false)
+      if (requestStarted && !settled) {
+        void onCancelComposerPredictionRef.current?.({ requestId })
+      }
     }
-  }, [predictionKey, predictionDismissedKey, selectedRun?.id])
+  }, [predictionKey, predictionDismissedKey, selectedRun?.id, selectedRun?.modelId])
 
   const visiblePrediction =
     replyPrediction &&
