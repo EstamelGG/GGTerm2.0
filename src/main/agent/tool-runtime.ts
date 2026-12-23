@@ -39,6 +39,7 @@ import type {
 import type { UserChoiceGate } from './user-choice-gate'
 import type { SecretGate } from './secret-gate'
 import type { SshSecretOverride } from '@shared/ssh-errors'
+import type { McpClientManager } from '../plugins/mcp-client-manager'
 
 const MAX_SUMMARY_CHARS = 800
 const MAX_LIVE_OUTPUT_CHARS = 12_000
@@ -84,6 +85,7 @@ export interface AgentToolRuntimeDeps {
   onOpenLocalPathRequest?: (request: LocalOpenRequestEvent) => void
   subAgentManager?: SubAgentManager | null
   modelDefaults?: SubAgentModelDefaults
+  mcpClientManager?: McpClientManager | null
   abortSignal?: AbortSignal
 }
 

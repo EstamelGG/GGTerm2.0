@@ -47,7 +47,7 @@ function configSignature(config: McpServerConfig): string {
   })
 }
 
-function validateConfig(config: McpServerConfig): string | null {
+export function validateMcpServerConfig(config: McpServerConfig): string | null {
   if (!config.id?.trim()) return 'MCP 配置缺少 ID'
   if (!config.name?.trim()) return '请填写 MCP 服务名称'
   if (config.transport === 'stdio') {
@@ -97,7 +97,7 @@ async function connectClient(config: McpServerConfig): Promise<MCPClient> {
 export async function testMcpServerConnection(
   config: McpServerConfig
 ): Promise<McpServerConnectionTestResult> {
-  const validationError = validateConfig(config)
+  const validationError = validateMcpServerConfig(config)
   if (validationError) return { ok: false, error: validationError }
 
   let client: MCPClient | null = null
@@ -186,7 +186,7 @@ export class McpClientManager {
     const configs: McpServerConfig[] = []
     const errors: McpBindingsResult['errors'] = []
     for (const config of enabledConfigs) {
-      const validationError = validateConfig(config)
+      const validationError = validateMcpServerConfig(config)
       if (validationError) {
         errors.push({
           serverId: config.id,

@@ -624,6 +624,7 @@ export class SubAgentManager {
         browserController: session.parentCtx.browserController,
         browserOwnerKey: browserOwnerKeyForSubAgent(session.run.threadId, session.run.id),
         approvalGate: session.parentCtx.approvalGate,
+        mcpClientManager: this.mcpClientManager,
         model: languageModel,
         approvalPolicy: session.approvalPolicy,
         getApprovalPolicy: session.parentCtx.getApprovalPolicy,

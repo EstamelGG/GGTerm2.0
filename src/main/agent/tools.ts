@@ -42,6 +42,8 @@ import type {
   HostAddress,
   HostRecord,
   JumpChain,
+  McpServerConfig,
+  McpTransport,
   MessagePart,
   ProjectRecord,
   ResourceScope,
@@ -71,6 +73,10 @@ import {
   readSkillContent,
   updateManagedSkill
 } from '../plugins/skills'
+import {
+  testMcpServerConnection,
+  validateMcpServerConfig
+} from '../plugins/mcp-client-manager'
 import type { UnifiedExecResult, UnifiedExecSessionSummary } from '../shell/types'
 import type { SshSftpOptions } from '../ssh/ssh-manager'
 import { SHELL_INPUT_MODES } from '../shell/shell-input'
@@ -592,6 +598,68 @@ function remoteOptions(
 export interface CreateAgentToolsOptions {
   allowSubAgents?: boolean
   allowUserChoice?: boolean
+}
+
+function normalizeMcpStringMap(
+  input?: Record<string, string>
+): Record<string, string> | undefined {
+  if (input === undefined) return undefined
+  const result: Record<string, string> = {}
+  for (const [rawKey, rawValue] of Object.entries(input)) {
+    const key = rawKey.trim()
+    if (!key) continue
+    result[key] = String(rawValue ?? '')
+  }
+  return result
+}
+
+function normalizeMcpArgs(input?: string[]): string[] | undefined {
+  if (input === undefined) return undefined
+  return input.map((item) => item.trim()).filter(Boolean)
+}
+
+function redactMcpUrlForAgent(raw?: string): string | undefined {
+  const value = raw?.trim()
+  if (!value) return undefined
+  try {
+    const url = new URL(value)
+    if (!url.search) return value
+    for (const key of Array.from(url.searchParams.keys())) {
+      url.searchParams.set(key, '***')
+    }
+    return url.toString()
+  } catch {
+    return value
+  }
+}
+
+function summarizeMcpServerForAgent(config: McpServerConfig) {
+  const headerNames = Object.keys(config.headers ?? {})
+  const envNames = Object.keys(config.env ?? {})
+  return {
+    id: config.id,
+    name: config.name,
+    enabled: config.enabled,
+    transport: config.transport,
+    ...(config.transport === 'stdio'
+      ? {
+          command: config.command ?? '',
+          args: [...(config.args ?? [])],
+          envNames
+        }
+      : {
+          url: redactMcpUrlForAgent(config.url) ?? '',
+          headerNames
+        })
+  }
+}
+
+function describeMcpServerTarget(config: McpServerConfig): string {
+  if (config.transport === 'stdio') {
+    const commandLine = [config.command ?? '', ...(config.args ?? [])].join(' ').trim()
+    return `stdio: ${truncateText(commandLine, 220)}`
+  }
+  return `${config.transport}: ${redactMcpUrlForAgent(config.url) ?? ''}`
 }
 
 const conciseSkillLine = (value: string) => value.replace(/\s+/g, ' ').trim()
@@ -4561,6 +4629,364 @@ export function createAgentTools(
     })
   }
 
+  const mcpManagementTools: ToolSet = {
+    list_mcp_servers: tool({
+      description:
+        'List external MCP servers configured in GGTerm2. Returns transport, endpoint/command, enabled state, and header/env field names without exposing saved secret values.',
+      inputSchema: z.object({}),
+      execute: async (_input, { toolCallId, abortSignal }) => {
+        return executor.runGated({
+          toolName: 'list_mcp_servers',
+          toolCallId,
+          abortSignal,
+          action: '读取外部 MCP 服务配置',
+          reason: '查看当前已配置的 MCP 服务，以便添加、修改或排查',
+          category: 'readonly',
+          hostAlias: 'MCP',
+          audit: false,
+          execute: async () => {
+            const servers = executor.deps.db
+              .getSettings()
+              .mcpClients.map(summarizeMcpServerForAgent)
+            return { ok: true, total: servers.length, servers }
+          },
+          summarize: (value) =>
+            `共 ${Array.isArray(value.servers) ? value.servers.length : 0} 个 MCP 服务`
+        })
+      }
+    }),
+    create_mcp_server: tool({
+      description:
+        'Create and enable an external MCP server configuration. Supports Streamable HTTP (`http`), `sse`, and local `stdio`. If transport is omitted, infer http when url is provided or stdio when only command is provided. Omit headers/env only when not needed; saved header/env values are never returned. By default the connection is tested after saving. Newly added MCP tools become callable on the next conversation turn, not in the current turn.',
+      inputSchema: z.object({
+        name: z.string().trim().min(1).max(100).describe('Display name for the MCP server'),
+        enabled: z.boolean().optional().describe('Whether the server is enabled; defaults to true'),
+        transport: z.enum(['http', 'sse', 'stdio']).optional(),
+        url: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe('HTTP or HTTPS endpoint for http/sse transport'),
+        headers: z
+          .record(z.string(), z.string())
+          .optional()
+          .describe('HTTP headers, such as Authorization. Values are stored but never echoed back.'),
+        command: z.string().trim().min(1).optional().describe('Executable for stdio transport'),
+        args: z.array(z.string()).optional().describe('Arguments for the stdio command'),
+        env: z
+          .record(z.string(), z.string())
+          .optional()
+          .describe('Environment variables for stdio. Values are stored but never echoed back.'),
+        verify: z
+          .boolean()
+          .optional()
+          .describe('Test the connection after saving; defaults to true'),
+        reason: z.string().trim().min(1).max(300)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const transport: McpTransport =
+          input.transport ??
+          (input.command?.trim() && !input.url?.trim() ? 'stdio' : 'http')
+        const id = `mcp-${randomUUID().slice(0, 8)}`
+        const common = {
+          id,
+          name: input.name.trim(),
+          enabled: input.enabled ?? true,
+          transport
+        }
+        const config: McpServerConfig =
+          transport === 'stdio'
+            ? {
+                ...common,
+                command: input.command?.trim() ?? '',
+                args: normalizeMcpArgs(input.args) ?? [],
+                env: normalizeMcpStringMap(input.env) ?? {}
+              }
+            : {
+                ...common,
+                url: input.url?.trim() ?? '',
+                headers: normalizeMcpStringMap(input.headers) ?? {}
+              }
+        const validationError = validateMcpServerConfig(config)
+        if (validationError) return { ok: false, error: validationError } satisfies ToolFailure
+        const existing = executor.deps.db.getSettings().mcpClients
+        if (
+          existing.some(
+            (server) => server.name.trim().toLowerCase() === config.name.toLowerCase()
+          )
+        ) {
+          return {
+            ok: false,
+            error: `已存在同名 MCP 服务「${config.name}」，请改用 update_mcp_server`
+          } satisfies ToolFailure
+        }
+        const shouldVerify = input.verify ?? true
+        return executor.runGated({
+          toolName: 'create_mcp_server',
+          toolCallId,
+          abortSignal,
+          action: `添加 MCP 服务「${config.name}」(${describeMcpServerTarget(config)})`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: 'MCP',
+          audit: false,
+          execute: async () => {
+            const latest = executor.deps.db.getSettings()
+            if (
+              latest.mcpClients.some(
+                (server) => server.name.trim().toLowerCase() === config.name.toLowerCase()
+              )
+            ) {
+              return {
+                ok: false,
+                error: `已存在同名 MCP 服务「${config.name}」`
+              }
+            }
+            const saved = executor.deps.db.saveSettings({
+              mcpClients: [...latest.mcpClients, config]
+            })
+            executor.deps.mcpClientManager?.syncConfigs(saved.mcpClients)
+            executor.notifyDataChanged('all')
+            const connectionTest = shouldVerify
+              ? await testMcpServerConnection(config)
+              : undefined
+            return {
+              ok: true,
+              server: summarizeMcpServerForAgent(config),
+              ...(connectionTest ? { connectionTest } : {}),
+              message:
+                connectionTest && !connectionTest.ok
+                  ? `配置已保存并启用，但连接测试失败：${connectionTest.error ?? '未知错误'}。新增工具将在下一轮对话中加载。`
+                  : 'MCP 服务配置已保存并启用；新增工具将在下一轮对话中加载。'
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'server' in value
+              ? value.connectionTest && !value.connectionTest.ok
+                ? `已保存 MCP 服务 ${value.server.name}，连接测试失败`
+                : `已添加 MCP 服务 ${value.server.name}`
+              : '添加 MCP 服务失败'
+        })
+      }
+    }),
+    update_mcp_server: tool({
+      description:
+        'Update an existing external MCP server by serverId or enable/disable it. Omitted fields preserve current values. When headers or env are provided they replace that entire map; omit them to keep saved secret values. Set verify=true to test the connection after saving.',
+      inputSchema: z.object({
+        serverId: z.string().trim().min(1),
+        name: z.string().trim().min(1).max(100).optional(),
+        enabled: z.boolean().optional(),
+        transport: z.enum(['http', 'sse', 'stdio']).optional(),
+        url: z.string().trim().min(1).optional(),
+        headers: z.record(z.string(), z.string()).optional(),
+        command: z.string().trim().min(1).optional(),
+        args: z.array(z.string()).optional(),
+        env: z.record(z.string(), z.string()).optional(),
+        verify: z.boolean().optional(),
+        reason: z.string().trim().min(1).max(300)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const settings = executor.deps.db.getSettings()
+        const current = settings.mcpClients.find((server) => server.id === input.serverId)
+        if (!current) {
+          return {
+            ok: false,
+            error: `MCP 服务不存在：${input.serverId}`
+          } satisfies ToolFailure
+        }
+        const name = input.name?.trim() ?? current.name
+        if (
+          settings.mcpClients.some(
+            (server) =>
+              server.id !== current.id &&
+              server.name.trim().toLowerCase() === name.toLowerCase()
+          )
+        ) {
+          return {
+            ok: false,
+            error: `已存在同名 MCP 服务「${name}」`
+          } satisfies ToolFailure
+        }
+        const transport = input.transport ?? current.transport
+        const common = {
+          id: current.id,
+          name,
+          enabled: input.enabled ?? current.enabled,
+          transport
+        }
+        const next: McpServerConfig =
+          transport === 'stdio'
+            ? {
+                ...common,
+                command:
+                  input.command !== undefined
+                    ? input.command.trim()
+                    : current.transport === 'stdio'
+                      ? current.command ?? ''
+                      : '',
+                args:
+                  input.args !== undefined
+                    ? normalizeMcpArgs(input.args) ?? []
+                    : current.transport === 'stdio'
+                      ? [...(current.args ?? [])]
+                      : [],
+                env:
+                  input.env !== undefined
+                    ? normalizeMcpStringMap(input.env) ?? {}
+                    : current.transport === 'stdio'
+                      ? { ...(current.env ?? {}) }
+                      : {}
+              }
+            : {
+                ...common,
+                url:
+                  input.url !== undefined
+                    ? input.url.trim()
+                    : current.transport !== 'stdio'
+                      ? current.url ?? ''
+                      : '',
+                headers:
+                  input.headers !== undefined
+                    ? normalizeMcpStringMap(input.headers) ?? {}
+                    : current.transport !== 'stdio'
+                      ? { ...(current.headers ?? {}) }
+                      : {}
+              }
+        const validationError = validateMcpServerConfig(next)
+        if (validationError) return { ok: false, error: validationError } satisfies ToolFailure
+        const shouldVerify = input.verify === true
+        return executor.runGated({
+          toolName: 'update_mcp_server',
+          toolCallId,
+          abortSignal,
+          action: `${next.enabled ? '更新' : '停用'} MCP 服务「${next.name}」(${describeMcpServerTarget(next)})`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: 'MCP',
+          audit: false,
+          execute: async () => {
+            const latest = executor.deps.db.getSettings()
+            if (!latest.mcpClients.some((server) => server.id === current.id)) {
+              return { ok: false, error: `MCP 服务不存在：${current.id}` }
+            }
+            const saved = executor.deps.db.saveSettings({
+              mcpClients: latest.mcpClients.map((server) =>
+                server.id === current.id ? next : server
+              )
+            })
+            executor.deps.mcpClientManager?.syncConfigs(saved.mcpClients)
+            executor.notifyDataChanged('all')
+            const connectionTest = shouldVerify
+              ? await testMcpServerConnection(next)
+              : undefined
+            return {
+              ok: true,
+              server: summarizeMcpServerForAgent(next),
+              ...(connectionTest ? { connectionTest } : {}),
+              message:
+                connectionTest && !connectionTest.ok
+                  ? `配置已保存，但连接测试失败：${connectionTest.error ?? '未知错误'}`
+                  : 'MCP 服务配置已更新并生效'
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'server' in value
+              ? value.connectionTest && !value.connectionTest.ok
+                ? `已更新 MCP 服务 ${value.server.name}，连接测试失败`
+                : `已更新 MCP 服务 ${value.server.name}`
+              : '更新 MCP 服务失败'
+        })
+      }
+    }),
+    delete_mcp_server: tool({
+      description:
+        'Delete an external MCP server configuration by serverId. Its MCP tools stop being available on the next conversation turn.',
+      inputSchema: z.object({
+        serverId: z.string().trim().min(1),
+        reason: z.string().trim().min(1).max(300)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const current = executor.deps.db
+          .getSettings()
+          .mcpClients.find((server) => server.id === input.serverId)
+        if (!current) {
+          return {
+            ok: false,
+            error: `MCP 服务不存在：${input.serverId}`
+          } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'delete_mcp_server',
+          toolCallId,
+          abortSignal,
+          action: `删除 MCP 服务「${current.name}」`,
+          reason: input.reason,
+          category: 'mutation',
+          hostAlias: 'MCP',
+          audit: false,
+          execute: async () => {
+            const latest = executor.deps.db.getSettings()
+            if (!latest.mcpClients.some((server) => server.id === current.id)) {
+              return { ok: false, error: `MCP 服务不存在：${current.id}` }
+            }
+            const saved = executor.deps.db.saveSettings({
+              mcpClients: latest.mcpClients.filter((server) => server.id !== current.id)
+            })
+            executor.deps.mcpClientManager?.syncConfigs(saved.mcpClients)
+            executor.notifyDataChanged('all')
+            return {
+              ok: true,
+              deleted: summarizeMcpServerForAgent(current),
+              message: 'MCP 服务已删除；其工具将在下一轮对话中不再可用'
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'deleted' in value
+              ? `已删除 MCP 服务 ${value.deleted.name}`
+              : '删除 MCP 服务失败'
+        })
+      }
+    }),
+    test_mcp_server: tool({
+      description:
+        'Test a saved external MCP server connection by serverId and return discovered tool names and server info.',
+      inputSchema: z.object({
+        serverId: z.string().trim().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const current = executor.deps.db
+          .getSettings()
+          .mcpClients.find((server) => server.id === input.serverId)
+        if (!current) {
+          return {
+            ok: false,
+            error: `MCP 服务不存在：${input.serverId}`
+          } satisfies ToolFailure
+        }
+        return executor.runGated({
+          toolName: 'test_mcp_server',
+          toolCallId,
+          abortSignal,
+          action: `测试 MCP 服务「${current.name}」`,
+          reason: '验证 MCP 服务地址和认证配置是否可用',
+          category: 'readonly',
+          hostAlias: 'MCP',
+          audit: false,
+          execute: async () => {
+            const result = await testMcpServerConnection(current)
+            return {
+              ...result,
+              server: summarizeMcpServerForAgent(current)
+            }
+          },
+          summarize: (value) =>
+            value.ok ? `MCP 服务 ${current.name} 连接正常` : `MCP 服务 ${current.name} 连接失败`
+        })
+      }
+    })
+  }
+
   const portForwardTools: ToolSet = {
     list_port_forwards: tool({
       description:
@@ -4975,6 +5401,7 @@ export function createAgentTools(
     ...localFileTools,
     ...browserTools,
     ...skillTools,
+    ...mcpManagementTools,
     ...subAgentTools,
     ...portForwardTools,
     ...topologyTools,

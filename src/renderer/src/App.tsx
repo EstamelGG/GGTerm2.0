@@ -792,11 +792,19 @@ export function App() {
       setAuditLogs(data.auditLogs)
       setResourceAuthorizations(data.resourceAuthorizations)
       const nextScheduledTasks = data.settings.scheduledTasks ?? []
-      setSettings((prev) =>
-        JSON.stringify(prev.scheduledTasks) === JSON.stringify(nextScheduledTasks)
-          ? prev
-          : { ...prev, scheduledTasks: nextScheduledTasks }
-      )
+      const nextMcpClients = data.settings.mcpClients ?? []
+      setSettings((prev) => {
+        const scheduledTasksChanged =
+          JSON.stringify(prev.scheduledTasks) !== JSON.stringify(nextScheduledTasks)
+        const mcpClientsChanged =
+          JSON.stringify(prev.mcpClients) !== JSON.stringify(nextMcpClients)
+        if (!scheduledTasksChanged && !mcpClientsChanged) return prev
+        return {
+          ...prev,
+          ...(scheduledTasksChanged ? { scheduledTasks: nextScheduledTasks } : {}),
+          ...(mcpClientsChanged ? { mcpClients: nextMcpClients } : {})
+        }
+      })
     } catch {
       // Keep the current workspace visible when a background refresh fails.
     }
