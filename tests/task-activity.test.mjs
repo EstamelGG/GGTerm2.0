@@ -73,7 +73,7 @@ test('provider reuse of text and reasoning IDs across steps cannot merge the ans
       })()
     })
   })
-  const parts = await runtime.run({
+  const { parts } = await runtime.run({
     config: { baseURL: 'http://localhost', modelId: 'test', apiKey: 'test' },
     localDirs: [dir], history: [], onPartUpdate() {}, onDelta() {}
   })

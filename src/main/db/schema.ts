@@ -92,6 +92,20 @@ CREATE TABLE IF NOT EXISTS messages (
 CREATE INDEX IF NOT EXISTS idx_messages_thread_created
   ON messages(thread_id, created_at);
 
+CREATE TABLE IF NOT EXISTS message_model_history (
+  message_id TEXT PRIMARY KEY,
+  thread_id TEXT NOT NULL,
+  messages_json TEXT NOT NULL DEFAULT '',
+  messages_codec TEXT NOT NULL DEFAULT 'json',
+  messages_blob BLOB,
+  updated_at INTEGER NOT NULL,
+  FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
+  FOREIGN KEY (thread_id) REFERENCES threads(id) ON DELETE CASCADE
+);
+
+CREATE INDEX IF NOT EXISTS idx_message_model_history_thread
+  ON message_model_history(thread_id);
+
 CREATE TABLE IF NOT EXISTS thread_project_scopes (
   thread_id TEXT PRIMARY KEY,
   project_id TEXT,

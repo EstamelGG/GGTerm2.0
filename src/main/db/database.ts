@@ -8,6 +8,7 @@ import {
   zstdCompressSync,
   zstdDecompressSync
 } from 'node:zlib'
+import type { ModelMessage } from 'ai'
 import type {
   AppSettings,
   AuditLogEntry,
@@ -130,6 +131,11 @@ const ENCRYPTED_STRING_COLUMNS: ReadonlyArray<{
     columns: ['host_alias', 'command', 'cwd', 'transcript']
   },
   { table: 'messages', idColumn: 'id', columns: ['parts_json'] },
+  {
+    table: 'message_model_history',
+    idColumn: 'message_id',
+    columns: ['messages_json']
+  },
   { table: 'context_summaries', idColumn: 'thread_id', columns: ['summary_text'] },
   { table: 'app_settings', idColumn: 'key', columns: ['value_json'] }
 ]
@@ -140,6 +146,11 @@ const ENCRYPTED_BLOB_COLUMNS: ReadonlyArray<{
 }> = [
   { table: 'hosts', idColumn: 'id', columns: ['notes_gzip'] },
   { table: 'messages', idColumn: 'id', columns: ['parts_blob'] },
+  {
+    table: 'message_model_history',
+    idColumn: 'message_id',
+    columns: ['messages_blob']
+  },
   { table: 'audit_logs', idColumn: 'id', columns: ['output_gzip'] }
 ]
 function encryptExistingLegacyColumns(db: DatabaseSync, cipher: DbFieldCipher): void {
@@ -2152,13 +2163,21 @@ export class GGTermDatabase {
       createdAt: now,
       updatedAt: now
     }
+    const transcriptCopies: Array<{ sourceMessageId: string; targetMessageId: string }> = []
     const forkedMessages: ChatMessage[] = this.listMessagesByThread(threadId).map(
-      (message, index) => ({
-        ...message,
-        id: `msg-${randomUUID().slice(0, 8)}`,
-        threadId: forkedThread.id,
-        createdAt: now + index + 1
-      })
+      (message, index) => {
+        const targetMessageId = `msg-${randomUUID().slice(0, 8)}`
+        transcriptCopies.push({
+          sourceMessageId: message.id,
+          targetMessageId
+        })
+        return {
+          ...message,
+          id: targetMessageId,
+          threadId: forkedThread.id,
+          createdAt: now + index + 1
+        }
+      }
     )
     const sourceSummary = this.getContextSummary(threadId)
 
@@ -2167,6 +2186,20 @@ export class GGTermDatabase {
       this.insertThread(forkedThread)
       for (const message of forkedMessages) {
         this.upsertMessage(message)
+      }
+      const copyTranscript = this.db.prepare(
+        `INSERT OR REPLACE INTO message_model_history
+           (message_id, thread_id, messages_json, messages_codec, messages_blob, updated_at)
+         SELECT ?, ?, messages_json, messages_codec, messages_blob, updated_at
+         FROM message_model_history
+         WHERE message_id = ?`
+      )
+      for (const pair of transcriptCopies) {
+        copyTranscript.run(
+          pair.targetMessageId,
+          forkedThread.id,
+          pair.sourceMessageId
+        )
       }
       if (sourceSummary) {
         this.saveContextSummary(
@@ -2311,6 +2344,99 @@ export class GGTermDatabase {
     this.db
       .prepare('UPDATE threads SET updated_at = ?, last_accessed_at = ? WHERE id = ?')
       .run(now, now, message.threadId)
+  }
+
+  saveMessageModelTranscript(
+    messageId: string,
+    threadId: string,
+    messages: readonly ModelMessage[]
+  ): void {
+    let json: string
+    try {
+      json = JSON.stringify(messages)
+    } catch {
+      return
+    }
+    const now = Date.now()
+    if (Buffer.byteLength(json, 'utf8') >= MESSAGE_COMPRESSION_THRESHOLD_BYTES) {
+      const blob = this.encBlob(
+        'message_model_history',
+        'messages_blob',
+        zstdCompressSync(Buffer.from(json, 'utf8'))
+      )
+      this.db
+        .prepare(
+          `INSERT INTO message_model_history
+             (message_id, thread_id, messages_json, messages_codec, messages_blob, updated_at)
+           VALUES (?, ?, '', 'zstd', ?, ?)
+           ON CONFLICT(message_id) DO UPDATE SET
+             thread_id = excluded.thread_id,
+             messages_json = '',
+             messages_codec = 'zstd',
+             messages_blob = excluded.messages_blob,
+             updated_at = excluded.updated_at`
+        )
+        .run(messageId, threadId, blob, now)
+      return
+    }
+
+    const encrypted = this.encString('message_model_history', 'messages_json', json)
+    this.db
+      .prepare(
+        `INSERT INTO message_model_history
+           (message_id, thread_id, messages_json, messages_codec, messages_blob, updated_at)
+         VALUES (?, ?, ?, 'json', NULL, ?)
+         ON CONFLICT(message_id) DO UPDATE SET
+           thread_id = excluded.thread_id,
+           messages_json = excluded.messages_json,
+           messages_codec = 'json',
+           messages_blob = NULL,
+           updated_at = excluded.updated_at`
+      )
+      .run(messageId, threadId, encrypted, now)
+  }
+
+  getModelTranscriptsByThread(threadId: string): Record<string, ModelMessage[]> {
+    const rows = this.db
+      .prepare(
+        `SELECT message_id, messages_json, messages_codec, messages_blob
+         FROM message_model_history
+         WHERE thread_id = ?`
+      )
+      .all(threadId) as Array<Record<string, unknown>>
+    const transcripts: Record<string, ModelMessage[]> = {}
+    for (const row of rows) {
+      const messageId = String(row.message_id ?? '')
+      if (!messageId) continue
+      let json = ''
+      try {
+        if (
+          String(row.messages_codec ?? 'json') === 'zstd' &&
+          row.messages_blob instanceof Uint8Array
+        ) {
+          const compressed = this.decBlob(
+            'message_model_history',
+            'messages_blob',
+            row.messages_blob
+          )
+          json = zstdDecompressSync(compressed).toString('utf8')
+        } else {
+          json = this.decString(
+            'message_model_history',
+            'messages_json',
+            String(row.messages_json ?? '')
+          )
+        }
+        if (!json) continue
+        const parsed = JSON.parse(json)
+        if (Array.isArray(parsed)) {
+          transcripts[messageId] = parsed as ModelMessage[]
+        }
+      } catch {
+        // An unreadable transcript falls back to assistant text-only history.
+      }
+    }
+    return transcripts
   }
 
   compressThreadMessages(

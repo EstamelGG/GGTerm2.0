@@ -2313,11 +2313,12 @@ export function registerIpcHandlers(
     )
 
     const { controller: abortController, steering } = turns.begin(input.threadId)
+    const modelTranscriptsByMessageId = db.getModelTranscriptsByThread(input.threadId)
     setImmediate(() => {
       void (async () => {
         let failed = false
         try {
-          const parts = await runtime.run({
+          const { parts, modelTranscript } = await runtime.run({
             threadId: input.threadId,
             messageId: assistantMessage.id,
             config: {
@@ -2338,6 +2339,7 @@ export function registerIpcHandlers(
             hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
             parsedDirective,
             history,
+            modelTranscriptsByMessageId,
             contextSummary,
             ...(input.resume ? { userGoalOverride: resumeOriginalContent } : {}),
             abortSignal: abortController.signal,
@@ -2395,6 +2397,15 @@ export function registerIpcHandlers(
             completedAt,
             status: failed ? 'failed' : 'completed'
           })
+          if (modelTranscript && modelTranscript.length > 0) {
+            try {
+              db.saveMessageModelTranscript(
+                assistantMessage.id,
+                input.threadId,
+                modelTranscript
+              )
+            } catch {}
+          }
           sendStreamDone({
             threadId: input.threadId,
             messageId: assistantMessage.id,

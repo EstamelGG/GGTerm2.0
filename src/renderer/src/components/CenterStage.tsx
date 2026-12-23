@@ -957,8 +957,10 @@ export function CenterStage({
                 : '失败'
           const toolLabel = part.toolName ? `/${part.toolName}` : ''
           const section = [
-            `[工具执行${toolLabel}] ${part.hostAlias} · ${part.command} → ${statusLabel}`,
-            part.resultSummary?.trim() ? part.resultSummary.trim().slice(0, 1200) : ''
+            `工具执行记录${toolLabel}：${part.hostAlias} · ${part.command} → ${statusLabel}`,
+            part.resultSummary?.trim()
+              ? `执行结果：${part.resultSummary.trim().slice(0, 1200)}`
+              : ''
           ]
             .filter(Boolean)
             .join('\n')
@@ -968,14 +970,20 @@ export function CenterStage({
           if (part.status === 'approved') {
             if (part.resultSummary?.trim()) {
               buckets.tools += estimateTextTokens(
-                `[已批准操作] ${part.hostAlias} · ${part.command} → ${part.resultSummary.trim()}`
+                `已批准操作记录：${part.hostAlias} · ${part.command} → ${part.resultSummary.trim()}`
               )
             }
             continue
           }
+          const statusLabel =
+            part.status === 'executed'
+              ? '已执行'
+              : part.status === 'rejected'
+                ? '已拒绝'
+                : '失败'
           buckets.tools += estimateTextTokens(
             [
-              `[操作审批：${part.status}] ${part.hostAlias} · ${part.command}`,
+              `操作记录（${statusLabel}）：${part.hostAlias} · ${part.command}`,
               part.reason?.trim() ? `原因：${part.reason.trim()}` : '',
               part.resultSummary?.trim() ? `结果：${part.resultSummary.trim()}` : ''
             ]

@@ -95,7 +95,7 @@ test('the runtime records accepted steering in order and replays it as user inpu
     localDirs: [dir], localFiles: [], hosts: [], history: [], onPartUpdate() {}, onDelta() {},
     steering, acceptSteering: id => turns.accept('a', id)
   }
-  const parts = await runtime.run(params)
+  const { parts } = await runtime.run(params)
   assert.deepEqual(parts.map(p => p.text), ['before', 'new goal', 'after'])
   assert.equal(turns.finish('a', false), undefined)
   const { messages } = await runtime.prepareModelMessages({
