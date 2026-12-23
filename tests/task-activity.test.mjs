@@ -114,3 +114,68 @@ test('topology diagrams stay in chronological order without merging process grou
   assert.deepEqual(result.answer, [text('after')])
   assert.deepEqual(result.topologies, [topology])
 })
+
+test('external MCP tool calls use a dedicated category, wording, and icon', async t => {
+  const load = await loadModules(t)
+  const React = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { getTaskActivityLayout: layout } = await load(
+    '/src/renderer/src/components/TaskActivity.tsx'
+  )
+  const {
+    ProcessTrace,
+    getProcessCategory,
+    getProcessCategoryIcon,
+    getProcessCategoryLabel
+  } = await load('/src/renderer/src/components/ProcessTrace.tsx')
+  const { PluginGridIcon } = await load('/src/renderer/src/components/Icons.tsx')
+
+  const mcpPart = (id, name) => ({
+    id,
+    type: 'execution-badge',
+    toolName: `mcp_demo_${name}`,
+    hostId: '',
+    hostAlias: 'MCP · demo',
+    command: `调用外部 MCP demo/${name} {}`,
+    summary: `调用 MCP 工具 ${name}`,
+    status: 'completed',
+    resultSummary: 'ok'
+  })
+  const otherPart = {
+    id: 'other-1',
+    type: 'execution-badge',
+    toolName: 'create_scheduled_task',
+    hostId: '',
+    hostAlias: '计划任务',
+    command: '创建计划任务',
+    summary: '创建计划任务',
+    status: 'completed',
+    resultSummary: 'ok'
+  }
+
+  const first = mcpPart('mcp-1', 'get_ship')
+  const second = mcpPart('mcp-2', 'get_location')
+  assert.equal(getProcessCategory({ kind: 'execution', part: first }), 'mcp')
+  assert.equal(getProcessCategoryIcon('mcp'), PluginGridIcon)
+  assert.equal(getProcessCategoryLabel('mcp', 3, false), '调用了 3 次 MCP 工具')
+  assert.equal(getProcessCategoryLabel('mcp', 1, true), '正在调用 MCP 工具')
+
+  const result = layout([first, second, otherPart])
+  assert.equal(result.steps[0].type, 'process')
+  assert.deepEqual(result.steps[0].segments, [
+    { category: 'mcp', count: 2, running: 0 },
+    { category: 'other', count: 1, running: 0 }
+  ])
+
+  const html = renderToStaticMarkup(
+    React.createElement(ProcessTrace, {
+      entries: [{ kind: 'execution', part: first }],
+      onOpenAuditDrawer: () => {},
+      onOpenExecSessionView: () => {}
+    })
+  )
+  assert.match(html, /<svg/)
+  assert.match(html, /已调用/)
+  assert.match(html, /MCP 工具 get_ship/)
+  assert.doesNotMatch(html, /已执行/)
+})

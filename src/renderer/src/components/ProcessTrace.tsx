@@ -11,6 +11,7 @@ import {
   FileTextIcon,
   GlobeIcon,
   MoreHorizontalIcon,
+  PluginGridIcon,
   SearchIcon,
   TerminalPromptIcon
 } from './Icons'
@@ -29,6 +30,7 @@ export type ProcessCategory =
   | 'write'
   | 'command'
   | 'browser'
+  | 'mcp'
   | 'other'
 
 const PROCESS_CATEGORY_ICONS = {
@@ -37,6 +39,7 @@ const PROCESS_CATEGORY_ICONS = {
   write: EditPencilIcon,
   command: TerminalPromptIcon,
   browser: GlobeIcon,
+  mcp: PluginGridIcon,
   other: MoreHorizontalIcon
 } as const
 
@@ -66,6 +69,7 @@ export function getProcessCategory(entry: ProcessTraceEntry): ProcessCategory {
     return 'write'
   }
   if (toolName.startsWith('browser_')) return 'browser'
+  if (toolName.startsWith('mcp_')) return 'mcp'
   if (toolName === 'exec_command') {
     const summary = entry.part.summary?.trim() ?? ''
     if (/(搜索|检索|查找|search)/i.test(summary)) return 'search'
@@ -107,6 +111,8 @@ export function getProcessCategoryLabel(
       return `${running ? '正在执行' : '执行了'} ${count} 条命令`
     case 'browser':
       return running ? '正在操作浏览器' : `已操作浏览器 ${count} 次`
+    case 'mcp':
+      return running ? '正在调用 MCP 工具' : `调用了 ${count} 次 MCP 工具`
     case 'other':
       return running ? '正在处理任务' : `已执行 ${count} 次其他操作`
   }
@@ -152,6 +158,8 @@ function getStatusVerb(
         return '正在修改'
       case 'browser':
         return '正在操作浏览器'
+      case 'mcp':
+        return '正在调用'
       case 'other':
         return '正在执行'
       default:
@@ -168,6 +176,8 @@ function getStatusVerb(
         return '修改失败'
       case 'browser':
         return '浏览器操作失败'
+      case 'mcp':
+        return '调用失败'
       case 'other':
         return '执行失败'
       default:
@@ -184,6 +194,8 @@ function getStatusVerb(
         return '已拒绝修改'
       case 'browser':
         return '已拒绝浏览器操作'
+      case 'mcp':
+        return '已拒绝调用'
       case 'other':
         return '已拒绝'
       default:
@@ -202,6 +214,8 @@ function getStatusVerb(
       return '已修改'
     case 'browser':
       return '已操作浏览器'
+    case 'mcp':
+      return '已调用'
     case 'other':
       return '已执行'
     default:
@@ -223,6 +237,7 @@ function getSectionLabel(toolName?: string): string {
   if (!toolName) return 'Shell'
   if (toolName.startsWith('browser_')) return 'Browser'
   if (toolName.startsWith('sftp_')) return 'SFTP'
+  if (toolName.startsWith('mcp_')) return 'MCP'
   if (
     toolName === 'exec_command' ||
     toolName === 'write_stdin' ||
@@ -284,7 +299,11 @@ function ProcessEntryRow({
   const displayOutput =
     status === 'running' ? rawLiveOutput : rawLiveOutput.trim() ? rawLiveOutput : output
   const statusVerb = getStatusVerb(category, status)
-  const itemLabel = (part.summary?.trim() || part.command).replace(/\s+/g, ' ')
+  const rawItemLabel = (part.summary?.trim() || part.command).replace(/\s+/g, ' ')
+  const itemLabel =
+    category === 'mcp'
+      ? rawItemLabel.replace(/^调用\s*/, '') || rawItemLabel
+      : rawItemLabel
   const isBackgroundSession = part.background === true && status === 'completed'
   const hasNonZeroExit =
     status === 'completed' && typeof exitCode === 'number' && exitCode !== 0

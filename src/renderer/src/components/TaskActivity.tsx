@@ -266,6 +266,10 @@ function ProcessSegmentLabel({ segment }: { segment: ProcessSegment }) {
       return (
         <>已操作浏览器 <RollingNumber value={count} /> 次</>
       )
+    case 'mcp':
+      return (
+        <>调用了 <RollingNumber value={count} /> 次 MCP 工具</>
+      )
     case 'other':
       return (
         <>执行了 <RollingNumber value={count} /> 次其他操作</>
@@ -278,6 +282,7 @@ function getPrimaryProcessCategory(segments: readonly ProcessSegment[]): Process
     'command',
     'write',
     'browser',
+    'mcp',
     'read',
     'search',
     'other'
