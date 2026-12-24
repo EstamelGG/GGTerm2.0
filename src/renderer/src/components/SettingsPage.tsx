@@ -30,6 +30,7 @@ import type {
   GetStoredApiKeyResult,
   SaveBrowserCredentialInput
 } from '@shared/ipc'
+import { getApiKeyValidationError } from '@shared/api-key'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
 import {
   DEFAULT_COMMAND_BLACKLIST,
@@ -327,7 +328,13 @@ const modelConfigSchema = z.object({
         return false
       }
     }, '请输入有效的 HTTP(S) 接口地址，例如 https://api.example.com/v1'),
-  apiKey: z.string().trim()
+  apiKey: z
+    .string()
+    .trim()
+    .superRefine((value, context) => {
+      const message = getApiKeyValidationError(value)
+      if (message) context.addIssue({ code: 'custom', message })
+    })
 })
 
 type ModelConfigFormValues = z.infer<typeof modelConfigSchema>
@@ -985,6 +992,7 @@ export function SettingsContent({
       triggerUrlShake()
       return
     }
+    if (!(await trigger('apiKey'))) return
 
     const values = getValues()
     const rawBaseURL = values.apiBaseURL.trim()
@@ -1029,6 +1037,7 @@ export function SettingsContent({
       triggerUrlShake()
       return
     }
+    if (!(await trigger('apiKey'))) return
 
     const values = getValues()
     const rawURL = values.apiBaseURL.trim()
@@ -1672,7 +1681,16 @@ export function SettingsContent({
     ) : (
       <span id="settings-baseurl-hint">OpenAI 兼容接口地址，通常以 /v1 结尾。</span>
     )
-    const tokenDescription = (
+    const tokenDescription = errors.apiKey ? (
+      <span
+        id="settings-apikey-hint"
+        role="alert"
+        className="flex items-center gap-1.5 text-[var(--status-err-ink)]"
+      >
+        <AlertCircle size={12} className="shrink-0" />
+        {errors.apiKey.message}
+      </span>
+    ) : (
       <span id="settings-apikey-hint">
         仅保存在本机；失焦后自动保存并扫描，点击眼睛可查看已保存内容。
       </span>
@@ -1768,6 +1786,7 @@ export function SettingsContent({
                 type={showApiKey ? 'text' : 'password'}
                 autoComplete="off"
                 spellCheck={false}
+                aria-invalid={Boolean(errors.apiKey)}
                 aria-describedby="settings-apikey-hint"
                 placeholder={actualApiKeyConfigured ? 'API Key 已配置，留空保持不变' : 'sk-...'}
                 {...register('apiKey', {

@@ -1,4 +1,5 @@
 import { rejectionSummary } from '@shared/approval-policy'
+import { getApiKeyValidationError } from '@shared/api-key'
 import type {
   AiDebugRound,
   AiDebugRoundSummary,
@@ -286,7 +287,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     updateSettings: async (patch) => {
       const { apiKey, ...rest } = patch
       if (apiKey !== undefined) {
-        savedApiKey = apiKey.trim()
+        const normalizedKey = apiKey.trim()
+        const validationError = getApiKeyValidationError(normalizedKey)
+        if (validationError) throw new Error(validationError)
+        savedApiKey = normalizedKey
       }
       const endpointChanged =
         rest.apiBaseURL !== undefined && rest.apiBaseURL !== state.settings.apiBaseURL
@@ -313,9 +317,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     getStoredApiKey: async () => {
       const apiKey = savedApiKey.trim()
-      return apiKey
-        ? { ok: true, apiKey }
-        : { ok: false, error: '尚未保存 API Key' }
+      if (!apiKey) return { ok: false, error: '尚未保存 API Key' }
+      const validationError = getApiKeyValidationError(apiKey)
+      if (validationError) return { ok: false, error: validationError }
+      return { ok: true, apiKey }
     },
     discoverModels: async (input: DiscoverModelsInput) =>
       discoverAvailableModels({

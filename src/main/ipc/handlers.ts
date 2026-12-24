@@ -5,6 +5,7 @@ import { extname, join, resolve } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage } from 'electron'
 import { rejectionSummary } from '@shared/approval-policy'
+import { getApiKeyValidationError } from '@shared/api-key'
 import { normalizeBrowserPasswordDisabledOrigins } from '@shared/browser-credentials'
 import { normalizeCommandBlacklist } from '@shared/command-blacklist'
 import { errorMessage } from '@shared/error-message'
@@ -360,6 +361,8 @@ export function registerIpcHandlers(
       db.saveSecret(API_KEY_SECRET, null)
       return
     }
+    const validationError = getApiKeyValidationError(normalized)
+    if (validationError) throw new Error(validationError)
     const stored = safeStorage.isEncryptionAvailable()
       ? `safe:${safeStorage.encryptString(normalized).toString('base64')}`
       : `plain:${Buffer.from(normalized, 'utf8').toString('base64')}`
@@ -1049,6 +1052,8 @@ export function registerIpcHandlers(
           error: '未读取到已保存的 API Key，请重新输入并保存'
         }
       }
+      const validationError = getApiKeyValidationError(apiKey)
+      if (validationError) return { ok: false, error: validationError }
       return { ok: true, apiKey }
     }
   )

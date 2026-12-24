@@ -5,6 +5,7 @@ import type {
 } from './types'
 import { getModelsDevCatalog, resolveModelMetadataFromCatalog } from './model-catalog'
 import { extractModelReasoningEfforts } from './reasoning-effort'
+import { getApiKeyValidationError } from './api-key'
 
 const REQUEST_TIMEOUT_MS = 15_000
 
@@ -304,6 +305,10 @@ export async function discoverAvailableModels(
   }
 
   const apiKey = input.apiKey?.trim() ?? ''
+  const apiKeyError = getApiKeyValidationError(apiKey)
+  if (apiKeyError) {
+    return { ok: false, models: [], error: apiKeyError }
+  }
   let lastError = '未找到可用的模型列表接口'
 
   for (let index = 0; index < candidates.length; index += 1) {

@@ -2,6 +2,7 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible'
 import { APICallError, type LanguageModel, type ModelMessage } from 'ai'
 import { createHash } from 'node:crypto'
 import { errorMessage } from '@shared/error-message'
+import { getApiKeyValidationError } from '@shared/api-key'
 import { getDefaultHostAccount, getDefaultHostAddress } from '@shared/host-utils'
 import { extractApiErrorMessage } from '@shared/model-discovery'
 import type {
@@ -22,6 +23,8 @@ export interface OpenAICompatibleModelConfig {
 }
 
 export function createOpenAICompatibleModel(config: OpenAICompatibleModelConfig): LanguageModel {
+  const apiKeyError = getApiKeyValidationError(config.apiKey)
+  if (apiKeyError) throw new Error(apiKeyError)
   const provider = createOpenAICompatible({
     name: config.providerName ?? 'ggterm-openai-compatible',
     baseURL: config.baseURL.trim().replace(/\/+$/, ''),
