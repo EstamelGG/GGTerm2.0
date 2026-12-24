@@ -1071,14 +1071,6 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   animation: ggterm-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.metrics-card-header {
-  background: linear-gradient(
-    180deg,
-    color-mix(in srgb, var(--bg-sidebar) 94%, var(--bg-elevated)),
-    color-mix(in srgb, var(--bg-sidebar) 62%, var(--bg-elevated))
-  );
-}
-
 @keyframes ggterm-user-message-enter {
   0% {
     opacity: 0;

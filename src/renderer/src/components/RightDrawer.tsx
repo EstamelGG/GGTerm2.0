@@ -506,9 +506,9 @@ function MetricRingGauge({
   return (
     <div
       title={title}
-      className={`flex items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)]/55 px-1.5 py-1 ${className}`}
+      className={`flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)]/55 px-2 py-1.5 ${className}`}
     >
-      <div className="relative h-[38px] w-[38px] shrink-0">
+      <div className="relative h-[42px] w-[42px] shrink-0">
         <svg viewBox="0 0 44 44" className="h-full w-full -rotate-90" aria-hidden="true">
           {placedSegments.map((seg, idx) => {
             if (seg.slotLen <= 0) return null
@@ -546,7 +546,7 @@ function MetricRingGauge({
             </span>
           )}
         </div>
-        <div className="mt-0.5 space-y-0">
+        <div className="mt-1 space-y-0.5">
           {legend.map((item) => (
             <div
               key={item.label}
@@ -2667,7 +2667,7 @@ export function RightDrawer({
                     </button>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 items-start gap-1.5 @[540px]:grid-cols-2 @[900px]:grid-cols-3">
+                  <div className="grid grid-cols-1 items-start gap-2 @[540px]:grid-cols-2 @[900px]:grid-cols-3">
                     {visibleMetricHosts.map((host) => {
                   const snapshot = metricsByHost[host.id]
                   const isSampling = samplingHostIds.has(host.id)
@@ -2723,60 +2723,50 @@ export function RightDrawer({
                   return (
                     <section
                       key={host.id}
-                      className="group @container overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] transition-colors duration-150 hover:border-[var(--accent)]/70"
+                      className="group @container rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 transition-colors duration-150 hover:border-[var(--accent)]/70"
                     >
-                      <div className="metrics-card-header border-b border-[var(--border-hairline)]/80 px-1.5 py-1">
-                        <div className="flex items-center justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-1.5">
-                            <HostNodeIcon
-                              size={12}
-                              className="shrink-0 text-[var(--ink-secondary)]"
-                            />
-                            <span className="truncate font-mono text-[12.5px] font-semibold leading-tight text-[var(--ink-primary)]">
-                              {host.alias}
-                            </span>
-                          </div>
-                          <div className="flex shrink-0 items-center gap-1">
-                            <span className="whitespace-nowrap font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-                              {snapshot
-                                ? snapshot.updatedAt
-                                : isSampling
-                                  ? '采样中...'
-                                  : '未采样'}
-                            </span>
-                            <button
-                              type="button"
-                              disabled={isSampling}
-                              onClick={() => void sampleHostMetric(host.id, { manual: true })}
-                              aria-label={`刷新 ${host.alias} 性能指标`}
-                              title="立即采样"
-                              className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                            >
-                              <RefreshIcon
-                                size={11}
-                                className={isSampling ? 'activity-ring' : undefined}
-                              />
-                            </button>
-                            <button
-                              type="button"
-                              onClick={() => handleHideMetricHost(host.id)}
-                              aria-label={`删除 ${host.alias} 性能监控卡片`}
-                              title="删除监控卡片"
-                              className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] opacity-0 transition-[color,background-color,opacity] duration-150 hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err-ink)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
-                            >
-                              <TrashIcon size={11} />
-                            </button>
-                          </div>
+                      <div className="flex items-center justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <HostNodeIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+                          <span className="truncate font-mono text-[12.5px] font-semibold text-[var(--ink-primary)]">
+                            {host.alias}
+                          </span>
                         </div>
-                        <div className="truncate font-mono text-[10.5px] leading-tight text-[var(--ink-secondary)]">
-                          {host.username}@{host.hostname}:{host.port}
-                          {extraMeta ? ` · ${extraMeta}` : ''}
+                        <div className="flex shrink-0 items-center gap-1">
+                          <span className="whitespace-nowrap font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                            {snapshot ? snapshot.updatedAt : isSampling ? '采样中...' : '未采样'}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={isSampling}
+                            onClick={() => void sampleHostMetric(host.id, { manual: true })}
+                            aria-label={`刷新 ${host.alias} 性能指标`}
+                            title="立即采样"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                          >
+                            <RefreshIcon
+                              size={11}
+                              className={isSampling ? 'activity-ring' : undefined}
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleHideMetricHost(host.id)}
+                            aria-label={`删除 ${host.alias} 性能监控卡片`}
+                            title="删除监控卡片"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] opacity-0 transition-[color,background-color,opacity] duration-150 hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err-ink)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
+                          >
+                            <TrashIcon size={11} />
+                          </button>
                         </div>
                       </div>
+                      <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                        {host.username}@{host.hostname}:{host.port}
+                        {extraMeta ? ` · ${extraMeta}` : ''}
+                      </div>
 
-                      <div className="space-y-1 p-1.5 pt-1">
                       {sysInfoRows.length > 0 && (
-                        <div className="grid grid-cols-2 gap-x-2.5 gap-y-0 rounded-lg bg-[var(--bg-subtle)]/45 px-1.5 py-1 text-[10.5px] leading-tight">
+                        <div className="mt-1.5 grid grid-cols-2 gap-x-2.5 gap-y-0.5 rounded-lg bg-[var(--bg-subtle)]/45 px-2 py-1.5 text-[10.5px] leading-snug">
                           {sysInfoRows.map((row) => (
                             <div
                               key={row.label}
@@ -2795,7 +2785,7 @@ export function RightDrawer({
                       )}
 
                       {metricError && (
-                        <div className="flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-1.5 py-1 text-[11px] text-[var(--status-err-ink)]">
+                        <div className="mt-1.5 flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-2 py-1 text-[11px] text-[var(--status-err-ink)]">
                           <span className="min-w-0 truncate" title={metricError}>
                             {metricError}
                           </span>
@@ -2811,17 +2801,13 @@ export function RightDrawer({
                       )}
 
                       {!snapshot ? (
-                        <div className="flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)] px-2 py-1 text-[11.5px] text-[var(--ink-secondary)]">
+                        <div className="mt-1.5 flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
                           {isSampling && <ActivityRingIcon size={12} />}
                           <span>{isSampling ? '正在连接主机并采样指标...' : '暂无采样'}</span>
                         </div>
                       ) : (
                         <>
-                          <div
-                            className={`grid grid-cols-2 gap-1 ${
-                              hasGpu ? '@[520px]:grid-cols-4' : '@[420px]:grid-cols-3'
-                            }`}
-                          >
+                          <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                             <MetricRingGauge
                               label="CPU"
                               percent={snapshot.cpuPercent}
@@ -2955,19 +2941,19 @@ export function RightDrawer({
                           </div>
 
                           {snapshot.cpuCores && snapshot.cpuCores.length > 0 && (
-                            <div className="rounded-lg bg-[var(--bg-subtle)]/50 px-1.5 py-1">
-                              <div className="mb-0.5 flex items-center justify-between text-[10px] text-[var(--ink-secondary)]">
+                            <div className="mt-1.5 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
+                              <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--ink-secondary)]">
                                 <span>CPU 核心 ({snapshot.cpuCores.length})</span>
                                 <span className="font-mono tabular-nums">
                                   峰值 {Math.max(...snapshot.cpuCores)}%
                                 </span>
                               </div>
-                              <div className="grid grid-cols-4 gap-1 @[360px]:grid-cols-6 @[500px]:grid-cols-8">
+                              <div className="grid grid-cols-3 gap-1 @[250px]:grid-cols-4 @[360px]:grid-cols-5 @[480px]:grid-cols-6">
                                 {snapshot.cpuCores.map((pct, idx) => (
                                   <div
                                     key={idx}
                                     title={`Core ${idx}: ${pct}%`}
-                                    className="rounded bg-[var(--bg-elevated)]/80 px-1 py-0.5"
+                                    className="rounded bg-[var(--bg-elevated)]/80 px-1.5 py-0.5"
                                   >
                                     <div className="flex items-center justify-between font-mono text-[9.5px] leading-tight tabular-nums">
                                       <span className="text-[var(--ink-secondary)]">C{idx}</span>
@@ -2988,7 +2974,7 @@ export function RightDrawer({
                             </div>
                           )}
 
-                          <div className="overflow-hidden rounded-lg border border-[var(--border-hairline)]/70 bg-[var(--bg-subtle)]/45 px-1.5 pb-0.5 pt-1">
+                          <div className="mt-1.5 overflow-hidden rounded-lg border border-[var(--border-hairline)]/70 bg-[var(--bg-subtle)]/45 px-2 pb-1 pt-1">
                             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--ink-secondary)]">
                               <div className="flex items-center gap-2.5">
                                 <span className="inline-flex items-center gap-1">
@@ -3016,9 +3002,9 @@ export function RightDrawer({
                             </div>
 
                             <svg
-                              viewBox="0 0 280 34"
+                              viewBox="0 0 280 40"
                               preserveAspectRatio="none"
-                              className="mt-0.5 block h-[34px] w-full"
+                              className="mt-0.5 block h-[40px] w-full"
                               role="img"
                               aria-label={`${host.alias} 网络上下行速率趋势图`}
                             >
@@ -3032,7 +3018,7 @@ export function RightDrawer({
                                   <stop offset="100%" stopColor={METRIC_RED} stopOpacity="0" />
                                 </linearGradient>
                               </defs>
-                              {[8, 16, 24].map((y) => (
+                              {[10, 20, 30].map((y) => (
                                 <line
                                   key={y}
                                   x1="0"
@@ -3049,7 +3035,7 @@ export function RightDrawer({
                                 d={buildSparkAreaPath(
                                   netTxSeries,
                                   280,
-                                  34,
+                                  40,
                                   netScaleMax,
                                   NET_CHART_SLOTS
                                 )}
@@ -3059,7 +3045,7 @@ export function RightDrawer({
                                 d={buildSparkAreaPath(
                                   netRxSeries,
                                   280,
-                                  34,
+                                  40,
                                   netScaleMax,
                                   NET_CHART_SLOTS
                                 )}
@@ -3069,7 +3055,7 @@ export function RightDrawer({
                                 d={buildSparkPath(
                                   netTxSeries,
                                   280,
-                                  34,
+                                  40,
                                   netScaleMax,
                                   NET_CHART_SLOTS
                                 )}
@@ -3084,7 +3070,7 @@ export function RightDrawer({
                                 d={buildSparkPath(
                                   netRxSeries,
                                   280,
-                                  34,
+                                  40,
                                   netScaleMax,
                                   NET_CHART_SLOTS
                                 )}
@@ -3099,7 +3085,7 @@ export function RightDrawer({
                           </div>
 
                           {snapshot.networkInterfaces && snapshot.networkInterfaces.length > 0 && (
-                            <div className="space-y-0 rounded-lg bg-[var(--bg-subtle)]/50 px-1.5 py-1">
+                            <div className="mt-1.5 space-y-0.5 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
                               <div className="text-[10px] text-[var(--ink-secondary)]">
                                 网卡与 IP ({snapshot.networkInterfaces.length})
                               </div>
@@ -3121,7 +3107,7 @@ export function RightDrawer({
                           )}
 
                           {hasGpu && (
-                            <div className="space-y-1 rounded-lg bg-[var(--bg-subtle)]/50 px-1.5 py-1">
+                            <div className="mt-1.5 space-y-1.5 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
                               <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
                                 <span
                                   className="min-w-0 truncate font-medium text-[var(--ink-primary)]"
@@ -3183,8 +3169,8 @@ export function RightDrawer({
                                     key={device.index}
                                     className={
                                       gpuDevices.length > 1
-                                        ? 'space-y-0.5 border-t border-[var(--border-hairline)]/60 pt-1 first:border-t-0 first:pt-0'
-                                        : 'space-y-0.5'
+                                        ? 'space-y-1 border-t border-[var(--border-hairline)]/60 pt-1.5 first:border-t-0 first:pt-0'
+                                        : 'space-y-1'
                                     }
                                   >
                                     <div className="flex items-center justify-between gap-2 text-[10px] leading-tight">
@@ -3262,7 +3248,7 @@ export function RightDrawer({
                                       </div>
                                     )}
                                     {device.processes.length > 0 && (
-                                      <div className="space-y-0.5 rounded-md bg-[var(--bg-elevated)]/70 px-1.5 py-0.5">
+                                      <div className="space-y-0.5 rounded-md bg-[var(--bg-elevated)]/70 px-1.5 py-1">
                                         <div className="text-[9.5px] leading-tight text-[var(--ink-secondary)]">
                                           进程显存占用 Top {device.processes.length}
                                         </div>
@@ -3294,7 +3280,7 @@ export function RightDrawer({
                           {(snapshot.diskReadMBps !== undefined ||
                             snapshot.diskWriteMBps !== undefined ||
                             (snapshot.diskPartitions && snapshot.diskPartitions.length > 0)) && (
-                            <div className="space-y-0.5 rounded-lg bg-[var(--bg-subtle)]/50 px-1.5 py-1">
+                            <div className="mt-1.5 space-y-1 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
                               <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
                                 <span>
                                   磁盘分区
@@ -3346,7 +3332,6 @@ export function RightDrawer({
                           )}
                         </>
                       )}
-                      </div>
                     </section>
                       )
                     })}
