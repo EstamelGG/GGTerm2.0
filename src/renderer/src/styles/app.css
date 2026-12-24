@@ -25,6 +25,15 @@
   --accent-soft-bg: #eff6ff;
   --accent-soft-ink: #1d4ed8;
 
+  --icon-subagent: #7c3aed;
+  --icon-remote-shell: #0284c7;
+  --icon-local-shell: #059669;
+  --icon-folder: #ca8a04;
+  --icon-browser: #2563eb;
+  --icon-port-forward: #ea580c;
+  --icon-metrics: #e11d48;
+  --icon-audit: #0891b2;
+
   --remote-link-bg: #f5f3ff;
   --remote-link-ink: #6d28d9;
   --remote-link-border: #ddd6fe;
@@ -98,6 +107,15 @@
   --accent-link: #60a5fa;
   --accent-soft-bg: #1e3a5f;
   --accent-soft-ink: #93c5fd;
+
+  --icon-subagent: #a78bfa;
+  --icon-remote-shell: #38bdf8;
+  --icon-local-shell: #34d399;
+  --icon-folder: #facc15;
+  --icon-browser: #60a5fa;
+  --icon-port-forward: #fb923c;
+  --icon-metrics: #fb7185;
+  --icon-audit: #22d3ee;
 
   --remote-link-bg: #2a2140;
   --remote-link-ink: #d8b4fe;
@@ -899,6 +917,97 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   animation: ggterm-drawer-reveal-flash 2.2s cubic-bezier(0.22, 1, 0.36, 1) forwards;
 }
 
+.subagent-detail-scroll,
+.drawer-tab-scroll {
+  scrollbar-gutter: stable;
+}
+
+.subagent-text-preview {
+  scrollbar-gutter: stable;
+  overscroll-behavior-y: auto;
+}
+
+@keyframes ggterm-subagent-pane-forward {
+  from {
+    opacity: 0;
+    transform: translate3d(22px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ggterm-subagent-pane-back {
+  from {
+    opacity: 0;
+    transform: translate3d(-18px, 0, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes ggterm-subagent-pane-exit-back {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-14px, 0, 0);
+  }
+}
+
+@keyframes ggterm-subagent-pane-exit-forward {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(20px, 0, 0);
+  }
+}
+
+@keyframes ggterm-drawer-tab-pane-enter {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 7px, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+.subagent-pane-enter-forward {
+  animation: ggterm-subagent-pane-forward 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.subagent-pane-enter-back {
+  animation: ggterm-subagent-pane-back 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
+.subagent-pane-exit-back {
+  animation: ggterm-subagent-pane-exit-back 200ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
+}
+
+.subagent-pane-exit-forward {
+  animation: ggterm-subagent-pane-exit-forward 210ms cubic-bezier(0.4, 0, 1, 1) both;
+  will-change: transform, opacity;
+}
+
+.drawer-tab-pane-enter {
+  transform-origin: center top;
+  animation: ggterm-drawer-tab-pane-enter 210ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  will-change: transform, opacity;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .browser-agent-cursor-icon {
     animation: none;
@@ -907,6 +1016,14 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   .drawer-new-tab-ripple,
   .drawer-reveal-flash {
     display: none;
+  }
+
+  .subagent-pane-enter-forward,
+  .subagent-pane-enter-back,
+  .subagent-pane-exit-back,
+  .subagent-pane-exit-forward,
+  .drawer-tab-pane-enter {
+    animation: none;
   }
 }
 
@@ -1085,6 +1202,11 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   .topology-fullscreen-exit,
   .scroll-bottom-button-enter,
   .stream-char-enter,
+  .subagent-pane-enter-forward,
+  .subagent-pane-enter-back,
+  .subagent-pane-exit-back,
+  .subagent-pane-exit-forward,
+  .drawer-tab-pane-enter,
   .setting-flash,
   .reasoning-effort-label {
     animation: none;
@@ -1107,6 +1229,11 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
 :root[data-reduce-motion='true'] .topology-fullscreen-exit,
 :root[data-reduce-motion='true'] .scroll-bottom-button-enter,
 :root[data-reduce-motion='true'] .stream-char-enter,
+:root[data-reduce-motion='true'] .subagent-pane-enter-forward,
+:root[data-reduce-motion='true'] .subagent-pane-enter-back,
+:root[data-reduce-motion='true'] .subagent-pane-exit-back,
+:root[data-reduce-motion='true'] .subagent-pane-exit-forward,
+:root[data-reduce-motion='true'] .drawer-tab-pane-enter,
 :root[data-reduce-motion='true'] .setting-flash,
 :root[data-reduce-motion='true'] .reasoning-effort-label {
   animation: none !important;

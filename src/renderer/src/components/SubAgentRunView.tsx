@@ -1,4 +1,10 @@
-import { useMemo, useState } from 'react'
+import {
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode
+} from 'react'
 import { Pause, Play } from 'lucide-react'
 import { isSubAgentActive, SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import type { SubAgentMessage, SubAgentRun, SubAgentStep } from '@shared/types'
@@ -41,6 +47,84 @@ const ACTIVE_RUN_STATUSES = new Set<SubAgentRun['status']>([
   'waiting-approval',
   'paused'
 ])
+
+function VerticalScrollPreview({
+  children,
+  maxHeight,
+  previewKey,
+  label,
+  fadeColor = 'var(--bg-elevated)'
+}: {
+  children: ReactNode
+  maxHeight: string
+  previewKey: string
+  label: string
+  fadeColor?: string
+}) {
+  const scrollRef = useRef<HTMLDivElement>(null)
+  const [fade, setFade] = useState({ top: false, bottom: false })
+
+  useEffect(() => {
+    const node = scrollRef.current
+    if (!node) return
+    const syncFade = () => {
+      const overflow = node.scrollHeight > node.clientHeight + 1
+      const top = overflow && node.scrollTop > 1
+      const bottom =
+        overflow && node.scrollTop + node.clientHeight < node.scrollHeight - 1
+      setFade((previous) =>
+        previous.top === top && previous.bottom === bottom
+          ? previous
+          : { top, bottom }
+      )
+    }
+    syncFade()
+    const frame = requestAnimationFrame(syncFade)
+    const content = node.firstElementChild
+    const resizeObserver = new ResizeObserver(syncFade)
+    resizeObserver.observe(node)
+    if (content instanceof Element) resizeObserver.observe(content)
+    node.addEventListener('scroll', syncFade, { passive: true })
+    return () => {
+      cancelAnimationFrame(frame)
+      resizeObserver.disconnect()
+      node.removeEventListener('scroll', syncFade)
+    }
+  }, [previewKey])
+
+  return (
+    <div className="relative min-w-0">
+      <div
+        ref={scrollRef}
+        role="region"
+        aria-label={label}
+        tabIndex={0}
+        className="subagent-text-preview overflow-y-auto overscroll-y-auto pr-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+        style={{ maxHeight }}
+      >
+        {children}
+      </div>
+      {fade.top && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute left-0 right-2.5 top-0 h-5"
+          style={{
+            backgroundImage: `linear-gradient(to bottom, ${fadeColor}, transparent)`
+          }}
+        />
+      )}
+      {fade.bottom && (
+        <div
+          aria-hidden="true"
+          className="pointer-events-none absolute bottom-0 left-0 right-2.5 h-6"
+          style={{
+            backgroundImage: `linear-gradient(to top, ${fadeColor}, transparent)`
+          }}
+        />
+      )}
+    </div>
+  )
+}
 
 function RunStatusChip({ status }: { status: SubAgentRun['status'] }) {
   return (
@@ -403,9 +487,15 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
                   >
                     任务目标
                   </h2>
-                  <div className="break-words text-[14px] leading-6 text-[var(--ink-primary)]">
-                    <MarkdownBlocks content={taskText} />
-                  </div>
+                  <VerticalScrollPreview
+                    maxHeight="168px"
+                    previewKey={taskText}
+                    label="任务目标，可滚动查看全文"
+                  >
+                    <div className="break-words text-[14px] leading-6 text-[var(--ink-primary)]">
+                      <MarkdownBlocks content={taskText} />
+                    </div>
+                  </VerticalScrollPreview>
                 </div>
               </div>
             </section>
@@ -423,30 +513,40 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
                   />
                 </div>
 
-                <ol className="relative ml-[5px] mt-2 space-y-1 border-l border-[var(--border-hairline)] pl-5">
-                  {run.steps.map((step, index) => (
-                    <li key={step.id} className="relative">
-                      <span
-                        aria-hidden="true"
-                        className="absolute -left-5 top-[15px] h-px w-5 bg-[var(--border-hairline)]"
-                      />
-                      <div className="flex min-w-0 items-start gap-2.5 rounded-xl px-2 py-2 transition-colors hover:bg-[var(--bg-subtle)]/70">
-                        <span className="mt-0.5 shrink-0">
-                          <StepStatusIcon
-                            status={step.status}
-                            runFailed={run.status === 'failed'}
+                <div className="mt-2">
+                  <VerticalScrollPreview
+                    maxHeight="196px"
+                    previewKey={run.steps
+                      .map((step) => `${step.id}:${step.status}:${step.label}`)
+                      .join('\n')}
+                    label="执行步骤，可滚动查看全部"
+                  >
+                    <ol className="relative ml-[5px] space-y-1 border-l border-[var(--border-hairline)] pl-5">
+                      {run.steps.map((step, index) => (
+                        <li key={step.id} className="relative">
+                          <span
+                            aria-hidden="true"
+                            className="absolute -left-5 top-[15px] h-px w-5 bg-[var(--border-hairline)]"
                           />
-                        </span>
-                        <span className="min-w-0 flex-1 select-text break-words text-[13.5px] leading-5 text-[var(--ink-primary)]">
-                          {step.label}
-                        </span>
-                        <span className="mt-0.5 shrink-0 font-mono text-[10px] tabular-nums text-[var(--ink-secondary)]">
-                          {String(index + 1).padStart(2, '0')}
-                        </span>
-                      </div>
-                    </li>
-                  ))}
-                </ol>
+                          <div className="flex min-w-0 items-start gap-2.5 rounded-xl px-2 py-2 transition-colors hover:bg-[var(--bg-subtle)]/70">
+                            <span className="mt-0.5 shrink-0">
+                              <StepStatusIcon
+                                status={step.status}
+                                runFailed={run.status === 'failed'}
+                              />
+                            </span>
+                            <span className="min-w-0 flex-1 select-text break-words text-[13.5px] leading-5 text-[var(--ink-primary)]">
+                              {step.label}
+                            </span>
+                            <span className="mt-0.5 shrink-0 font-mono text-[10px] tabular-nums text-[var(--ink-secondary)]">
+                              {String(index + 1).padStart(2, '0')}
+                            </span>
+                          </div>
+                        </li>
+                      ))}
+                    </ol>
+                  </VerticalScrollPreview>
+                </div>
               </section>
             )}
 
@@ -491,9 +591,20 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
                             {formatMessageTime(message.createdAt)}
                           </time>
                         </div>
-                        <div className="select-text break-words text-[13px] leading-5 text-[var(--ink-primary)]">
-                          <MarkdownBlocks content={message.content} />
-                        </div>
+                        <VerticalScrollPreview
+                          maxHeight="100px"
+                          previewKey={message.content}
+                          label={`${getMessageLabel(message)}，可滚动查看全文`}
+                          fadeColor={
+                            isQuestion
+                              ? 'color-mix(in srgb, var(--status-warn-bg) 45%, var(--bg-elevated))'
+                              : 'color-mix(in srgb, var(--bg-subtle) 45%, var(--bg-elevated))'
+                          }
+                        >
+                          <div className="select-text break-words text-[13px] leading-5 text-[var(--ink-primary)]">
+                            <MarkdownBlocks content={message.content} />
+                          </div>
+                        </VerticalScrollPreview>
                       </div>
                     )
                   })}
@@ -533,7 +644,20 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
                         : 'bg-[var(--bg-subtle)]/55 text-[var(--ink-primary)]'
                     }`}
                   >
-                    <MarkdownBlocks content={resultText} />
+                    <VerticalScrollPreview
+                      maxHeight="216px"
+                      previewKey={resultText}
+                      label="最终结论，可滚动查看全文"
+                      fadeColor={
+                        run.status === 'failed'
+                          ? 'var(--status-err-bg)'
+                          : 'color-mix(in srgb, var(--bg-subtle) 55%, var(--bg-elevated))'
+                      }
+                    >
+                      <div className="select-text break-words">
+                        <MarkdownBlocks content={resultText} />
+                      </div>
+                    </VerticalScrollPreview>
                   </div>
                 ) : (
                   <div className="rounded-xl bg-[var(--bg-subtle)]/55 px-3.5 py-3 text-[12.5px] text-[var(--ink-secondary)]">

@@ -110,6 +110,12 @@ interface AuditOutputState {
   error?: string
 }
 
+type SubAgentViewMotion = 'idle' | 'forward' | 'back'
+
+type ExitingSubAgentPane =
+  | { kind: 'list' }
+  | { kind: 'detail'; run: SubAgentRun }
+
 export interface AuditFocusRequest {
   entryId: string
   nonce: number
@@ -230,6 +236,17 @@ const ASSET_TILES: Array<{
   { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
   { kind: 'audit', title: 'Agent 命令记录', Icon: CommandTraceIcon }
 ]
+
+const DRAWER_TOOL_ICON_CLASS: Record<Exclude<DrawerTabKind, 'new-tab'>, string> = {
+  subagents: 'text-[var(--icon-subagent)]',
+  'remote-shell': 'text-[var(--icon-remote-shell)]',
+  'local-shell': 'text-[var(--icon-local-shell)]',
+  files: 'text-[var(--icon-folder)]',
+  browser: 'text-[var(--icon-browser)]',
+  'port-forward': 'text-[var(--icon-port-forward)]',
+  metrics: 'text-[var(--icon-metrics)]',
+  audit: 'text-[var(--icon-audit)]'
+}
 
 const TAB_DEFAULT_WIDTH = 152
 const TAB_MIN_WIDTH = 96
@@ -655,6 +672,19 @@ export function RightDrawer({
   const [portForwards, setPortForwards] = useState<PortForwardRecord[]>([])
   const [portForwardsLoading, setPortForwardsLoading] = useState(false)
   const [portForwardsError, setPortForwardsError] = useState<string | null>(null)
+  const [subagentViewMotion, setSubagentViewMotion] =
+    useState<SubAgentViewMotion>('idle')
+  const [exitingSubagentPane, setExitingSubagentPane] =
+    useState<ExitingSubAgentPane | null>(null)
+  const [drawerTabAnimating, setDrawerTabAnimating] = useState(false)
+  const subAgentsRef = useRef(subAgents)
+  subAgentsRef.current = subAgents
+  const previousFocusedSubAgentIdRef = useRef<string | null>(
+    focusedSubAgentId ?? null
+  )
+  const previousActiveTabIdRef = useRef<string | null>(activeTabId)
+  const subagentMotionTimerRef = useRef<number | null>(null)
+  const drawerTabMotionTimerRef = useRef<number | null>(null)
 
   const upsertPortForward = useCallback((forward: PortForwardRecord) => {
     setPortForwards((previous) => {
@@ -753,6 +783,60 @@ export function RightDrawer({
   const focusedSubAgent = focusedSubAgentId
     ? subAgents.find((run) => run.id === focusedSubAgentId) ?? null
     : null
+
+  useLayoutEffect(() => {
+    const previousId = previousFocusedSubAgentIdRef.current
+    const nextId = focusedSubAgentId ?? null
+    if (previousId === nextId) return
+    const previousRun = previousId
+      ? subAgentsRef.current.find((run) => run.id === previousId) ?? null
+      : null
+    previousFocusedSubAgentIdRef.current = nextId
+    if (subagentMotionTimerRef.current !== null) {
+      window.clearTimeout(subagentMotionTimerRef.current)
+    }
+    if (nextId) {
+      setSubagentViewMotion('forward')
+      setExitingSubagentPane(
+        previousRun ? { kind: 'detail', run: previousRun } : { kind: 'list' }
+      )
+    } else {
+      setSubagentViewMotion('back')
+      setExitingSubagentPane(previousRun ? { kind: 'detail', run: previousRun } : null)
+    }
+    subagentMotionTimerRef.current = window.setTimeout(() => {
+      subagentMotionTimerRef.current = null
+      setExitingSubagentPane(null)
+      setSubagentViewMotion('idle')
+    }, 240)
+    return () => {
+      if (subagentMotionTimerRef.current !== null) {
+        window.clearTimeout(subagentMotionTimerRef.current)
+        subagentMotionTimerRef.current = null
+      }
+    }
+  }, [focusedSubAgentId])
+
+  useLayoutEffect(() => {
+    const nextTabId = activeTab?.id ?? null
+    if (previousActiveTabIdRef.current === nextTabId) return
+    previousActiveTabIdRef.current = nextTabId
+    if (drawerTabMotionTimerRef.current !== null) {
+      window.clearTimeout(drawerTabMotionTimerRef.current)
+    }
+    setDrawerTabAnimating(true)
+    drawerTabMotionTimerRef.current = window.setTimeout(() => {
+      drawerTabMotionTimerRef.current = null
+      setDrawerTabAnimating(false)
+    }, 220)
+    return () => {
+      if (drawerTabMotionTimerRef.current !== null) {
+        window.clearTimeout(drawerTabMotionTimerRef.current)
+        drawerTabMotionTimerRef.current = null
+      }
+    }
+  }, [activeTab?.id])
+
   const shellPaneKeyForTab = (tab: DrawerTab) => getShellPaneKey(contextMode, tab)
   const drawerAuditHostId =
     contextMode === 'asset'
@@ -1631,15 +1715,30 @@ export function RightDrawer({
                     className="flex min-w-0 flex-1 items-center gap-1 text-left"
                   >
                     {tab.kind === 'new-tab' && <PlusIcon size={12} />}
-                    {tab.kind === 'subagents' && <SubAgentTreeIcon size={12} />}
+                    {tab.kind === 'subagents' && (
+                      <SubAgentTreeIcon
+                        size={12}
+                        className={DRAWER_TOOL_ICON_CLASS.subagents}
+                      />
+                    )}
                     {tab.kind === 'browser' && (
                       <BrowserTabFavicon
                         url={tab.faviconUrl}
                         agentControlled={agentBrowserTabIds.has(tab.id)}
                       />
                     )}
-                    {tab.kind === 'remote-shell' && <TerminalPromptIcon size={11} />}
-                    {tab.kind === 'port-forward' && <PortForwardIcon size={12} />}
+                    {tab.kind === 'remote-shell' && (
+                      <TerminalPromptIcon
+                        size={11}
+                        className={DRAWER_TOOL_ICON_CLASS['remote-shell']}
+                      />
+                    )}
+                    {tab.kind === 'port-forward' && (
+                      <PortForwardIcon
+                        size={12}
+                        className={DRAWER_TOOL_ICON_CLASS['port-forward']}
+                      />
+                    )}
                     <HoverScrollText
                       text={tab.title}
                       title={tab.title}
@@ -1711,8 +1810,33 @@ export function RightDrawer({
         </div>
       </header>
       <div className="relative min-h-0 flex-1 overflow-hidden">
+        {exitingSubagentPane && (
+          <div
+            aria-hidden="true"
+            inert
+            className={`pointer-events-none absolute inset-0 z-30 h-full min-h-0 overflow-y-auto bg-[var(--bg-canvas)] ${
+              subagentViewMotion === 'back'
+                ? 'subagent-pane-exit-forward'
+                : 'subagent-pane-exit-back'
+            }`}
+          >
+            {exitingSubagentPane.kind === 'list' ? (
+              <SubAgentRunList runs={subAgents} onOpenRun={() => {}} />
+            ) : (
+              <SubAgentRunDetail
+                run={exitingSubagentPane.run}
+                onTogglePause={async () => null}
+              />
+            )}
+          </div>
+        )}
         {focusedSubAgent && (
-          <div className="relative z-20 h-full min-h-0 bg-[var(--bg-canvas)]">
+          <div
+            data-subagent-detail-scroll
+            className={`subagent-detail-scroll relative z-20 h-full min-h-0 overflow-y-auto overscroll-y-contain bg-[var(--bg-canvas)] ${
+              subagentViewMotion === 'forward' ? 'subagent-pane-enter-forward' : ''
+            }`}
+          >
             <SubAgentRunDetail
               key={focusedSubAgent.id}
               run={focusedSubAgent}
@@ -1737,7 +1861,9 @@ export function RightDrawer({
                   inert={!isVisibleBrowser}
                   className={
                     isVisibleBrowser
-                      ? 'absolute inset-0 z-10 h-full w-full'
+                      ? `absolute inset-0 z-10 h-full w-full ${
+                          drawerTabAnimating ? 'drawer-tab-pane-enter' : ''
+                        }`
                       : 'pointer-events-none absolute inset-0 z-0 h-full w-full opacity-0'
                   }
                 >
@@ -1776,17 +1902,29 @@ export function RightDrawer({
         {!focusedSubAgent && activeTab?.kind !== 'browser' && (
           <div
             ref={drawerScrollRef}
-            className={`relative z-10 h-full min-h-0 bg-[var(--bg-canvas)] ${
+            className={`drawer-tab-scroll relative z-10 h-full min-h-0 bg-[var(--bg-canvas)] ${
               activeTab?.kind === 'audit'
                 ? 'overflow-hidden'
                 : 'overflow-y-auto'
+            } ${
+              drawerTabAnimating &&
+              !focusedSubAgentId &&
+              subagentViewMotion !== 'back'
+                ? 'drawer-tab-pane-enter'
+                : ''
             }`}
           >
         {activeTab?.kind === 'subagents' && (
-          <SubAgentRunList
-            runs={subAgents}
-            onOpenRun={(runId) => onOpenSubAgentConversation?.(runId)}
-          />
+          <div
+            className={
+              subagentViewMotion === 'back' ? 'subagent-pane-enter-back' : undefined
+            }
+          >
+            <SubAgentRunList
+              runs={subAgents}
+              onOpenRun={(runId) => onOpenSubAgentConversation?.(runId)}
+            />
+          </div>
         )}
         {activeTab?.kind === 'new-tab' && (
           <div className="mx-auto flex h-full max-w-[380px] flex-col justify-center px-5 pb-12">
@@ -1945,7 +2083,10 @@ export function RightDrawer({
                         className="flex flex-col items-start gap-2.5 rounded-2xl bg-[var(--bg-subtle)] p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                       >
                         <div className="flex w-full items-center justify-between">
-                          <Icon size={15} className="text-[var(--ink-primary)]" />
+                          <Icon
+                            size={15}
+                            className={DRAWER_TOOL_ICON_CLASS[kind]}
+                          />
                           {count !== undefined && (
                             <span className="font-mono text-[12px] tabular-nums text-[var(--ink-secondary)]">
                               {count}

@@ -1349,9 +1349,9 @@ export function LeftSidebar({
             }`}
           >
             {isExpanded ? (
-              <FolderOpenIcon size={13} className="shrink-0 text-[var(--ink-primary)]" />
+              <FolderOpenIcon size={13} className="shrink-0 text-[var(--icon-folder)]" />
             ) : (
-              <FolderIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
+              <FolderIcon size={13} className="shrink-0 text-[var(--icon-folder)]" />
             )}
             <HoverScrollText
               text={project.name}
@@ -2315,7 +2315,7 @@ export function LeftSidebar({
             <div className="my-2 border-t border-[var(--border-hairline)]" />
             <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
               {hoveredCardHasProject ? (
-                <FolderIcon size={13} className="shrink-0" />
+                <FolderIcon size={13} className="shrink-0 text-[var(--icon-folder)]" />
               ) : (
                 <MessageSquareDashed
                   size={13}
@@ -2379,7 +2379,7 @@ export function LeftSidebar({
               }}
             >
               <div className="flex items-center gap-2 px-3.5 py-3">
-                <FolderIcon size={17} className="shrink-0 text-[var(--ink-secondary)]" />
+                <FolderIcon size={17} className="shrink-0 text-[var(--icon-folder)]" />
                 <HoverScrollText
                   text={project.name}
                   autoScroll
@@ -2401,7 +2401,7 @@ export function LeftSidebar({
                   resources.map((resource) => (
                     <div key={`${resource.kind}:${resource.path}`} className="flex min-w-0 items-center gap-2 py-1 text-[13.5px] leading-[20px] text-[var(--ink-secondary)]">
                       {resource.kind === 'directory' ? (
-                        <FolderIcon size={16} className="shrink-0" />
+                        <FolderIcon size={16} className="shrink-0 text-[var(--icon-folder)]" />
                       ) : resource.kind === 'host' ? (
                         <HostNodeIcon size={16} className="shrink-0" />
                       ) : (
