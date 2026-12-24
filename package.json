@@ -4,6 +4,7 @@
   "version": "2.0.0",
   "description": "GGTerm2.0: Conversation-first SSH infrastructure operations desktop workspace",
   "author": "EstamelGG",
+  "packageManager": "pnpm@11.22.0",
   "private": true,
   "type": "module",
   "main": "./out/main/index.js",
