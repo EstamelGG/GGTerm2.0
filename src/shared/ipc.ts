@@ -146,6 +146,7 @@ export const IPC_CHANNELS = {
   SHELL_LOCAL_START: 'ggterm:shell:local-start',
   SHELL_WRITE: 'ggterm:shell:write',
   SHELL_READ: 'ggterm:shell:read',
+  SHELL_LATENCY: 'ggterm:shell:latency',
   SHELL_CLOSE: 'ggterm:shell:close',
   SHELL_RESIZE: 'ggterm:shell:resize',
   PORT_FORWARD_LIST: 'ggterm:port-forward:list',
@@ -284,6 +285,12 @@ export interface ShellSessionInput {
   sessionId: string
   waitMs?: number
   maxChars?: number
+}
+
+export interface ShellLatencyResult {
+  ok: boolean
+  latencyMs?: number
+  error?: string
 }
 
 export interface ShellWriteInput extends ShellSessionInput {
@@ -888,6 +895,7 @@ export interface GGTermBridgeAPI {
   startLocalShell: (input: ShellLocalStartInput) => Promise<ShellStartResult>
   writeShellSession: (input: ShellWriteInput) => Promise<ShellSessionResult>
   readShellSession: (input: ShellSessionInput) => Promise<ShellSessionResult>
+  measureShellLatency: (sessionId: string) => Promise<ShellLatencyResult>
   closeShellSession: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
   listPortForwards: () => Promise<PortForwardRecord[]>
   createPortForward: (input: CreatePortForwardInput) => Promise<PortForwardCreateResult>

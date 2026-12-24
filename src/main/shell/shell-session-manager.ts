@@ -34,6 +34,8 @@ interface OutputOptions {
 interface WriteStdinOptions extends OutputOptions {
   mode?: ShellInputMode
   reviewedCode?: string
+  sensitiveInput?: boolean
+  redactSecret?: string
 }
 
 export interface ExecOptions extends OutputOptions {
@@ -130,6 +132,7 @@ export abstract class ShellSessionManager {
       exitCode: null,
       liveOutputListener: options.onOutput ?? null,
       closeWaiters: new Set(),
+      redactValues: [],
       input: process.input,
       close: () => {
         if (session.closed) return
@@ -211,6 +214,9 @@ export abstract class ShellSessionManager {
     }
 
     const append = (stream: 'stdout' | 'stderr', text: string) => {
+      for (const secret of session.redactValues) {
+        if (secret && text.includes(secret)) text = text.split(secret).join('••••••')
+      }
       session.lastActivityAt = Date.now()
       session.input.observe(stream, text)
       session.transcript.append(text, stream)
@@ -265,6 +271,10 @@ export abstract class ShellSessionManager {
     session.lastActivityAt = Date.now()
     session.liveOutputListener = options.onOutput ?? null
     const before = session.transcript.offset
+    if (options.redactSecret) {
+      const secret = options.redactSecret
+      if (!session.redactValues.includes(secret)) session.redactValues.push(secret)
+    }
 
     if (!session.closed && chars.length > 0) {
       const cancelWrite = () => session.close()
@@ -275,7 +285,7 @@ export abstract class ShellSessionManager {
         await session.input.write(chars, options.mode, () => {
           if (options.mode === 'code') {
             if (options.reviewedCode) session.transcript.noteCode(options.reviewedCode)
-          } else if (options.mode !== 'paste') {
+          } else if (options.mode !== 'paste' && !options.sensitiveInput) {
             session.transcript.noteInput(chars)
           }
         })

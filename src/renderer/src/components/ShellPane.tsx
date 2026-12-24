@@ -24,7 +24,11 @@ import {
   isNetworkRelatedShellFailure,
   ShellConnectionProgressTracker
 } from '../utils/shell-connection-progress'
-import { buildShellRouteOptions, type ShellRouteOption } from '../utils/shell-routes'
+import {
+  buildShellRouteOptions,
+  describeShellRouteDetail,
+  type ShellRouteOption
+} from '../utils/shell-routes'
 import {
   ActivityRingIcon,
   AlertCircleIcon,
@@ -51,6 +55,7 @@ interface ShellPaneProps {
 const DEFAULT_COLS = 120
 const DEFAULT_ROWS = 30
 const REMOTE_ROUTE_STORAGE_PREFIX = 'ggterm:remote-shell-route:'
+const SHELL_LATENCY_POLL_INTERVAL_MS = 5_000
 
 function readRememberedRoute(hostId: string | undefined): string {
   if (!hostId) return ''
@@ -164,6 +169,8 @@ export function ShellPane({
   const [connectionEnabled, setConnectionEnabled] = useState(true)
   const [connectionStoppedByUser, setConnectionStoppedByUser] = useState(false)
   const [retryNonce, setRetryNonce] = useState(0)
+  const [shellLatencyMs, setShellLatencyMs] = useState<number | null>(null)
+  const [shellLatencyUnavailable, setShellLatencyUnavailable] = useState(false)
 
   const bridge = useMemo(() => getBridge(), [])
   const isElectronRuntime = bridge.getPlatform() !== 'web'
@@ -185,6 +192,55 @@ export function ShellPane({
   const userInputPendingRef = useRef<Promise<void> | null>(null)
   const sessionStatusRef = useRef<ShellPaneStatus>(sessionStatus)
   sessionStatusRef.current = sessionStatus
+
+  useEffect(() => {
+    setShellLatencyMs(null)
+    setShellLatencyUnavailable(false)
+    if (
+      !isElectronRuntime ||
+      mode !== 'remote' ||
+      sessionStatus !== 'connected' ||
+      !sessionId
+    ) {
+      return
+    }
+    let cancelled = false
+    let inFlight = false
+    const measure = async () => {
+      if (cancelled || inFlight || document.hidden) return
+      inFlight = true
+      try {
+        const result = await bridge.measureShellLatency(sessionId)
+        if (cancelled) return
+        if (
+          result.ok &&
+          typeof result.latencyMs === 'number' &&
+          Number.isFinite(result.latencyMs)
+        ) {
+          setShellLatencyMs(Math.max(0, Math.round(result.latencyMs)))
+          setShellLatencyUnavailable(false)
+        } else {
+          setShellLatencyMs(null)
+          setShellLatencyUnavailable(true)
+        }
+      } catch {
+        if (!cancelled) {
+          setShellLatencyMs(null)
+          setShellLatencyUnavailable(true)
+        }
+      } finally {
+        inFlight = false
+      }
+    }
+    void measure()
+    const timer = window.setInterval(() => {
+      void measure()
+    }, SHELL_LATENCY_POLL_INTERVAL_MS)
+    return () => {
+      cancelled = true
+      window.clearInterval(timer)
+    }
+  }, [bridge, isElectronRuntime, mode, sessionId, sessionStatus])
 
   useEffect(() => {
     if (availableAccounts.length === 0) {
@@ -690,11 +746,67 @@ export function ShellPane({
     setRetryNonce((value) => value + 1)
   }
 
+  const routeDetail =
+    mode === 'remote' && activeHost && activeRoute
+      ? describeShellRouteDetail(activeRoute, allHosts.length > 0 ? allHosts : hosts)
+      : ''
+  const routeKindLabel = activeRoute?.kind === 'jump' ? '跳板' : '直连'
+  const latencyLabel =
+    sessionStatus === 'connected'
+      ? shellLatencyMs !== null
+        ? `延时 ${shellLatencyMs} ms`
+        : shellLatencyUnavailable
+          ? '延时 —'
+          : '测量中…'
+      : sessionStatus === 'connecting'
+        ? '连接中…'
+        : sessionStatus === 'error'
+          ? '连接失败'
+          : sessionStatus === 'closed'
+            ? '已断开'
+            : '未连接'
+  const latencyDotClass =
+    sessionStatus === 'connected'
+      ? shellLatencyMs !== null
+        ? 'bg-[var(--status-ok-dot)]'
+        : 'bg-[var(--status-warn-dot)]'
+      : sessionStatus === 'connecting'
+        ? 'bg-[var(--status-warn-dot)]'
+        : sessionStatus === 'error'
+          ? 'bg-[var(--status-err-dot)]'
+          : 'bg-[var(--term-muted)]'
+
   return (
     <div
       data-shell-surface="true"
       className="relative flex h-full min-h-0 flex-col bg-[var(--term-bg)] text-[var(--term-ink)]"
     >
+      {mode === 'remote' && activeHost && activeRoute && (
+        <div
+          role="group"
+          aria-label="远程 Shell 连接信息"
+          className="flex h-7 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] bg-[var(--bg-elevated)] px-3 text-[11.5px]"
+        >
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span className="inline-flex h-[18px] shrink-0 items-center rounded-md bg-[var(--bg-subtle)] px-1.5 font-mono text-[10px] font-semibold text-[var(--ink-secondary)]">
+              {routeKindLabel}
+            </span>
+            <span
+              title={`${routeKindLabel} ${routeDetail}`}
+              className="min-w-0 truncate font-mono text-[var(--ink-secondary)]"
+            >
+              {routeDetail}
+            </span>
+          </div>
+          <div
+            title={latencyLabel}
+            className="flex shrink-0 items-center gap-1.5 font-mono tabular-nums text-[var(--ink-secondary)]"
+          >
+            <span aria-hidden="true" className={`h-1.5 w-1.5 rounded-full ${latencyDotClass}`} />
+            <span>{latencyLabel}</span>
+          </div>
+        </div>
+      )}
       {isElectronRuntime ? (
         <div className="relative min-h-0 flex-1 overflow-hidden bg-[var(--term-bg)]">
           <div

@@ -99,6 +99,7 @@ const EXACT_TOOL_CATEGORY_GROUPS: ReadonlyArray<{
     category: 'host',
     tools: [
       'list_hosts',
+      'get_host_details',
       'create_host',
       'update_host',
       'delete_host',

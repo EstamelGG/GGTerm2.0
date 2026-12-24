@@ -292,9 +292,6 @@ function ResourceLinkChip({
         >
           <HostNodeIcon size={11} className="shrink-0 text-[var(--accent-soft-ink)]" />
           <span className="max-w-[320px] truncate">{text}</span>
-          <span className="rounded bg-[var(--bg-elevated)] px-1 py-[1px] font-sans text-[9.5px] font-semibold uppercase leading-none tracking-wide text-[var(--ink-secondary)]">
-            SSH
-          </span>
         </button>
       </span>
     )

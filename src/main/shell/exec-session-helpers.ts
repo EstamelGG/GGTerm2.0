@@ -39,6 +39,7 @@ export interface BaseExecSession {
   errorKind?: ExecErrorKind
   readonly closeWaiters: Set<() => void>
   liveOutputListener: CommandOutputListener | null
+  readonly redactValues: string[]
   readonly input: ShellInput
   close: () => void
 }

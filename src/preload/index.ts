@@ -36,6 +36,7 @@ import {
   type SecretResponseInput,
   type SendMessageInput,
   type ShellLocalStartInput,
+  type ShellLatencyResult,
   type ShellRemoteStartInput,
   type ShellResizeInput,
   type ShellSessionInput,
@@ -228,6 +229,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_WRITE, input),
   readShellSession: (input: ShellSessionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_READ, input),
+  measureShellLatency: (sessionId: string): Promise<ShellLatencyResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.SHELL_LATENCY, sessionId),
   closeShellSession: (sessionId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_CLOSE, sessionId),
   listPortForwards: () => ipcRenderer.invoke(IPC_CHANNELS.PORT_FORWARD_LIST),

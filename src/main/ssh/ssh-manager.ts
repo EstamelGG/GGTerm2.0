@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import { promises as fsp } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import { performance } from 'node:perf_hooks'
 import { TextDecoder } from 'node:util'
 import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
 import type { Duplex } from 'node:stream'
@@ -1592,6 +1593,7 @@ export class SshManager extends ShellSessionManager {
     const createdAt = Date.now()
     const input = new ShellInput(stream, { tty: true })
     let cleaned = false
+    let latencyProbe: Promise<number> | null = null
     const cleanup = (invalidate = false) => {
       if (cleaned) return
       cleaned = true
@@ -1618,6 +1620,57 @@ export class SshManager extends ShellSessionManager {
       cleanup()
     })
 
+    const measureLatency = (): Promise<number> => {
+      if (cleaned || buffer.isClosed()) {
+        return Promise.reject(new Error('Shell 会话已断开'))
+      }
+      if (latencyProbe) return latencyProbe
+      latencyProbe = new Promise<number>((resolve, reject) => {
+        const startedAt = performance.now()
+        let settled = false
+        let probeChannel: ClientChannel | null = null
+        let timeout: ReturnType<typeof setTimeout> | null = null
+        const settle = (error?: Error) => {
+          if (settled) return
+          settled = true
+          if (timeout) clearTimeout(timeout)
+          if (error) {
+            try {
+              probeChannel?.destroy()
+            } catch {
+              // Ignore teardown errors for an already-closed probe channel.
+            }
+            reject(error)
+            return
+          }
+          resolve(Math.max(0, Math.round(performance.now() - startedAt)))
+        }
+        timeout = setTimeout(() => settle(new Error('延时探测超时')), 4_000)
+        try {
+          targetClient.exec('true', (error, channel) => {
+            if (settled) {
+              if (!error) channel?.destroy()
+              return
+            }
+            if (error) {
+              settle(error)
+              return
+            }
+            probeChannel = channel
+            channel.once('error', (streamError: Error) => settle(streamError))
+            channel.once('exit', () => settle())
+            channel.once('close', () => settle())
+            channel.resume()
+          })
+        } catch (error) {
+          settle(error instanceof Error ? error : new Error(String(error)))
+        }
+      }).finally(() => {
+        latencyProbe = null
+      })
+      return latencyProbe
+    }
+
     const session: ManagedShellSession = {
       id,
       kind: 'remote',
@@ -1627,6 +1680,7 @@ export class SshManager extends ShellSessionManager {
       createdAt,
       writeInput: (data) => input.write(data),
       readRaw: (waitMs, maxChars) => buffer.readRaw(waitMs, maxChars),
+      measureLatency,
       resize(nextCols, nextRows) {
         try {
           stream.setWindow(

@@ -454,6 +454,33 @@ export class AgentToolExecutor {
     }
   }
 
+  resolveSecretForStdin(
+    secretId: string | undefined,
+    sessionHostId?: string
+  ): { ok: true; password?: string } | ToolFailure {
+    const id = secretId?.trim()
+    if (!id) return { ok: true }
+    const gate = this.deps.secretGate
+    if (!gate) {
+      return { ok: false, error: '当前执行环境不支持安全密码输入。' }
+    }
+    if (sessionHostId) {
+      if (!this.isHostAuthorized(sessionHostId)) {
+        return { ok: false, error: '该命令会话所在主机未授权访问。' }
+      }
+      const resolved = gate.resolveForUse(id, {
+        threadId: this.deps.threadId,
+        defaultHostId: sessionHostId,
+        allowedHostIds: [sessionHostId]
+      })
+      if (!resolved.ok) return { ok: false, error: resolved.error }
+      return { ok: true, password: resolved.password }
+    }
+    const resolved = gate.resolveForLocalSession(id, { threadId: this.deps.threadId })
+    if (!resolved.ok) return { ok: false, error: resolved.error }
+    return { ok: true, password: resolved.password }
+  }
+
   isHostLongTermAuthorized(hostId: string): boolean {
     return this.authorizedHosts.has(hostId)
   }

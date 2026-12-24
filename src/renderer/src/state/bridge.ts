@@ -37,6 +37,7 @@ import type {
   SecretResponseResult,
   SendMessageInput,
   ShellLocalStartInput,
+  ShellLatencyResult,
   ShellResizeInput,
   ShellRemoteStartInput,
   ShellSessionInput,
@@ -1303,6 +1304,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       sessionId: input.sessionId,
       error: '浏览器预览模式无法读取 Shell 会话'
+    }),
+    measureShellLatency: async (_sessionId: string): Promise<ShellLatencyResult> => ({
+      ok: false,
+      error: '浏览器预览模式不支持测量 Shell 延时'
     }),
     closeShellSession: async (_sessionId: string) => ({
       ok: false,

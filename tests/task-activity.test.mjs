@@ -274,6 +274,7 @@ test('host config and other built-in operations use dedicated categories and ico
   })
 
   assert.equal(getProcessCategory(entry('list_hosts')), 'host')
+  assert.equal(getProcessCategory(entry('get_host_details')), 'host')
   assert.equal(getProcessCategory(entry('test_host_connection')), 'host')
   assert.equal(getProcessCategory(entry('create_folder')), 'host')
   assert.equal(getProcessCategoryIcon('host'), HostNodeIcon)

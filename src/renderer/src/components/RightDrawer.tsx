@@ -8,6 +8,7 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
+  type ReactNode,
   type UIEvent
 } from 'react'
 import { Minimize2 } from 'lucide-react'
@@ -94,6 +95,7 @@ import {
   subscribeTerminalWorkspace
 } from '../state/terminal-workspace'
 import {
+  ensureMetricHostSelected,
   getDefaultMetricHostIds,
   METRICS_CARD_SELECTION_STORAGE_KEY,
   METRICS_DASHBOARD_SELECTION_KEY,
@@ -133,6 +135,11 @@ export interface AuditFocusRequest {
   nonce: number
 }
 
+export interface MetricHostRevealRequest {
+  hostIds: string[]
+  nonce: number
+}
+
 function getAuditOutputKey(entry: AuditLogEntry): string {
   return `${entry.status}:${entry.sessionId ?? ''}:${entry.durationMs ?? ''}:${entry.outputSize ?? ''}`
 }
@@ -163,6 +170,8 @@ interface RightDrawerProps {
   folders: HostFolder[]
   selectedAssetHost: HostRecord | null
   metricsByHost: Record<string, HostMetricSnapshot>
+  metricHostRevealRequest?: MetricHostRevealRequest | null
+  onMetricHostRevealRequestHandled?: (nonce: number) => void
   onSampleHostMetrics?: (hostId: string) => Promise<{ ok: boolean; error?: string }>
   subAgents: SubAgentRun[]
   focusedSubAgentId?: string | null
@@ -798,6 +807,70 @@ function MetricTrendChart({
   )
 }
 
+function MetricCopyButton({
+  value,
+  title,
+  className = '',
+  children
+}: {
+  value: string
+  title: string
+  className?: string
+  children: ReactNode
+}) {
+  const [copied, setCopied] = useState(false)
+  const resetTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (resetTimerRef.current !== null) {
+        window.clearTimeout(resetTimerRef.current)
+      }
+    }
+  }, [])
+
+  const handleCopy = () => {
+    if (!value.trim()) return
+    const clipboard = navigator.clipboard
+    if (!clipboard) return
+    void clipboard.writeText(value).then(
+      () => {
+        setCopied(true)
+        if (resetTimerRef.current !== null) {
+          window.clearTimeout(resetTimerRef.current)
+        }
+        resetTimerRef.current = window.setTimeout(() => {
+          resetTimerRef.current = null
+          setCopied(false)
+        }, 1_500)
+      },
+      () => {}
+    )
+  }
+
+  return (
+    <button
+      type="button"
+      disabled={!value.trim()}
+      onClick={handleCopy}
+      title={copied ? '已复制' : title}
+      className={`group/copy min-w-0 text-left transition-colors disabled:cursor-default ${className}`}
+    >
+      {children}
+      <span
+        aria-hidden="true"
+        className={`inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center transition-opacity ${
+          copied
+            ? 'text-[var(--status-ok-ink)] opacity-100'
+            : 'text-[var(--ink-secondary)] opacity-0 group-hover/copy:opacity-75 group-focus-visible/copy:opacity-100'
+        }`}
+      >
+        {copied ? <CheckIcon size={10} /> : <CopyIcon size={10} />}
+      </span>
+    </button>
+  )
+}
+
 function MetricRingGauge({
   label,
   percent,
@@ -965,6 +1038,8 @@ export function RightDrawer({
   folders,
   selectedAssetHost,
   metricsByHost,
+  metricHostRevealRequest,
+  onMetricHostRevealRequestHandled,
   onSampleHostMetrics,
   subAgents,
   focusedSubAgentId,
@@ -1712,6 +1787,44 @@ export function RightDrawer({
     () => new Set(metricHosts.map((host) => host.id)),
     [metricHosts]
   )
+
+  useEffect(() => {
+    if (!metricHostRevealRequest) return
+    const { hostIds, nonce } = metricHostRevealRequest
+    const validHostIds = Array.from(
+      new Set(hostIds.filter((hostId) => availableMetricHostIdSet.has(hostId)))
+    )
+    if (validHostIds.length === 0) {
+      onMetricHostRevealRequestHandled?.(nonce)
+      return
+    }
+    let clearedPendingRemoval = false
+    for (const hostId of validHostIds) {
+      const pendingRemoval = metricRemovalTimersRef.current.get(hostId)
+      if (pendingRemoval !== undefined) {
+        window.clearTimeout(pendingRemoval)
+        metricRemovalTimersRef.current.delete(hostId)
+        clearedPendingRemoval = true
+      }
+    }
+    if (clearedPendingRemoval) {
+      setRemovingMetricHostIds((prev) => {
+        if (!validHostIds.some((hostId) => prev.has(hostId))) return prev
+        const next = new Set(prev)
+        for (const hostId of validHostIds) next.delete(hostId)
+        return next
+      })
+    }
+    updateMetricSelection((current) =>
+      validHostIds.reduce((next, hostId) => ensureMetricHostSelected(next, hostId), current)
+    )
+    onMetricHostRevealRequestHandled?.(nonce)
+  }, [
+    availableMetricHostIdSet,
+    metricHostRevealRequest,
+    onMetricHostRevealRequestHandled,
+    updateMetricSelection
+  ])
 
   const removeMetricHost = useCallback(
     (hostId: string) => {
@@ -3348,7 +3461,7 @@ export function RightDrawer({
                             onClick={() => handleHideMetricHost(host.id)}
                             aria-label={`删除 ${host.alias} 性能监控卡片`}
                             title="删除监控卡片"
-                            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] opacity-0 transition-[color,background-color,opacity] duration-150 hover:bg-[var(--status-err-bg-hover)] hover:text-[var(--status-err-ink)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded bg-[var(--status-err-bg)] text-[var(--status-err-ink)] transition-colors duration-150 hover:bg-[var(--status-err-bg-hover)]"
                           >
                             <TrashIcon size={11} />
                           </button>
@@ -3367,18 +3480,19 @@ export function RightDrawer({
                       {sysInfoRows.length > 0 && (
                         <div className="metric-inset mt-1.5 grid grid-cols-2 gap-x-2.5 gap-y-0.5 rounded-lg px-2 py-1.5 text-[10.5px] leading-snug">
                           {sysInfoRows.map((row) => (
-                            <div
+                            <MetricCopyButton
                               key={row.label}
-                              className="flex min-w-0 items-baseline gap-1.5"
-                              title={`${row.label}: ${row.value}`}
+                              value={row.value}
+                              title={`点击复制${row.label}信息：${row.value}`}
+                              className="-mx-1 flex items-center gap-1 rounded-md px-1 py-0.5 hover:bg-[var(--bg-hover)]"
                             >
                               <span className="w-7 shrink-0 text-[var(--ink-secondary)]">
                                 {row.label}
                               </span>
-                              <span className="min-w-0 truncate font-mono tabular-nums text-[var(--ink-primary)]">
+                              <span className="min-w-0 flex-1 truncate font-mono tabular-nums text-[var(--ink-primary)]">
                                 {row.value}
                               </span>
-                            </div>
+                            </MetricCopyButton>
                           ))}
                         </div>
                       )}
@@ -3553,7 +3667,7 @@ export function RightDrawer({
                                   <div
                                     key={idx}
                                     title={`Core ${idx}: ${pct}%`}
-                                    className="rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/90 px-1.5 py-0.5"
+                                    className="rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/90 px-1.5 py-0.5 transition-colors hover:border-[var(--accent)]/50 hover:bg-[var(--bg-hover)]"
                                   >
                                     <div className="flex items-center justify-between font-mono text-[9.5px] leading-tight tabular-nums">
                                       <span className="text-[var(--ink-secondary)]">C{idx}</span>
@@ -3588,15 +3702,20 @@ export function RightDrawer({
                               {snapshot.networkInterfaces.map((nic) => (
                                 <div
                                   key={nic.name}
-                                  title={`${nic.name}: ${nic.addresses.join(', ')}`}
-                                  className="flex items-baseline justify-between gap-2 font-mono text-[10.5px] leading-snug tabular-nums"
+                                  className="flex w-full items-center gap-2 font-mono text-[10.5px] leading-snug tabular-nums"
                                 >
-                                  <span className="w-16 shrink-0 truncate text-[var(--ink-secondary)]">
+                                  <span className="w-16 shrink-0 truncate text-left text-[var(--ink-secondary)]">
                                     {nic.name}
                                   </span>
-                                  <span className="min-w-0 flex-1 truncate text-right text-[var(--ink-primary)]">
-                                    {nic.addresses.join(' · ')}
-                                  </span>
+                                  <MetricCopyButton
+                                    value={nic.addresses.join('\n')}
+                                    title={`点击复制 ${nic.name} 的 IP 地址：${nic.addresses.join(', ')}`}
+                                    className="flex min-w-0 flex-1 items-center justify-end gap-1 rounded-md px-1 py-0.5 hover:bg-[var(--bg-hover)]"
+                                  >
+                                    <span className="min-w-0 truncate text-right text-[var(--ink-primary)]">
+                                      {nic.addresses.join(' · ')}
+                                    </span>
+                                  </MetricCopyButton>
                                 </div>
                               ))}
                             </div>
@@ -3752,7 +3871,7 @@ export function RightDrawer({
                                           <div
                                             key={`${device.index}:${proc.pid}`}
                                             title={`${proc.name} · PID ${proc.pid} · ${formatMemSize(proc.memoryMB)}`}
-                                            className="flex items-baseline gap-1.5 font-mono text-[10px] leading-snug tabular-nums"
+                                            className="-mx-1 flex items-baseline gap-1.5 rounded-md px-1 font-mono text-[10px] leading-snug tabular-nums transition-colors hover:bg-[var(--bg-hover)]"
                                           >
                                             <span className="min-w-0 flex-1 truncate text-[var(--ink-primary)]">
                                               {proc.name}
@@ -3801,12 +3920,17 @@ export function RightDrawer({
                               {snapshot.diskPartitions?.map((part) => (
                                 <div
                                   key={`${part.device ?? ''}:${part.mount}`}
-                                  title={`${part.device ?? ''} → ${part.mount} (${part.usedGB}/${part.totalGB} GB)`}
-                                  className="flex items-center gap-1.5 font-mono text-[10.5px] leading-tight tabular-nums"
+                                  className="flex w-full items-center gap-1.5 font-mono text-[10.5px] leading-tight tabular-nums"
                                 >
-                                  <span className="w-16 shrink-0 truncate text-[var(--ink-primary)]">
-                                    {part.mount}
-                                  </span>
+                                  <MetricCopyButton
+                                    value={part.mount}
+                                    title={`点击复制分区地址：${part.mount}${part.device ? `（${part.device}）` : ''}`}
+                                    className="flex w-24 shrink-0 items-center gap-1 rounded-md px-1 py-0.5 hover:bg-[var(--bg-hover)]"
+                                  >
+                                    <span className="min-w-0 flex-1 truncate text-left text-[var(--ink-primary)]">
+                                      {part.mount}
+                                    </span>
+                                  </MetricCopyButton>
                                   <div className="h-[4px] flex-1 overflow-hidden rounded-full bg-[var(--border-hairline)]">
                                     <div
                                       className="h-full rounded-full"

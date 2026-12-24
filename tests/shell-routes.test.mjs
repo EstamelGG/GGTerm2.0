@@ -76,3 +76,39 @@ test('shell route options keep direct available when no jump chain is configured
   assert.match(options[0].sublabel, /^默认/)
   assert.equal(options[1].id, 'direct:addr-a')
 })
+
+test('shell route detail names the jump hops and final address', async t => {
+  const load = await loadModules(t)
+  const {
+    buildShellRouteOptions,
+    describeShellRouteDetail
+  } = await load('/src/renderer/src/utils/shell-routes.ts')
+
+  const firstHop = makeHost({ id: 'host-hop-1', alias: '入口跳板' })
+  const secondHop = makeHost({ id: 'host-hop-2', alias: 'NAS WG' })
+  const host = makeHost({
+    addresses: [
+      { id: 'addr-target', label: '内网', hostname: '192.168.5.27', port: 33322, isDefault: true }
+    ],
+    jumpChains: [
+      {
+        id: 'chain-main',
+        name: '主链路',
+        addressId: 'addr-target',
+        hopHostIds: ['host-hop-1', 'host-hop-2'],
+        isDefault: true
+      }
+    ]
+  })
+  const allHosts = [host, firstHop, secondHop]
+  const options = buildShellRouteOptions(host, allHosts, allHosts, 'direct:addr-target')
+
+  assert.equal(
+    describeShellRouteDetail(options[0], allHosts),
+    '→ 192.168.5.27:33322'
+  )
+  assert.equal(
+    describeShellRouteDetail(options[1], allHosts),
+    '主链路（入口跳板 → NAS WG） → 192.168.5.27:33322'
+  )
+})

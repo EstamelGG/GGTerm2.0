@@ -33,6 +33,7 @@ import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { resolveReasoningEffortForModel } from '@shared/reasoning-effort'
 import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
+import { createHostDuplicateInput } from '@shared/host-copy'
 import type {
   AppSettings,
   ApprovalPolicy,
@@ -60,7 +61,11 @@ import { CenterStage } from './components/CenterStage'
 import { DraftSessionDialog } from './components/DraftSessionDialog'
 import { LeftSidebar } from './components/LeftSidebar'
 import { LocalFileActionsProvider } from './components/LocalFileActions'
-import { RightDrawer, type AuditFocusRequest } from './components/RightDrawer'
+import {
+  RightDrawer,
+  type AuditFocusRequest,
+  type MetricHostRevealRequest
+} from './components/RightDrawer'
 import { SecondaryViews, type MoveHostsToFolderOutcome } from './components/SecondaryViews'
 import {
   SettingsContent,
@@ -163,6 +168,8 @@ export function App() {
   const [focusedSubAgentId, setFocusedSubAgentId] = useState<string | null>(null)
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [auditFocusRequest, setAuditFocusRequest] = useState<AuditFocusRequest | null>(null)
+  const [metricHostRevealRequest, setMetricHostRevealRequest] =
+    useState<MetricHostRevealRequest | null>(null)
   const [auditRecordsRequestNonce, setAuditRecordsRequestNonce] = useState(0)
   const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskSummary[]>([])
   const [browserHistory, setBrowserHistory] = useState<BrowserHistoryEntry[]>(() =>
@@ -1726,6 +1733,10 @@ export function App() {
     }
   }
 
+  const handleDuplicateHost = async (host: HostRecord) => {
+    await handleCreateHost(createHostDuplicateInput(host, hosts))
+  }
+
   const handleUpdateHost = async (hostId: string, patch: Partial<CreateHostInput>) => {
     const updated = await bridge.updateHost(hostId, patch)
     if (!updated) return
@@ -1933,9 +1944,16 @@ export function App() {
     openTabInStack('asset', 'metrics', { hostId }, { revealDrawer: false })
   }
 
-  const handleViewAssetHostMetrics = (host: HostRecord) => {
-    setSelectedAssetHostId(host.id)
-    openTabInStack('asset', 'metrics', { hostId: host.id }, { revealDrawer: true })
+  const handleViewAssetHostMetrics = (targetHosts: HostRecord[]) => {
+    const validHosts = targetHosts.filter(Boolean)
+    if (validHosts.length === 0) return
+    const primaryHost = validHosts[0]!
+    setSelectedAssetHostId(primaryHost.id)
+    setMetricHostRevealRequest((prev) => ({
+      hostIds: validHosts.map((host) => host.id),
+      nonce: (prev?.nonce ?? 0) + 1
+    }))
+    openTabInStack('asset', 'metrics', { hostId: primaryHost.id }, { revealDrawer: true })
   }
 
   const handleConnectAssetHost = (host: HostRecord) => {
@@ -1949,16 +1967,24 @@ export function App() {
     })
   }
 
-  const handleCreateHostSession = async (host: HostRecord) => {
-    setSelectedAssetHostId(host.id)
-    void touchHosts([host.id])
+  const handleCreateHostSession = async (targetHosts: HostRecord[]) => {
+    const validHosts = targetHosts.filter(Boolean)
+    if (validHosts.length === 0) return
+    const hostIds = Array.from(new Set(validHosts.map((host) => host.id)))
+    const primaryHost = validHosts[0]!
+    const mentions = validHosts.map((host) => `@${host.alias}`).join(' ')
+    setSelectedAssetHostId(primaryHost.id)
+    void touchHosts(hostIds)
     try {
       const created = await bridge.createThread({
         projectId: null,
         localDirs: [],
         localFiles: [],
-        hostIds: [host.id],
-        title: `${host.alias} 会话`,
+        hostIds,
+        title:
+          validHosts.length > 1
+            ? `${primaryHost.alias} 等 ${validHosts.length} 台主机 会话`
+            : `${primaryHost.alias} 会话`,
         modelId: selectedModelId,
         reasoningEffort: selectedReasoningEffort
       })
@@ -1966,7 +1992,8 @@ export function App() {
       setMessagesByThread((prev) => ({ ...prev, [created.id]: [] }))
       setSelectedLocalDirs([])
       setSelectedLocalFiles([])
-      setSelectedHostIds([host.id])
+      setSelectedHostIds(hostIds)
+      setComposerDraft(`${mentions} `)
       navigate({ nav: 'chat', projectId: created.projectId, threadId: created.id })
       setComposerFocusSignal((value) => value + 1)
     } catch (error) {
@@ -2894,6 +2921,12 @@ export function App() {
               folders={folders}
               selectedAssetHost={selectedAssetHost}
               metricsByHost={metricsByHost}
+              metricHostRevealRequest={metricHostRevealRequest}
+              onMetricHostRevealRequestHandled={(nonce) =>
+                setMetricHostRevealRequest((prev) =>
+                  prev?.nonce === nonce ? null : prev
+                )
+              }
               onSampleHostMetrics={handleSampleHostMetrics}
               subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
               focusedSubAgentId={isHostsView ? null : focusedSubAgentId}
@@ -3085,6 +3118,7 @@ export function App() {
               onCreateHostSession={handleCreateHostSession}
               onOpenCreateHost={handleOpenCreateHost}
               onOpenEditHost={handleOpenEditHost}
+              onDuplicateHost={handleDuplicateHost}
               onDeleteHost={handleDeleteHost}
               onToggleHostPin={handleToggleHostPin}
               onCreateFolder={handleCreateFolder}

@@ -155,7 +155,36 @@ test('agent can read and update host notes', async t => {
 
   const listed = await tools.list_hosts.execute({}, { toolCallId: 'list' })
   assert.equal(listed.ok, true)
-  assert.equal(listed.hosts.find(host => host.id === created.host.id).notes, 'Agent 更新备注')
+  const listItem = listed.hosts.find(host => host.id === created.host.id)
+  assert.equal(listItem.alias, 'prod-01')
+  assert.equal(listItem.folderId, null)
+  assert.equal(listItem.folderPath, '未分组')
+  assert.equal(listItem.authorized, false)
+  assert.equal('notes' in listItem, false)
+  assert.equal('addresses' in listItem, false)
+  assert.equal('accounts' in listItem, false)
+  assert.equal('jumpChains' in listItem, false)
+  assert.doesNotMatch(JSON.stringify(listed), /10\.0\.0\.1/)
+
+  const details = await tools.get_host_details.execute(
+    { hostId: created.host.id },
+    { toolCallId: 'details' }
+  )
+  assert.equal(details.ok, true)
+  assert.equal(details.host.alias, 'prod-01')
+  assert.equal(details.host.notes, 'Agent 更新备注')
+  assert.equal(details.host.folderId, null)
+  assert.equal(details.host.folderPath, '未分组')
+  assert.equal(details.host.authorized, false)
+  assert.equal(details.host.addresses[0].hostname, '10.0.0.1')
+  assert.equal(details.host.accounts[0].username, 'root')
+
+  const missingDetails = await tools.get_host_details.execute(
+    { hostId: 'host-missing' },
+    { toolCallId: 'details-missing' }
+  )
+  assert.equal(missingDetails.ok, false)
+  assert.match(missingDetails.error, /list_hosts/)
 
   const tooLong = await tools.update_host.execute(
     { hostId: created.host.id, notes: '字'.repeat(1001), reason: '测试' },

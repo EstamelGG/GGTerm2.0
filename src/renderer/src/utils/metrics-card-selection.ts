@@ -20,6 +20,13 @@ export function resolveVisibleMetricHosts<T extends { id: string }>(
   return hosts.filter((host) => selected.has(host.id))
 }
 
+export function ensureMetricHostSelected(
+  selectedHostIds: string[],
+  hostId: string
+): string[] {
+  return selectedHostIds.includes(hostId) ? selectedHostIds : [...selectedHostIds, hostId]
+}
+
 export function parseMetricsSelectionStore(raw: string | null): Record<string, string[]> {
   if (!raw) return {}
   let parsed: unknown

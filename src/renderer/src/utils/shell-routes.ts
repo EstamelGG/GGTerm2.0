@@ -75,3 +75,15 @@ export function buildShellRouteOptions(
   }
   return list
 }
+
+export function describeShellRouteDetail(
+  route: ShellRouteOption,
+  allHosts: readonly HostRecord[]
+): string {
+  const target = `${route.hostname}:${route.port}`
+  if (route.kind === 'direct') return `→ ${target}`
+  const aliasById = new Map(allHosts.map((host) => [host.id, host.alias]))
+  const hops = route.hopHostIds.map((id) => aliasById.get(id) ?? id)
+  const via = hops.length > 0 ? `${route.routeName}（${hops.join(' → ')}）` : route.routeName
+  return `${via} → ${target}`
+}

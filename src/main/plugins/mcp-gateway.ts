@@ -4,7 +4,7 @@ import os from 'node:os'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
-import { describeHostForAgent } from '@shared/host-utils'
+import { buildFolderPath, describeHostForAgent } from '@shared/host-utils'
 import { nonEmptyErrorMessage } from '@shared/error-message'
 import type {
   HostRecord,
@@ -389,20 +389,62 @@ export class McpGatewayServer {
       {
         title: 'List hosts',
         description:
-          'List configured SSH hosts with addresses, accounts (without secrets), jump chains, folders, notes, and role metadata.',
+          'List configured SSH hosts with lightweight identity and group info only: id, alias, folder, and pin state. Call get_host_details with a hostId to inspect a specific host\'s addresses, accounts (without secrets), jump chains, and notes.',
         inputSchema: {},
         annotations: { readOnlyHint: true }
       },
       async () => {
         try {
           const allHosts = db.listHosts()
+          const folders = db.listFolders()
+          const folderLookup = new Map(folders.map((folder) => [folder.id, folder]))
           return jsonResult({
             ok: true,
             hosts: allHosts.map((host) => ({
+              id: host.id,
+              alias: host.alias,
+              folderId: host.folderId,
+              folderPath: buildFolderPath(folderLookup, host.folderId, '未分组'),
+              isPinned: host.isPinned
+            })),
+            folders: folders.map((folder) => ({
+              id: folder.id,
+              name: folder.name,
+              parentId: folder.parentId
+            }))
+          })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'get_host_details',
+      {
+        title: 'Get host details',
+        description:
+          'Get full connection configuration for a single host: addresses, accounts (without secrets), jump chains, notes, folder, and pin state. Call list_hosts first to find the hostId.',
+        inputSchema: {
+          hostId: z.string().min(1)
+        },
+        annotations: { readOnlyHint: true }
+      },
+      async (input) => {
+        try {
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(`主机不存在：${input.hostId}`)
+          const folders = db.listFolders()
+          const folderLookup = new Map(folders.map((folder) => [folder.id, folder]))
+          return jsonResult({
+            ok: true,
+            host: {
               ...describeHostForAgent(host, allHosts),
               folderId: host.folderId,
+              folderPath: buildFolderPath(folderLookup, host.folderId, '未分组'),
               isPinned: host.isPinned
-            }))
+            }
           })
         } catch (error) {
           return errorResult(error)

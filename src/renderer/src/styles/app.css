@@ -1132,6 +1132,16 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   border: 1px solid
     color-mix(in srgb, var(--border-control) 18%, var(--border-hairline));
   background-color: var(--bg-subtle);
+  transition:
+    border-color 140ms ease,
+    background-color 140ms ease,
+    box-shadow 140ms ease;
+}
+
+.metric-inset:hover {
+  border-color: color-mix(in srgb, var(--accent) 46%, var(--border-hairline));
+  background-color: color-mix(in srgb, var(--bg-subtle) 92%, var(--accent) 8%);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--accent) 12%, transparent);
 }
 
 .metric-card-enter {

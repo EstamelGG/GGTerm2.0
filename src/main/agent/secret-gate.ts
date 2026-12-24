@@ -216,6 +216,24 @@ export class SecretGate {
     }
   }
 
+  resolveForLocalSession(
+    secretId: string,
+    options: { threadId: string }
+  ): { ok: true; password: string; expiresAt: number } | { ok: false; error: string } {
+    this.pruneExpired()
+    const secret = this.secrets.get(secretId.trim())
+    if (!secret) {
+      return { ok: false, error: '密码凭据不存在或已过期，请重新请求输入。' }
+    }
+    if (secret.threadId !== options.threadId) {
+      return { ok: false, error: '该密码凭据不属于当前会话。' }
+    }
+    if (secret.hostId) {
+      return { ok: false, error: '该密码凭据已绑定远程主机，不能用于本地命令会话。' }
+    }
+    return { ok: true, password: secret.value, expiresAt: secret.expiresAt }
+  }
+
   isActive(toolCallId: string): boolean {
     return this.pending.has(toolCallId)
   }

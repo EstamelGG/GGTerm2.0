@@ -58,6 +58,7 @@ import {
   type SendMessageInput,
   type SendMessageResult,
   type ShellLocalStartInput,
+  type ShellLatencyResult,
   type ShellResizeInput,
   type ShellRemoteStartInput,
   type ShellSessionInput,
@@ -1594,6 +1595,23 @@ export function registerIpcHandlers(
     withShellSession(input.sessionId, (session) =>
       session.readRaw(clampShellWait(input.waitMs, 0), clampShellMaxChars(input.maxChars))
     )
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.SHELL_LATENCY,
+    async (_event, sessionId: string): Promise<ShellLatencyResult> => {
+      const session = getManagedShellSession(sessionId)
+      if (!session) return { ok: false, error: 'Shell 会话不存在或已关闭' }
+      if (!session.measureLatency) {
+        return { ok: false, error: '当前 Shell 会话不支持延时测量' }
+      }
+      if (session.isClosed()) return { ok: false, error: 'Shell 会话已断开' }
+      try {
+        return { ok: true, latencyMs: await session.measureLatency() }
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) }
+      }
+    }
   )
 
   ipcMain.handle(

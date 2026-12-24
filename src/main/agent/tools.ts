@@ -5,6 +5,7 @@ import { isMutatingBrowserEvalExpression } from '@shared/browser-eval-policy'
 import { errorMessage } from '@shared/error-message'
 import { applySshSecretToHop } from '@shared/ssh-errors'
 import {
+  buildFolderPath,
   buildTestHopFromHost,
   describeHostForAgent,
   getHostAccounts,
@@ -131,7 +132,7 @@ const remoteTargetSchema = {
     .string()
     .optional()
     .describe(
-      'Opaque secret handle from request_secret. Use this for missing SSH passwords; never pass plaintext passwords.'
+      'Opaque secret handle from request_secret. Use this for missing SSH passwords or secure session input; never pass plaintext passwords.'
     ),
   connectTimeoutMs: z
     .number()
@@ -363,6 +364,22 @@ function summarizeUnifiedExecResult(result: UnifiedExecResult): string {
     `命令执行失败（exit ${result.exitCode ?? 'unknown'}）`,
     800
   )
+}
+
+function redactSecretText(text: string, secret: string): string {
+  if (!secret || !text || !text.includes(secret)) return text
+  return text.split(secret).join('••••••')
+}
+
+function redactSecretFromExecResult(result: UnifiedExecResult, secret: string): UnifiedExecResult {
+  return {
+    ...result,
+    output: redactSecretText(result.output, secret),
+    ...(result.stderr !== undefined
+      ? { stderr: redactSecretText(result.stderr, secret) }
+      : {}),
+    ...(result.error !== undefined ? { error: redactSecretText(result.error, secret) } : {})
+  }
 }
 
 function toToolError(error: unknown): ToolFailure {
@@ -703,7 +720,7 @@ export function createAgentTools(
     ? {
         request_secret: tool({
           description:
-            'Ask the user to enter a password in a secure password dialog. The value is submitted directly to the main process and is never returned to you, stored in conversation messages, database records, AI debug logs, or audit logs. The tool returns an opaque secretId handle; pass it as secretId to authorized remote tools (exec_command, test_host_connection, SFTP tools, create_port_forward). Never ask the user to type a password in chat and never put plaintext passwords in tool arguments.',
+            'Ask the user to enter a password in a secure password dialog. The value is submitted directly to the main process and is never returned to you, stored in conversation messages, database records, AI debug logs, or audit logs. The tool returns an opaque secretId handle; pass it as secretId to authorized remote tools (exec_command, test_host_connection, SFTP tools, create_port_forward), or to write_stdin to securely answer an interactive password prompt such as sudo in an existing command session. Never ask the user to type a password in chat and never put plaintext passwords in tool arguments.',
           inputSchema: z.object({
             title: z
               .string()
@@ -722,7 +739,9 @@ export function createAgentTools(
               .string()
               .min(1)
               .optional()
-              .describe('Target or jump host ID this password is for. Recommended.'),
+              .describe(
+                'Target or jump host ID this password is for. Required for remote SSH auth or remote command-session prompts; omit for local-machine prompts such as local sudo.'
+              ),
             username: z
               .string()
               .trim()
@@ -924,41 +943,93 @@ export function createAgentTools(
   const hostTools: ToolSet = {
     list_hosts: tool({
       description:
-        'List all configured hosts with addresses, accounts (without passwords), jump chains, notes, and whether each host is currently authorized for remote execution in this conversation. Host aliases, notes, and group names are user-defined labels only, not evidence of host role or installed software. If a required host is not authorized, call request_resource_authorization before using it.',
+        'List all configured hosts with lightweight identity and group info only: id, alias, folder, pin state, and whether each host is currently authorized for remote execution in this conversation. This tool intentionally omits addresses, accounts, jump chains, and notes to keep output small; call get_host_details with a hostId when you need that connection configuration for a specific host. Host aliases and group names are user-defined labels only, not evidence of host role or installed software. If a required host is not authorized, call request_resource_authorization before using it.',
       inputSchema: z.object({}),
       execute: async (_input, { toolCallId, abortSignal }) => {
         const result = await executor.runGated({
           toolName: 'list_hosts',
           toolCallId,
           abortSignal,
-          action: '读取主机与连接配置列表',
+          action: '读取主机名称与分组列表',
           reason: '检查当前可管理主机与授权范围',
           category: 'readonly',
           hostAlias: '主机资产',
           audit: false,
           execute: async () => {
             const allHosts = executor.listAllHosts()
+            const folders = executor.deps.db.listFolders()
+            const folderLookup = new Map(folders.map((folder) => [folder.id, folder]))
             const scope = executor.hostAccountScope
             return {
               ok: true,
               hosts: allHosts.map((host) => {
-                const summary = summarizeHost(
-                  host,
-                  allHosts,
-                  executor.isHostAuthorized(host.id)
-                )
                 const allowedAccountIds = scope?.[host.id]
-                return allowedAccountIds
-                  ? { ...summary, allowedAccountIds }
-                  : summary
+                return {
+                  id: host.id,
+                  alias: host.alias,
+                  folderId: host.folderId,
+                  folderPath: buildFolderPath(folderLookup, host.folderId, '未分组'),
+                  isPinned: host.isPinned,
+                  authorized: executor.isHostAuthorized(host.id),
+                  ...(allowedAccountIds ? { allowedAccountIds } : {})
+                }
               }),
-              folders: executor.deps.db.listFolders(),
+              folders: folders.map((folder) => ({
+                id: folder.id,
+                name: folder.name,
+                parentId: folder.parentId
+              })),
               authorizedHostIds: allHosts
                 .filter((host) => executor.isHostAuthorized(host.id))
                 .map((host) => host.id)
             }
           },
           summarize: (value) => `共 ${value.hosts.length} 台主机`
+        })
+        return result
+      }
+    }),
+    get_host_details: tool({
+      description:
+        'Get full connection configuration for a single host: addresses, accounts (without passwords or private keys), jump chains, notes, default connection mode, folder, pin state, and authorization status. Call list_hosts first to find the hostId, then fetch details only for the hosts you actually need to inspect so tool output stays small and avoids truncation.',
+      inputSchema: z.object({
+        hostId: z.string().min(1).describe('Host ID returned by list_hosts.')
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const result = await executor.runGated({
+          toolName: 'get_host_details',
+          toolCallId,
+          abortSignal,
+          action: '读取主机连接与账号详情',
+          reason: '按需查看指定主机的地址、账号、跳板与备注配置',
+          category: 'readonly',
+          hostAlias: '主机资产',
+          audit: false,
+          execute: async () => {
+            const allHosts = executor.listAllHosts()
+            const host = allHosts.find((item) => item.id === input.hostId)
+            if (!host) {
+              return {
+                ok: false,
+                error: `主机不存在：${input.hostId}。请先调用 list_hosts 查看可用主机。`
+              } satisfies ToolFailure
+            }
+            const folders = executor.deps.db.listFolders()
+            const folderLookup = new Map(folders.map((folder) => [folder.id, folder]))
+            const allowedAccountIds = executor.hostAccountScope?.[host.id]
+            return {
+              ok: true,
+              host: {
+                ...summarizeHost(host, allHosts, executor.isHostAuthorized(host.id)),
+                folderPath: buildFolderPath(folderLookup, host.folderId, '未分组'),
+                ...(allowedAccountIds ? { allowedAccountIds } : {})
+              }
+            }
+          },
+          summarize: (value) =>
+            value.ok && 'host' in value
+              ? `读取主机「${value.host.alias}」详情`
+              : '读取主机详情失败'
         })
         return result
       }
@@ -2727,7 +2798,7 @@ export function createAgentTools(
     }),
     write_stdin: tool({
       description:
-        'Write characters to a running exec_command session (local or remote), or poll for newly produced output when chars is empty. Include "\\n" to submit a line or pass "\\x03" to send Ctrl+C. Local and remote input follow the same approval policy.',
+        'Write characters to a running exec_command session (local or remote), or poll for newly produced output when chars is empty. Include "\\n" to submit a line or pass "\\x03" to send Ctrl+C. To answer an interactive password prompt such as sudo without exposing the password, pass secretId from request_secret with chars empty and mode raw: the main process writes the stored password followed by Enter directly to the session stdin, never returning it to you or storing it in messages, audit, or logs. Local and remote input follow the same approval policy.',
       inputSchema: z.object({
         sessionId: z.string().min(1),
         mode: z.enum(SHELL_INPUT_MODES).optional().describe(
@@ -2737,6 +2808,14 @@ export function createAgentTools(
           .string()
           .default('')
           .describe('Input characters to send (e.g. "yes\\n" or "\\x03"). Leave empty to poll output.'),
+        secretId: z
+          .string()
+          .trim()
+          .min(1)
+          .optional()
+          .describe(
+            'Opaque secretId from request_secret. When set, writes the stored password followed by Enter directly to the session stdin; chars must be empty and mode must be raw. Use this for interactive sudo/password prompts.'
+          ),
         yieldMs: z
           .number()
           .int()
@@ -2756,19 +2835,45 @@ export function createAgentTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const session = requireOwnedExecSession(executor, input.sessionId)
         if (isFailure(session)) return session
-        const chars = input.chars ?? ''
+        const rawChars = input.chars ?? ''
         const mode = input.mode ?? 'raw'
+        const hasSecret = Boolean(input.secretId?.trim())
+        if (hasSecret && rawChars.length > 0) {
+          return {
+            ok: false,
+            error: 'secretId 与 chars 不能同时使用；安全提交密码时请将 chars 留空。'
+          } satisfies ToolFailure
+        }
+        if (hasSecret && mode !== 'raw') {
+          return {
+            ok: false,
+            error: '安全提交密码仅支持 raw 模式。'
+          } satisfies ToolFailure
+        }
+        const secret = executor.resolveSecretForStdin(
+          input.secretId,
+          session.kind === 'remote' ? session.hostId : undefined
+        )
+        if (isFailure(secret)) return secret
+        const secretPassword = secret.password
+        const chars = secretPassword !== undefined ? `${secretPassword}\n` : rawChars
         const isPollOnly = chars.length === 0
         const target = '（' + session.hostAlias + ' · ' + session.sessionId + '）'
         const interrupt = mode === 'raw' && chars === '\x03'
         const operation = { code: '执行 Python 源码', paste: '粘贴文本', raw: '发送交互输入' }[mode]
         const reason = input.reason?.trim() ||
-          (isPollOnly ? '轮询运行中的命令输出' : interrupt ? '向运行中的命令发送 Ctrl+C' : operation)
+          (secretPassword !== undefined
+            ? '向交互式密码提示安全提交已保存的密码'
+            : isPollOnly
+              ? '轮询运行中的命令输出'
+              : interrupt
+                ? '向运行中的命令发送 Ctrl+C'
+                : operation)
         const manager = session.kind === 'remote' ? sshManager : localShellManager
         const shellReview = isPollOnly ? undefined : prepareShellReview({
           command: session.command,
           recentOutput: manager.getExecSessionTail(session.sessionId),
-          input: chars,
+          input: secretPassword !== undefined ? '[安全密码]' : chars,
           hostAlias: session.hostAlias,
           goal: executor.deps.userGoal,
           reason
@@ -2777,7 +2882,9 @@ export function createAgentTools(
         let action = operation + target + '\n' + reviewed
         if (isPollOnly) action = '读取命令会话输出' + target
         else if (interrupt) action = '中断命令会话' + target
-        else if (mode === 'raw') {
+        else if (secretPassword !== undefined) {
+          action = '向 ' + session.hostAlias + ' 会话 ' + session.sessionId + ' 安全输入密码'
+        } else if (mode === 'raw') {
           action = '向 ' + session.hostAlias + ' 会话 ' + session.sessionId + ' 输入：' + previewInput(reviewed)
         }
 
@@ -2786,7 +2893,9 @@ export function createAgentTools(
           toolCallId,
           abortSignal,
           action,
-          ...(!isPollOnly && mode !== 'code' ? { commandText: chars } : {}),
+          ...(!isPollOnly && mode !== 'code' && secretPassword === undefined
+            ? { commandText: chars }
+            : {}),
           shellReview,
           reason: shellReview?.reason ?? reason,
           category: isPollOnly ? 'readonly' : 'mutation',
@@ -2795,15 +2904,26 @@ export function createAgentTools(
           ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
           hostAlias: session.hostAlias,
           audit: !isPollOnly,
-          execute: async (onOutput) =>
-            manager.writeExecStdin(session.sessionId, chars, {
+          execute: async (onOutput) => {
+            const safeOutput =
+              secretPassword !== undefined
+                ? (stream: 'stdout' | 'stderr', text: string) =>
+                    onOutput(stream, redactSecretText(text, secretPassword))
+                : onOutput
+            const result = await manager.writeExecStdin(session.sessionId, chars, {
               mode,
               abortSignal,
               reviewedCode: mode === 'code' ? shellReview?.input : undefined,
+              sensitiveInput: secretPassword !== undefined,
+              ...(secretPassword !== undefined ? { redactSecret: secretPassword } : {}),
               yieldMs: input.yieldMs,
               maxChars: input.maxChars,
-              onOutput
-            }),
+              onOutput: safeOutput
+            })
+            return secretPassword !== undefined
+              ? redactSecretFromExecResult(result, secretPassword)
+              : result
+          },
           summarize: summarizeUnifiedExecResult
         })
       }

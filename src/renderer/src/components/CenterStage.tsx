@@ -119,7 +119,7 @@ import { SessionSummaryButton } from './SessionSummaryButton'
 import { AiDebugTool } from './AiDebugTool'
 import { TaskActivity } from './TaskActivity'
 import { UserChoiceCard } from './UserChoiceCard'
-import { SecretPromptModal, SecretRequestCard } from './SecretRequest'
+import { SecretPromptPanel, SecretRequestCard } from './SecretRequest'
 import { VirtualMessageList } from './VirtualMessageList'
 import { useDismissable } from '../hooks/useDismissable'
 import { getBridge } from '../state/bridge'
@@ -845,7 +845,12 @@ export function CenterStage({
       ) {
         return
       }
-      textareaRef.current?.focus({ preventScroll: true })
+      const el = textareaRef.current
+      if (!el) return
+      el.focus({ preventScroll: true })
+      const end = el.value.length
+      el.setSelectionRange(end, end)
+      setCaretPos(end)
     })
     return () => cancelAnimationFrame(frame)
   }, [composerFocusSignal])
@@ -2076,6 +2081,27 @@ export function CenterStage({
         onCopyCommand={handleCopyCommand}
         onOpenHostShell={onOpenHostShell}
       />
+      <SecretPromptPanel
+        part={pendingSecretRequest?.part ?? null}
+        onSubmit={(value) =>
+          pendingSecretRequest
+            ? onRespondSecret(
+                pendingSecretRequest.messageId,
+                pendingSecretRequest.part.toolCallId,
+                { value }
+              )
+            : Promise.resolve({ accepted: false, error: '该密码请求已失效。' })
+        }
+        onCancel={() =>
+          pendingSecretRequest
+            ? onRespondSecret(
+                pendingSecretRequest.messageId,
+                pendingSecretRequest.part.toolCallId,
+                { cancelled: true }
+              )
+            : undefined
+        }
+      />
 
       {/* Clean Codex floating composer without upper host/folder shelf */}
       <div className="shrink-0 px-3 pb-3 pt-1.5 @[480px]:px-6 @[480px]:pb-4" ref={composerAreaRef}>
@@ -3238,27 +3264,6 @@ export function CenterStage({
           </div>
         </div>
       </div>
-      <SecretPromptModal
-        part={pendingSecretRequest?.part ?? null}
-        onSubmit={(value) =>
-          pendingSecretRequest
-            ? onRespondSecret(
-                pendingSecretRequest.messageId,
-                pendingSecretRequest.part.toolCallId,
-                { value }
-              )
-            : Promise.resolve({ accepted: false, error: '该密码请求已失效。' })
-        }
-        onCancel={() =>
-          pendingSecretRequest
-            ? onRespondSecret(
-                pendingSecretRequest.messageId,
-                pendingSecretRequest.part.toolCallId,
-                { cancelled: true }
-              )
-            : undefined
-        }
-      />
       <ImageLightbox image={imagePreview} onClose={() => setImagePreview(null)} />
     </main>
   )

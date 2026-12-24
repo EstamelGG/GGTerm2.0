@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  ensureMetricHostSelected,
   getDefaultMetricHostIds,
   parseMetricsSelectionStore,
   resolveVisibleMetricHosts,
@@ -32,6 +33,17 @@ test('renders only explicitly selected hosts in host order, including an empty s
   ])
   assert.deepEqual(resolveVisibleMetricHosts([HOSTS[0]], []), [])
   assert.deepEqual(resolveVisibleMetricHosts(HOSTS, ['host-missing']), [])
+})
+
+test('reopening a deleted host card adds it back to the selection', () => {
+  const afterDelete = ['host-a'].filter((id) => id !== 'host-b')
+  const reopened = ensureMetricHostSelected(afterDelete, 'host-b')
+  assert.deepEqual(reopened, ['host-a', 'host-b'])
+  assert.deepEqual(resolveVisibleMetricHosts(HOSTS, reopened), [HOSTS[0], HOSTS[1]])
+  assert.equal(ensureMetricHostSelected(reopened, 'host-a'), reopened)
+
+  const fromEmpty = ensureMetricHostSelected([], 'host-c')
+  assert.deepEqual(resolveVisibleMetricHosts(HOSTS, fromEmpty), [HOSTS[2]])
 })
 
 test('persisted selection store tolerates malformed or stale data', () => {

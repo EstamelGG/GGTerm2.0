@@ -15,6 +15,7 @@ export interface ManagedShellSession {
   readonly createdAt: number
   writeInput(data: string): Promise<void>
   readRaw(waitMs?: number, maxChars?: number): Promise<ShellSessionOutput>
+  measureLatency?(): Promise<number>
   resize(cols: number, rows: number): void
   close(): void
   isClosed(): boolean
