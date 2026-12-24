@@ -53,13 +53,15 @@ function VerticalScrollPreview({
   maxHeight,
   previewKey,
   label,
-  fadeColor = 'var(--bg-elevated)'
+  fadeColor = 'var(--bg-elevated)',
+  fillAvailable = false
 }: {
   children: ReactNode
-  maxHeight: string
+  maxHeight?: string
   previewKey: string
   label: string
   fadeColor?: string
+  fillAvailable?: boolean
 }) {
   const scrollRef = useRef<HTMLDivElement>(null)
   const [fade, setFade] = useState({ top: false, bottom: false })
@@ -93,14 +95,20 @@ function VerticalScrollPreview({
   }, [previewKey])
 
   return (
-    <div className="relative min-w-0">
+    <div
+      className={`relative min-w-0 ${
+        fillAvailable ? 'flex min-h-0 flex-1 flex-col' : ''
+      }`}
+    >
       <div
         ref={scrollRef}
         role="region"
         aria-label={label}
         tabIndex={0}
-        className="subagent-text-preview overflow-y-auto overscroll-y-auto pr-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-        style={{ maxHeight }}
+        className={`subagent-text-preview overflow-y-auto overscroll-y-auto pr-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+          fillAvailable ? 'min-h-0 flex-1' : ''
+        }`}
+        style={fillAvailable ? undefined : { maxHeight }}
       >
         {children}
       </div>
@@ -473,7 +481,7 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
               className="pointer-events-none absolute left-0 top-0 h-[18px] w-7 overflow-visible"
             >
               <path
-                d="M1 0V8C1 13.5 5 18 10.5 18H28"
+                d="M1 9C1 14 5 18 10.5 18H28"
                 fill="none"
                 stroke={tone}
                 strokeWidth="2"
@@ -499,8 +507,12 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
   )
 
   return (
-    <div className="@container w-full min-w-0 px-3 py-3 @[560px]:px-4 @[560px]:py-4">
-      <header className="flex items-center gap-3 px-1.5 pb-3">
+    <div
+      className={`@container flex w-full min-w-0 flex-col px-3 py-3 @[560px]:px-4 @[560px]:py-4 ${
+        stepsExpanded ? 'h-full min-h-0' : ''
+      }`}
+    >
+      <header className="flex shrink-0 items-center gap-3 px-1.5 pb-3">
         <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)] shadow-[var(--shadow-inline-card)]">
           <SubAgentGlyph variant={variant} size={19} />
         </span>
@@ -522,17 +534,24 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
         </div>
       </header>
 
-      <div className="overflow-hidden rounded-[20px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-4 shadow-[var(--shadow-inline-card)] @[560px]:px-5 @[560px]:py-5">
-        <div className="relative min-w-0">
+      <div
+        className={`overflow-hidden rounded-[20px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-4 shadow-[var(--shadow-inline-card)] @[560px]:px-5 @[560px]:py-5 ${
+          stepsExpanded ? 'flex min-h-0 flex-1 flex-col' : ''
+        }`}
+      >
+        <div
+          className={`relative min-w-0 ${
+            stepsExpanded ? 'flex min-h-0 flex-1 flex-col' : ''
+          }`}
+        >
           <span
             aria-hidden="true"
             className="absolute bottom-2 left-[7px] top-[9px] w-0.5 rounded-full"
             style={{
-              backgroundColor:
-                'color-mix(in srgb, var(--ink-secondary) 24%, transparent)'
+              backgroundColor: 'var(--status-ok-dot)'
             }}
           />
-          <section className="relative">
+          <section className="relative shrink-0">
             <button
               type="button"
               aria-expanded={taskExpanded}
@@ -578,7 +597,12 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
           </section>
 
           {run.steps.length > 0 && (
-            <section className="relative mt-4" aria-label="执行步骤">
+            <section
+              className={`relative mt-4 ${
+                stepsExpanded ? 'flex min-h-0 flex-1 flex-col' : ''
+              }`}
+              aria-label="执行步骤"
+            >
               {stepsCanExpand ? (
                 <button
                   type="button"
@@ -612,7 +636,7 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
 
               {stepsExpanded ? (
                 <VerticalScrollPreview
-                  maxHeight="264px"
+                  fillAvailable
                   previewKey={run.steps
                     .map((step) => `${step.id}:${step.status}:${step.label}`)
                     .join('\n')}
@@ -628,7 +652,7 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
         </div>
       </div>
 
-      <footer className="mt-3 flex flex-wrap items-center gap-2 px-1.5">
+      <footer className="mt-3 flex shrink-0 flex-wrap items-center gap-2 px-1.5">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <div className="min-w-[64px]">
             <div className="text-[10.5px] text-[var(--ink-secondary)]">用时</div>
