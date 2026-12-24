@@ -467,11 +467,19 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
             title={step.label}
             className="relative flex min-h-9 min-w-0 items-center gap-2.5 pl-7 pr-1"
           >
-            <span
+            <svg
               aria-hidden="true"
-              className="absolute left-0 top-[17px] h-[15px] w-[25px] rounded-bl-[13px] border-b border-l"
-              style={{ borderColor: tone }}
-            />
+              viewBox="0 0 28 18"
+              className="pointer-events-none absolute left-0 top-0 h-[18px] w-7 overflow-visible"
+            >
+              <path
+                d="M1 0V8C1 13.5 5 18 10.5 18H28"
+                fill="none"
+                stroke={tone}
+                strokeWidth="2"
+                strokeLinecap="round"
+              />
+            </svg>
             <StepStatusIcon status={step.status} runFailed={run.status === 'failed'} />
             <span className="min-w-0 flex-1 select-text truncate text-[13.5px] font-medium text-[var(--ink-primary)]">
               {step.label}
@@ -518,7 +526,11 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
         <div className="relative min-w-0">
           <span
             aria-hidden="true"
-            className="absolute bottom-2 left-[7px] top-[9px] w-px bg-[var(--border-hairline)]"
+            className="absolute bottom-2 left-[7px] top-[9px] w-0.5 rounded-full"
+            style={{
+              backgroundColor:
+                'color-mix(in srgb, var(--ink-secondary) 24%, transparent)'
+            }}
           />
           <section className="relative">
             <button
