@@ -154,8 +154,18 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
         label: '外观',
         icon: SunIcon,
         keywords:
-          '主题 外观 浅色 深色 自动 跟随系统 强调色 颜色 字号 字体 动画 视觉风格 界面与动效 theme appearance accent font',
-        settingNames: ['颜色模式', '主题', '强调色', '背景', '前景', '字体', '界面字号', '减少动态效果']
+          '主题 外观 浅色 深色 自动 跟随系统 强调色 颜色 字号 字体 动画 视觉风格 RGB 主题色 光效 界面与动效 theme appearance accent font',
+        settingNames: [
+          '颜色模式',
+          '主题',
+          '强调色',
+          '背景',
+          '前景',
+          '字体',
+          '界面字号',
+          'RGB 动效',
+          '减少动态效果'
+        ]
       },
       {
         id: 'editor',
@@ -1165,7 +1175,8 @@ export function SettingsContent({
     settings.accentColor !== 'blue' ||
     settings.fontFamily !== 'system' ||
     settings.fontSize !== 'standard' ||
-    settings.reduceMotion
+    settings.reduceMotion ||
+    !settings.rgbEffects
 
   const themePresetOptions: SelectOption[] = THEME_PRESETS.map((preset) => ({
     value: preset.value,
@@ -1210,7 +1221,8 @@ export function SettingsContent({
       customAccentColor: DEFAULT_CUSTOM_ACCENT,
       fontFamily: 'system',
       fontSize: 'standard',
-      reduceMotion: false
+      reduceMotion: false,
+      rgbEffects: true
     })
   }
 
@@ -1349,6 +1361,17 @@ export function SettingsContent({
               )
             })}
           </div>
+        </SettingRow>
+
+        <SettingRow
+          title="RGB 动效"
+          description="输入框和网页 Agent 操作使用动态 RGB 光效；关闭后改用当前主题的强调色。"
+        >
+          <ToggleSwitch
+            checked={settings.rgbEffects}
+            onChange={(next) => void onSave({ rgbEffects: next })}
+            label="RGB 动效"
+          />
         </SettingRow>
 
         <SettingRow

@@ -264,7 +264,7 @@ const TAB_GAP = 2
 const TAB_CLOSE_ANIMATION_MS = 180
 const METRIC_CARD_REMOVE_ANIMATION_MS = 220
 
-const METRIC_TREND_SLOTS = 120
+const METRIC_TREND_SLOTS = 180
 const EMPTY_METRIC_HOST_SELECTION: string[] = []
 
 function BrowserTabFavicon({
@@ -404,6 +404,44 @@ function buildSparkAreaPath(
   return `${line} L${lastX},${height} L${firstX},${height} Z`
 }
 
+interface VisibleTrendPeak {
+  x: number
+  y: number
+  value: number
+  color: string
+}
+
+function findVisibleTrendPeak(
+  seriesList: ReadonlyArray<{ values: number[]; color: string }>,
+  maxValue: number,
+  totalSlots: number,
+  width: number,
+  height: number
+): VisibleTrendPeak | null {
+  const padY = 4
+  const usableHeight = height - padY * 2
+  const scaleMax = Math.max(0.0001, maxValue)
+  let peak: VisibleTrendPeak | null = null
+
+  for (const series of seriesList) {
+    const visible = series.values.slice(-totalSlots)
+    const offset = totalSlots - visible.length
+    visible.forEach((value, index) => {
+      if (!Number.isFinite(value) || (peak !== null && value <= peak.value)) return
+      const clamped = Math.max(0, Math.min(scaleMax, value))
+      const slot = Math.max(0, Math.min(totalSlots - 1, offset + index))
+      peak = {
+        x: (slot / Math.max(1, totalSlots - 1)) * width,
+        y: height - padY - (clamped / scaleMax) * usableHeight,
+        value,
+        color: series.color
+      }
+    })
+  }
+
+  return peak
+}
+
 function formatThroughput(mbps?: number): string {
   if (mbps === undefined || !Number.isFinite(mbps)) return '--'
   if (mbps <= 0) return '0 B/s'
@@ -489,20 +527,35 @@ function MetricTrendChart({
         ? netTxSeries
         : diskWriteSeries
   const hasData = primarySeries.length > 0 || secondarySeries.length > 0
-  const rawPeak = Math.max(0, ...primarySeries, ...secondarySeries)
+  const visiblePrimarySeries = primarySeries.slice(-METRIC_TREND_SLOTS)
+  const visibleSecondarySeries = secondarySeries.slice(-METRIC_TREND_SLOTS)
+  const rawPeak = Math.max(0, ...visiblePrimarySeries, ...visibleSecondarySeries)
   const scaleMax =
     mode === 'performance' ? 100 : Math.max(0.05, rawPeak * 1.15)
-  const peakLabel = hasData
+  const peak = findVisibleTrendPeak(
+    [
+      { values: primarySeries, color: METRIC_GREEN },
+      { values: secondarySeries, color: METRIC_RED }
+    ],
+    scaleMax,
+    METRIC_TREND_SLOTS,
+    280,
+    58
+  )
+  const peakValueLabel = peak
     ? mode === 'performance'
-      ? `${Math.round(rawPeak)}%`
-      : formatThroughput(rawPeak)
-    : '--'
+      ? `${Math.round(peak.value)}%`
+      : formatThroughput(peak.value)
+    : ''
   const ariaLabel =
     mode === 'performance'
       ? `${hostAlias} CPU 与内存使用率趋势图`
       : mode === 'network'
         ? `${hostAlias} 网络上下行速率趋势图`
         : `${hostAlias} 磁盘读写速率趋势图`
+  const chartAriaLabel = peak
+    ? `${ariaLabel}，15 分钟内峰值 ${peakValueLabel}`
+    : ariaLabel
 
   const safeHostKey = hostId.replace(/[^a-zA-Z0-9_-]/g, '')
   const primaryGradientId = `metric-primary-${safeHostKey}-${mode}`
@@ -565,14 +618,14 @@ function MetricTrendChart({
           )}
         </div>
         <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
-          10m · 峰值 {peakLabel}
+          15m
         </span>
       </div>
 
       <div className="mt-0.5 flex items-stretch gap-2">
         <div
           key={`${safeHostKey}-${mode}`}
-          className="metric-trend-chart-enter min-w-0 flex-1"
+          className="metric-trend-chart-enter relative min-w-0 flex-1"
         >
           {hasData ? (
             <svg
@@ -580,7 +633,7 @@ function MetricTrendChart({
               preserveAspectRatio="none"
               className="block h-[58px] w-full"
               role="img"
-              aria-label={ariaLabel}
+              aria-label={chartAriaLabel}
             >
               <defs>
                 <linearGradient
@@ -667,11 +720,52 @@ function MetricTrendChart({
                 strokeLinejoin="round"
                 vectorEffect="non-scaling-stroke"
               />
+              {peak && (
+                <line
+                  x1={peak.x}
+                  y1="4"
+                  x2={peak.x}
+                  y2="54"
+                  stroke={peak.color}
+                  strokeWidth="1"
+                  strokeDasharray="3 3"
+                  opacity="0.72"
+                  vectorEffect="non-scaling-stroke"
+                />
+              )}
             </svg>
           ) : (
             <div className="flex h-[58px] items-center justify-center rounded-md border border-dashed border-[var(--border-hairline)] text-[10.5px] text-[var(--ink-secondary)]">
               暂无磁盘读写采样
             </div>
+          )}
+          {peak && (
+            <>
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute z-10 h-[5px] w-[5px] -translate-x-1/2 -translate-y-1/2 rounded-full border border-[var(--bg-elevated)]"
+                style={{
+                  left: `${(peak.x / 280) * 100}%`,
+                  top: `${(peak.y / 58) * 100}%`,
+                  backgroundColor: peak.color
+                }}
+              />
+              <span
+                aria-hidden="true"
+                className="pointer-events-none absolute top-0 z-10 whitespace-nowrap rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 px-1 py-[1px] font-mono text-[9px] font-medium leading-none tabular-nums shadow-[var(--shadow-inline-card)]"
+                style={{
+                  left:
+                    peak.x > 280 * 0.55
+                      ? `calc(${(peak.x / 280) * 100}% - 3px)`
+                      : `calc(${(peak.x / 280) * 100}% + 3px)`,
+                  transform:
+                    peak.x > 280 * 0.55 ? 'translateX(-100%)' : undefined,
+                  color: peak.color
+                }}
+              >
+                峰值 {peakValueLabel}
+              </span>
+            </>
           )}
         </div>
         <div

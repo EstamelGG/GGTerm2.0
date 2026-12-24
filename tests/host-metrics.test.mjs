@@ -167,6 +167,51 @@ test('computes warm-start deltas from previous counters and appends rolling seri
   assert.deepEqual(second.snapshot.diskWriteSeries, [0, 1])
 })
 
+test('keeps a 15-minute rolling window for every trend series', () => {
+  const raw = [
+    '===STAT1===',
+    'cpu  1000 0 500 8500 0 0 0 0',
+    '===NET1===',
+    '  eth0: 1048576 0 0 0 0 0 0 0 1048576 0 0 0 0 0 0 0',
+    '===DISK1===',
+    '   8 0 sda 100 0 2000 0 100 0 4000 0 0 0 0',
+    '===STAT===',
+    'cpu  1300 0 600 9100 0 0 0 0',
+    '===MEM===',
+    'MemTotal: 10000 kB',
+    'MemAvailable: 6000 kB',
+    '===NET===',
+    '  eth0: 1363149 0 0 0 0 0 0 0 2254438 0 0 0 0 0 0 0',
+    '===DISK===',
+    '   8 0 sda 110 0 3229 0 110 0 4614 0 0 0 0'
+  ].join('\n')
+
+  let counters = null
+  let snapshot = null
+  for (let index = 0; index < 190; index += 1) {
+    const result = parseHostMetricsOutput(
+      raw,
+      SAMPLE_HOST,
+      counters,
+      1_700_000_000_000 + index * 5_000
+    )
+    counters = result.nextCounters
+    snapshot = result.snapshot
+  }
+
+  for (const series of [
+    snapshot.cpuSeries,
+    snapshot.memorySeries,
+    snapshot.networkRxSeries,
+    snapshot.networkTxSeries,
+    snapshot.diskReadSeries,
+    snapshot.diskWriteSeries
+  ]) {
+    assert.equal(series.length, 180)
+    assert.ok(series.every((value) => Number.isFinite(value)))
+  }
+})
+
 test('builds cold vs warm probe commands and formats uptime cleanly', () => {
   assert.ok(buildHostMetricsProbeCommand(true).includes('===STAT1==='))
   assert.ok(!buildHostMetricsProbeCommand(false).includes('===STAT1==='))

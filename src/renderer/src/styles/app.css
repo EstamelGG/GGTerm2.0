@@ -2169,6 +2169,12 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   transform: translateZ(0);
 }
 
+:root[data-rgb-effects='false'] .composer-frame-running::before,
+:root[data-rgb-effects='false'] .browser-agent-lock-ring {
+  background: var(--accent);
+  animation: none;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .composer-frame-running::before,
   .browser-agent-lock-ring {

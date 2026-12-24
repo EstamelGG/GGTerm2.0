@@ -794,6 +794,7 @@ export interface AppSettings {
   fontFamily: FontFamily
   fontSize: FontSizeScale
   reduceMotion: boolean
+  rgbEffects: boolean
   defaultApprovalPolicy: ApprovalPolicy
   commandBlacklist: string[]
   selectedModelId: string

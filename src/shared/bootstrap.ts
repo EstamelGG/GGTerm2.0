@@ -10,6 +10,7 @@ export const DEFAULT_APP_SETTINGS: AppSettings = {
   fontFamily: 'system',
   fontSize: 'standard',
   reduceMotion: false,
+  rgbEffects: true,
   defaultApprovalPolicy: 'readonly-auto',
   commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST],
   selectedModelId: 'deepseek-v4-pro',

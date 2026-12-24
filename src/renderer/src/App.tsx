@@ -917,6 +917,7 @@ export function App() {
     root.dataset.fontSize = settings.fontSize
     root.dataset.fontFamily = settings.fontFamily
     root.dataset.reduceMotion = String(settings.reduceMotion)
+    root.dataset.rgbEffects = String(settings.rgbEffects)
     if (customAccent) {
       root.style.setProperty('--custom-accent', customAccent)
       root.style.setProperty('--custom-accent-ink', getReadableInk(customAccent))
@@ -953,6 +954,7 @@ export function App() {
     settings.fontFamily,
     settings.fontSize,
     settings.reduceMotion,
+    settings.rgbEffects,
     bridge
   ])
 

@@ -8,7 +8,8 @@ import type {
 } from '@shared/types'
 import type { SshManager, SshSftpOptions } from './ssh-manager'
 
-const MAX_TREND_SERIES_POINTS = 120
+// Five-second samples: 180 points cover the visible 15-minute trend window.
+const MAX_TREND_SERIES_POINTS = 180
 const COUNTER_FRESH_WINDOW_MS = 30_000
 const COLD_START_DELAY_SEC = 0.3
 const GPU_PROCESS_LIMIT = 5
