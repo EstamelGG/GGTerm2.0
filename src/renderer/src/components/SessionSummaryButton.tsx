@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState, type ReactNode } from 'react'
+import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import type {
   AuditLogEntry,
@@ -28,6 +28,7 @@ import {
   ListStatusIcon,
   SubAgentGlyph
 } from './Icons'
+import { Collapse } from './Collapse'
 
 interface SessionSummaryButtonProps {
   messages: ChatMessage[]
@@ -40,7 +41,6 @@ interface SessionSummaryButtonProps {
   auditLogs: AuditLogEntry[]
   onOpenHost: (hostId: string) => void
   onOpenUrl: (url: string) => void
-  onOpenAudit: () => void
   onOpenAuditEntry: (entryId: string) => void
   onOpenSubAgents: (subAgentId?: string) => void
 }
@@ -59,8 +59,7 @@ interface SummaryPage {
   host: string
 }
 
-const MAX_SUMMARY_COMMANDS = 5
-const MAX_VISIBLE_SUB_AGENTS = 5
+const MAX_VISIBLE_SUMMARY_ITEMS = 5
 
 function normalizeSummaryUrl(rawUrl: string): string | null {
   const normalized = parseStandaloneUrl(rawUrl)
@@ -105,6 +104,76 @@ function SummarySection({
   )
 }
 
+function SummaryOverflowButton({
+  remaining,
+  expanded,
+  onToggle
+}: {
+  remaining: number
+  expanded: boolean
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={expanded}
+      onClick={onToggle}
+      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+    >
+      <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
+        <ChevronDownIcon
+          size={11}
+          className={`transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`}
+        />
+      </span>
+      <span>{expanded ? '收起' : `显示其他${remaining}个`}</span>
+    </button>
+  )
+}
+
+function SummaryItemList<T>({
+  items,
+  getKey,
+  renderItem,
+  expanded,
+  onToggle
+}: {
+  items: readonly T[]
+  getKey: (item: T) => string
+  renderItem: (item: T, index: number) => ReactNode
+  expanded: boolean
+  onToggle: () => void
+}) {
+  const primaryItems = items.slice(0, MAX_VISIBLE_SUMMARY_ITEMS)
+  const extraItems = items.slice(MAX_VISIBLE_SUMMARY_ITEMS)
+
+  return (
+    <>
+      {primaryItems.map((item, index) => (
+        <Fragment key={getKey(item)}>{renderItem(item, index)}</Fragment>
+      ))}
+      {extraItems.length > 0 && (
+        <>
+          <Collapse open={expanded} lightweight unmountWhenClosed durationMs={200}>
+            <div className="space-y-0.5">
+              {extraItems.map((item, index) => (
+                <Fragment key={getKey(item)}>
+                  {renderItem(item, MAX_VISIBLE_SUMMARY_ITEMS + index)}
+                </Fragment>
+              ))}
+            </div>
+          </Collapse>
+          <SummaryOverflowButton
+            remaining={extraItems.length}
+            expanded={expanded}
+            onToggle={onToggle}
+          />
+        </>
+      )}
+    </>
+  )
+}
+
 export function SessionSummaryButton({
   messages,
   hosts,
@@ -116,12 +185,13 @@ export function SessionSummaryButton({
   auditLogs,
   onOpenHost,
   onOpenUrl,
-  onOpenAudit,
   onOpenAuditEntry,
   onOpenSubAgents
 }: SessionSummaryButtonProps) {
   const [open, setOpen] = useState(false)
-  const [visibleSubAgentCount, setVisibleSubAgentCount] = useState(MAX_VISIBLE_SUB_AGENTS)
+  const [expandedSummarySections, setExpandedSummarySections] = useState<Set<string>>(
+    () => new Set()
+  )
   const rootRef = useRef<HTMLDivElement>(null)
   const panelId = useId()
 
@@ -130,6 +200,21 @@ export function SessionSummaryButton({
     onDismiss: () => setOpen(false),
     ignoreRefs: [rootRef]
   })
+
+  useEffect(() => {
+    if (!open) {
+      setExpandedSummarySections((prev) => (prev.size === 0 ? prev : new Set()))
+    }
+  }, [open])
+
+  const toggleSummarySection = (sectionKey: string) => {
+    setExpandedSummarySections((prev) => {
+      const next = new Set(prev)
+      if (next.has(sectionKey)) next.delete(sectionKey)
+      else next.add(sectionKey)
+      return next
+    })
+  }
 
   const summary = useMemo(() => {
     const hostIds = new Set(selectedHostIds)
@@ -271,7 +356,7 @@ export function SessionSummaryButton({
       localFiles: Array.from(localFileSet),
       subAgents: recentSubAgents,
       commandCount: auditLogs.length,
-      recentCommands: auditLogs.slice(0, MAX_SUMMARY_COMMANDS)
+      commands: auditLogs
     }
   }, [
     messages,
@@ -285,14 +370,13 @@ export function SessionSummaryButton({
   ])
 
   const hasActivity = summary.commandCount > 0
-  const dynamicRowCount = summary.recentCommands.length
   const itemCount =
     summary.hosts.length +
     summary.pages.length +
     summary.localDirs.length +
     summary.localFiles.length +
     summary.subAgents.length +
-    dynamicRowCount
+    summary.commandCount
 
   return (
     <div ref={rootRef} className="relative">
@@ -331,125 +415,143 @@ export function SessionSummaryButton({
           <div className="max-h-[min(420px,calc(100dvh-120px))] divide-y divide-[var(--border-hairline)] overflow-y-auto pr-0.5">
             {summary.hosts.length > 0 && (
               <SummarySection title="主机" count={summary.hosts.length}>
-                {summary.hosts.map((host) => (
-                  <button
-                    key={host.id}
-                    type="button"
-                    onClick={() => {
-                      setOpen(false)
-                      onOpenHost(host.id)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                  >
-                    <HostNodeIcon
-                      size={14}
-                      className={`shrink-0 transition-colors ${
-                        host.isActive
-                          ? 'summary-host-active-icon'
-                          : 'text-[var(--ink-secondary)]'
-                      }`}
-                    />
-                    {host.isActive && <span className="sr-only">活跃中</span>}
-                    <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-primary)]">
-                      {host.alias}
-                      <span className="ml-1.5 font-mono text-[11.5px] font-normal text-[var(--ink-secondary)]">
-                        {host.address}
-                      </span>
-                    </span>
-                    {host.commandCount > 0 ? (
-                      <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-                        {host.commandCount} 次
-                      </span>
-                    ) : (
-                      <ChevronRightIcon
-                        size={12}
-                        className="shrink-0 text-[var(--ink-secondary)]"
+                <SummaryItemList
+                  items={summary.hosts}
+                  getKey={(host) => host.id}
+                  expanded={expandedSummarySections.has('hosts')}
+                  onToggle={() => toggleSummarySection('hosts')}
+                  renderItem={(host) => (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOpen(false)
+                        onOpenHost(host.id)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                    >
+                      <HostNodeIcon
+                        size={14}
+                        className={`shrink-0 transition-colors ${
+                          host.isActive
+                            ? 'summary-host-active-icon'
+                            : 'text-[var(--ink-secondary)]'
+                        }`}
                       />
-                    )}
-                  </button>
-                ))}
+                      {host.isActive && <span className="sr-only">活跃中</span>}
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-primary)]">
+                        {host.alias}
+                        <span className="ml-1.5 font-mono text-[11.5px] font-normal text-[var(--ink-secondary)]">
+                          {host.address}
+                        </span>
+                      </span>
+                      {host.commandCount > 0 ? (
+                        <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                          {host.commandCount} 次
+                        </span>
+                      ) : (
+                        <ChevronRightIcon
+                          size={12}
+                          className="shrink-0 text-[var(--ink-secondary)]"
+                        />
+                      )}
+                    </button>
+                  )}
+                />
               </SummarySection>
             )}
 
             {summary.pages.length > 0 && (
               <SummarySection title="网页" count={summary.pages.length}>
-                {summary.pages.map((page) => (
-                  <button
-                    key={page.url}
-                    type="button"
-                    title={page.url}
-                    onClick={() => {
-                      setOpen(false)
-                      onOpenUrl(page.url)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                  >
-                    <GlobeIcon
-                      size={14}
-                      className="shrink-0 text-[var(--ink-secondary)]"
-                    />
-                    <span
-                      className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]"
+                <SummaryItemList
+                  items={summary.pages}
+                  getKey={(page) => page.url}
+                  expanded={expandedSummarySections.has('pages')}
+                  onToggle={() => toggleSummarySection('pages')}
+                  renderItem={(page) => (
+                    <button
+                      type="button"
+                      title={page.url}
+                      onClick={() => {
+                        setOpen(false)
+                        onOpenUrl(page.url)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                     >
-                      {page.title}
-                    </span>
-                    <span
-                      className="max-w-[118px] shrink-0 truncate font-mono text-[11px] text-[var(--ink-secondary)]"
-                    >
-                      {page.host}
-                    </span>
-                  </button>
-                ))}
+                      <GlobeIcon
+                        size={14}
+                        className="shrink-0 text-[var(--ink-secondary)]"
+                      />
+                      <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]">
+                        {page.title}
+                      </span>
+                      <span className="max-w-[118px] shrink-0 truncate font-mono text-[11px] text-[var(--ink-secondary)]">
+                        {page.host}
+                      </span>
+                    </button>
+                  )}
+                />
               </SummarySection>
             )}
 
             {summary.localDirs.length > 0 && (
               <SummarySection title="本地目录" count={summary.localDirs.length}>
-                {summary.localDirs.map((dir) => (
-                  <div
-                    key={dir}
-                    title={dir}
-                    className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5"
-                  >
-                    <FolderIcon
-                      size={14}
-                      className="shrink-0 text-[var(--ink-secondary)]"
-                    />
-                    <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
-                      {dir}
-                    </span>
-                  </div>
-                ))}
+                <SummaryItemList
+                  items={summary.localDirs}
+                  getKey={(dir) => dir}
+                  expanded={expandedSummarySections.has('local-dirs')}
+                  onToggle={() => toggleSummarySection('local-dirs')}
+                  renderItem={(dir) => (
+                    <div
+                      title={dir}
+                      className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5"
+                    >
+                      <FolderIcon
+                        size={14}
+                        className="shrink-0 text-[var(--ink-secondary)]"
+                      />
+                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
+                        {dir}
+                      </span>
+                    </div>
+                  )}
+                />
               </SummarySection>
             )}
 
             {summary.localFiles.length > 0 && (
               <SummarySection title="本地文件" count={summary.localFiles.length}>
-                {summary.localFiles.map((file) => (
-                  <div
-                    key={file}
-                    title={file}
-                    className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5"
-                  >
-                    <FileTextIcon
-                      size={14}
-                      className="shrink-0 text-[var(--ink-secondary)]"
-                    />
-                    <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
-                      {file}
-                    </span>
-                  </div>
-                ))}
+                <SummaryItemList
+                  items={summary.localFiles}
+                  getKey={(file) => file}
+                  expanded={expandedSummarySections.has('local-files')}
+                  onToggle={() => toggleSummarySection('local-files')}
+                  renderItem={(file) => (
+                    <div
+                      title={file}
+                      className="flex min-w-0 items-center gap-2 rounded-xl px-2 py-1.5"
+                    >
+                      <FileTextIcon
+                        size={14}
+                        className="shrink-0 text-[var(--ink-secondary)]"
+                      />
+                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
+                        {file}
+                      </span>
+                    </div>
+                  )}
+                />
               </SummarySection>
             )}
 
             {summary.subAgents.length > 0 && (
               <SummarySection title="子代理" count={summary.subAgents.length}>
-                {summary.subAgents
-                  .slice(0, visibleSubAgentCount)
-                  .map((run, index) => (
+                <SummaryItemList
+                  items={summary.subAgents}
+                  getKey={(run) => run.id}
+                  expanded={expandedSummarySections.has('sub-agents')}
+                  onToggle={() => toggleSummarySection('sub-agents')}
+                  renderItem={(run, index) => (
                     <button
-                      key={run.id}
                       type="button"
                       title={run.title}
                       onClick={() => {
@@ -466,63 +568,42 @@ export function SessionSummaryButton({
                         {SUB_AGENT_STATUS_LABELS[run.status]}
                       </span>
                     </button>
-                  ))}
-                {summary.subAgents.length > visibleSubAgentCount && (
-                  <button
-                    type="button"
-                    onClick={() => setVisibleSubAgentCount(summary.subAgents.length)}
-                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <span className="inline-flex h-4 w-4 items-center justify-center" aria-hidden="true">
-                      <ChevronDownIcon size={11} />
-                    </span>
-                    <span>显示另外{summary.subAgents.length - visibleSubAgentCount}条</span>
-                  </button>
-                )}
+                  )}
+                />
               </SummarySection>
             )}
 
             {hasActivity && (
-              <SummarySection title="动态" count={dynamicRowCount}>
-                {summary.recentCommands.map((entry) => (
-                  <button
-                    key={entry.id}
-                    type="button"
-                    title={entry.summary || entry.command}
-                    onClick={() => {
-                      setOpen(false)
-                      onOpenAuditEntry(entry.id)
-                    }}
-                    className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                  >
-                    <CommandTraceIcon
-                      size={13}
-                      className="shrink-0 text-[var(--ink-secondary)]"
-                      style={{ color: getAuditStatusColor(entry) }}
-                    />
-                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-primary)]">
-                      {entry.summary || entry.command}
-                    </span>
-                    <span className="max-w-[72px] shrink-0 truncate text-[11px] text-[var(--ink-secondary)]">
-                      {entry.hostAlias}
-                    </span>
-                  </button>
-                ))}
-
-                {summary.commandCount > MAX_SUMMARY_COMMANDS && (
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setOpen(false)
-                      onOpenAudit()
-                    }}
-                    className="ml-5 flex w-[calc(100%-1.25rem)] items-center gap-1 rounded-lg py-1.5 pl-2 pr-2 text-left text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    <span>显示另外{summary.commandCount - summary.recentCommands.length}条</span>
-                    <ChevronRightIcon size={11} className="shrink-0" />
-                  </button>
-                )}
-
+              <SummarySection title="动态" count={summary.commandCount}>
+                <SummaryItemList
+                  items={summary.commands}
+                  getKey={(entry) => entry.id}
+                  expanded={expandedSummarySections.has('commands')}
+                  onToggle={() => toggleSummarySection('commands')}
+                  renderItem={(entry) => (
+                    <button
+                      type="button"
+                      title={entry.summary || entry.command}
+                      onClick={() => {
+                        setOpen(false)
+                        onOpenAuditEntry(entry.id)
+                      }}
+                      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+                    >
+                      <CommandTraceIcon
+                        size={13}
+                        className="shrink-0 text-[var(--ink-secondary)]"
+                        style={{ color: getAuditStatusColor(entry) }}
+                      />
+                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-primary)]">
+                        {entry.summary || entry.command}
+                      </span>
+                      <span className="max-w-[72px] shrink-0 truncate text-[11px] text-[var(--ink-secondary)]">
+                        {entry.hostAlias}
+                      </span>
+                    </button>
+                  )}
+                />
               </SummarySection>
             )}
           </div>

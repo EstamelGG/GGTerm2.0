@@ -1760,7 +1760,6 @@ export function CenterStage({
             auditLogs={auditLogs}
             onOpenHost={onOpenHostShell}
             onOpenUrl={onOpenUrl}
-            onOpenAudit={() => onOpenAuditDrawer()}
             onOpenAuditEntry={onOpenAuditEntry}
             onOpenSubAgents={(subAgentId) => onOpenSubAgentsDrawer(subAgentId)}
           />
