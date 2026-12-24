@@ -1060,6 +1060,13 @@ export class AgentToolExecutor {
         ? this.getClosedExecOutcome(resultSessionId) ?? outcome
         : outcome
     const resultExitCode = effectiveOutcome.exitCode
+    const resultTty =
+      result &&
+      typeof result === 'object' &&
+      'tty' in result &&
+      typeof (result as { tty?: unknown }).tty === 'boolean'
+        ? (result as { tty: boolean }).tty
+        : undefined
     const summary =
       effectiveOutcome !== outcome
         ? effectiveOutcome.status === 'completed'
@@ -1122,7 +1129,9 @@ export class AgentToolExecutor {
           effectiveOutcome.status,
           auditOutput,
           durationMs,
-          options.toolName === 'exec_command' || options.toolName === 'write_stdin'
+          options.toolName === 'exec_command' ||
+          options.toolName === 'run_background_command' ||
+          options.toolName === 'write_stdin'
             ? finalExecSessionId
             : undefined,
           resultExitCode
@@ -1141,6 +1150,7 @@ export class AgentToolExecutor {
         ...(finalExecSessionId ? { execSessionId: finalExecSessionId } : {}),
         ...(partOutput ? { liveOutput: partOutput } : {}),
         ...(resultExitCode !== undefined ? { exitCode: resultExitCode } : {}),
+        ...(resultTty !== undefined ? { tty: resultTty } : {}),
         ...(effectiveOutcome.status === 'running' ? { background: true } : {})
       })
     } else if (executionPart) {
@@ -1150,6 +1160,7 @@ export class AgentToolExecutor {
         resultSummary: summaryForUi,
         ...(finalExecSessionId ? { execSessionId: finalExecSessionId } : {}),
         ...(resultExitCode !== undefined ? { exitCode: resultExitCode } : {}),
+        ...(resultTty !== undefined ? { tty: resultTty } : {}),
         ...(partOutput ? { liveOutput: partOutput } : {}),
         ...(effectiveOutcome.status === 'running' ? { background: true } : {})
       })

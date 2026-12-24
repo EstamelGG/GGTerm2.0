@@ -226,3 +226,166 @@ test('audit keeps non-zero probes as completed with exit code and updates backgr
   assert.equal(polled[0].exitCode, 3)
   assert.equal(new Set(audits.map(entry => entry.id)).size, 2)
 })
+
+test('finished exec sessions append an exit marker to the shell transcript', {
+  skip: process.platform === 'win32'
+}, async t => {
+  const load = await loadModules(t)
+  const { LocalShellManager } = await load('/src/main/local/local-shell-manager.ts')
+  const manager = new LocalShellManager()
+  t.after(() => manager.disposeAll())
+  const options = { shell: 'sh', tty: false, yieldMs: 200 }
+
+  const succeeded = await manager.execUnified('read line; printf done', options)
+  assert.ok(succeeded.sessionId)
+  await manager.writeExecStdin(succeeded.sessionId, 'ok\n')
+  const successView = manager.getExecSessionView(succeeded.sessionId)
+  assert.ok(successView)
+  assert.match(successView.transcript, /done[\s\S]*\[任务已结束 · 退出码 0\]\s*$/)
+
+  const failed = await manager.execUnified('read line; exit 3', options)
+  assert.ok(failed.sessionId)
+  await manager.writeExecStdin(failed.sessionId, 'ok\n')
+  const failedView = manager.getExecSessionView(failed.sessionId)
+  assert.ok(failedView)
+  assert.match(failedView.transcript, /\[任务已结束 · 退出码 3\]\s*$/)
+})
+
+test('interactive session snapshots exclude background tasks and non-tty commands', async t => {
+  const load = await loadModules(t)
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const db = new GGTermDatabase(':memory:')
+  t.after(() => db.close())
+  const base = {
+    kind: 'local',
+    hostId: '',
+    hostAlias: '本机',
+    command: 'demo',
+    cwd: '/tmp',
+    running: true,
+    exitCode: null,
+    transcript: '',
+    createdAt: Date.now(),
+    lastActivityAt: Date.now()
+  }
+  db.saveExecSessionSnapshot({
+    ...base,
+    sessionId: 'interactive-tty',
+    tty: true,
+    backgroundTask: false
+  })
+  db.saveExecSessionSnapshot({
+    ...base,
+    sessionId: 'background-tty',
+    tty: true,
+    backgroundTask: true
+  })
+  db.saveExecSessionSnapshot({
+    ...base,
+    sessionId: 'plain-command',
+    tty: false,
+    backgroundTask: false
+  })
+
+  assert.deepEqual(
+    db.listInteractiveExecSessionSnapshots().map((session) => session.sessionId),
+    ['interactive-tty']
+  )
+})
+
+test('background task snapshots preserve labels and terminal states', async t => {
+  const load = await loadModules(t)
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const db = new GGTermDatabase(':memory:')
+  t.after(() => db.close())
+  const base = {
+    kind: 'local',
+    hostId: '',
+    hostAlias: '本机',
+    command: 'python3 -m http.server 8080',
+    cwd: '/tmp',
+    tty: false,
+    backgroundTask: true,
+    transcript: 'serving',
+    createdAt: 100,
+    lastActivityAt: 200
+  }
+  db.saveExecSessionSnapshot({
+    ...base,
+    sessionId: 'background-running',
+    running: true,
+    state: 'running',
+    label: '临时 Web 服务',
+    exitCode: null
+  })
+  db.saveExecSessionSnapshot({
+    ...base,
+    sessionId: 'background-stopped',
+    running: false,
+    state: 'terminated',
+    label: '日志监听',
+    exitCode: null,
+    createdAt: 150,
+    lastActivityAt: 300
+  })
+  db.saveExecSessionSnapshot({
+    ...base,
+    sessionId: 'foreground',
+    backgroundTask: false,
+    running: true,
+    state: 'running',
+    exitCode: null
+  })
+
+  const snapshots = db.listBackgroundTaskSnapshots()
+  assert.deepEqual(
+    snapshots.map((session) => session.sessionId),
+    ['background-stopped', 'background-running']
+  )
+  assert.equal(snapshots[0].label, '日志监听')
+  assert.equal(snapshots[0].state, 'terminated')
+  assert.equal(snapshots[1].label, '临时 Web 服务')
+  assert.equal(snapshots[1].state, 'running')
+})
+
+test('live interactive session list excludes background tasks and non-tty sessions', async t => {
+  const load = await loadModules(t)
+  const { ShellSessionManager } = await load('/src/main/shell/shell-session-manager.ts')
+  class TestManager extends ShellSessionManager {
+    kind = 'local'
+  }
+  const manager = new TestManager()
+  const transcript = {
+    offset: 0,
+    read: () => ({ transcript: '', offset: 0 }),
+    finish: () => {}
+  }
+  const session = (id, overrides = {}) => ({
+    id,
+    kind: 'local',
+    hostId: '',
+    hostAlias: '本机',
+    command: 'demo',
+    createdAt: 1,
+    lastActivityAt: 1,
+    tty: true,
+    ownerThreadId: 'thread',
+    backgroundTask: false,
+    closed: false,
+    state: 'running',
+    exitCode: null,
+    transcript,
+    ...overrides
+  })
+  manager.execSessions.set('interactive-live', session('interactive-live'))
+  manager.execSessions.set(
+    'background-live',
+    session('background-live', { backgroundTask: true })
+  )
+  manager.execSessions.set('plain-live', session('plain-live', { tty: false }))
+
+  assert.deepEqual(
+    manager.listInteractiveExecSessions('thread').map((item) => item.sessionId),
+    ['interactive-live']
+  )
+})

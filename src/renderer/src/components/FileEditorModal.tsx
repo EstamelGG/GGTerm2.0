@@ -369,7 +369,7 @@ export function FileEditorModal({
               <pre
                 ref={gutterRef}
                 aria-hidden="true"
-                className="no-scrollbar shrink-0 select-none overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-subtle)]/65 px-3 text-right font-mono text-[12.5px] tabular-nums text-[var(--ink-secondary)]"
+                className="no-scrollbar shrink-0 select-none overflow-hidden border-r border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 text-right font-mono text-[12.5px] tabular-nums text-[var(--ink-secondary)]"
                 style={{
                   width: gutterWidth,
                   lineHeight: '22px',
@@ -399,7 +399,7 @@ export function FileEditorModal({
           ) : usingMediaPreview && isPdf ? (
             <div className="relative min-h-0 flex-1 bg-[var(--bg-subtle)]">
               {!pdfLoaded && (
-                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[var(--bg-subtle)]/80">
+                <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[var(--bg-subtle)]">
                   <span className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12.5px] text-[var(--ink-secondary)]">
                     <RefreshIcon size={13} className="animate-spin" />
                     正在加载 PDF…
@@ -415,7 +415,7 @@ export function FileEditorModal({
               />
             </div>
           ) : usingMediaPreview && isImage ? (
-            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-subtle)]/60 p-5">
+            <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-subtle)] p-5">
               {!imageLoaded && (
                 <span className="pointer-events-none absolute inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12.5px] text-[var(--ink-secondary)]">
                   <RefreshIcon size={13} className="animate-spin" />

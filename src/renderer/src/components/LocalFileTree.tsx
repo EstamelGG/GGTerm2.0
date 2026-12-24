@@ -73,6 +73,35 @@ function formatAuthorizationBadge(
   return { label: '长期有效', tone: 'text-[var(--status-ok-ink)]' }
 }
 
+type ResourceCategoryKey = 'hosts' | 'directories' | 'files'
+
+function ResourceCategoryToggle({
+  label,
+  open,
+  onToggle
+}: {
+  label: string
+  open: boolean
+  onToggle: () => void
+}) {
+  return (
+    <button
+      type="button"
+      aria-expanded={open}
+      onClick={onToggle}
+      className="-ml-1 inline-flex h-6 min-w-0 items-center gap-1 rounded-md px-1 transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+    >
+      <ChevronRightIcon
+        size={11}
+        className={`shrink-0 transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+          open ? 'rotate-90' : ''
+        }`}
+      />
+      <span className="truncate">{label}</span>
+    </button>
+  )
+}
+
 export function LocalFileTree({
   dirs,
   files,
@@ -88,10 +117,24 @@ export function LocalFileTree({
 }: LocalFileTreeProps) {
   const { openLocalPath, openExternal, listDirectory } = useLocalFileActions()
   const [expanded, setExpanded] = useState<Record<string, boolean>>({})
+  const [expandedCategories, setExpandedCategories] = useState<
+    Record<ResourceCategoryKey, boolean>
+  >({
+    hosts: true,
+    directories: true,
+    files: true
+  })
   const [directories, setDirectories] = useState<Record<string, DirectoryState>>({})
   const directoriesRef = useRef<Record<string, DirectoryState>>({})
   const requestIdsRef = useRef<Record<string, number>>({})
   directoriesRef.current = directories
+
+  const toggleCategory = (category: ResourceCategoryKey) => {
+    setExpandedCategories((prev) => ({
+      ...prev,
+      [category]: !prev[category]
+    }))
+  }
 
   const activeAuthorizations = (resourceAuthorizations ?? []).filter(
     (entry) => entry.expiresAt === undefined || entry.expiresAt > now
@@ -238,7 +281,7 @@ export function LocalFileTree({
           ) : (
             <div
               key={entry.path}
-              className="group flex h-7 items-center justify-between gap-1 rounded-md px-2 font-mono text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]"
+              className="group flex h-7 items-center justify-between gap-1 rounded-md px-2 font-mono text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <button
                 type="button"
@@ -277,7 +320,7 @@ export function LocalFileTree({
     const state = directories[entry.path]
     return (
       <div key={entry.path}>
-        <div className="group flex h-7 items-center justify-between gap-1 rounded-md px-2 font-mono text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)] hover:text-[var(--ink-primary)]">
+        <div className="group flex h-7 items-center justify-between gap-1 rounded-md px-2 font-mono text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]">
           <button
             type="button"
             aria-expanded={isOpen}
@@ -327,7 +370,11 @@ export function LocalFileTree({
       {resourceAuthorizations !== undefined && (
         <div className="order-1 mb-3">
           <div className="mb-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
-            <span>主机 ({hostAuthorizations.length})</span>
+            <ResourceCategoryToggle
+              label={`主机 (${hostAuthorizations.length})`}
+              open={expandedCategories.hosts}
+              onToggle={() => toggleCategory('hosts')}
+            />
             {onAddHosts && (
               <button
                 type="button"
@@ -339,65 +386,71 @@ export function LocalFileTree({
               </button>
             )}
           </div>
-          {hostAuthorizations.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
-              暂无授权主机
-            </div>
-          ) : (
-            <div className="space-y-0.5">
-              {hostAuthorizations.map((authorization) => {
-                const host = hostsById.get(authorization.resourceId)
-                const badge = formatAuthorizationBadge(authorization, now)
-                const label = host?.alias ?? authorization.resourceId
-                return (
-                  <button
-                    key={authorization.resourceId}
-                    type="button"
-                    disabled={!host || !onOpenHostShell}
-                    onClick={() => {
-                      if (host && onOpenHostShell) onOpenHostShell(host.id, host.alias)
-                    }}
-                    title={
-                      host
-                        ? `${host.alias} (${host.hostname}:${host.port})`
-                        : authorization.resourceId
-                    }
-                    className="group flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-subtle)] disabled:opacity-70"
-                  >
-                    <span className="flex min-w-0 flex-1 items-center gap-1.5">
-                      <HostNodeIcon
-                        size={13}
-                        className="shrink-0 text-[var(--ink-secondary)]"
-                      />
-                      <span className="min-w-0 flex-1">
-                        <span className="block truncate text-[13px] text-[var(--ink-primary)]">
-                          {label}
-                        </span>
-                        {host && (
-                          <span className="block truncate font-mono text-[11px] text-[var(--ink-secondary)]">
-                            {host.hostname}:{host.port}
+          <Collapse open={expandedCategories.hosts} durationMs={240}>
+            {hostAuthorizations.length === 0 ? (
+              <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
+                暂无授权主机
+              </div>
+            ) : (
+              <div className="space-y-0.5">
+                {hostAuthorizations.map((authorization) => {
+                  const host = hostsById.get(authorization.resourceId)
+                  const badge = formatAuthorizationBadge(authorization, now)
+                  const label = host?.alias ?? authorization.resourceId
+                  return (
+                    <button
+                      key={authorization.resourceId}
+                      type="button"
+                      disabled={!host || !onOpenHostShell}
+                      onClick={() => {
+                        if (host && onOpenHostShell) onOpenHostShell(host.id, host.alias)
+                      }}
+                      title={
+                        host
+                          ? `${host.alias} (${host.hostname}:${host.port})`
+                          : authorization.resourceId
+                      }
+                      className="group flex w-full items-center justify-between gap-1.5 rounded-lg px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-70"
+                    >
+                      <span className="flex min-w-0 flex-1 items-center gap-1.5">
+                        <HostNodeIcon
+                          size={13}
+                          className="shrink-0 text-[var(--ink-secondary)]"
+                        />
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[13px] text-[var(--ink-primary)]">
+                            {label}
                           </span>
-                        )}
+                          {host && (
+                            <span className="block truncate font-mono text-[11px] text-[var(--ink-secondary)]">
+                              {host.hostname}:{host.port}
+                            </span>
+                          )}
+                        </span>
                       </span>
-                    </span>
-                    {badge && (
-                      <span
-                        className={`shrink-0 text-[10.5px] ${badge.tone}`}
-                        title={badge.title}
-                      >
-                        {badge.label}
-                      </span>
-                    )}
-                  </button>
-                )
-              })}
-            </div>
-          )}
+                      {badge && (
+                        <span
+                          className={`shrink-0 text-[10.5px] ${badge.tone}`}
+                          title={badge.title}
+                        >
+                          {badge.label}
+                        </span>
+                      )}
+                    </button>
+                  )
+                })}
+              </div>
+            )}
+          </Collapse>
         </div>
       )}
 
       <div className="order-2 mb-2 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
-        <span>目录 ({dirs.length})</span>
+        <ResourceCategoryToggle
+          label={`目录 (${dirs.length})`}
+          open={expandedCategories.directories}
+          onToggle={() => toggleCategory('directories')}
+        />
         <div className="flex items-center gap-0.5">
           <button
             type="button"
@@ -421,7 +474,11 @@ export function LocalFileTree({
 
       <div className="order-4 mb-0">
         <div className="mb-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
-          <span>文件 ({files.length})</span>
+          <ResourceCategoryToggle
+            label={`文件 (${files.length})`}
+            open={expandedCategories.files}
+            onToggle={() => toggleCategory('files')}
+          />
           <button
             type="button"
             onClick={onAddFiles}
@@ -431,6 +488,7 @@ export function LocalFileTree({
             <span>添加</span>
           </button>
         </div>
+        <Collapse open={expandedCategories.files} durationMs={240}>
         {files.length === 0 ? (
           <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
             暂无文件
@@ -447,7 +505,7 @@ export function LocalFileTree({
               return (
                 <div
                   key={file}
-                  className="group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-subtle)]"
+                  className="group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <button
                     type="button"
@@ -498,14 +556,20 @@ export function LocalFileTree({
             })}
           </div>
         )}
+        </Collapse>
       </div>
 
+      <Collapse
+        open={expandedCategories.directories}
+        durationMs={240}
+        className={`order-3 ${expandedCategories.directories ? 'mb-3' : ''}`}
+      >
       {dirs.length === 0 ? (
-        <div className="order-3 mb-3 rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
+        <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
           暂无目录
         </div>
       ) : (
-        <div className="order-3 mb-3 space-y-1">
+        <div className="space-y-1">
           {dirs.map((dir) => {
             const isOpen = expanded[dir] !== false
             const state = directories[dir]
@@ -517,7 +581,7 @@ export function LocalFileTree({
               authorization.source === 'granted'
             return (
               <div key={dir}>
-                <div className="group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-subtle)]">
+                <div className="group flex h-8 items-center justify-between gap-1 rounded-lg px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-hover)]">
                   <button
                     type="button"
                     aria-expanded={isOpen}
@@ -597,6 +661,7 @@ export function LocalFileTree({
           })}
         </div>
       )}
+      </Collapse>
     </div>
   )
 }

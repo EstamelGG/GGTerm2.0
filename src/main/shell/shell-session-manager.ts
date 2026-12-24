@@ -43,6 +43,8 @@ export interface ExecOptions extends OutputOptions {
   rows?: number
   execTimeoutMs?: number
   ownerThreadId?: string
+  backgroundTask?: boolean
+  label?: string
 }
 
 interface ExecProcess
@@ -117,6 +119,8 @@ export abstract class ShellSessionManager {
       createdAt: process.createdAt,
       lastActivityAt: process.createdAt,
       ownerThreadId: options.ownerThreadId,
+      backgroundTask: Boolean(options.backgroundTask),
+      ...(options.label ? { label: options.label } : {}),
       ptyBuffer: process.tty ? new ShellSessionBuffer(0, 400_000) : null,
       stdoutChunk: '',
       stderrChunk: '',
@@ -164,6 +168,19 @@ export abstract class ShellSessionManager {
       session.exitCode = typeof code === 'number' ? code : null
       session.lastActivityAt = Date.now()
       session.liveOutputListener = null
+      session.transcript.finish()
+      const completionLabel =
+        session.state === 'exited'
+          ? `任务已结束 · 退出码 ${code ?? 'unknown'}`
+          : session.state === 'terminated'
+            ? '任务已终止'
+            : session.state === 'start_failed'
+              ? '任务启动失败'
+              : session.state === 'failed'
+                ? '任务执行失败'
+                : '任务已结束'
+      const completionLine = `${session.tty ? '\r\n' : '\n'}[${completionLabel}]${session.tty ? '\r\n' : '\n'}`
+      session.transcript.append(completionLine)
       session.ptyBuffer?.markClosed()
       // Commands that finish before the first yield never expose a Shell session ID.
       if (this.execSessions.has(session.id)) {
@@ -315,6 +332,21 @@ export abstract class ShellSessionManager {
     return listActiveExecSessions(this.execSessions, ownerThreadId)
   }
 
+  listInteractiveExecSessions(ownerThreadId?: string): UnifiedExecSessionView[] {
+    const views = new Map<string, UnifiedExecSessionView>()
+    for (const session of this.execSessions.values()) {
+      if (session.closed || !session.tty || session.backgroundTask) continue
+      if (ownerThreadId && session.ownerThreadId !== ownerThreadId) continue
+      views.set(session.id, toExecSessionView(session, session.transcript.offset))
+    }
+    for (const [sessionId, view] of this.archivedExecViews) {
+      if (!view.tty || view.backgroundTask) continue
+      if (ownerThreadId && view.ownerThreadId !== ownerThreadId) continue
+      views.set(sessionId, { ...view, transcript: '' })
+    }
+    return Array.from(views.values()).sort((left, right) => right.createdAt - left.createdAt)
+  }
+
   closeExecSession(sessionId: string): boolean {
     const session = this.execSessions.get(sessionId)
     if (!session) return false
@@ -335,8 +367,16 @@ export abstract class ShellSessionManager {
     return true
   }
 
-  closeShellSessionsForThread(threadId: string): number {
-    return this.closeMatchingExecSessions((session) => session.ownerThreadId === threadId)
+  closeShellSessionsForThread(
+    threadId: string,
+    options: { includeBackgroundTasks?: boolean } = {}
+  ): number {
+    const includeBackgroundTasks = options.includeBackgroundTasks !== false
+    return this.closeMatchingExecSessions(
+      (session) =>
+        session.ownerThreadId === threadId &&
+        (includeBackgroundTasks || !session.backgroundTask)
+    )
   }
 
   protected closeMatchingExecSessions(predicate: (session: BaseExecSession) => boolean): number {

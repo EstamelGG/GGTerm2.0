@@ -13,16 +13,15 @@ const HOSTS = [
   { id: 'host-c', alias: 'gamma' }
 ]
 
-test('sessions with one host start with a card while multi-host sessions start empty', () => {
-  assert.deepEqual(getDefaultMetricHostIds('session', []), [])
-  assert.deepEqual(getDefaultMetricHostIds('session', [HOSTS[0]]), ['host-a'])
-  assert.deepEqual(getDefaultMetricHostIds('session', HOSTS), [])
+test('default dashboard selection prefers a valid host and falls back to the first host', () => {
+  assert.deepEqual(getDefaultMetricHostIds([]), [])
+  assert.deepEqual(getDefaultMetricHostIds([HOSTS[0]]), ['host-a'])
+  assert.deepEqual(getDefaultMetricHostIds(HOSTS), ['host-a'])
 })
 
-test('asset mode starts with the selected asset host when it is available', () => {
-  assert.deepEqual(getDefaultMetricHostIds('asset', HOSTS, 'host-b'), ['host-b'])
-  assert.deepEqual(getDefaultMetricHostIds('asset', HOSTS, 'host-missing'), [])
-  assert.deepEqual(getDefaultMetricHostIds('asset', HOSTS), [])
+test('default dashboard selection uses the preferred host only when it exists', () => {
+  assert.deepEqual(getDefaultMetricHostIds(HOSTS, 'host-b'), ['host-b'])
+  assert.deepEqual(getDefaultMetricHostIds(HOSTS, 'host-missing'), ['host-a'])
 })
 
 test('renders only explicitly selected hosts in host order, including an empty selection', () => {

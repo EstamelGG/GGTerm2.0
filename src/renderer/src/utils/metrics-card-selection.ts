@@ -1,18 +1,15 @@
-export type MetricsContextMode = 'session' | 'asset'
-
 export const METRICS_CARD_SELECTION_STORAGE_KEY = 'ggterm2.metrics-card-selection.v1'
+export const METRICS_DASHBOARD_SELECTION_KEY = 'dashboard'
 
 export function getDefaultMetricHostIds(
-  mode: MetricsContextMode,
   hosts: readonly { id: string }[],
-  selectedAssetHostId?: string | null
+  preferredHostId?: string | null
 ): string[] {
-  if (mode === 'asset') {
-    return selectedAssetHostId && hosts.some((host) => host.id === selectedAssetHostId)
-      ? [selectedAssetHostId]
-      : []
+  if (hosts.length === 0) return []
+  if (preferredHostId && hosts.some((host) => host.id === preferredHostId)) {
+    return [preferredHostId]
   }
-  return hosts.length === 1 ? [hosts[0]!.id] : []
+  return [hosts[0]!.id]
 }
 
 export function resolveVisibleMetricHosts<T extends { id: string }>(

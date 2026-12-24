@@ -19,6 +19,7 @@ import type {
   AppSettings,
   ApprovalPolicy,
   AuditLogEntry,
+  BackgroundTaskSummary,
   BootstrapPayload,
   ChatMessage,
   DiscoverModelsInput,
@@ -29,6 +30,7 @@ import type {
   HostMetricSnapshot,
   HostRecord,
   ImageAttachmentInput,
+  InteractiveShellSessionSummary,
   JumpChain,
   McpGatewayStatus,
   McpServerConfig,
@@ -152,6 +154,10 @@ export const IPC_CHANNELS = {
   PORT_FORWARD_CLOSE: 'ggterm:port-forward:close',
   PORT_FORWARD_UPDATE: 'ggterm:port-forward:update',
   EXEC_SESSION_VIEW_GET: 'ggterm:exec-session:view-get',
+  INTERACTIVE_SESSIONS_LIST: 'ggterm:interactive-sessions:list',
+  BACKGROUND_TASKS_LIST: 'ggterm:background-tasks:list',
+  BACKGROUND_TASKS_UPDATE: 'ggterm:background-tasks:update',
+  BACKGROUND_TASKS_STOP: 'ggterm:background-tasks:stop',
   WINDOW_MINIMIZE: 'ggterm:window:minimize',
   WINDOW_TOGGLE_MAXIMIZE: 'ggterm:window:toggle-maximize',
   WINDOW_CLOSE: 'ggterm:window:close',
@@ -678,12 +684,14 @@ export interface UpdateAgentApprovalPolicyInput {
 export interface ExecSessionViewResult {
   ok: boolean
   sessionId?: string
+  threadId?: string
   kind?: 'local' | 'remote'
   hostId?: string
   hostAlias?: string
   command?: string
   cwd?: string
   tty?: boolean
+  backgroundTask?: boolean
   running?: boolean
   exitCode?: number | null
   createdAt?: number
@@ -890,6 +898,12 @@ export interface GGTermBridgeAPI {
   closePortForward: (forwardId: string) => Promise<PortForwardCloseResult>
   onPortForwardUpdate: (listener: (event: PortForwardUpdateEvent) => void) => () => void
   getExecSessionView: (sessionId: string, after?: number) => Promise<ExecSessionViewResult>
+  listInteractiveSessions: (
+    threadId?: string
+  ) => Promise<InteractiveShellSessionSummary[]>
+  listBackgroundTasks: () => Promise<BackgroundTaskSummary[]>
+  onBackgroundTasksUpdate: (listener: (tasks: BackgroundTaskSummary[]) => void) => () => void
+  stopBackgroundTask: (sessionId: string) => Promise<{ ok: boolean; error?: string }>
   resizeShellSession: (input: ShellResizeInput) => Promise<{ ok: boolean; error?: string }>
   windowMinimize: () => void
   windowToggleMaximize: () => void

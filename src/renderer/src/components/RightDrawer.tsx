@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type UIEvent
 } from 'react'
 import { Minimize2 } from 'lucide-react'
@@ -14,7 +15,7 @@ import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import { getHostAccounts, getHostAddresses, getHostJumpChains } from '@shared/host-utils'
 import type {
   AuditLogEntry,
-  ChatMessage,
+  BackgroundTaskSummary,
   DrawerTab,
   DrawerTabKind,
   HostFolder,
@@ -34,6 +35,7 @@ import type {
 import {
   ActivityRingIcon,
   ArrowUpIcon,
+  BackgroundTasksIcon,
   CheckIcon,
   ChevronLeftIcon,
   ChevronRightIcon,
@@ -65,22 +67,36 @@ import {
 import { formatBrowserTabTitle, normalizeBrowserUrl } from '@shared/browser-url'
 import type { BrowserFavorite, BrowserHistoryEntry } from '../utils/browser-library'
 import { Select } from './Select'
-import { getShellPaneKey, type PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
+import type { PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
 import { isReducedMotion } from '../utils/motion'
 import { LocalFileTree } from './LocalFileTree'
-import { ReadOnlyTerminal } from './ReadOnlyTerminal'
-import { closeShellPane } from '../state/shell-sessions'
 import { getBridge } from '../state/bridge'
 import { useNow } from '../hooks/useNow'
 import { SubAgentRunDetail, SubAgentRunList } from './SubAgentRunView'
-import { MetricsHostPickerModal } from './MetricsHostPickerModal'
+import { HostPickerModal } from './HostPickerModal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { PortForwardPanel } from './PortForwardPanel'
+import {
+  BackgroundTaskDetail,
+  BackgroundTasksPanel
+} from './BackgroundTasksPanel'
+import { AnchoredConfirmBubble } from './AnchoredConfirmBubble'
+import { TerminalPanel } from './TerminalPanel'
 import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
-import { collectExecShellSessions } from '../utils/exec-sessions'
 import { formatCommandDuration } from '../utils/format-duration'
+import {
+  countLocalTerminalSessions,
+  countVisibleTerminalSessions,
+  createTerminalRequestId,
+  disposeTerminalWorkspace,
+  getTerminalWorkspaceKey,
+  getTerminalWorkspacesVersion,
+  subscribeTerminalWorkspace
+} from '../state/terminal-workspace'
 import {
   getDefaultMetricHostIds,
   METRICS_CARD_SELECTION_STORAGE_KEY,
+  METRICS_DASHBOARD_SELECTION_KEY,
   parseMetricsSelectionStore,
   resolveVisibleMetricHosts,
   serializeMetricsSelectionStore
@@ -99,10 +115,6 @@ import {
 const BrowserPane = lazy(() =>
   import('./BrowserPane').then((m) => ({ default: m.BrowserPane }))
 )
-const ShellPane = lazy(() =>
-  import('./ShellPane').then((m) => ({ default: m.ShellPane }))
-)
-
 interface AuditOutputState {
   key: string
   status: 'loading' | 'ready' | 'error'
@@ -110,7 +122,7 @@ interface AuditOutputState {
   error?: string
 }
 
-type SubAgentViewMotion = 'idle' | 'forward' | 'back'
+type DrawerPaneMotion = 'idle' | 'forward' | 'back'
 
 type ExitingSubAgentPane =
   | { kind: 'list' }
@@ -123,15 +135,6 @@ export interface AuditFocusRequest {
 
 function getAuditOutputKey(entry: AuditLogEntry): string {
   return `${entry.status}:${entry.sessionId ?? ''}:${entry.durationMs ?? ''}:${entry.outputSize ?? ''}`
-}
-
-function formatExecSessionTime(timestamp?: number): string {
-  if (!timestamp) return ''
-  return new Date(timestamp).toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    hour12: false
-  })
 }
 
 interface RightDrawerProps {
@@ -170,7 +173,6 @@ interface RightDrawerProps {
     hostId?: string | null
     threadId?: string | null
   }
-  messages: ChatMessage[]
   auditRecordsRequestNonce?: number
   resourceAuthorizations: SessionResourceAuthorization[]
   auditFocusRequest?: AuditFocusRequest | null
@@ -190,7 +192,15 @@ interface RightDrawerProps {
   onDuplicateTab: (tabId: string) => void
   onOpenToolInTab: (
     kind: Exclude<DrawerTabKind, 'new-tab'>,
-    options?: { hostId?: string; subAgentId?: string; title?: string; url?: string }
+    options?: {
+      hostId?: string
+      subAgentId?: string
+      title?: string
+      url?: string
+      terminalMode?: 'local' | 'remote' | 'readonly'
+      execSessionId?: string
+      requestId?: string
+    }
   ) => void
   onUpdateTabUrl: (tabId: string, url: string, title: string, ownerSessionKey?: string) => void
   onUpdateTabFavicon: (
@@ -198,7 +208,6 @@ interface RightDrawerProps {
     faviconUrl?: string,
     ownerSessionKey?: string
   ) => void
-  onBindRemoteShellHost: (tabId: string, hostId: string, title: string) => void
   onToggleFullscreen: () => void
   onCollapseDrawer: () => void
   onToggleSubAgentPause: (runId: string) => Promise<SubAgentRun | null>
@@ -207,7 +216,10 @@ interface RightDrawerProps {
   onRemoveLocalDir: (dirPath: string) => void
   onRemoveLocalFile: (filePath: string) => void
   onOpenHostPicker: () => void
-  onOpenExecSessionView: (sessionId: string) => void
+  backgroundTasks: BackgroundTaskSummary[]
+  projectId?: string | null
+  projectHostIds?: string[]
+  onAddHostToProject?: (hostId: string) => Promise<void> | void
 }
 
 const SESSION_TILES: Array<{
@@ -215,14 +227,13 @@ const SESSION_TILES: Array<{
   title: string
   Icon: typeof TerminalPromptIcon
 }> = [
+  { kind: 'terminal', title: '终端', Icon: TerminalPromptIcon },
+  { kind: 'background-tasks', title: '后台任务', Icon: BackgroundTasksIcon },
   { kind: 'subagents', title: '子代理', Icon: SubAgentTreeIcon },
-  { kind: 'remote-shell', title: '远程 Shell', Icon: HostNodeIcon },
-  { kind: 'local-shell', title: '本地 Shell', Icon: TerminalPromptIcon },
   { kind: 'files', title: '资源目录', Icon: FolderIcon },
   { kind: 'browser', title: '网页', Icon: GlobeIcon },
   { kind: 'port-forward', title: '端口转发', Icon: PortForwardIcon },
-  { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
-  { kind: 'audit', title: 'Shell 会话', Icon: TerminalPromptIcon }
+  { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon }
 ]
 
 const ASSET_TILES: Array<{
@@ -230,8 +241,7 @@ const ASSET_TILES: Array<{
   title: string
   Icon: typeof TerminalPromptIcon
 }> = [
-  { kind: 'remote-shell', title: '远程 Shell', Icon: TerminalPromptIcon },
-  { kind: 'local-shell', title: '本地 Shell', Icon: TerminalPromptIcon },
+  { kind: 'terminal', title: '终端', Icon: TerminalPromptIcon },
   { kind: 'port-forward', title: '端口转发', Icon: PortForwardIcon },
   { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
   { kind: 'audit', title: 'Agent 命令记录', Icon: CommandTraceIcon }
@@ -239,19 +249,20 @@ const ASSET_TILES: Array<{
 
 const DRAWER_TOOL_ICON_CLASS: Record<Exclude<DrawerTabKind, 'new-tab'>, string> = {
   subagents: 'text-[var(--icon-subagent)]',
-  'remote-shell': 'text-[var(--icon-remote-shell)]',
-  'local-shell': 'text-[var(--icon-local-shell)]',
+  terminal: 'text-[var(--icon-remote-shell)]',
   files: 'text-[var(--icon-folder)]',
   browser: 'text-[var(--icon-browser)]',
   'port-forward': 'text-[var(--icon-port-forward)]',
   metrics: 'text-[var(--icon-metrics)]',
-  audit: 'text-[var(--icon-audit)]'
+  audit: 'text-[var(--icon-audit)]',
+  'background-tasks': 'text-[var(--accent)]'
 }
 
 const TAB_DEFAULT_WIDTH = 152
 const TAB_MIN_WIDTH = 96
 const TAB_GAP = 2
 const TAB_CLOSE_ANIMATION_MS = 180
+const METRIC_CARD_REMOVE_ANIMATION_MS = 220
 
 const NET_CHART_SLOTS = 120
 const EMPTY_METRIC_HOST_SELECTION: string[] = []
@@ -506,7 +517,7 @@ function MetricRingGauge({
   return (
     <div
       title={title}
-      className={`flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)]/55 px-2 py-1.5 ${className}`}
+      className={`metric-inset flex items-center gap-2 rounded-lg px-2 py-1.5 ${className}`}
     >
       <div className="relative h-[42px] w-[42px] shrink-0">
         <svg viewBox="0 0 44 44" className="h-full w-full -rotate-90" aria-hidden="true">
@@ -604,7 +615,6 @@ export function RightDrawer({
   onCloseSubAgentConversation,
   auditLogs,
   auditScope,
-  messages,
   auditRecordsRequestNonce = 0,
   resourceAuthorizations,
   auditFocusRequest,
@@ -621,7 +631,6 @@ export function RightDrawer({
   onOpenToolInTab,
   onUpdateTabUrl,
   onUpdateTabFavicon,
-  onBindRemoteShellHost,
   onToggleFullscreen,
   onCollapseDrawer,
   onToggleSubAgentPause,
@@ -630,23 +639,27 @@ export function RightDrawer({
   onRemoveLocalDir,
   onRemoveLocalFile,
   onOpenHostPicker,
-  onOpenExecSessionView
+  backgroundTasks = [],
+  projectId = null,
+  projectHostIds = [],
+  onAddHostToProject
 }: RightDrawerProps) {
   const [searchQuery, setSearchQuery] = useState('')
   const [auditHostFilter, setAuditHostFilter] = useState<string>('all')
   const tabsScrollRef = useRef<HTMLDivElement>(null)
-  const activeTabRef = useRef<HTMLButtonElement>(null)
+  const activeTabRef = useRef<HTMLDivElement>(null)
   const [auditCategoryFilter, setAuditCategoryFilter] = useState<'all' | 'readonly' | 'mutation'>(
     'all'
   )
-  const [auditViewMode, setAuditViewMode] = useState<'terminal' | 'records'>(
-    contextMode === 'session' ? 'terminal' : 'records'
-  )
-  const [shellByThread, setShellByThread] = useState<Record<string, string>>({})
   const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({})
   const [copiedAuditId, setCopiedAuditId] = useState<string | null>(null)
   const [auditOutputs, setAuditOutputs] = useState<Record<string, AuditOutputState>>({})
   const now = useNow(30_000)
+  useSyncExternalStore(
+    subscribeTerminalWorkspace,
+    getTerminalWorkspacesVersion,
+    getTerminalWorkspacesVersion
+  )
   const [tabContextMenu, setTabContextMenu] = useState<DrawerTabContextMenuState | null>(null)
   const [draggingTabId, setDraggingTabId] = useState<string | null>(null)
   const [tabDropIndicator, setTabDropIndicator] = useState<{
@@ -657,6 +670,12 @@ export function RightDrawer({
   const drawerScrollRef = useRef<HTMLDivElement>(null)
   const browserPaneOrderRef = useRef<string[]>([])
   const [closingTabIds, setClosingTabIds] = useState<Set<string>>(() => new Set())
+  const [pendingLocalShellClose, setPendingLocalShellClose] = useState<{
+    tabIds: string[]
+    localShellCount: number
+    commit: () => void
+    anchor?: HTMLElement | null
+  } | null>(null)
   const closeTimersRef = useRef<number[]>([])
   const copiedAuditResetTimerRef = useRef<number | null>(null)
   const loadingAuditOutputIdsRef = useRef<Set<string>>(new Set())
@@ -673,17 +692,26 @@ export function RightDrawer({
   const [portForwardsLoading, setPortForwardsLoading] = useState(false)
   const [portForwardsError, setPortForwardsError] = useState<string | null>(null)
   const [subagentViewMotion, setSubagentViewMotion] =
-    useState<SubAgentViewMotion>('idle')
+    useState<DrawerPaneMotion>('idle')
   const [exitingSubagentPane, setExitingSubagentPane] =
     useState<ExitingSubAgentPane | null>(null)
+  const [focusedBackgroundTaskId, setFocusedBackgroundTaskId] = useState<
+    string | null
+  >(null)
+  const [backgroundTaskViewMotion, setBackgroundTaskViewMotion] =
+    useState<DrawerPaneMotion>('idle')
+  const [exitingBackgroundTask, setExitingBackgroundTask] =
+    useState<BackgroundTaskSummary | null>(null)
   const [drawerTabAnimating, setDrawerTabAnimating] = useState(false)
   const subAgentsRef = useRef(subAgents)
   subAgentsRef.current = subAgents
+  const focusedBackgroundTaskRef = useRef<BackgroundTaskSummary | null>(null)
   const previousFocusedSubAgentIdRef = useRef<string | null>(
     focusedSubAgentId ?? null
   )
   const previousActiveTabIdRef = useRef<string | null>(activeTabId)
   const subagentMotionTimerRef = useRef<number | null>(null)
+  const backgroundTaskMotionTimerRef = useRef<number | null>(null)
   const drawerTabMotionTimerRef = useRef<number | null>(null)
 
   const upsertPortForward = useCallback((forward: PortForwardRecord) => {
@@ -783,6 +811,20 @@ export function RightDrawer({
   const focusedSubAgent = focusedSubAgentId
     ? subAgents.find((run) => run.id === focusedSubAgentId) ?? null
     : null
+  const focusedBackgroundTask = focusedBackgroundTaskId
+    ? backgroundTasks.find((task) => task.sessionId === focusedBackgroundTaskId) ?? null
+    : null
+  const displayedBackgroundTask = focusedBackgroundTask ?? exitingBackgroundTask
+  const backgroundTaskListHidden = Boolean(
+    focusedBackgroundTask || exitingBackgroundTask
+  )
+  focusedBackgroundTaskRef.current = focusedBackgroundTask
+
+  const clearBackgroundTaskMotionTimer = useCallback(() => {
+    if (backgroundTaskMotionTimerRef.current === null) return
+    window.clearTimeout(backgroundTaskMotionTimerRef.current)
+    backgroundTaskMotionTimerRef.current = null
+  }, [])
 
   useLayoutEffect(() => {
     const previousId = previousFocusedSubAgentIdRef.current
@@ -817,6 +859,83 @@ export function RightDrawer({
     }
   }, [focusedSubAgentId])
 
+  useEffect(() => {
+    if (!focusedSubAgentId || activeTab?.kind === 'subagents') return
+    onCloseSubAgentConversation?.()
+  }, [activeTab?.kind, focusedSubAgentId, onCloseSubAgentConversation])
+
+  useEffect(() => {
+    const focusedTask = focusedBackgroundTaskRef.current
+    clearBackgroundTaskMotionTimer()
+    if (focusedTask) {
+      setExitingBackgroundTask(focusedTask)
+      setFocusedBackgroundTaskId(null)
+      setBackgroundTaskViewMotion('back')
+      backgroundTaskMotionTimerRef.current = window.setTimeout(() => {
+        backgroundTaskMotionTimerRef.current = null
+        setExitingBackgroundTask(null)
+        setBackgroundTaskViewMotion('idle')
+      }, 210)
+      return
+    }
+    setFocusedBackgroundTaskId(null)
+    setExitingBackgroundTask(null)
+    setBackgroundTaskViewMotion('idle')
+  }, [activeTab?.kind, clearBackgroundTaskMotionTimer, contextMode, sessionKey])
+
+  useEffect(() => {
+    if (!focusedBackgroundTaskId || focusedBackgroundTask) return
+    clearBackgroundTaskMotionTimer()
+    setFocusedBackgroundTaskId(null)
+    setExitingBackgroundTask(null)
+    setBackgroundTaskViewMotion('idle')
+  }, [
+    clearBackgroundTaskMotionTimer,
+    focusedBackgroundTask,
+    focusedBackgroundTaskId
+  ])
+
+  useEffect(
+    () => () => {
+      if (backgroundTaskMotionTimerRef.current !== null) {
+        window.clearTimeout(backgroundTaskMotionTimerRef.current)
+        backgroundTaskMotionTimerRef.current = null
+      }
+    },
+    []
+  )
+
+  const handleOpenBackgroundTask = useCallback(
+    (taskId: string) => {
+      if (!backgroundTasks.some((task) => task.sessionId === taskId)) return
+      clearBackgroundTaskMotionTimer()
+      setExitingBackgroundTask(null)
+      setFocusedBackgroundTaskId(taskId)
+      setBackgroundTaskViewMotion('forward')
+      backgroundTaskMotionTimerRef.current = window.setTimeout(() => {
+        backgroundTaskMotionTimerRef.current = null
+        setBackgroundTaskViewMotion('idle')
+      }, 220)
+    },
+    [backgroundTasks, clearBackgroundTaskMotionTimer]
+  )
+
+  const handleCloseBackgroundTask = useCallback(() => {
+    if (!focusedBackgroundTask) return
+    clearBackgroundTaskMotionTimer()
+    setExitingBackgroundTask(focusedBackgroundTask)
+    setFocusedBackgroundTaskId(null)
+    setBackgroundTaskViewMotion('back')
+    backgroundTaskMotionTimerRef.current = window.setTimeout(() => {
+      backgroundTaskMotionTimerRef.current = null
+      setExitingBackgroundTask(null)
+      setBackgroundTaskViewMotion('idle')
+    }, 210)
+  }, [
+    clearBackgroundTaskMotionTimer,
+    focusedBackgroundTask
+  ])
+
   useLayoutEffect(() => {
     const nextTabId = activeTab?.id ?? null
     if (previousActiveTabIdRef.current === nextTabId) return
@@ -837,7 +956,20 @@ export function RightDrawer({
     }
   }, [activeTab?.id])
 
-  const shellPaneKeyForTab = (tab: DrawerTab) => getShellPaneKey(contextMode, tab)
+  const openTerminalRequest = useCallback(
+    (options: {
+      terminalMode: 'local' | 'remote' | 'readonly'
+      hostId?: string
+      title?: string
+      execSessionId?: string
+    }) => {
+      onOpenToolInTab('terminal', {
+        ...options,
+        requestId: createTerminalRequestId()
+      })
+    },
+    [onOpenToolInTab]
+  )
   const drawerAuditHostId =
     contextMode === 'asset'
       ? selectedAssetHost?.id ?? null
@@ -854,7 +986,6 @@ export function RightDrawer({
     setSearchQuery('')
     setAuditHostFilter('all')
     setAuditCategoryFilter('all')
-    setAuditViewMode(contextMode === 'session' ? 'terminal' : 'records')
     setExpandedAuditIds({})
     setAuditOutputs({})
     loadingAuditOutputIdsRef.current.clear()
@@ -869,7 +1000,7 @@ export function RightDrawer({
   }, [sessionKey, contextMode])
 
   useEffect(() => {
-    if (!isOpen || activeTab?.kind !== 'audit' || auditViewMode !== 'records') return
+    if (!isOpen || activeTab?.kind !== 'audit') return
     if (!drawerAuditScopeValid) {
       setDrawerAuditEntries([])
       setDrawerAuditTotal(0)
@@ -913,7 +1044,6 @@ export function RightDrawer({
   }, [
     isOpen,
     activeTab?.kind,
-    auditViewMode,
     contextMode,
     drawerAuditHostId,
     drawerAuditThreadId,
@@ -971,6 +1101,8 @@ export function RightDrawer({
     return () => {
       for (const timer of closeTimersRef.current) window.clearTimeout(timer)
       closeTimersRef.current = []
+      for (const timer of metricRemovalTimersRef.current.values()) window.clearTimeout(timer)
+      metricRemovalTimersRef.current.clear()
       if (copiedAuditResetTimerRef.current !== null) {
         window.clearTimeout(copiedAuditResetTimerRef.current)
       }
@@ -996,7 +1128,13 @@ export function RightDrawer({
   useEffect(() => {
     setDraggingTabId(null)
     setTabDropIndicator(null)
+    setPendingLocalShellClose(null)
+    setRemovingMetricHostIds(new Set())
   }, [contextMode, sessionKey])
+
+  useEffect(() => {
+    if (!isOpen) setPendingLocalShellClose(null)
+  }, [isOpen])
 
   useEffect(() => {
     if (draggingTabId && !tabs.some((tab) => tab.id === draggingTabId)) {
@@ -1072,9 +1210,7 @@ export function RightDrawer({
     }, 1500)
   }
 
-  const metricHosts = useMemo(() => {
-    return contextMode === 'asset' ? allHosts : scopedHosts
-  }, [allHosts, contextMode, scopedHosts])
+  const metricHosts = allHosts
 
   const [samplingHostIds, setSamplingHostIds] = useState<Set<string>>(() => new Set())
   const [metricErrorsByHost, setMetricErrorsByHost] = useState<Record<string, string>>({})
@@ -1084,17 +1220,27 @@ export function RightDrawer({
   >(() => loadMetricSelectionStore())
   const [metricHostPickerOpen, setMetricHostPickerOpen] = useState(false)
   const [metricCardRowSpans, setMetricCardRowSpans] = useState<Record<string, number>>({})
+  const [visibleSamplingMetricHostIds, setVisibleSamplingMetricHostIds] = useState<Set<string>>(
+    () => new Set()
+  )
+  const [removingMetricHostIds, setRemovingMetricHostIds] = useState<Set<string>>(
+    () => new Set()
+  )
   const samplingHostIdsRef = useRef<Set<string>>(new Set())
   const metricBackoffRef = useRef<Map<string, HostMetricsBackoffState>>(new Map())
   const metricCardsGridRef = useRef<HTMLDivElement>(null)
+  const metricRemovalTimersRef = useRef<Map<string, number>>(new Map())
+  const lastMetricSampleAtRef = useRef<Map<string, number>>(new Map())
 
-  const metricSelectionKey = contextMode === 'asset' ? 'asset:dashboard' : sessionKey
+  const metricSelectionKey = METRICS_DASHBOARD_SELECTION_KEY
   const defaultMetricHostIds = useMemo(
-    () => getDefaultMetricHostIds(contextMode, metricHosts, selectedAssetHost?.id),
-    [contextMode, metricHosts, selectedAssetHost?.id]
+    () => getDefaultMetricHostIds(allHosts, selectedAssetHost?.id),
+    [allHosts, selectedAssetHost?.id]
   )
   const selectedMetricHostIds =
-    metricSelectionsBySession[metricSelectionKey] ?? defaultMetricHostIds
+    metricSelectionsBySession[metricSelectionKey] ??
+    metricSelectionsBySession['asset:dashboard'] ??
+    defaultMetricHostIds
   const visibleMetricHosts = useMemo(
     () => resolveVisibleMetricHosts(metricHosts, selectedMetricHostIds),
     [metricHosts, selectedMetricHostIds]
@@ -1104,13 +1250,24 @@ export function RightDrawer({
     [visibleMetricHosts]
   )
   const visibleMetricHostIdsKey = visibleMetricHostIds.join(',')
-  const addableMetricHosts = useMemo(() => {
-    const visibleIds = new Set(visibleMetricHostIds)
-    return metricHosts.filter((host) => !visibleIds.has(host.id))
-  }, [metricHosts, visibleMetricHostIds])
+  const sampledViewportMetricHosts = useMemo(
+    () => visibleMetricHosts.filter((host) => visibleSamplingMetricHostIds.has(host.id)),
+    [visibleMetricHosts, visibleSamplingMetricHostIds]
+  )
+  const sampledViewportMetricHostIdsKey = sampledViewportMetricHosts
+    .map((host) => host.id)
+    .join(',')
   const hasVisibleMetricFailure = visibleMetricHosts.some((host) =>
     Boolean(metricErrorsByHost[host.id])
   )
+  const metricStatusText =
+    visibleMetricHosts.length === 0
+      ? '未添加监控项'
+      : metricsPaused
+        ? '采样已暂停'
+        : hasVisibleMetricFailure
+          ? '实时采样 · 5s（失败降为 30s）'
+          : '实时采样 · 5s'
 
   useEffect(() => {
     persistMetricSelectionStore(metricSelectionsBySession)
@@ -1140,7 +1297,7 @@ export function RightDrawer({
         if (!hostId) continue
         const marginBottom =
           Number.parseFloat(window.getComputedStyle(card).marginBottom) || 0
-        const occupiedHeight = card.getBoundingClientRect().height + marginBottom
+        const occupiedHeight = card.offsetHeight + marginBottom
         next[hostId] = Math.max(1, Math.ceil(occupiedHeight))
       }
       setMetricCardRowSpans((prev) => {
@@ -1199,7 +1356,7 @@ export function RightDrawer({
     [metricHosts]
   )
 
-  const handleHideMetricHost = useCallback(
+  const removeMetricHost = useCallback(
     (hostId: string) => {
       updateMetricSelection((current) =>
         current.filter((id) => availableMetricHostIdSet.has(id) && id !== hostId)
@@ -1208,12 +1365,39 @@ export function RightDrawer({
     [availableMetricHostIdSet, updateMetricSelection]
   )
 
-  const handleAddMetricHosts = useCallback(
-    (hostIds: string[]) => {
-      updateMetricSelection((current) => {
-        const selectedIds = new Set([...current, ...hostIds])
-        return metricHosts.filter((host) => selectedIds.has(host.id)).map((host) => host.id)
+  const handleHideMetricHost = useCallback(
+    (hostId: string) => {
+      if (metricRemovalTimersRef.current.has(hostId)) return
+      if (isReducedMotion()) {
+        removeMetricHost(hostId)
+        return
+      }
+      setRemovingMetricHostIds((prev) => {
+        const next = new Set(prev)
+        next.add(hostId)
+        return next
       })
+      const timer = window.setTimeout(() => {
+        metricRemovalTimersRef.current.delete(hostId)
+        removeMetricHost(hostId)
+        setRemovingMetricHostIds((prev) => {
+          if (!prev.has(hostId)) return prev
+          const next = new Set(prev)
+          next.delete(hostId)
+          return next
+        })
+      }, METRIC_CARD_REMOVE_ANIMATION_MS)
+      metricRemovalTimersRef.current.set(hostId, timer)
+    },
+    [removeMetricHost]
+  )
+
+  const handleApplyMetricHosts = useCallback(
+    (hostIds: string[]) => {
+      const selectedIds = new Set(hostIds)
+      updateMetricSelection(() =>
+        metricHosts.filter((host) => selectedIds.has(host.id)).map((host) => host.id)
+      )
       setMetricHostPickerOpen(false)
     },
     [metricHosts, updateMetricSelection]
@@ -1231,6 +1415,7 @@ export function RightDrawer({
       ) {
         return
       }
+      lastMetricSampleAtRef.current.set(hostId, Date.now())
       samplingHostIdsRef.current.add(hostId)
       setSamplingHostIds(new Set(samplingHostIdsRef.current))
       try {
@@ -1273,25 +1458,80 @@ export function RightDrawer({
     if (
       !isOpen ||
       activeTab?.kind !== 'metrics' ||
+      visibleMetricHostIds.length === 0
+    ) {
+      setVisibleSamplingMetricHostIds((prev) => (prev.size === 0 ? prev : new Set()))
+      return
+    }
+    const root = drawerScrollRef.current
+    if (!root || typeof IntersectionObserver === 'undefined') {
+      setVisibleSamplingMetricHostIds(new Set(visibleMetricHostIds))
+      return
+    }
+
+    const intersecting = new Set<string>()
+    const observer = new IntersectionObserver(
+      (entries) => {
+        for (const entry of entries) {
+          const hostId = (entry.target as HTMLElement).dataset.metricHostId
+          if (!hostId) continue
+          if (entry.isIntersecting) intersecting.add(hostId)
+          else intersecting.delete(hostId)
+        }
+        setVisibleSamplingMetricHostIds((prev) => {
+          if (
+            prev.size === intersecting.size &&
+            Array.from(intersecting).every((hostId) => prev.has(hostId))
+          ) {
+            return prev
+          }
+          return new Set(intersecting)
+        })
+      },
+      { root, threshold: 0.01 }
+    )
+    root
+      .querySelectorAll<HTMLElement>('[data-metric-host-id]')
+      .forEach((card) => observer.observe(card))
+    return () => observer.disconnect()
+  }, [
+    activeTab?.kind,
+    contextMode,
+    isOpen,
+    metricSelectionKey,
+    visibleMetricHostIds.length,
+    visibleMetricHostIdsKey
+  ])
+
+  useEffect(() => {
+    if (
+      !isOpen ||
+      activeTab?.kind !== 'metrics' ||
       !onSampleHostMetrics ||
-      visibleMetricHosts.length === 0 ||
+      sampledViewportMetricHosts.length === 0 ||
       metricsPaused
     ) {
       return
     }
-    const sampleVisibleHosts = () => {
+    const sampleViewportHosts = (force: boolean) => {
       if (document.hidden) return
-      for (const host of visibleMetricHosts) {
+      const now = Date.now()
+      for (const host of sampledViewportMetricHosts) {
+        const lastSampleAt = lastMetricSampleAtRef.current.get(host.id) ?? 0
+        if (!force && now - lastSampleAt < HOST_METRICS_POLL_INTERVAL_MS - 250) continue
         void sampleHostMetric(host.id)
       }
     }
-    sampleVisibleHosts()
-    const timer = window.setInterval(sampleVisibleHosts, HOST_METRICS_POLL_INTERVAL_MS)
+    sampleViewportHosts(false)
+    const timer = window.setInterval(
+      () => sampleViewportHosts(true),
+      HOST_METRICS_POLL_INTERVAL_MS
+    )
     return () => window.clearInterval(timer)
   }, [
     activeTab?.kind,
     isOpen,
-    visibleMetricHostIdsKey,
+    sampledViewportMetricHostIdsKey,
     metricsPaused,
     onSampleHostMetrics,
     sampleHostMetric
@@ -1383,33 +1623,6 @@ export function RightDrawer({
     })
   }, [mergedDrawerAuditLogs, auditHostFilter, auditCategoryFilter])
 
-  const shellSessions = useMemo(
-    () => collectExecShellSessions(messages.map((message) => message.parts)),
-    [messages]
-  )
-
-  const selectedExecSessionId =
-    shellSessions.find((item) => item.sessionId === shellByThread[sessionKey])?.sessionId ??
-    shellSessions[0]?.sessionId
-
-  const selectExecSession = (id: string) => {
-    setShellByThread((current) => ({ ...current, [sessionKey]: id }))
-  }
-
-  useEffect(() => {
-    if (activeTab?.kind !== 'audit' || auditViewMode !== 'terminal' || !selectedExecSessionId) return
-    setShellByThread((current) =>
-      current[sessionKey] === selectedExecSessionId
-        ? current
-        : { ...current, [sessionKey]: selectedExecSessionId }
-    )
-  }, [activeTab?.kind, auditViewMode, sessionKey, selectedExecSessionId])
-
-  useEffect(() => {
-    if (auditRecordsRequestNonce <= 0) return
-    setAuditViewMode('records')
-  }, [auditRecordsRequestNonce])
-
   const loadAuditOutput = async (entry: AuditLogEntry) => {
     const key = getAuditOutputKey(entry)
     const existing = auditOutputs[entry.id]
@@ -1474,7 +1687,6 @@ export function RightDrawer({
       onAuditFocusRequestHandled?.(auditFocusRequest.nonce)
       return
     }
-    setAuditViewMode('records')
     setAuditHostFilter('all')
     setAuditCategoryFilter('all')
     setExpandedAuditIds((prev) => ({ ...prev, [entry.id]: true }))
@@ -1540,23 +1752,24 @@ export function RightDrawer({
         : null
 
   const tileCounts: Partial<Record<Exclude<DrawerTabKind, 'new-tab'>, number>> = {
+    terminal: tabs
+      .filter((tab) => tab.kind === 'terminal')
+      .reduce(
+        (count, tab) =>
+          count +
+          countVisibleTerminalSessions(getTerminalWorkspaceKey(contextMode, tab.id)),
+        0
+      ),
     subagents: subAgents.length,
     files:
       contextMode === 'session'
         ? activeResourceAuthorizations.length
         : sessionLocalDirs.length + sessionLocalFiles.length,
-    audit:
-      contextMode === 'session'
-        ? shellSessions.length
-        : Math.max(drawerAuditTotal, filteredAudits.length),
-    metrics: metricHosts.length,
+    audit: Math.max(drawerAuditTotal, filteredAudits.length),
+    'background-tasks': backgroundTasks.length,
+    metrics: visibleMetricHosts.length,
     'port-forward': portForwards.filter((item) => item.status === 'active').length
   }
-
-  const effectiveRemoteHostId =
-    activeTab?.kind === 'remote-shell'
-      ? (activeTab.hostId ?? null)
-      : null
 
   const computedTabWidth =
     tabsViewportWidth > 0
@@ -1569,19 +1782,17 @@ export function RightDrawer({
         )
       : TAB_DEFAULT_WIDTH
 
-  const requestCloseTabs = (tabIds: string[], commit: () => void) => {
-    const uniqueIds = Array.from(new Set(tabIds)).filter((id) => !closingTabIds.has(id))
-    if (uniqueIds.length === 0) return
-    const closeShellSessions = () => {
+  const executeCloseTabs = (uniqueIds: string[], commit: () => void) => {
+    const closeTerminals = () => {
       for (const tabId of uniqueIds) {
         const tab = tabs.find((item) => item.id === tabId)
-        if (tab && (tab.kind === 'remote-shell' || tab.kind === 'local-shell')) {
-          void closeShellPane(shellPaneKeyForTab(tab))
+        if (tab?.kind === 'terminal') {
+          disposeTerminalWorkspace(getTerminalWorkspaceKey(contextMode, tab.id))
         }
       }
     }
     if (isReducedMotion()) {
-      closeShellSessions()
+      closeTerminals()
       commit()
       return
     }
@@ -1594,7 +1805,7 @@ export function RightDrawer({
 
     const timer = window.setTimeout(() => {
       closeTimersRef.current = closeTimersRef.current.filter((item) => item !== timer)
-      closeShellSessions()
+      closeTerminals()
       commit()
       setClosingTabIds((prev) => {
         const next = new Set(prev)
@@ -1603,6 +1814,40 @@ export function RightDrawer({
       })
     }, TAB_CLOSE_ANIMATION_MS)
     closeTimersRef.current.push(timer)
+  }
+
+  const requestCloseTabs = (
+    tabIds: string[],
+    commit: () => void,
+    anchor?: HTMLElement
+  ) => {
+    const uniqueIds = Array.from(new Set(tabIds)).filter((id) => !closingTabIds.has(id))
+    if (uniqueIds.length === 0) return
+    const localShellCount = uniqueIds.reduce((count, id) => {
+      const tab = tabs.find((item) => item.id === id)
+      if (tab?.kind !== 'terminal') return count
+      return (
+        count +
+        countLocalTerminalSessions(getTerminalWorkspaceKey(contextMode, tab.id))
+      )
+    }, 0)
+    if (localShellCount > 0) {
+      setPendingLocalShellClose({
+        tabIds: uniqueIds,
+        localShellCount,
+        commit,
+        anchor: anchor ?? null
+      })
+      return
+    }
+    executeCloseTabs(uniqueIds, commit)
+  }
+
+  const confirmLocalShellClose = () => {
+    if (!pendingLocalShellClose) return
+    const pending = pendingLocalShellClose
+    setPendingLocalShellClose(null)
+    executeCloseTabs(pending.tabIds, pending.commit)
   }
 
   return (
@@ -1623,29 +1868,30 @@ export function RightDrawer({
         integratedTitleBar ? 'h-10' : 'h-11'
       } ${integratedTitleBar && isFullscreen ? 'mac-pane-title' : ''}`}>
         {focusedSubAgent ? (
-          <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <div className="flex min-w-0 flex-1 items-center">
             <button
               type="button"
               onClick={() => onCloseSubAgentConversation?.()}
               aria-label="返回之前的标签页"
               title="返回"
-              className="app-no-drag inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+              className="app-no-drag inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <ChevronLeftIcon size={13} />
+              <span>返回</span>
             </button>
-            <SubAgentGlyph
-              variant={Math.max(0, subAgents.findIndex((run) => run.id === focusedSubAgent.id))}
-              size={14}
-            />
-            <span
-              title={focusedSubAgent.title}
-              className="min-w-0 flex-1 truncate text-[14.5px] font-semibold text-[var(--ink-primary)]"
+          </div>
+        ) : focusedBackgroundTask ? (
+          <div className="flex min-w-0 flex-1 items-center">
+            <button
+              type="button"
+              onClick={handleCloseBackgroundTask}
+              aria-label="返回后台任务"
+              title="返回后台任务"
+              className="app-no-drag inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
-              {focusedSubAgent.title}
-            </span>
-            <span className="shrink-0 text-[11.5px] text-[var(--ink-secondary)]">
-              {SUB_AGENT_STATUS_LABELS[focusedSubAgent.status]}
-            </span>
+              <ChevronLeftIcon size={13} />
+              <span>返回</span>
+            </button>
           </div>
         ) : (
         <div className="flex min-w-0 flex-1 items-center gap-0.5">
@@ -1677,8 +1923,22 @@ export function RightDrawer({
               return (
                 <div
                   key={tab.id}
+                  ref={isSelected ? activeTabRef : null}
                   data-drawer-tab-item={tab.id}
+                  data-drawer-tab-id={tab.id}
+                  role="tab"
+                  tabIndex={isClosing ? -1 : 0}
+                  aria-selected={isSelected}
                   draggable={canDrag}
+                  onClick={() => {
+                    if (!isClosing) onSelectTab(tab.id)
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.target !== event.currentTarget) return
+                    if (event.key !== 'Enter' && event.key !== ' ') return
+                    event.preventDefault()
+                    if (!isClosing) onSelectTab(tab.id)
+                  }}
                   onDragStart={(event) => {
                     if (!canDrag) {
                       event.preventDefault()
@@ -1748,9 +2008,9 @@ export function RightDrawer({
                     transition:
                       'width 180ms cubic-bezier(0.22, 1, 0.36, 1), margin-right 180ms cubic-bezier(0.22, 1, 0.36, 1), padding 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease, background-color 150ms ease, color 150ms ease'
                   }}
-                  className={`app-no-drag group relative flex items-center gap-1 overflow-hidden rounded-lg px-2 py-1 text-[13px] transition-colors ${
+                  className={`app-no-drag group relative flex cursor-pointer items-center gap-1 overflow-hidden rounded-lg px-2 py-1 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 ${
                     isSelected
-                      ? 'bg-[var(--bg-subtle)] font-medium text-[var(--ink-primary)]'
+                      ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
                       : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
@@ -1762,15 +2022,7 @@ export function RightDrawer({
                       }`}
                     />
                   )}
-                  <button
-                    ref={isSelected ? activeTabRef : null}
-                    data-drawer-tab-id={tab.id}
-                    type="button"
-                    role="tab"
-                    aria-selected={isSelected}
-                    onClick={() => onSelectTab(tab.id)}
-                    className="flex min-w-0 flex-1 items-center gap-1 text-left"
-                  >
+                  <div className="flex min-w-0 flex-1 items-center gap-1 text-left">
                     {tab.kind === 'new-tab' && <PlusIcon size={12} />}
                     {tab.kind === 'subagents' && (
                       <SubAgentTreeIcon
@@ -1784,10 +2036,10 @@ export function RightDrawer({
                         agentControlled={agentBrowserTabIds.has(tab.id)}
                       />
                     )}
-                    {tab.kind === 'remote-shell' && (
+                    {tab.kind === 'terminal' && (
                       <TerminalPromptIcon
                         size={11}
-                        className={DRAWER_TOOL_ICON_CLASS['remote-shell']}
+                        className={DRAWER_TOOL_ICON_CLASS.terminal}
                       />
                     )}
                     {tab.kind === 'port-forward' && (
@@ -1796,18 +2048,29 @@ export function RightDrawer({
                         className={DRAWER_TOOL_ICON_CLASS['port-forward']}
                       />
                     )}
+                    {tab.kind === 'background-tasks' && (
+                      <BackgroundTasksIcon
+                        size={11}
+                        className={DRAWER_TOOL_ICON_CLASS['background-tasks']}
+                      />
+                    )}
                     <HoverScrollText
                       text={tab.title}
                       title={tab.title}
                       wheelScroll={false}
                       className="min-w-0 flex-1"
                     />
-                  </button>
+                  </div>
                   <button
                     type="button"
-                    onClick={() =>
-                      requestCloseTabs([tab.id], () => onCloseTab(tab.id))
-                    }
+                    onClick={(event) => {
+                      event.stopPropagation()
+                      requestCloseTabs(
+                        [tab.id],
+                        () => onCloseTab(tab.id),
+                        event.currentTarget
+                      )
+                    }}
                     aria-label={`关闭 ${tab.title}`}
                     className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
@@ -1904,8 +2167,33 @@ export function RightDrawer({
                 onCloseSubAgentConversation?.()
                 onOpenToolInTab('audit')
               }}
-              onOpenExecSessionView={onOpenExecSessionView}
+              onOpenExecSessionView={(sessionId) => {
+                onCloseSubAgentConversation?.()
+                openTerminalRequest({
+                  terminalMode: 'readonly',
+                  execSessionId: sessionId
+                })
+              }}
             />
+          </div>
+        )}
+        {displayedBackgroundTask && (
+          <div
+            key={displayedBackgroundTask.sessionId}
+            data-background-task-detail={displayedBackgroundTask.sessionId}
+            aria-hidden={!focusedBackgroundTask}
+            inert={!focusedBackgroundTask}
+            className={`absolute inset-0 z-20 h-full min-h-0 overflow-hidden bg-[var(--bg-canvas)] ${
+              focusedBackgroundTask
+                ? backgroundTaskViewMotion === 'forward'
+                  ? 'subagent-pane-enter-forward'
+                  : ''
+                : backgroundTaskViewMotion === 'back'
+                  ? 'subagent-pane-exit-back pointer-events-none'
+                  : 'subagent-pane-exit-forward pointer-events-none'
+            }`}
+          >
+            <BackgroundTaskDetail task={displayedBackgroundTask} />
           </div>
         )}
         {!focusedSubAgent && orderedBrowserTabs.length > 0 && (
@@ -2063,7 +2351,11 @@ export function RightDrawer({
                         key={host.id}
                         type="button"
                         onClick={() =>
-                          onOpenToolInTab('remote-shell', { hostId: host.id, title: host.alias })
+                          openTerminalRequest({
+                            terminalMode: 'remote',
+                            hostId: host.id,
+                            title: host.alias
+                          })
                         }
                         className="flex w-full items-center justify-between py-2 text-left text-[13.5px]"
                       >
@@ -2126,24 +2418,7 @@ export function RightDrawer({
                       <button
                         key={kind}
                         type="button"
-                        onClick={() => {
-                          if (kind === 'audit' && contextMode === 'session') {
-                            setAuditViewMode('terminal')
-                            onOpenToolInTab('audit', { title: 'Shell 会话' })
-                            return
-                          }
-                          if (kind === 'remote-shell' && contextMode === 'session') {
-                            if (scopedHosts.length === 1) {
-                              const directHost = scopedHosts[0]!
-                              onOpenToolInTab('remote-shell', {
-                                hostId: directHost.id,
-                                title: directHost.alias
-                              })
-                              return
-                            }
-                          }
-                          onOpenToolInTab(kind)
-                        }}
+                        onClick={() => onOpenToolInTab(kind)}
                         className="flex flex-col items-start gap-2.5 rounded-2xl bg-[var(--bg-subtle)] p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                       >
                         <div className="flex w-full items-center justify-between">
@@ -2175,61 +2450,35 @@ export function RightDrawer({
           </div>
         )}
 
-        {activeTab?.kind === 'remote-shell' && (
-          <Suspense fallback={<div className="h-full bg-[var(--term-bg)]" />}>
-            <ShellPane
-              key={shellPaneKeyForTab(activeTab)}
-              paneKey={shellPaneKeyForTab(activeTab)}
-              mode="remote"
-              isActive={isOpen}
-              hosts={allHosts}
-              allHosts={allHosts}
-              folders={folders}
-              preferredHostIds={contextMode === 'session' ? scopedHosts.map((host) => host.id) : []}
-              activeHostId={effectiveRemoteHostId}
-              onBeforeUserInput={
-                contextMode === 'session' ? onBeforeSideEffect : undefined
-              }
-              onSelectHost={
-                !activeTab.hostId
-                  ? (hostId) => {
-                      const host =
-                        scopedHosts.find((item) => item.id === hostId) ??
-                        allHosts.find((item) => item.id === hostId)
-                      const existing = tabs.find(
-                        (tab) =>
-                          tab.id !== activeTab.id &&
-                          tab.kind === 'remote-shell' &&
-                          tab.hostId === hostId
-                      )
-                      if (existing) {
-                        void closeShellPane(shellPaneKeyForTab(activeTab))
-                      }
-                      onBindRemoteShellHost(
-                        activeTab.id,
-                        hostId,
-                        host?.alias ?? '远程 Shell'
-                      )
-                    }
-                  : undefined
-              }
-            />
-          </Suspense>
-        )}
-
-        {activeTab?.kind === 'local-shell' && (
-          <Suspense fallback={<div className="h-full bg-[var(--term-bg)]" />}>
-            <ShellPane
-              key={shellPaneKeyForTab(activeTab)}
-              paneKey={shellPaneKeyForTab(activeTab)}
-              mode="local"
-              isActive={isOpen}
-              localDirs={sessionLocalDirs}
-              onBeforeUserInput={
-                contextMode === 'session' ? onBeforeSideEffect : undefined
-              }
-            />
-          </Suspense>
+        {activeTab?.kind === 'terminal' && (
+          <TerminalPanel
+            workspaceKey={getTerminalWorkspaceKey(contextMode, activeTab.id)}
+            contextMode={contextMode}
+            tab={activeTab}
+            isOpen={isOpen}
+            hosts={allHosts}
+            allHosts={allHosts}
+            folders={folders}
+            sessionLocalDirs={sessionLocalDirs}
+            preferredHostIds={
+              contextMode === 'asset'
+                ? selectedAssetHost
+                  ? [selectedAssetHost.id]
+                  : []
+                : scopedHosts.map((host) => host.id)
+            }
+            threadId={
+              contextMode === 'session' && !sessionKey.startsWith('draft:')
+                ? sessionKey
+                : undefined
+            }
+            projectId={projectId}
+            projectHostIds={projectHostIds}
+            onAddHostToProject={onAddHostToProject}
+            onBeforeSideEffect={
+              contextMode === 'session' ? onBeforeSideEffect : undefined
+            }
+          />
         )}
 
         {activeTab?.kind === 'files' && (
@@ -2242,7 +2491,11 @@ export function RightDrawer({
             hosts={contextMode === 'session' ? allHosts : undefined}
             now={now}
             onOpenHostShell={(hostId, title) =>
-              onOpenToolInTab('remote-shell', { hostId, title })
+              openTerminalRequest({
+                terminalMode: 'remote',
+                hostId,
+                title
+              })
             }
             onAddHosts={onOpenHostPicker}
             onAddDir={onAddLocalDir}
@@ -2267,142 +2520,84 @@ export function RightDrawer({
           />
         )}
 
+        {activeTab?.kind === 'background-tasks' && contextMode === 'session' && (
+          <div
+            aria-hidden={backgroundTaskListHidden}
+            inert={backgroundTaskListHidden}
+            className={
+              focusedBackgroundTask
+                ? backgroundTaskViewMotion === 'forward'
+                  ? 'subagent-pane-exit-forward'
+                  : ''
+                : backgroundTaskViewMotion === 'back' && exitingBackgroundTask
+                  ? 'subagent-pane-enter-back'
+                  : ''
+            }
+          >
+            <BackgroundTasksPanel
+              tasks={backgroundTasks}
+              onOpenTask={handleOpenBackgroundTask}
+            />
+          </div>
+        )}
+
         {activeTab?.kind === 'audit' && (
           <div className="flex h-full min-h-0 flex-col">
-            {contextMode === 'session' && auditViewMode === 'terminal' ? (
-              <>
-                <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
-                  {shellSessions.length > 0 ? (
-                    <Select
-                      id="exec-session-select"
-                      ariaLabel="选择 Shell 会话"
-                      value={selectedExecSessionId ?? ''}
-                      options={shellSessions.map((session) => ({
-                        value: session.sessionId,
-                        label: `${formatExecSessionTime(session.startedAt)}${
-                          formatExecSessionTime(session.startedAt) ? ' · ' : ''
-                        }${session.hostAlias ?? '本机'} · ${session.label}`,
-                        triggerLabel: `${formatExecSessionTime(session.startedAt)}${
-                          formatExecSessionTime(session.startedAt) ? ' · ' : ''
-                        }${session.label}`,
-                        sublabel: `${session.hostAlias ?? '本机'} · ${session.sessionId.slice(-8)}`
-                      }))}
-                      onChange={selectExecSession}
-                      size="xs"
-                      variant="canvas"
-                      className="h-7 min-w-0 flex-1 rounded-md text-[12.5px]"
-                      minMenuWidth={280}
-                      menuLayout="stacked"
-                    />
-                  ) : (
-                    <span className="min-w-0 flex-1 truncate px-1 text-[12.5px] text-[var(--ink-secondary)]">
-                      暂无 Shell 会话
-                    </span>
-                  )}
-                  <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12px]">
-                    <button
-                      type="button"
-                      onClick={() => setAuditViewMode('terminal')}
-                      aria-pressed="true"
-                      className="whitespace-nowrap rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-medium text-[var(--ink-primary)]"
-                    >
-                      终端
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setAuditViewMode('records')}
-                      aria-pressed="false"
-                      className="whitespace-nowrap rounded px-2 py-0.5 text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                    >
-                      记录
-                    </button>
-                  </div>
-                </div>
+            {contextMode === 'session' && (
+              <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
+                <Select
+                  id="audit-host-filter"
+                  ariaLabel="按主机筛选"
+                  value={auditHostFilter}
+                  options={[
+                    {
+                      value: 'all',
+                      label: `全部 (${Math.max(drawerAuditTotal, filteredAudits.length)})`
+                    },
+                    ...auditHostOptions.map((host) => ({
+                      value: host.id,
+                      label: host.alias
+                    }))
+                  ]}
+                  onChange={setAuditHostFilter}
+                  size="xs"
+                  variant="canvas"
+                  className="h-7 min-w-0 flex-1 rounded-md text-[12.5px]"
+                  minMenuWidth={160}
+                />
+              </div>
+            )}
 
-                {selectedExecSessionId ? (
-                  <ReadOnlyTerminal sessionId={selectedExecSessionId} />
-                ) : (
-                  <div className="flex flex-1 items-center justify-center gap-2 px-6 py-10 text-[13px] text-[var(--ink-secondary)]">
-                    <TerminalPromptIcon size={15} />
-                    暂无可查看的交互式 Shell 会话
-                  </div>
-                )}
-              </>
-            ) : (
-              <>
-                {contextMode === 'session' && (
-                  <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
-                    <Select
-                      id="audit-host-filter"
-                      ariaLabel="按主机筛选"
-                      value={auditHostFilter}
-                      options={[
-                        {
-                          value: 'all',
-                          label: `全部 (${Math.max(drawerAuditTotal, filteredAudits.length)})`
-                        },
-                        ...auditHostOptions.map((host) => ({
-                          value: host.id,
-                          label: host.alias
-                        }))
-                      ]}
-                      onChange={setAuditHostFilter}
-                      size="xs"
-                      variant="canvas"
-                      className="h-7 min-w-0 flex-1 rounded-md text-[12.5px]"
-                      minMenuWidth={160}
-                    />
-                    <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12px]">
-                      <button
-                        type="button"
-                        onClick={() => setAuditViewMode('terminal')}
-                        aria-pressed="false"
-                        className="whitespace-nowrap rounded px-2 py-0.5 text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                      >
-                        终端
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => setAuditViewMode('records')}
-                        aria-pressed="true"
-                        className="whitespace-nowrap rounded bg-[var(--bg-elevated)] px-2 py-0.5 font-medium text-[var(--ink-primary)]"
-                      >
-                        记录
-                      </button>
-                    </div>
-                  </div>
-                )}
+            <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
+              <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12.5px]">
+                {(
+                  [
+                    ['all', '全部'],
+                    ['readonly', '只读'],
+                    ['mutation', '变更']
+                  ] as const
+                ).map(([val, label]) => (
+                  <button
+                    key={val}
+                    type="button"
+                    onClick={() => setAuditCategoryFilter(val)}
+                    aria-pressed={auditCategoryFilter === val}
+                    className={`whitespace-nowrap rounded px-2 py-0.5 transition-colors ${
+                      auditCategoryFilter === val
+                        ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
+                        : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                    }`}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
 
-                <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
-                  <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12.5px]">
-                    {(
-                      [
-                        ['all', '全部'],
-                        ['readonly', '只读'],
-                        ['mutation', '变更']
-                      ] as const
-                    ).map(([val, label]) => (
-                      <button
-                        key={val}
-                        type="button"
-                        onClick={() => setAuditCategoryFilter(val)}
-                        aria-pressed={auditCategoryFilter === val}
-                        className={`whitespace-nowrap rounded px-2 py-0.5 transition-colors ${
-                          auditCategoryFilter === val
-                            ? 'bg-[var(--bg-elevated)] font-medium text-[var(--ink-primary)]'
-                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                        }`}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div
-                  onScroll={handleDrawerAuditScroll}
-                  className="min-h-0 flex-1 overflow-y-auto"
-                >
+            <div
+              onScroll={handleDrawerAuditScroll}
+              className="min-h-0 flex-1 overflow-y-auto"
+            >
             {drawerAuditError && (
               <div className="mx-3 mt-3 flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-2 text-[12px] text-[var(--status-err-ink)]">
                 <span>读取命令记录失败：{drawerAuditError}</span>
@@ -2546,7 +2741,7 @@ export function RightDrawer({
                             </div>
                           )}
                           {displayOutput && (
-                            <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--bg-elevated)]/60 px-2 py-1.5 font-mono text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                            <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--bg-canvas)] px-2 py-1.5 font-mono text-[12px] leading-relaxed text-[var(--ink-secondary)]">
                               {displayOutput}
                             </pre>
                           )}
@@ -2564,11 +2759,16 @@ export function RightDrawer({
                           {backgroundSessionId && (
                             <button
                               type="button"
-                              onClick={() => onOpenExecSessionView(backgroundSessionId)}
+                              onClick={() =>
+                                openTerminalRequest({
+                                  terminalMode: 'readonly',
+                                  execSessionId: backgroundSessionId
+                                })
+                              }
                               className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
                             >
                               <TerminalPromptIcon size={11} />
-                              <span>查看终端</span>
+                              <span>在终端查看</span>
                             </button>
                           )}
                         </div>
@@ -2598,9 +2798,7 @@ export function RightDrawer({
                 </button>
               </div>
             )}
-                </div>
-              </>
-            )}
+            </div>
           </div>
         )}
 
@@ -2609,18 +2807,11 @@ export function RightDrawer({
             {metricHosts.length === 0 ? (
               <div className="py-10 text-center">
                 <p className="text-[13.5px] text-[var(--ink-secondary)]">
-                  暂无主机
+                  暂无可监控主机
                 </p>
-                {contextMode === 'session' && (
-                  <button
-                    type="button"
-                    onClick={onOpenHostPicker}
-                    className="mt-2.5 inline-flex h-7 items-center gap-1 rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                  >
-                    <PlusIcon size={12} />
-                    <span>选择主机</span>
-                  </button>
-                )}
+                <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">
+                  请先在主机资产中添加主机
+                </p>
               </div>
             ) : (
               <div className="space-y-2">
@@ -2643,13 +2834,9 @@ export function RightDrawer({
                           : undefined
                       }
                     >
-                      {visibleMetricHosts.length === 0
-                        ? '未添加监控项'
-                        : metricsPaused
-                          ? '采样已暂停'
-                          : hasVisibleMetricFailure
-                            ? '实时采样 · 5s（失败降为 30s）'
-                            : '实时采样 · 5s'}
+                      <span key={metricStatusText} className="lightweight-text-enter">
+                        {metricStatusText}
+                      </span>
                     </span>
                   </span>
                   <div className="flex items-center gap-1">
@@ -2657,15 +2844,11 @@ export function RightDrawer({
                       <>
                         <button
                           type="button"
-                          disabled={addableMetricHosts.length === 0}
+                          disabled={metricHosts.length === 0}
                           onClick={handleOpenMetricHostPicker}
                           aria-haspopup="dialog"
                           aria-label="添加性能监控项"
-                          title={
-                            addableMetricHosts.length === 0
-                              ? '所有主机均已添加'
-                              : '从主机列表添加性能监控卡片'
-                          }
+                          title="从主机资产选择性能监控卡片"
                           className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-45 disabled:hover:border-[var(--border-hairline)] disabled:hover:text-[var(--ink-secondary)]"
                         >
                           <PlusIcon size={11} />
@@ -2676,15 +2859,21 @@ export function RightDrawer({
                           onClick={() => setMetricsPaused((prev) => !prev)}
                           className="rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
-                          {metricsPaused ? '继续' : '暂停'}
+                          <span
+                            key={metricsPaused ? 'resume' : 'pause'}
+                            className="lightweight-text-enter"
+                          >
+                            {metricsPaused ? '继续' : '暂停'}
+                          </span>
                         </button>
                         <button
                           type="button"
                           onClick={() => {
-                            for (const host of visibleMetricHosts) {
+                            for (const host of sampledViewportMetricHosts) {
                               void sampleHostMetric(host.id, { manual: true })
                             }
                           }}
+                          title="刷新当前可见卡片的性能指标"
                           className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <RefreshIcon size={11} />
@@ -2705,7 +2894,7 @@ export function RightDrawer({
                     </p>
                     <button
                       type="button"
-                      disabled={addableMetricHosts.length === 0}
+                      disabled={metricHosts.length === 0}
                       onClick={handleOpenMetricHostPicker}
                       aria-haspopup="dialog"
                       className="mt-3 inline-flex h-7 items-center gap-1 rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[12px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-default disabled:opacity-45"
@@ -2717,7 +2906,7 @@ export function RightDrawer({
                 ) : (
                   <div
                     ref={metricCardsGridRef}
-                    className="grid grid-flow-row-dense auto-rows-[1px] grid-cols-1 gap-x-1.5 @[540px]:grid-cols-2 @[900px]:grid-cols-3"
+                    className="grid grid-flow-row-dense auto-rows-[1px] grid-cols-1 items-start gap-x-1.5 @[540px]:grid-cols-2 @[900px]:grid-cols-3"
                   >
                     {visibleMetricHosts.map((host) => {
                   const snapshot = metricsByHost[host.id]
@@ -2772,14 +2961,19 @@ export function RightDrawer({
                       ].filter((item): item is { label: string; value: string } => Boolean(item))
                     : []
                   return (
-                    <section
+                    <div
                       key={host.id}
                       data-metric-host-id={host.id}
                       style={{
                         gridRowEnd: `span ${metricCardRowSpans[host.id] ?? 1}`
                       }}
-                      className="group @container mb-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 transition-colors duration-150 hover:border-[var(--accent)]/70"
+                      className={`metric-card-layout mb-1.5 ${
+                        removingMetricHostIds.has(host.id)
+                          ? 'metric-card-leave'
+                          : 'metric-card-enter'
+                      }`}
                     >
+                    <section className="group @container rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 transition-colors duration-150 hover:border-[var(--accent)]/70">
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
                           <HostNodeIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
@@ -2788,9 +2982,6 @@ export function RightDrawer({
                           </span>
                         </div>
                         <div className="flex shrink-0 items-center gap-1">
-                          <span className="whitespace-nowrap font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-                            {snapshot ? snapshot.updatedAt : isSampling ? '采样中...' : '未采样'}
-                          </span>
                           <button
                             type="button"
                             disabled={isSampling}
@@ -2809,19 +3000,24 @@ export function RightDrawer({
                             onClick={() => handleHideMetricHost(host.id)}
                             aria-label={`删除 ${host.alias} 性能监控卡片`}
                             title="删除监控卡片"
-                            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] opacity-0 transition-[color,background-color,opacity] duration-150 hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err-ink)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] opacity-0 transition-[color,background-color,opacity] duration-150 hover:bg-[var(--status-err-bg-hover)] hover:text-[var(--status-err-ink)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
                           >
                             <TrashIcon size={11} />
                           </button>
                         </div>
                       </div>
-                      <div className="mt-0.5 truncate font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                        {host.username}@{host.hostname}:{host.port}
-                        {extraMeta ? ` · ${extraMeta}` : ''}
+                      <div className="mt-0.5 flex items-start justify-between gap-2 font-mono text-[10.5px] text-[var(--ink-secondary)]">
+                        <span className="min-w-0 flex-1 truncate">
+                          {host.username}@{host.hostname}:{host.port}
+                          {extraMeta ? ` · ${extraMeta}` : ''}
+                        </span>
+                        <span className="shrink-0 whitespace-nowrap tabular-nums">
+                          {snapshot ? snapshot.updatedAt : isSampling ? '采样中...' : '未采样'}
+                        </span>
                       </div>
 
                       {sysInfoRows.length > 0 && (
-                        <div className="mt-1.5 grid grid-cols-2 gap-x-2.5 gap-y-0.5 rounded-lg bg-[var(--bg-subtle)]/45 px-2 py-1.5 text-[10.5px] leading-snug">
+                        <div className="metric-inset mt-1.5 grid grid-cols-2 gap-x-2.5 gap-y-0.5 rounded-lg px-2 py-1.5 text-[10.5px] leading-snug">
                           {sysInfoRows.map((row) => (
                             <div
                               key={row.label}
@@ -2856,12 +3052,13 @@ export function RightDrawer({
                       )}
 
                       {!snapshot ? (
-                        <div className="mt-1.5 flex items-center gap-2 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
+                        <div className="metric-inset mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
                           {isSampling && <ActivityRingIcon size={12} />}
                           <span>{isSampling ? '正在连接主机并采样指标...' : '暂无采样'}</span>
                         </div>
                       ) : (
-                        <>
+                        <div className="metric-details-expand">
+                          <div>
                           <div className="mt-1.5 grid grid-cols-2 gap-1.5">
                             <MetricRingGauge
                               label="CPU"
@@ -2996,7 +3193,7 @@ export function RightDrawer({
                           </div>
 
                           {snapshot.cpuCores && snapshot.cpuCores.length > 0 && (
-                            <div className="mt-1.5 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
+                            <div className="metric-inset mt-1.5 rounded-lg px-2 py-1.5">
                               <div className="mb-1 flex items-center justify-between text-[10px] text-[var(--ink-secondary)]">
                                 <span>CPU 核心 ({snapshot.cpuCores.length})</span>
                                 <span className="font-mono tabular-nums">
@@ -3008,7 +3205,7 @@ export function RightDrawer({
                                   <div
                                     key={idx}
                                     title={`Core ${idx}: ${pct}%`}
-                                    className="rounded bg-[var(--bg-elevated)]/80 px-1.5 py-0.5"
+                                    className="rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/90 px-1.5 py-0.5"
                                   >
                                     <div className="flex items-center justify-between font-mono text-[9.5px] leading-tight tabular-nums">
                                       <span className="text-[var(--ink-secondary)]">C{idx}</span>
@@ -3029,7 +3226,7 @@ export function RightDrawer({
                             </div>
                           )}
 
-                          <div className="mt-1.5 overflow-hidden rounded-lg border border-[var(--border-hairline)]/70 bg-[var(--bg-subtle)]/45 px-2 pb-1 pt-1">
+                          <div className="metric-inset mt-1.5 overflow-hidden rounded-lg px-2 pb-1 pt-1">
                             <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--ink-secondary)]">
                               <div className="flex items-center gap-2.5">
                                 <span className="inline-flex items-center gap-1">
@@ -3140,7 +3337,7 @@ export function RightDrawer({
                           </div>
 
                           {snapshot.networkInterfaces && snapshot.networkInterfaces.length > 0 && (
-                            <div className="mt-1.5 space-y-0.5 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
+                            <div className="metric-inset mt-1.5 space-y-0.5 rounded-lg px-2 py-1.5">
                               <div className="text-[10px] text-[var(--ink-secondary)]">
                                 网卡与 IP ({snapshot.networkInterfaces.length})
                               </div>
@@ -3162,7 +3359,7 @@ export function RightDrawer({
                           )}
 
                           {hasGpu && (
-                            <div className="mt-1.5 space-y-1.5 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
+                            <div className="metric-inset mt-1.5 space-y-1.5 rounded-lg px-2 py-1.5">
                               <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
                                 <span
                                   className="min-w-0 truncate font-medium text-[var(--ink-primary)]"
@@ -3303,7 +3500,7 @@ export function RightDrawer({
                                       </div>
                                     )}
                                     {device.processes.length > 0 && (
-                                      <div className="space-y-0.5 rounded-md bg-[var(--bg-elevated)]/70 px-1.5 py-1">
+                                      <div className="space-y-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/85 px-1.5 py-1">
                                         <div className="text-[9.5px] leading-tight text-[var(--ink-secondary)]">
                                           进程显存占用 Top {device.processes.length}
                                         </div>
@@ -3335,7 +3532,7 @@ export function RightDrawer({
                           {(snapshot.diskReadMBps !== undefined ||
                             snapshot.diskWriteMBps !== undefined ||
                             (snapshot.diskPartitions && snapshot.diskPartitions.length > 0)) && (
-                            <div className="mt-1.5 space-y-1 rounded-lg bg-[var(--bg-subtle)]/50 px-2 py-1.5">
+                            <div className="metric-inset mt-1.5 space-y-1 rounded-lg px-2 py-1.5">
                               <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
                                 <span>
                                   磁盘分区
@@ -3385,21 +3582,25 @@ export function RightDrawer({
                               ))}
                             </div>
                           )}
-                        </>
+                          </div>
+                        </div>
                       )}
                     </section>
+                    </div>
                       )
                     })}
                   </div>
                 )}
               </div>
             )}
-            <MetricsHostPickerModal
+            <HostPickerModal
               open={metricHostPickerOpen}
-              hosts={addableMetricHosts}
-              selectedHostIds={EMPTY_METRIC_HOST_SELECTION}
+              hosts={metricHosts}
+              folders={folders}
+              initialSelectedHostIds={visibleMetricHostIds}
+              title="添加监控项"
               onClose={() => setMetricHostPickerOpen(false)}
-              onApply={handleAddMetricHosts}
+              onConfirm={handleApplyMetricHosts}
             />
           </div>
         )}
@@ -3432,6 +3633,34 @@ export function RightDrawer({
           )
         }
         onDuplicateTab={onDuplicateTab}
+      />
+      <AnchoredConfirmBubble
+        anchor={pendingLocalShellClose?.anchor ?? null}
+        title={
+          pendingLocalShellClose?.localShellCount === 1
+            ? '关闭本地终端？'
+            : `关闭 ${pendingLocalShellClose?.localShellCount ?? 0} 个本地终端？`
+        }
+        description="关闭后将终止正在运行的本地终端会话，其中未完成的命令可能会被中断。"
+        confirmLabel="关闭终端"
+        onCancel={() => setPendingLocalShellClose(null)}
+        onConfirm={confirmLocalShellClose}
+      />
+      <ConfirmDialog
+        open={
+          pendingLocalShellClose !== null &&
+          !pendingLocalShellClose.anchor
+        }
+        title={
+          pendingLocalShellClose?.localShellCount === 1
+            ? '关闭本地终端？'
+            : `关闭 ${pendingLocalShellClose?.localShellCount ?? 0} 个本地终端？`
+        }
+        description="关闭后将终止正在运行的本地终端会话，其中未完成的命令可能会被中断。"
+        confirmLabel="关闭终端"
+        tone="danger"
+        onCancel={() => setPendingLocalShellClose(null)}
+        onConfirm={confirmLocalShellClose}
       />
     </aside>
   )

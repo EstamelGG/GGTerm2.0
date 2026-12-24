@@ -263,6 +263,10 @@ function ProcessSegmentLabel({ segment }: { segment: ProcessSegment }) {
           执行了 <RollingNumber value={count} /> 条命令
         </>
       )
+    case 'background':
+      return (
+        <>已处理 <RollingNumber value={count} /> 个后台任务</>
+      )
     case 'browser':
       return (
         <>已操作浏览器 <RollingNumber value={count} /> 次</>

@@ -258,7 +258,7 @@ export function TitleBar({
                   aria-expanded={openMenu === menu.key}
                   className={`inline-flex h-7 items-center rounded-md px-2 text-[13px] transition-colors ${
                     openMenu === menu.key
-                      ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+                      ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
                       : 'text-[var(--ink-secondary)] hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]'
                   }`}
                 >

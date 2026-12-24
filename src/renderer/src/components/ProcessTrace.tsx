@@ -5,6 +5,7 @@ import { Collapse } from './Collapse'
 import {
   ActivityRingIcon,
   AuditShieldIcon,
+  BackgroundTasksIcon,
   CheckIcon,
   ChevronRightIcon,
   ClockTaskIcon,
@@ -36,6 +37,7 @@ export type ProcessCategory =
   | 'search'
   | 'write'
   | 'command'
+  | 'background'
   | 'browser'
   | 'mcp'
   | 'host'
@@ -51,6 +53,7 @@ const PROCESS_CATEGORY_ICONS = {
   search: SearchIcon,
   write: EditPencilIcon,
   command: TerminalPromptIcon,
+  background: BackgroundTasksIcon,
   browser: GlobeIcon,
   mcp: PluginGridIcon,
   host: HostNodeIcon,
@@ -164,6 +167,7 @@ const EXACT_TOOL_CATEGORY_BY_NAME = new Map<string, ProcessCategory>(
 )
 
 export const PROCESS_CATEGORY_PRIORITY: readonly ProcessCategory[] = [
+  'background',
   'command',
   'write',
   'browser',
@@ -181,6 +185,14 @@ export const PROCESS_CATEGORY_PRIORITY: readonly ProcessCategory[] = [
 
 export function getProcessCategory(entry: ProcessTraceEntry): ProcessCategory {
   const toolName = entry.part.toolName ?? ''
+  if (
+    entry.part.background === true ||
+    toolName === 'run_background_command' ||
+    toolName === 'list_exec_sessions' ||
+    toolName === 'close_exec_session'
+  ) {
+    return 'background'
+  }
   const exactCategory = EXACT_TOOL_CATEGORY_BY_NAME.get(toolName)
   if (exactCategory) return exactCategory
   if (toolName.startsWith('browser_')) return 'browser'
@@ -200,11 +212,7 @@ export function getProcessCategory(entry: ProcessTraceEntry): ProcessCategory {
     }
     return 'command'
   }
-  if (
-    toolName === 'write_stdin' ||
-    toolName === 'list_exec_sessions' ||
-    toolName === 'close_exec_session'
-  ) {
+  if (toolName === 'write_stdin') {
     return 'command'
   }
   return 'other'
@@ -224,6 +232,8 @@ export function getProcessCategoryLabel(
       return running ? '正在修改文件' : `已修改 ${count} 个文件`
     case 'command':
       return `${running ? '正在执行' : '执行了'} ${count} 条命令`
+    case 'background':
+      return running ? '正在处理后台任务' : `已处理 ${count} 个后台任务`
     case 'browser':
       return running ? '正在操作浏览器' : `已操作浏览器 ${count} 次`
     case 'mcp':
@@ -288,6 +298,8 @@ function getStatusVerb(
         return '正在修改'
       case 'browser':
         return '正在操作浏览器'
+      case 'background':
+        return '正在处理后台任务'
       case 'mcp':
         return externalMcp ? '正在调用' : '正在执行'
       case 'host':
@@ -312,6 +324,8 @@ function getStatusVerb(
         return '修改失败'
       case 'browser':
         return '浏览器操作失败'
+      case 'background':
+        return '后台任务操作失败'
       case 'mcp':
         return externalMcp ? '调用失败' : '执行失败'
       case 'host':
@@ -336,6 +350,8 @@ function getStatusVerb(
         return '已拒绝修改'
       case 'browser':
         return '已拒绝浏览器操作'
+      case 'background':
+        return '已拒绝后台任务操作'
       case 'mcp':
         return externalMcp ? '已拒绝调用' : '已拒绝'
       case 'host':
@@ -362,6 +378,8 @@ function getStatusVerb(
       return '已修改'
     case 'browser':
       return '已操作浏览器'
+    case 'background':
+      return '已处理后台任务'
     case 'mcp':
       return externalMcp ? '已调用' : '已执行'
     case 'host':
@@ -387,7 +405,8 @@ function formatElapsedDuration(milliseconds: number): string {
   return `${seconds}s`
 }
 
-function getSectionLabel(toolName?: string): string {
+function getSectionLabel(toolName?: string, category?: ProcessCategory): string {
+  if (category === 'background') return '后台任务'
   if (!toolName) return 'Shell'
   if (toolName.startsWith('browser_')) return 'Browser'
   if (toolName.startsWith('sftp_')) return 'SFTP'
@@ -507,7 +526,7 @@ function ProcessEntryRow({
     status === 'running' && startedAt
       ? `，已用时 ${formatElapsedDuration(now - startedAt)}`
       : ''
-  const sectionLabel = getSectionLabel(part.toolName)
+  const sectionLabel = getSectionLabel(part.toolName, category)
   const hostAlias =
     part.hostAlias &&
     part.hostAlias !== '本机' &&
@@ -891,45 +910,45 @@ function ProcessEntryRow({
 
             <div className="flex justify-end px-3 pb-2.5 pt-1">
               <div className="flex items-center gap-1">
-              {status === 'running' ? (
-                <span className="inline-flex items-center gap-1 text-[12px] text-[var(--ink-secondary)]">
-                  <ActivityRingIcon size={10} />
-                  <span>{statusText}</span>
-                </span>
-              ) : (
-                <button
-                  type="button"
-                  onClick={() => onOpenAuditDrawer(part.hostId || undefined)}
-                  title="查看 Agent 命令记录"
-                  className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  {status === 'completed' ? (
-                    isBackgroundSession ? (
-                      <ActivityRingIcon size={11} className="text-[var(--accent-link)]" />
-                    ) : hasNonZeroExit ? (
-                      <CircleAlert size={11} className="text-[var(--status-warn-dot)]" />
+                {status === 'running' ? (
+                  <span className="inline-flex items-center gap-1 text-[12px] text-[var(--ink-secondary)]">
+                    <ActivityRingIcon size={10} />
+                    <span>{statusText}</span>
+                  </span>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onOpenAuditDrawer(part.hostId || undefined)}
+                    title="查看 Agent 命令记录"
+                    className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  >
+                    {status === 'completed' ? (
+                      isBackgroundSession ? (
+                        <ActivityRingIcon size={11} className="text-[var(--accent-link)]" />
+                      ) : hasNonZeroExit ? (
+                        <CircleAlert size={11} className="text-[var(--status-warn-dot)]" />
+                      ) : (
+                        <StatusIcon status="success" size={12} />
+                      )
+                    ) : status === 'cancelled' ? (
+                      <CircleAlert size={11} className="text-[var(--ink-secondary)]" />
                     ) : (
-                      <StatusIcon status="success" size={12} />
-                    )
-                  ) : status === 'cancelled' ? (
-                    <CircleAlert size={11} className="text-[var(--ink-secondary)]" />
-                  ) : (
-                    <StatusIcon status="error" size={12} />
-                  )}
-                  <span>{statusText}</span>
-                </button>
-              )}
-              {part.execSessionId && (
-                <button
-                  type="button"
-                  onClick={() => onOpenExecSessionView(part.execSessionId!)}
-                  title="查看运行中的终端"
-                  className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
-                >
-                  <TerminalPromptIcon size={10} />
-                  <span>查看终端</span>
-                </button>
-              )}
+                      <StatusIcon status="error" size={12} />
+                    )}
+                    <span>{statusText}</span>
+                  </button>
+                )}
+                {part.execSessionId && (
+                  <button
+                    type="button"
+                    onClick={() => onOpenExecSessionView(part.execSessionId!)}
+                    title="查看运行中的终端"
+                    className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
+                  >
+                    <TerminalPromptIcon size={10} />
+                    <span>查看终端</span>
+                  </button>
+                )}
               </div>
             </div>
           </div>

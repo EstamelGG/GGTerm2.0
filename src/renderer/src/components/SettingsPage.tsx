@@ -1341,7 +1341,7 @@ export function SettingsContent({
                   className={`h-6 min-w-[48px] rounded-full px-3 text-[12px] font-medium transition-colors ${
                     selected
                       ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
                   {choice.label}
@@ -1386,7 +1386,7 @@ export function SettingsContent({
                   className={`h-6 rounded-full px-3 text-[12px] font-medium transition-colors ${
                     selected
                       ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
-                      : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                      : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
                   {choice.label}

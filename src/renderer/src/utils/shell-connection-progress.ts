@@ -1,6 +1,21 @@
 import type { ShellRemoteProgressEvent } from '@shared/ipc'
+import type { SshFailureDetail, SshFailureCode } from '@shared/ssh-errors'
 
 let nextShellConnectionAttemptSequence = 0
+
+const NETWORK_RELATED_SSH_CODES = new Set<SshFailureCode>([
+  'timeout',
+  'network_unreachable',
+  'connection_refused',
+  'dns_failed'
+])
+
+export function isNetworkRelatedShellFailure(
+  failure: Pick<SshFailureDetail, 'code' | 'retryable'> | null | undefined
+): boolean {
+  if (!failure) return false
+  return failure.retryable || NETWORK_RELATED_SSH_CODES.has(failure.code)
+}
 
 export function createShellConnectionAttemptId(paneKey: string): string {
   nextShellConnectionAttemptSequence += 1

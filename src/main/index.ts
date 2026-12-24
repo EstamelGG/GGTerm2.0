@@ -3,7 +3,16 @@ import { existsSync, mkdirSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
 import { release as osRelease } from 'node:os'
 import { gzipSync, gunzipSync } from 'node:zlib'
-import { app, BrowserWindow, Menu, nativeImage, nativeTheme, net, shell } from 'electron'
+import {
+  app,
+  BrowserWindow,
+  Menu,
+  nativeImage,
+  nativeTheme,
+  net,
+  powerMonitor,
+  shell
+} from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc'
 import { resolveBrowserShortcut } from '@shared/browser-shortcuts'
 import { configureModelsDevCatalog } from '@shared/model-catalog'
@@ -25,6 +34,7 @@ import { McpClientManager } from './plugins/mcp-client-manager'
 import { McpGatewayServer } from './plugins/mcp-gateway'
 import { seedBuiltinSkills } from './plugins/skills'
 import type { UnifiedExecSessionView } from './shell/types'
+import { collectBackgroundTasks } from './shell/background-tasks'
 import { PortForwardManager } from './ssh/port-forward-manager'
 import { SshManager } from './ssh/ssh-manager'
 
@@ -48,11 +58,32 @@ let subAgentManager: SubAgentManager | null = null
 let browserController: BrowserController | null = null
 let mcpClientManager: McpClientManager | null = null
 let mcpGateway: McpGatewayServer | null = null
+let isQuitting = false
 const sshManager = new SshManager()
 const localShellManager = new LocalShellManager()
 const portForwardManager = new PortForwardManager((host, options) =>
   sshManager.openDedicatedClient(host, options, options.timeoutMs)
 )
+const repaintTimers = new WeakMap<BrowserWindow, ReturnType<typeof setTimeout>>()
+
+function invalidateWindowSurface(win: BrowserWindow, reason: string): void {
+  if (win.isDestroyed() || win.webContents.isDestroyed() || !win.isVisible()) return
+  win.webContents.invalidate()
+  if (reason !== 'window-focus') {
+    console.info(`[window] invalidated renderer surface after ${reason}`)
+  }
+}
+
+function scheduleWindowRepaint(win: BrowserWindow, reason: string): void {
+  if (win.isDestroyed() || win.webContents.isDestroyed() || !win.isVisible()) return
+  const existing = repaintTimers.get(win)
+  if (existing) clearTimeout(existing)
+  const timer = setTimeout(() => {
+    repaintTimers.delete(win)
+    invalidateWindowSurface(win, reason)
+  }, 150)
+  repaintTimers.set(win, timer)
+}
 
 const existingFeatures = app.commandLine.getSwitchValue('enable-features')
 const chromiumFeatures = ['HttpsFirstBalancedModeAutoEnable', 'HttpsUpgrades']
@@ -152,7 +183,12 @@ function createMainWindow(
 
   win.on('ready-to-show', () => {
     win.show()
+    scheduleWindowRepaint(win, 'ready-to-show')
   })
+
+  win.on('show', () => scheduleWindowRepaint(win, 'window-show'))
+  win.on('focus', () => scheduleWindowRepaint(win, 'window-focus'))
+  win.on('restore', () => scheduleWindowRepaint(win, 'window-restore'))
 
   win.on('maximize', () => {
     win.webContents.send(IPC_CHANNELS.WINDOW_MAXIMIZED_CHANGED, true)
@@ -218,6 +254,117 @@ function createMainWindow(
         })
       }
     })
+  })
+
+  let windowClosed = false
+  let recoveryTimer: ReturnType<typeof setTimeout> | null = null
+  let unresponsiveTimer: ReturnType<typeof setTimeout> | null = null
+  const recoveryAttempts: number[] = []
+
+  const clearRecoveryTimers = () => {
+    if (recoveryTimer) {
+      clearTimeout(recoveryTimer)
+      recoveryTimer = null
+    }
+    if (unresponsiveTimer) {
+      clearTimeout(unresponsiveTimer)
+      unresponsiveTimer = null
+    }
+    const repaintTimer = repaintTimers.get(win)
+    if (repaintTimer) {
+      clearTimeout(repaintTimer)
+      repaintTimers.delete(win)
+    }
+  }
+
+  const hasRecoveryBudget = () => {
+    const now = Date.now()
+    while (recoveryAttempts[0] !== undefined && now - recoveryAttempts[0] >= 60_000) {
+      recoveryAttempts.shift()
+    }
+    return recoveryAttempts.length < 3
+  }
+
+  const reloadRenderer = (reason: string) => {
+    if (
+      windowClosed ||
+      isQuitting ||
+      win.isDestroyed() ||
+      win.webContents.isDestroyed()
+    ) {
+      return
+    }
+    if (!hasRecoveryBudget()) {
+      console.error(`[window] renderer recovery suppressed after repeated failures: ${reason}`)
+      return
+    }
+    recoveryAttempts.push(Date.now())
+    console.warn(`[window] reloading renderer after ${reason}`)
+    if (recoveryTimer) clearTimeout(recoveryTimer)
+    recoveryTimer = setTimeout(() => {
+      recoveryTimer = null
+      if (
+        windowClosed ||
+        isQuitting ||
+        win.isDestroyed() ||
+        win.webContents.isDestroyed()
+      ) {
+        return
+      }
+      win.webContents.reload()
+    }, 120)
+  }
+
+  win.webContents.on('render-process-gone', (_event, details) => {
+    console.error('[window] renderer process gone', details)
+    if (details.reason !== 'clean-exit') {
+      reloadRenderer(`render-process-gone:${details.reason}`)
+    }
+  })
+
+  win.webContents.on('did-fail-load', (_event, errorCode, errorDescription, validatedURL, isMainFrame) => {
+    if (!isMainFrame || errorCode === -3) return
+    console.error(
+      `[window] main frame failed to load (${errorCode}): ${errorDescription} ${validatedURL}`
+    )
+    reloadRenderer(`did-fail-load:${errorCode}`)
+  })
+
+  win.webContents.on('unresponsive', () => {
+    console.error('[window] renderer became unresponsive')
+    if (unresponsiveTimer) clearTimeout(unresponsiveTimer)
+    unresponsiveTimer = setTimeout(() => {
+      unresponsiveTimer = null
+      if (
+        windowClosed ||
+        isQuitting ||
+        win.isDestroyed() ||
+        win.webContents.isDestroyed() ||
+        !hasRecoveryBudget()
+      ) {
+        return
+      }
+      console.warn('[window] forcefully terminating unresponsive renderer for recovery')
+      win.webContents.forcefullyCrashRenderer()
+    }, 10_000)
+  })
+
+  win.webContents.on('responsive', () => {
+    console.info('[window] renderer responsive again')
+    if (unresponsiveTimer) {
+      clearTimeout(unresponsiveTimer)
+      unresponsiveTimer = null
+    }
+  })
+
+  win.on('close', () => {
+    windowClosed = true
+    clearRecoveryTimers()
+  })
+  win.on('closed', () => {
+    windowClosed = true
+    clearRecoveryTimers()
+    if (mainWindow === win) mainWindow = null
   })
 
   const query: Record<string, string> = {
@@ -318,6 +465,15 @@ app.whenReady().then(async () => {
   })
   const persistExecSession = (view: UnifiedExecSessionView, threadId?: string) => {
     db?.saveExecSessionSnapshot({ ...view, threadId })
+    if (view.backgroundTask && mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send(
+        IPC_CHANNELS.BACKGROUND_TASKS_UPDATE,
+        collectBackgroundTasks(
+          [...sshManager.listExecSessions(), ...localShellManager.listExecSessions()],
+          db?.listBackgroundTaskSnapshots() ?? []
+        )
+      )
+    }
     if (!view.running) {
       const status =
         view.state === 'exited'
@@ -390,6 +546,21 @@ app.whenReady().then(async () => {
   })
   mainWindow = createMainWindow(db.getSettings())
 
+  const repaintAllWindows = (reason: string) => {
+    for (const win of BrowserWindow.getAllWindows()) {
+      scheduleWindowRepaint(win, reason)
+    }
+  }
+  powerMonitor.on('resume', () => repaintAllWindows('system-resume'))
+  powerMonitor.on('unlock-screen', () => repaintAllWindows('screen-unlock'))
+  app.on('child-process-gone', (_event, details) => {
+    if (details.reason === 'clean-exit') return
+    console.error('[app] child process gone', details)
+    if (details.type === 'GPU') {
+      repaintAllWindows(`gpu-process-${details.reason}`)
+    }
+  })
+
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0 && db) {
       mainWindow = createMainWindow(db.getSettings())
@@ -404,6 +575,7 @@ app.on('window-all-closed', () => {
 })
 
 app.on('before-quit', () => {
+  isQuitting = true
   subAgentManager?.disposeAll()
   runtime?.dispose()
   void mcpGateway?.dispose()

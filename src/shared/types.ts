@@ -57,12 +57,12 @@ export type DrawerTabKind =
   | 'new-tab'
   | 'browser'
   | 'subagents'
-  | 'remote-shell'
-  | 'local-shell'
+  | 'terminal'
   | 'files'
   | 'audit'
   | 'metrics'
   | 'port-forward'
+  | 'background-tasks'
 
 export type PortForwardDirection = 'local' | 'remote'
 export type PortForwardStatus = 'starting' | 'active' | 'stopped' | 'error'
@@ -371,6 +371,7 @@ export type MessagePart =
       liveOutput?: string
       execSessionId?: string
       exitCode?: number | null
+      tty?: boolean
       background?: boolean
     }
   | {
@@ -821,6 +822,41 @@ export interface DrawerTab {
   subAgentId?: string
   url?: string
   faviconUrl?: string
+  terminalMode?: 'local' | 'remote' | 'readonly'
+  execSessionId?: string
+  requestId?: string
+}
+
+export interface BackgroundTaskSummary {
+  sessionId: string
+  threadId: string
+  kind: 'local' | 'remote'
+  hostId?: string
+  hostAlias: string
+  command: string
+  label?: string
+  cwd?: string
+  tty: boolean
+  state: 'running' | 'exited' | 'start_failed' | 'terminated' | 'failed' | 'unknown'
+  exitCode?: number | null
+  createdAt: number
+  lastActivityAt: number
+}
+
+export interface InteractiveShellSessionSummary {
+  sessionId: string
+  threadId?: string
+  kind: 'local' | 'remote'
+  hostId?: string
+  hostAlias: string
+  command: string
+  cwd?: string
+  label?: string
+  tty: boolean
+  running: boolean
+  exitCode?: number | null
+  createdAt: number
+  lastActivityAt: number
 }
 
 export interface StreamCoalescedChunk {

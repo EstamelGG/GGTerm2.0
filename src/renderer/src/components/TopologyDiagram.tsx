@@ -53,10 +53,10 @@ const KIND_ICONS: Record<TopologyNodeKind, typeof HostNodeIcon> = {
 
 const NODE_STATUS_CLASSES: Record<TopologyStatus, string> = {
   neutral: 'border-[var(--border-hairline)] bg-[var(--bg-elevated)]',
-  active: 'border-[var(--accent)]/55 bg-[var(--accent-soft-bg)]/35',
-  success: 'border-[var(--status-ok-dot)]/45 bg-[var(--status-ok-bg)]/50',
-  warning: 'border-[var(--status-warn-dot)]/55 bg-[var(--status-warn-bg)]/50',
-  error: 'border-[var(--status-err-dot)]/55 bg-[var(--status-err-bg)]/55'
+  active: 'border-[var(--accent)]/55 bg-[var(--accent-soft-bg)]',
+  success: 'border-[var(--status-ok-dot)]/45 bg-[var(--status-ok-bg)]',
+  warning: 'border-[var(--status-warn-dot)]/55 bg-[var(--status-warn-bg)]',
+  error: 'border-[var(--status-err-dot)]/55 bg-[var(--status-err-bg)]'
 }
 
 const ICON_STATUS_CLASSES: Record<TopologyStatus, string> = {
@@ -85,17 +85,17 @@ const EDGE_STATUS_COLORS: Record<TopologyStatus, string> = {
 
 const GROUP_TONE_CLASSES: Record<TopologyGroupTone, string> = {
   neutral:
-    'border-[var(--border-hairline)] bg-[var(--bg-subtle)]/25 text-[var(--ink-secondary)]',
+    'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]',
   blue:
-    'border-[var(--accent)]/25 bg-[var(--accent-soft-bg)]/25 text-[var(--accent-link)]',
+    'border-[var(--accent)]/25 bg-[var(--accent-soft-bg)] text-[var(--accent-link)]',
   green:
-    'border-[var(--status-ok-dot)]/25 bg-[var(--status-ok-bg)]/25 text-[var(--status-ok-ink)]',
+    'border-[var(--status-ok-dot)]/25 bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]',
   amber:
-    'border-[var(--status-warn-dot)]/30 bg-[var(--status-warn-bg)]/25 text-[var(--status-warn-ink)]',
+    'border-[var(--status-warn-dot)]/30 bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]',
   red:
-    'border-[var(--status-err-dot)]/30 bg-[var(--status-err-bg)]/25 text-[var(--status-err-ink)]',
+    'border-[var(--status-err-dot)]/30 bg-[var(--status-err-bg)] text-[var(--status-err-ink)]',
   purple:
-    'border-[var(--remote-link-border)] bg-[var(--remote-link-bg)]/35 text-[var(--remote-link-ink)]'
+    'border-[var(--remote-link-border)] bg-[var(--remote-link-bg)] text-[var(--remote-link-ink)]'
 }
 
 const STATUS_LABELS: Record<Exclude<TopologyStatus, 'neutral'>, string> = {

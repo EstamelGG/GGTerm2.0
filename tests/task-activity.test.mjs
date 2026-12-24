@@ -180,6 +180,63 @@ test('external MCP tool calls use a dedicated category, wording, and icon', asyn
   assert.doesNotMatch(html, /已执行/)
 })
 
+test('background task operations use a dedicated category, wording, and icon', async t => {
+  const load = await loadModules(t)
+  const React = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { getTaskActivityLayout: layout } = await load(
+    '/src/renderer/src/components/TaskActivity.tsx'
+  )
+  const {
+    ProcessTrace,
+    getProcessCategory,
+    getProcessCategoryIcon,
+    getProcessCategoryLabel
+  } = await load('/src/renderer/src/components/ProcessTrace.tsx')
+  const { BackgroundTasksIcon } = await load('/src/renderer/src/components/Icons.tsx')
+
+  const part = (id, toolName, background = false) => ({
+    id,
+    type: 'execution-badge',
+    toolName,
+    hostId: '',
+    hostAlias: '本机',
+    command: toolName === 'write_stdin' ? '读取命令会话输出' : '后台持续 ping 223.5.5.5',
+    summary: toolName === 'write_stdin' ? '读取命令会话输出' : '后台持续 ping 223.5.5.5',
+    status: 'completed',
+    background,
+    resultSummary: '运行中'
+  })
+
+  const start = part('bg-start', 'run_background_command', true)
+  const poll = part('bg-poll', 'write_stdin', true)
+  const foregroundPoll = part('fg-poll', 'write_stdin')
+
+  assert.equal(getProcessCategory({ kind: 'execution', part: start }), 'background')
+  assert.equal(getProcessCategory({ kind: 'execution', part: poll }), 'background')
+  assert.equal(getProcessCategory({ kind: 'execution', part: foregroundPoll }), 'command')
+  assert.equal(getProcessCategoryIcon('background'), BackgroundTasksIcon)
+  assert.equal(getProcessCategoryLabel('background', 2, false), '已处理 2 个后台任务')
+  assert.equal(getProcessCategoryLabel('background', 1, true), '正在处理后台任务')
+
+  const result = layout([start, poll])
+  assert.deepEqual(result.steps[0].segments, [
+    { category: 'background', count: 2, running: 0 }
+  ])
+
+  const html = renderToStaticMarkup(
+    React.createElement(ProcessTrace, {
+      entries: [{ kind: 'execution', part: start }],
+      defaultExpanded: true,
+      onOpenAuditDrawer: () => {},
+      onOpenExecSessionView: () => {}
+    })
+  )
+  assert.match(html, /<svg/)
+  assert.match(html, /命令已转后台/)
+  assert.match(html, /后台任务/)
+})
+
 test('host config and other built-in operations use dedicated categories and icons', async t => {
   const load = await loadModules(t)
   const React = await import('react')

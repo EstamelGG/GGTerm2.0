@@ -4,7 +4,7 @@ import { loadModules } from './load-modules.mjs'
 
 const tabs = [
   { id: 'a', kind: 'new-tab', title: 'A' },
-  { id: 'b', kind: 'remote-shell', title: 'B' },
+  { id: 'b', kind: 'terminal', title: 'B' },
   { id: 'c', kind: 'browser', title: 'C', url: 'https://example.com' }
 ]
 
@@ -71,7 +71,7 @@ test('closing the last content tab replaces it with a tab home page', async (t) 
   )
   const home = { id: 'home-next', kind: 'new-tab', title: '新标签页' }
   const result = closeDrawerTabState(
-    [{ id: 'shell', kind: 'remote-shell', title: 'Shell' }],
+    [{ id: 'shell', kind: 'terminal', title: 'Shell' }],
     'shell',
     ['shell'],
     'shell',

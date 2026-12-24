@@ -962,8 +962,8 @@ export function ExtensionsSettings({
                         }}
                         className={`inline-flex h-7 items-center rounded-md px-3 text-[12px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:cursor-wait disabled:opacity-50 ${
                           selected
-                            ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm'
-                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                            ? 'bg-[var(--bg-active)] text-[var(--ink-primary)] shadow-sm'
+                            : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                         }`}
                       >
                         {option.label}
@@ -973,7 +973,7 @@ export function ExtensionsSettings({
                 </div>
               </div>
 
-              <div className="mt-3 min-w-0 rounded-lg bg-[var(--bg-subtle)]/70 px-3 py-2">
+              <div className="mt-3 min-w-0 rounded-lg bg-[var(--bg-subtle)] px-3 py-2">
                 <div className="min-w-0 space-y-1">
                   {endpointUrls.map((url) => {
                     const copied = copiedEndpoint === url
@@ -1017,7 +1017,7 @@ export function ExtensionsSettings({
               </span>
             </div>
 
-            <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 p-3.5">
+            <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3.5">
                 <div className="grid gap-3 sm:grid-cols-[120px_minmax(0,1fr)]">
                   <label className="block">
                     <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
@@ -1046,7 +1046,7 @@ export function ExtensionsSettings({
                       }}
                       className={`h-9 w-full rounded-lg border px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] focus:outline-none ${
                         gatewayPortInvalid
-                          ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)]/60 focus:border-[var(--status-err-dot)]'
+                          ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)] focus:border-[var(--status-err-dot)]'
                           : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] focus:border-[var(--accent)]'
                       }`}
                     />
@@ -1081,7 +1081,7 @@ export function ExtensionsSettings({
                         }
                         className={`h-9 min-w-0 flex-1 rounded-lg border px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] focus:outline-none ${
                           gatewayTokenMissing
-                            ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)]/60 focus:border-[var(--status-err-dot)]'
+                            ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)] focus:border-[var(--status-err-dot)]'
                             : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] focus:border-[var(--accent)]'
                         }`}
                       />
@@ -1102,7 +1102,7 @@ export function ExtensionsSettings({
                   </label>
                 </div>
 
-                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/70 p-3">
+                <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3">
                   <div className="mb-2 flex items-center justify-between gap-2">
                     <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
                       外部 Agent 接入配置
@@ -1216,7 +1216,7 @@ export function ExtensionsSettings({
                         onClick={() => void deleteMcpServer(server)}
                         aria-label={`删除 ${server.name}`}
                         title="删除"
-                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err-ink)]"
+                        className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-err-bg-hover)] hover:text-[var(--status-err-ink)]"
                       >
                         <Trash2 size={12} />
                       </button>
@@ -1229,7 +1229,7 @@ export function ExtensionsSettings({
           )}
 
           {mcpEditor && (
-            <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-subtle)]/70 p-3.5">
+            <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-subtle)] p-3.5">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-[var(--ink-primary)]">
                   {mcpEditor.originalId ? '编辑 MCP 服务' : '添加 MCP 服务'}
@@ -1281,7 +1281,7 @@ export function ExtensionsSettings({
                           className={`h-8 flex-1 rounded-md px-2 text-[11.5px] font-medium transition-colors ${
                             mcpEditor.transport === transport
                               ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
-                              : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                              : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                           }`}
                         >
                           {transport === 'http' ? 'HTTP' : transport === 'sse' ? 'SSE' : 'stdio'}
@@ -1505,7 +1505,7 @@ export function ExtensionsSettings({
                         ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
                         : root.exists
                           ? 'border-transparent bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
-                          : 'border-dashed border-[var(--border-hairline)] text-[var(--ink-secondary)]/70 hover:bg-[var(--bg-subtle)]/60'
+                          : 'border-dashed border-[var(--border-hairline)] text-[var(--ink-secondary)]/70 hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     {root.label}

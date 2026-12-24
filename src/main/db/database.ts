@@ -34,6 +34,7 @@ import type {
   HostAssetsEncryptedImportResult,
   UpdateThreadPatch
 } from '@shared/ipc'
+import type { ExecState } from '../shell/types'
 import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { makeUniqueEntityName, normalizeEntityNameKey } from '@shared/entity-names'
@@ -279,6 +280,9 @@ export interface ExecSessionSnapshotRecord {
   command: string
   cwd?: string
   tty: boolean
+  backgroundTask?: boolean
+  state?: ExecState
+  label?: string
   running: boolean
   exitCode: number | null
   transcript: string
@@ -313,6 +317,22 @@ export class GGTermDatabase {
       this.db.exec(
         "ALTER TABLE projects ADD COLUMN custom_commands_json TEXT NOT NULL DEFAULT '[]'"
       )
+    }
+    const execSessionColumns = this.db
+      .prepare('PRAGMA table_info(exec_sessions)')
+      .all() as Array<{ name?: string }>
+    if (!execSessionColumns.some((column) => column.name === 'background_task')) {
+      this.db.exec(
+        'ALTER TABLE exec_sessions ADD COLUMN background_task INTEGER NOT NULL DEFAULT 0'
+      )
+    }
+    if (!execSessionColumns.some((column) => column.name === 'state')) {
+      this.db.exec(
+        "ALTER TABLE exec_sessions ADD COLUMN state TEXT NOT NULL DEFAULT 'unknown'"
+      )
+    }
+    if (!execSessionColumns.some((column) => column.name === 'label')) {
+      this.db.exec('ALTER TABLE exec_sessions ADD COLUMN label TEXT')
     }
     this.encryptStoredDataIfNeeded()
   }
@@ -2039,9 +2059,9 @@ export class GGTermDatabase {
     this.db
       .prepare(
         `INSERT INTO exec_sessions (
-           session_id, thread_id, kind, host_id, host_alias, command, cwd, tty,
-           running, exit_code, transcript, created_at, last_activity_at
-         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+           session_id, thread_id, kind, host_id, host_alias, command, cwd, tty, background_task,
+           state, label, running, exit_code, transcript, created_at, last_activity_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
          ON CONFLICT(session_id) DO UPDATE SET
            thread_id = excluded.thread_id,
            kind = excluded.kind,
@@ -2050,6 +2070,9 @@ export class GGTermDatabase {
            command = excluded.command,
            cwd = excluded.cwd,
            tty = excluded.tty,
+           background_task = excluded.background_task,
+           state = excluded.state,
+           label = excluded.label,
            running = excluded.running,
            exit_code = excluded.exit_code,
            transcript = excluded.transcript,
@@ -2066,6 +2089,9 @@ export class GGTermDatabase {
           ? this.encString('exec_sessions', 'cwd', snapshot.cwd)
           : null,
         snapshot.tty ? 1 : 0,
+        snapshot.backgroundTask ? 1 : 0,
+        snapshot.state ?? 'unknown',
+        snapshot.label ? this.encString('exec_sessions', 'label', snapshot.label) : null,
         snapshot.running ? 1 : 0,
         snapshot.exitCode,
         this.encString('exec_sessions', 'transcript', snapshot.transcript),
@@ -2088,7 +2114,8 @@ export class GGTermDatabase {
   getExecSessionSnapshot(sessionId: string): ExecSessionSnapshotRecord | null {
     const row = this.db
       .prepare(
-        `SELECT session_id, thread_id, kind, host_id, host_alias, command, cwd, tty,
+        `SELECT session_id, thread_id, kind, host_id, host_alias, command, cwd, tty, background_task,
+                state, label,
                 running, exit_code, CAST(transcript AS BLOB) AS transcript, created_at, last_activity_at
          FROM exec_sessions WHERE session_id = ?`
       )
@@ -2105,6 +2132,11 @@ export class GGTermDatabase {
         ? this.decString('exec_sessions', 'cwd', String(row.cwd))
         : undefined,
       tty: Boolean(row.tty),
+      backgroundTask: Boolean(row.background_task),
+      state: String(row.state || 'unknown') as ExecState,
+      ...(row.label
+        ? { label: this.decString('exec_sessions', 'label', String(row.label)) }
+        : {}),
       running: Boolean(row.running),
       exitCode:
         row.exit_code === null || row.exit_code === undefined
@@ -2118,6 +2150,104 @@ export class GGTermDatabase {
       createdAt: Number(row.created_at),
       lastActivityAt: Number(row.last_activity_at)
     }
+  }
+
+  listInteractiveExecSessionSnapshots(
+    threadId?: string,
+    limit = 64
+  ): ExecSessionSnapshotRecord[] {
+    const safeLimit = Math.max(1, Math.min(200, Math.round(limit)))
+    const rows = (
+      threadId
+        ? this.db
+            .prepare(
+              `SELECT session_id, thread_id, kind, host_id, host_alias, command, cwd, tty,
+                      background_task, running, exit_code, created_at, last_activity_at
+               FROM exec_sessions
+               WHERE tty = 1 AND background_task = 0 AND thread_id = ?
+               ORDER BY created_at DESC LIMIT ?`
+            )
+            .all(threadId, safeLimit)
+        : this.db
+            .prepare(
+              `SELECT session_id, thread_id, kind, host_id, host_alias, command, cwd, tty,
+                      background_task, running, exit_code, created_at, last_activity_at
+               FROM exec_sessions
+               WHERE tty = 1 AND background_task = 0
+               ORDER BY created_at DESC LIMIT ?`
+            )
+            .all(safeLimit)
+    ) as Array<Record<string, unknown>>
+    return rows.map((row) => ({
+      sessionId: String(row.session_id),
+      threadId: row.thread_id ? String(row.thread_id) : null,
+      kind: row.kind === 'local' ? 'local' : 'remote',
+      hostId: String(row.host_id || ''),
+      hostAlias: this.decString('exec_sessions', 'host_alias', String(row.host_alias || '')),
+      command: this.decString('exec_sessions', 'command', String(row.command || '')),
+      cwd: row.cwd ? this.decString('exec_sessions', 'cwd', String(row.cwd)) : undefined,
+      tty: Boolean(row.tty),
+      backgroundTask: Boolean(row.background_task),
+      running: Boolean(row.running),
+      exitCode:
+        row.exit_code === null || row.exit_code === undefined
+          ? null
+          : Number(row.exit_code),
+      transcript: '',
+      createdAt: Number(row.created_at),
+      lastActivityAt: Number(row.last_activity_at)
+    }))
+  }
+
+  listBackgroundTaskSnapshots(
+    threadId?: string,
+    limit = 200
+  ): ExecSessionSnapshotRecord[] {
+    const safeLimit = Math.max(1, Math.min(500, Math.round(limit)))
+    const rows = (
+      threadId
+        ? this.db
+            .prepare(
+              `SELECT session_id, thread_id, kind, host_id, host_alias, command, cwd, tty,
+                      background_task, state, label, running, exit_code, created_at, last_activity_at
+               FROM exec_sessions
+               WHERE background_task = 1 AND thread_id = ?
+               ORDER BY created_at DESC LIMIT ?`
+            )
+            .all(threadId, safeLimit)
+        : this.db
+            .prepare(
+              `SELECT session_id, thread_id, kind, host_id, host_alias, command, cwd, tty,
+                      background_task, state, label, running, exit_code, created_at, last_activity_at
+               FROM exec_sessions
+               WHERE background_task = 1
+               ORDER BY created_at DESC LIMIT ?`
+            )
+            .all(safeLimit)
+    ) as Array<Record<string, unknown>>
+    return rows.map((row) => ({
+      sessionId: String(row.session_id),
+      threadId: row.thread_id ? String(row.thread_id) : null,
+      kind: row.kind === 'local' ? 'local' : 'remote',
+      hostId: String(row.host_id || ''),
+      hostAlias: this.decString('exec_sessions', 'host_alias', String(row.host_alias || '')),
+      command: this.decString('exec_sessions', 'command', String(row.command || '')),
+      cwd: row.cwd ? this.decString('exec_sessions', 'cwd', String(row.cwd)) : undefined,
+      tty: Boolean(row.tty),
+      backgroundTask: true,
+      state: String(row.state || 'unknown') as ExecState,
+      ...(row.label
+        ? { label: this.decString('exec_sessions', 'label', String(row.label)) }
+        : {}),
+      running: Boolean(row.running),
+      exitCode:
+        row.exit_code === null || row.exit_code === undefined
+          ? null
+          : Number(row.exit_code),
+      transcript: '',
+      createdAt: Number(row.created_at),
+      lastActivityAt: Number(row.last_activity_at)
+    }))
   }
 
   setThreadAutoTitle(threadId: string, title: string, round: number): ThreadRecord | null {

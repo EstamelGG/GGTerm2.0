@@ -106,6 +106,9 @@ test('SSH cancellation releases once, wakes pending reads and preserves the PTY 
   assert.equal(done.output, 'hello world')
   assert.deepEqual(writes, ['x', '\x03'])
   assert.equal(released, 1)
-  assert.equal(manager.getExecSessionView(sessionId, 5).transcript, ' world')
+  assert.equal(
+    manager.getExecSessionView(sessionId, 5).transcript,
+    ' world\r\n[任务已结束]\r\n'
+  )
   assert.equal(manager.closeExecSession(sessionId), false)
 })

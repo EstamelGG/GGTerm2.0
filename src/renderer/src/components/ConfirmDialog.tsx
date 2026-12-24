@@ -41,7 +41,7 @@ export function ConfirmDialog({
   const titleId = `confirm-title-${tone}`
   return createPortal(
     <div
-      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
+      className="lightweight-dialog-overlay app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
       style={{ zIndex: overlayZIndex }}
       onMouseDown={(e) => {
         if (e.target === e.currentTarget) onCancel()
@@ -52,7 +52,7 @@ export function ConfirmDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="w-full max-w-[400px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
+        className="lightweight-dialog-panel w-full max-w-[400px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
         style={{ boxShadow: 'var(--shadow-popover)' }}
       >
         <div className="flex items-start justify-between gap-3">

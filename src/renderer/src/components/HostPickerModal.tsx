@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { HostFolder, HostRecord } from '@shared/types'
 import {
+  CheckIcon,
   ChevronRightIcon,
   CloseIcon,
   FolderIcon,
@@ -19,6 +20,8 @@ interface HostPickerModalProps {
   folders: HostFolder[]
   initialSelectedHostIds: string[]
   title?: string
+  selectionMode?: 'single' | 'multi'
+  confirmLabel?: string
   hostEditorOpen?: boolean
   newlyCreatedHostId?: string | null
   onConsumeNewlyCreatedHostId?: () => void
@@ -62,6 +65,8 @@ export function HostPickerModal({
   folders,
   initialSelectedHostIds,
   title = '选择主机',
+  selectionMode = 'multi',
+  confirmLabel = '确定',
   hostEditorOpen = false,
   newlyCreatedHostId = null,
   onConsumeNewlyCreatedHostId,
@@ -69,6 +74,7 @@ export function HostPickerModal({
   onConfirm,
   onOpenCreateHost
 }: HostPickerModalProps) {
+  const isSingle = selectionMode === 'single'
   const [draftIds, setDraftIds] = useState<string[]>(initialSelectedHostIds)
   const [scope, setScope] = useState<FolderScope>('all')
   const [expanded, setExpanded] = useState<Record<string, boolean>>({
@@ -77,10 +83,16 @@ export function HostPickerModal({
   })
   const [query, setQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
+  const wasOpenRef = useRef(false)
   const overlayZIndex = useOverlayZIndex(open)
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      wasOpenRef.current = false
+      return
+    }
+    if (wasOpenRef.current) return
+    wasOpenRef.current = true
     setDraftIds(initialSelectedHostIds)
     setScope('all')
     setQuery('')
@@ -146,6 +158,10 @@ export function HostPickerModal({
     filteredHosts.length > 0 && filteredHosts.every((h) => draftSet.has(h.id))
 
   const toggleOne = (hostId: string) => {
+    if (isSingle) {
+      setDraftIds([hostId])
+      return
+    }
     setDraftIds((prev) =>
       prev.includes(hostId) ? prev.filter((id) => id !== hostId) : [...prev, hostId]
     )
@@ -210,7 +226,9 @@ export function HostPickerModal({
               type="button"
               onClick={() => {
                 setScope(folder.id)
-                if (hasChildren) setExpanded((prev) => ({ ...prev, [folder.id]: true }))
+                if (hasChildren) {
+                  setExpanded((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }))
+                }
               }}
               title={folder.name}
               className="flex h-full min-w-0 flex-1 items-center gap-1.5 pr-1 text-left"
@@ -227,17 +245,26 @@ export function HostPickerModal({
               type="button"
               onClick={() => toggleFolderBatch(folder.id)}
               title={
-                selectedCount === ids.length && ids.length > 0
-                  ? `取消全选「${folder.name}」`
-                  : `全选「${folder.name}」下全部 ${ids.length} 台主机`
+                isSingle
+                  ? `「${folder.name}」下共 ${ids.length} 台主机`
+                  : selectedCount === ids.length && ids.length > 0
+                    ? `取消全选「${folder.name}」`
+                    : `全选「${folder.name}」下全部 ${ids.length} 台主机`
               }
+              disabled={isSingle}
               className={`mr-1 inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-[11.5px] leading-none tabular-nums transition-colors ${
                 selectedCount > 0
                   ? 'font-medium text-[var(--accent-soft-ink)]'
                   : 'text-[var(--ink-secondary)]'
-              } hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]`}
+              } ${
+                isSingle
+                  ? 'cursor-default'
+                  : 'hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+              }`}
             >
-              {selectedCount > 0 ? `${selectedCount}/${ids.length}` : ids.length}
+              {!isSingle && selectedCount > 0
+                ? `${selectedCount}/${ids.length}`
+                : ids.length}
             </button>
           </div>
 
@@ -289,7 +316,7 @@ export function HostPickerModal({
               {title}
             </h2>
             <span className="whitespace-nowrap font-mono text-[13px] tabular-nums text-[var(--ink-secondary)]">
-              已选 {draftIds.length} / {hosts.length}
+              {isSingle ? '单选 · ' : ''}已选 {draftIds.length} / {hosts.length}
             </span>
           </div>
 
@@ -326,7 +353,7 @@ export function HostPickerModal({
             <button
               type="button"
               onClick={onOpenCreateHost}
-              className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+              className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
               + 新主机
             </button>
@@ -388,29 +415,52 @@ export function HostPickerModal({
 
             <div className="my-2 border-t border-[var(--border-panel)]" />
 
-            <div className="flex-1 space-y-0.5 overflow-y-auto">{renderFolderTree(null)}</div>
+            <div className="flex-1 space-y-0.5 overflow-y-auto [scrollbar-gutter:stable]">
+              {renderFolderTree(null)}
+            </div>
           </aside>
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
             <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-3 text-[13px]">
-              <label className="inline-flex min-w-0 cursor-pointer items-center gap-2 text-[var(--ink-secondary)]">
-                <input
-                  type="checkbox"
-                  checked={allVisibleSelected}
-                  onChange={toggleAllVisible}
-                  disabled={filteredHosts.length === 0}
-                  className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
-                />
-                <span className="truncate font-medium text-[var(--ink-primary)]">
-                  {currentScopeLabel}
-                </span>
-                <span className="shrink-0 font-mono text-[12px] tabular-nums">
-                  ({filteredHosts.length})
-                </span>
-              </label>
+              {isSingle ? (
+                <div className="inline-flex min-w-0 items-center gap-2 text-[var(--ink-secondary)]">
+                  <span className="truncate font-medium text-[var(--ink-primary)]">
+                    {currentScopeLabel}
+                  </span>
+                  <span className="shrink-0 font-mono text-[12px] tabular-nums">
+                    ({filteredHosts.length})
+                  </span>
+                </div>
+              ) : (
+                <label className="inline-flex min-w-0 cursor-pointer items-center gap-2 text-[var(--ink-secondary)]">
+                  <input
+                    type="checkbox"
+                    className="peer sr-only"
+                    checked={allVisibleSelected}
+                    onChange={toggleAllVisible}
+                    disabled={filteredHosts.length === 0}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[4px] border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent)]/35 peer-disabled:opacity-40 ${
+                      allVisibleSelected
+                        ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]'
+                        : 'border-[var(--border-control)] bg-[var(--bg-elevated)] text-transparent'
+                    }`}
+                  >
+                    <CheckIcon size={10} />
+                  </span>
+                  <span className="truncate font-medium text-[var(--ink-primary)]">
+                    {currentScopeLabel}
+                  </span>
+                  <span className="shrink-0 font-mono text-[12px] tabular-nums">
+                    ({filteredHosts.length})
+                  </span>
+                </label>
+              )}
             </div>
 
-            <div className="flex-1 overflow-y-auto px-2 py-1.5">
+            <div className="flex-1 overflow-y-auto px-2 py-1.5 [scrollbar-gutter:stable]">
               {filteredHosts.length === 0 ? (
                 <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
                   {scope === 'selected' ? '未选主机' : '无匹配主机'}
@@ -441,16 +491,33 @@ export function HostPickerModal({
                           return (
                             <label
                               key={host.id}
-                              className={`flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors ${
-                                checked ? 'bg-[var(--bg-subtle)]' : 'hover:bg-[var(--bg-subtle)]/60'
+                              className={`flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-hover)] ${
+                                checked ? 'bg-[var(--bg-active)]' : ''
                               }`}
                             >
                               <input
-                                type="checkbox"
+                                type={isSingle ? 'radio' : 'checkbox'}
+                                name={isSingle ? 'host-picker-single-selection' : undefined}
+                                className="peer sr-only"
                                 checked={checked}
                                 onChange={() => toggleOne(host.id)}
-                                className="h-3.5 w-3.5 shrink-0 accent-[var(--accent)]"
                               />
+                              <span
+                                aria-hidden="true"
+                                className={`inline-flex h-4 w-4 shrink-0 items-center justify-center border transition-colors peer-focus-visible:ring-2 peer-focus-visible:ring-[var(--accent)]/35 ${
+                                  isSingle ? 'rounded-full' : 'rounded-[4px]'
+                                } ${
+                                  checked
+                                    ? 'border-[var(--accent)] bg-[var(--accent)] text-[var(--accent-ink)]'
+                                    : 'border-[var(--border-control)] bg-[var(--bg-elevated)] text-transparent'
+                                }`}
+                              >
+                                {isSingle ? (
+                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-ink)]" />
+                                ) : (
+                                  <CheckIcon size={10} />
+                                )}
+                              </span>
                               <HostNodeIcon
                                 size={13}
                                 className="shrink-0 text-[var(--ink-secondary)]"
@@ -490,9 +557,10 @@ export function HostPickerModal({
           <button
             type="button"
             onClick={() => onConfirm(draftIds)}
-            className="h-8 whitespace-nowrap rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+            disabled={isSingle && draftIds.length !== 1}
+            className="h-8 whitespace-nowrap rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-not-allowed disabled:opacity-40"
           >
-            确定 ({draftIds.length})
+            {confirmLabel} ({draftIds.length})
           </button>
         </div>
       </div>

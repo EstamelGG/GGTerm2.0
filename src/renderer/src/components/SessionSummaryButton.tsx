@@ -148,7 +148,12 @@ function SummaryOverflowButton({
           className={`transition-transform duration-200 ${expanded ? 'rotate-180' : ''}`}
         />
       </span>
-      <span>{expanded ? '收起' : `显示其他${remaining}个`}</span>
+      <span
+        key={expanded ? 'collapse' : `expand-${remaining}`}
+        className="lightweight-text-enter"
+      >
+        {expanded ? '收起' : `显示其他${remaining}个`}
+      </span>
     </button>
   )
 }

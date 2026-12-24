@@ -104,6 +104,43 @@ test('connection progress emits one start per attempt and one notice per real re
   )
 })
 
+test('classifies network-related shell failures', async t => {
+  const load = await loadModules(t)
+  const { isNetworkRelatedShellFailure } = await load(
+    '/src/renderer/src/utils/shell-connection-progress.ts'
+  )
+
+  assert.equal(
+    isNetworkRelatedShellFailure({ code: 'timeout', retryable: true }),
+    true
+  )
+  assert.equal(
+    isNetworkRelatedShellFailure({ code: 'network_unreachable', retryable: true }),
+    true
+  )
+  assert.equal(
+    isNetworkRelatedShellFailure({ code: 'connection_refused', retryable: false }),
+    true
+  )
+  assert.equal(
+    isNetworkRelatedShellFailure({ code: 'dns_failed', retryable: false }),
+    true
+  )
+  assert.equal(
+    isNetworkRelatedShellFailure({ code: 'auth_failed', retryable: false }),
+    false
+  )
+  assert.equal(
+    isNetworkRelatedShellFailure({ code: 'host_key_failed', retryable: false }),
+    false
+  )
+  assert.equal(
+    isNetworkRelatedShellFailure({ code: 'config_invalid', retryable: false }),
+    false
+  )
+  assert.equal(isNetworkRelatedShellFailure(null), false)
+})
+
 test('ShellErrorToast renders an accessible floating alert with retry and dismiss actions', async t => {
   const load = await loadModules(t)
   const React = await import('react')

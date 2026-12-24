@@ -84,6 +84,7 @@ interface LeftSidebarProps {
   pendingApprovalProjectIds: Set<string>
   pendingApprovalThreadIds: Set<string>
   runningThreadIds: Set<string>
+  backgroundTaskCounts?: Readonly<Record<string, number>>
   activityView: boolean
   theme: ThemeMode
   onSelectNav: (nav: PrimaryNavKey) => void
@@ -157,6 +158,7 @@ export function LeftSidebar({
   pendingApprovalProjectIds,
   pendingApprovalThreadIds,
   runningThreadIds,
+  backgroundTaskCounts = {},
   activityView,
   theme,
   onSelectNav,
@@ -1013,6 +1015,7 @@ export function LeftSidebar({
     const isTemporaryThread = !thread.projectId
     const hasPendingApproval = pendingApprovalThreadIds.has(thread.id)
     const isRunning = runningThreadIds.has(thread.id) || thread.activeSubAgentCount > 0
+    const backgroundTaskCount = backgroundTaskCounts[thread.id] ?? 0
     const indicator = renderStatusIndicator(hasPendingApproval, isRunning, Boolean(thread.isUnread))
     if (isRenaming) {
       return (
@@ -1130,6 +1133,14 @@ export function LeftSidebar({
                 thread.isUnread ? 'font-semibold text-[var(--ink-primary)]' : ''
               }`}
             />
+            {backgroundTaskCount > 0 && (
+              <span
+                title={`${backgroundTaskCount} 个后台任务运行中`}
+                className="relative z-[1] ml-1.5 inline-flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--accent-soft-ink)]"
+              >
+                后台任务
+              </span>
+            )}
           </button>
 
           {indicator && (
@@ -1326,7 +1337,7 @@ export function LeftSidebar({
                 : isSelected
                   ? 'bg-[var(--sidebar-selected-bg)] font-medium ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
                   : isMenuOpen
-                    ? 'bg-[var(--sidebar-hover-bg)]'
+                    ? 'bg-[var(--sidebar-selected-bg)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
                     : 'hover:bg-[var(--sidebar-hover-bg)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
             }`}
           >
@@ -2265,7 +2276,7 @@ export function LeftSidebar({
                     setProjectMenu(null)
                     requestDeleteProjects(projectMenuTargets)
                   }}
-                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg)]"
+                  className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg-hover)]"
                 >
                   <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
                     <TrashIcon size={13} />

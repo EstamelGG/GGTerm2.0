@@ -21,13 +21,17 @@ import {
 } from '../state/shell-terminals'
 import {
   createShellConnectionAttemptId,
+  isNetworkRelatedShellFailure,
   ShellConnectionProgressTracker
 } from '../utils/shell-connection-progress'
 import { buildShellRouteOptions, type ShellRouteOption } from '../utils/shell-routes'
-import { ActivityRingIcon, HostNodeIcon, TerminalPromptIcon } from './Icons'
+import {
+  ActivityRingIcon,
+  AlertCircleIcon,
+  RefreshIcon,
+  TerminalPromptIcon
+} from './Icons'
 import { RemoteShellQuickConnect } from './RemoteShellQuickConnect'
-import { Select, type SelectOption } from './Select'
-import { ShellErrorToast } from './ShellErrorToast'
 
 interface ShellPaneProps {
   paneKey: string
@@ -40,6 +44,7 @@ interface ShellPaneProps {
   preferredHostIds?: string[]
   isActive?: boolean
   onBeforeUserInput?: () => Promise<unknown> | unknown
+  onBeforeRemoteConnect?: (hostId: string) => Promise<boolean> | boolean
   onSelectHost?: (hostId: string) => void
 }
 
@@ -83,9 +88,18 @@ export function ShellPane({
   preferredHostIds = [],
   isActive = true,
   onBeforeUserInput,
+  onBeforeRemoteConnect,
   onSelectHost
 }: ShellPaneProps) {
   const cachedSnapshot = useMemo(() => getShellPaneSnapshot(paneKey), [paneKey])
+  const rememberedStatus: ShellPaneStatus =
+    cachedSnapshot?.status === 'connecting'
+      ? 'closed'
+      : cachedSnapshot?.status ?? 'idle'
+  const rememberedNetworkRelatedFailure =
+    cachedSnapshot?.status === 'connecting'
+      ? true
+      : cachedSnapshot?.networkRelatedFailure ?? false
   const [selectedHostId, setSelectedHostId] = useState<string>(
     cachedSnapshot?.selectedHostId ?? activeHostId ?? ''
   )
@@ -125,32 +139,6 @@ export function ShellPane({
     [activeHost, allHosts, hosts, defaultRouteId]
   )
 
-  const accountSelectOptions = useMemo<SelectOption[]>(
-    () =>
-      availableAccounts.map((acc) => ({
-        value: acc.id,
-        label: acc.username,
-        sublabel: `${acc.isDefault ? '默认 · ' : ''}${acc.authMethod === 'password' ? '密码' : '私钥'}`
-      })),
-    [availableAccounts]
-  )
-
-  const routeSelectOptions = useMemo<SelectOption[]>(
-    () =>
-      routeOptions.map((route) => ({
-        value: route.id,
-        label: route.label,
-        triggerLabel: route.routeName,
-        sublabel: route.sublabel
-      })),
-    [routeOptions]
-  )
-
-  const dirSelectOptions = useMemo<SelectOption[]>(
-    () => localDirs.map((dir) => ({ value: dir, label: dir })),
-    [localDirs]
-  )
-
   const [selectedAccountId, setSelectedAccountId] = useState<string>(
     cachedSnapshot?.selectedAccountId ?? ''
   )
@@ -164,11 +152,17 @@ export function ShellPane({
     cachedSnapshot?.sessionId ?? null
   )
   const [sessionStatus, setSessionStatus] = useState<ShellPaneStatus>(
-    cachedSnapshot?.status ?? 'idle'
+    rememberedStatus
   )
   const [sessionError, setSessionError] = useState<string | null>(
     cachedSnapshot?.error ?? null
   )
+  const [networkRelatedFailure, setNetworkRelatedFailure] = useState(
+    rememberedNetworkRelatedFailure
+  )
+  const [connectionNotice, setConnectionNotice] = useState<string | null>(null)
+  const [connectionEnabled, setConnectionEnabled] = useState(true)
+  const [connectionStoppedByUser, setConnectionStoppedByUser] = useState(false)
   const [retryNonce, setRetryNonce] = useState(0)
 
   const bridge = useMemo(() => getBridge(), [])
@@ -183,11 +177,14 @@ export function ShellPane({
     connectionProgressRef.current = new ShellConnectionProgressTracker()
   }
   const lastTargetKeyRef = useRef<string | null>(cachedSnapshot?.targetKey ?? null)
+  const restoredTargetKeyRef = useRef<string | null>(cachedSnapshot?.targetKey ?? null)
   const lastPushedSizeRef = useRef('')
   const onBeforeUserInputRef = useRef(onBeforeUserInput)
   onBeforeUserInputRef.current = onBeforeUserInput
   const userInputStartedRef = useRef(false)
   const userInputPendingRef = useRef<Promise<void> | null>(null)
+  const sessionStatusRef = useRef<ShellPaneStatus>(sessionStatus)
+  sessionStatusRef.current = sessionStatus
 
   useEffect(() => {
     if (availableAccounts.length === 0) {
@@ -235,12 +232,6 @@ export function ShellPane({
     routeOptions[0] ??
     null
 
-  const handleSelectRoute = (routeId: string) => {
-    setSelectedRouteId(routeId)
-    setSessionError(null)
-    if (activeHost) rememberRoute(activeHost.id, routeId)
-  }
-
   const targetKey =
     mode === 'remote'
       ? `remote:${activeHost?.id ?? 'none'}:${activeAccount?.id ?? 'def'}:${activeRoute?.id ?? 'def'}`
@@ -262,6 +253,7 @@ export function ShellPane({
       sessionId,
       status: sessionStatus,
       error: sessionError,
+      networkRelatedFailure,
       selectedHostId,
       selectedAccountId,
       selectedRouteId,
@@ -274,6 +266,7 @@ export function ShellPane({
     sessionId,
     sessionStatus,
     sessionError,
+    networkRelatedFailure,
     selectedHostId,
     selectedAccountId,
     selectedRouteId,
@@ -300,12 +293,6 @@ export function ShellPane({
     } catch {
       // Clipboard permissions may be unavailable in some environments.
     }
-  }
-
-  const writeTerminalNotice = (text: string, color = '36') => {
-    const term = cachedTerminalRef.current?.term
-    if (!term) return
-    term.writeln(`\r\n\x1b[${color}m${text}\x1b[0m`)
   }
 
   const currentTerminalSize = (): { cols: number; rows: number } => {
@@ -415,7 +402,7 @@ export function ShellPane({
     if (!isElectronRuntime) return
     return bridge.onShellRemoteProgress((event) => {
       const notice = connectionProgressRef.current?.retry(event)
-      if (notice) writeTerminalNotice(notice, '33')
+      if (notice) setConnectionNotice(notice)
     })
   }, [bridge, isElectronRuntime])
 
@@ -438,6 +425,9 @@ export function ShellPane({
       lastPushedSizeRef.current = ''
       userInputStartedRef.current = false
       userInputPendingRef.current = null
+      setConnectionNotice(null)
+      setConnectionStoppedByUser(false)
+      setNetworkRelatedFailure(false)
     }
 
     if (mode === 'remote' && (!activeHost || !activeAccount || !activeRoute)) {
@@ -446,6 +436,24 @@ export function ShellPane({
     }
     if (!isElectronRuntime) {
       setSessionStatus('idle')
+      return
+    }
+
+    if (!connectionEnabled) {
+      if (targetChanged) {
+        setConnectionEnabled(true)
+        return
+      }
+      setSessionStatus(sessionIdRef.current ? 'connected' : 'closed')
+      return
+    }
+
+    if (
+      !targetChanged &&
+      retryNonce === 0 &&
+      restoredTargetKeyRef.current === targetKey
+    ) {
+      if (sessionIdRef.current) setSessionStatus('connected')
       return
     }
 
@@ -459,6 +467,7 @@ export function ShellPane({
     const generation = ++connectGenerationRef.current
     const attemptId = createShellConnectionAttemptId(paneKey)
     setSessionError(null)
+    setNetworkRelatedFailure(false)
     setSessionStatus('connecting')
     setSessionId(null)
 
@@ -469,7 +478,7 @@ export function ShellPane({
           attemptId,
           `${activeHost.alias} · ${activeRoute.addressLabel}(${activeRoute.hostname}:${activeRoute.port}) · ${activeRoute.routeName}`
         )
-        if (notice) writeTerminalNotice(notice, '36')
+        if (notice) setConnectionNotice(notice)
       }
       const size = currentTerminalSize()
       try {
@@ -493,37 +502,27 @@ export function ShellPane({
 
         if (cancelled || generation !== connectGenerationRef.current) {
           connectionProgressRef.current?.clear(attemptId)
+          setConnectionNotice(null)
           if (result.ok && result.sessionId) {
-            if (!mountedRef.current && !isShellPaneClosed(paneKey)) {
-              updateShellPaneSnapshot(paneKey, {
-                targetKey,
-                sessionId: result.sessionId,
-                status: 'connected',
-                error: null
-              })
-            } else {
-              void bridge.closeShellSession(result.sessionId).catch(() => {})
-            }
-          } else if (!mountedRef.current && !isShellPaneClosed(paneKey)) {
-            updateShellPaneSnapshot(paneKey, {
-              targetKey,
-              sessionId: null,
-              status: 'error',
-              error: result.error ?? '无法启动终端会话'
-            })
+            void bridge.closeShellSession(result.sessionId).catch(() => {})
           }
           return
         }
         if (!result.ok || !result.sessionId) {
           connectionProgressRef.current?.clear(attemptId)
+          setConnectionNotice(null)
           const message = result.error ?? '无法启动终端会话'
+          setNetworkRelatedFailure(
+            mode === 'remote' && isNetworkRelatedShellFailure(result.failure)
+          )
           setSessionStatus('error')
           setSessionError(message)
-          writeTerminalNotice(`无法连接终端：${message}`, '31')
           return
         }
 
         connectionProgressRef.current?.clear(attemptId)
+        setConnectionNotice(null)
+        setNetworkRelatedFailure(false)
         sessionIdRef.current = result.sessionId
         lastPushedSizeRef.current = ''
         setSessionId(result.sessionId)
@@ -542,11 +541,12 @@ export function ShellPane({
         }
       } catch (error) {
         connectionProgressRef.current?.clear(attemptId)
+        setConnectionNotice(null)
         if (cancelled || generation !== connectGenerationRef.current) return
         const message = error instanceof Error ? error.message : '无法启动终端会话'
+        setNetworkRelatedFailure(false)
         setSessionStatus('error')
         setSessionError(message)
-        writeTerminalNotice(`无法连接终端：${message}`, '31')
       }
     }
 
@@ -562,18 +562,58 @@ export function ShellPane({
         startTimer = null
       }
       connectionProgressRef.current?.clear(attemptId)
+      queueMicrotask(() => {
+        if (
+          !mountedRef.current &&
+          !sessionIdRef.current &&
+          !isShellPaneClosed(paneKey) &&
+          sessionStatusRef.current === 'connecting'
+        ) {
+          updateShellPaneSnapshot(paneKey, {
+            status: 'closed',
+            error: null,
+            networkRelatedFailure: true
+          })
+        }
+      })
     }
-  }, [bridge, isElectronRuntime, mode, retryNonce, targetKey])
+  }, [bridge, connectionEnabled, isElectronRuntime, mode, retryNonce, targetKey])
 
   useEffect(() => {
     const entry = cachedTerminalRef.current
     if (!sessionId || !entry) return
     let cancelled = false
     const active = () => !cancelled && sessionIdRef.current === sessionId
+    let cancelVisibilityWait: (() => void) | null = null
+    const waitUntilVisible = () =>
+      new Promise<void>((resolve) => {
+        if (!document.hidden) {
+          resolve()
+          return
+        }
+        let settled = false
+        const finish = () => {
+          if (settled) return
+          settled = true
+          document.removeEventListener('visibilitychange', onVisibilityChange)
+          if (cancelVisibilityWait === finish) cancelVisibilityWait = null
+          resolve()
+        }
+        const onVisibilityChange = () => {
+          if (!document.hidden) finish()
+        }
+        cancelVisibilityWait = finish
+        document.addEventListener('visibilitychange', onVisibilityChange)
+      })
 
     const readOutput = async () => {
       try {
         while (active()) {
+          if (document.hidden) {
+            await waitUntilVisible()
+            if (!active()) return
+            continue
+          }
           // A read consumes bytes. Keep the in-flight read on the cached terminal
           // so switching tabs cannot discard a chunk or start a second reader.
           if (entry.pendingRead?.sessionId !== sessionId) {
@@ -592,6 +632,7 @@ export function ShellPane({
           if (closed && active()) {
             sessionIdRef.current = null
             setSessionId(null)
+            setNetworkRelatedFailure(true)
             setSessionStatus('closed')
             return
           }
@@ -602,15 +643,16 @@ export function ShellPane({
         const message = error instanceof Error ? error.message : '读取终端输出失败'
         sessionIdRef.current = null
         setSessionId(null)
+        setNetworkRelatedFailure(true)
         setSessionStatus('error')
         setSessionError(message)
-        writeTerminalNotice(`终端连接已断开：${message}`, '31')
       }
     }
 
     void readOutput()
     return () => {
       cancelled = true
+      cancelVisibilityWait?.()
     }
   }, [bridge, sessionId])
 
@@ -620,7 +662,9 @@ export function ShellPane({
         hosts={hosts}
         folders={folders}
         preferredHostIds={preferredHostIds}
-        onConnect={(hostId) => {
+        onConnect={async (hostId) => {
+          const allowed = await onBeforeRemoteConnect?.(hostId)
+          if (allowed === false) return
           setSelectedHostId(hostId)
           onSelectHost?.(hostId)
         }}
@@ -628,30 +672,21 @@ export function ShellPane({
     )
   }
 
-  const effectiveUsername = activeAccount?.username ?? activeHost?.username ?? 'ops'
-  const sessionStatusLabel = !isElectronRuntime
-    ? '仅桌面端'
-    : sessionStatus === 'connecting'
-      ? '连接中'
-      : sessionStatus === 'connected'
-        ? '已连接'
-        : sessionStatus === 'closed'
-          ? '已断开'
-          : sessionStatus === 'error'
-            ? '连接失败'
-            : '未连接'
-
-  const handleInterrupt = () => {
-    const currentSessionId = sessionIdRef.current
-    if (!currentSessionId) return
-    void bridge
-      .writeShellSession({ sessionId: currentSessionId, data: '\x03' })
-      .catch(() => {})
-    cachedTerminalRef.current?.term.focus()
+  const handleCancelConnection = () => {
+    setConnectionNotice(null)
+    setSessionError(null)
+    setConnectionStoppedByUser(true)
+    setNetworkRelatedFailure(true)
+    setConnectionEnabled(false)
+    setSessionStatus('closed')
   }
 
-  const handleRetry = () => {
+  const handleReconnect = () => {
     setSessionError(null)
+    setConnectionNotice(null)
+    setConnectionStoppedByUser(false)
+    setNetworkRelatedFailure(false)
+    setConnectionEnabled(true)
     setRetryNonce((value) => value + 1)
   }
 
@@ -660,137 +695,103 @@ export function ShellPane({
       data-shell-surface="true"
       className="relative flex h-full min-h-0 flex-col bg-[var(--term-bg)] text-[var(--term-ink)]"
     >
-      <div className="flex shrink-0 flex-nowrap items-center justify-between gap-2 border-b border-[var(--term-border)] bg-[var(--term-header-bg)] px-2.5 py-1.5 text-[12.5px]">
-        <div className="flex min-w-0 flex-1 items-center gap-1.5 overflow-hidden">
-          {mode === 'remote' && activeHost ? (
-            <>
-              <span
-                title={
-                  activeRoute
-                    ? `${activeHost.alias} · ${activeRoute.addressLabel}(${activeRoute.hostname}:${activeRoute.port}) · ${activeRoute.routeName}`
-                    : activeHost.alias
-                }
-                className="inline-flex min-w-[56px] flex-1 items-center gap-1 font-mono font-medium text-[var(--term-ink)]"
+      {isElectronRuntime ? (
+        <div className="relative min-h-0 flex-1 overflow-hidden bg-[var(--term-bg)]">
+          <div
+            ref={terminalWrapperRef}
+            className="h-full w-full px-3 py-2.5"
+          />
+          {(sessionStatus === 'connecting' ||
+            sessionStatus === 'error' ||
+            sessionStatus === 'closed') && (
+            <div
+              role="status"
+              aria-live="polite"
+              className="lightweight-dialog-overlay absolute inset-0 z-20 flex items-center justify-center overflow-y-auto px-5 py-6 backdrop-blur-[2px]"
+              style={{
+                backgroundColor:
+                  'color-mix(in srgb, var(--term-bg) 84%, transparent)'
+              }}
+            >
+              <div
+                key={sessionStatus}
+                className="lightweight-dialog-panel flex w-full max-w-[360px] flex-col items-center rounded-2xl border border-[var(--term-border)] bg-[var(--bg-elevated)] px-5 py-5 text-center"
+                style={{ boxShadow: 'var(--shadow-popover)' }}
               >
-                <HostNodeIcon size={12} className="shrink-0 text-[var(--term-muted)]" />
-                <span className="min-w-0 truncate">
-                  {activeHost.alias}
-                  {activeRoute &&
-                    ` · ${activeRoute.addressLabel}(${activeRoute.hostname}:${activeRoute.port}) · `}
-                </span>
-                {routeOptions.length > 1 ? (
-                  <Select
-                    ariaLabel="连接链路"
-                    value={activeRoute?.id ?? ''}
-                    options={routeSelectOptions}
-                    onChange={handleSelectRoute}
-                    size="xs"
-                    variant="terminal"
-                    mono
-                    menuLayout="stacked"
-                    className="max-w-[160px] shrink-0"
-                    minMenuWidth={260}
-                  />
-                ) : (
-                  activeRoute && (
-                    <span className="shrink-0 text-[var(--term-muted)]">
-                      {activeRoute.routeName}
+                {sessionStatus === 'connecting' ? (
+                  <>
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
+                      <ActivityRingIcon size={18} />
                     </span>
-                  )
+                    <p className="mt-3 max-w-full break-words text-[13px] font-medium leading-relaxed text-[var(--ink-primary)]">
+                      {connectionNotice ??
+                        (mode === 'remote' ? '正在连接远程终端…' : '正在启动本地终端…')}
+                    </p>
+                    <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">
+                      正在建立终端会话，请稍候
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleCancelConnection}
+                      className="mt-4 h-8 rounded-lg bg-[var(--bg-subtle)] px-3.5 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+                    >
+                      取消连接
+                    </button>
+                  </>
+                ) : sessionStatus === 'error' ? (
+                  <>
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--status-err-bg)] text-[var(--status-err-ink)]">
+                      <AlertCircleIcon size={18} />
+                    </span>
+                    <h2 className="mt-3 text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                      连接失败
+                    </h2>
+                    <p className="mt-1.5 max-h-28 w-full select-text overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-subtle)] px-3 py-2 text-left text-[12px] leading-relaxed text-[var(--status-err-ink)]">
+                      {sessionError ?? '无法建立终端连接'}
+                    </p>
+                    {!networkRelatedFailure && (
+                      <p className="mt-3 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+                        请先检查账号、密钥或连接配置，再手动重新连接。
+                      </p>
+                    )}
+                    <button
+                      type="button"
+                      onClick={handleReconnect}
+                      className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                    >
+                      <RefreshIcon size={11} />
+                      重新连接
+                    </button>
+                  </>
+                ) : (
+                  <>
+                    <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                      <TerminalPromptIcon size={18} />
+                    </span>
+                    <h2 className="mt-3 text-[13.5px] font-semibold text-[var(--ink-primary)]">
+                      {connectionStoppedByUser ? '连接已取消' : '会话已断开'}
+                    </h2>
+                    <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                      {connectionStoppedByUser
+                        ? '连接尝试已取消，可以随时重新连接。'
+                        : networkRelatedFailure
+                          ? '终端会话已断开，可以重新连接继续使用。'
+                          : '终端会话已由你关闭，当前保持断开状态。'}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={handleReconnect}
+                      className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+                    >
+                      <RefreshIcon size={11} />
+                      重新连接
+                    </button>
+                  </>
                 )}
-              </span>
-
-              {availableAccounts.length > 1 ? (
-                <Select
-                  ariaLabel="登录账号"
-                  value={activeAccount?.id ?? ''}
-                  options={accountSelectOptions}
-                  onChange={setSelectedAccountId}
-                  size="xs"
-                  variant="terminal"
-                  mono
-                  className="max-w-[96px] shrink-0"
-                  minMenuWidth={150}
-                />
-              ) : (
-                <span className="shrink-0 font-mono text-[12px] text-[var(--term-muted)]">
-                  {effectiveUsername}
-                </span>
-              )}
-
-            </>
-          ) : (
-            <div className="flex min-w-0 flex-1 items-center gap-1.5 font-mono text-[var(--term-ink)]">
-              <TerminalPromptIcon size={12} className="shrink-0 text-[var(--term-muted)]" />
-              {localDirs.length > 1 ? (
-                <Select
-                  ariaLabel="本地目录"
-                  value={selectedDir}
-                  options={dirSelectOptions}
-                  onChange={setSelectedDir}
-                  size="xs"
-                  variant="terminal"
-                  mono
-                  className="min-w-0 flex-1"
-                  minMenuWidth={220}
-                />
-              ) : (
-                <span className="truncate">{selectedDir}</span>
-              )}
+              </div>
             </div>
           )}
         </div>
-
-        <div className="flex shrink-0 items-center gap-1.5">
-          {isElectronRuntime && sessionStatus !== 'idle' && (
-            <span
-              title={sessionError ?? sessionStatusLabel}
-              aria-label={sessionStatusLabel}
-              className="inline-flex h-6 w-4 shrink-0 items-center justify-center"
-            >
-              {sessionStatus === 'connecting' ? (
-                <ActivityRingIcon size={11} />
-              ) : (
-                <span
-                  className={`h-1.5 w-1.5 rounded-full ${
-                    sessionStatus === 'connected'
-                      ? 'bg-[var(--status-ok-dot)]'
-                      : sessionStatus === 'error'
-                        ? 'bg-[var(--status-err-dot)]'
-                        : 'bg-[var(--term-muted)]'
-                  }`}
-                />
-              )}
-            </span>
-          )}
-          <button
-            type="button"
-            disabled={!sessionId || sessionStatus === 'connecting'}
-            onClick={handleInterrupt}
-            title="中断当前命令 (Ctrl+C)"
-            className="inline-flex h-6 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-2 text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)] disabled:pointer-events-none disabled:opacity-35"
-          >
-            <span className="h-2 w-2 rounded-[2px] bg-current" aria-hidden="true" />
-            <span>中断</span>
-          </button>
-        </div>
-      </div>
-
-      {sessionError && (
-        <ShellErrorToast
-          message={sessionError}
-          actionLabel="重试"
-          actionTitle="重试连接"
-          onAction={handleRetry}
-          onDismiss={() => setSessionError(null)}
-        />
-      )}
-
-      {isElectronRuntime ? (
-        <div
-          ref={terminalWrapperRef}
-          className="relative min-h-0 flex-1 overflow-hidden bg-[var(--term-bg)] px-3 py-2.5"
-        />
       ) : (
         <div className="min-h-0 flex-1 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--term-muted)]">
           浏览器预览模式不支持启动真实终端，请在 Electron 桌面端使用。

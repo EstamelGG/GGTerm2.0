@@ -89,6 +89,7 @@ import {
 import type {
   AppSettings,
   AuditLogEntry,
+  BackgroundTaskSummary,
   BootstrapPayload,
   ChatMessage,
   DiscoverModelsInput,
@@ -1412,6 +1413,13 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       sessionId,
       error: '浏览器预览模式无法查看真实 Shell 会话'
+    }),
+  listInteractiveSessions: async () => [],
+    listBackgroundTasks: async (): Promise<BackgroundTaskSummary[]> => [],
+    onBackgroundTasksUpdate: () => () => {},
+    stopBackgroundTask: async () => ({
+      ok: false,
+      error: '浏览器预览模式不支持后台任务'
     }),
     resizeShellSession: async (_input: ShellResizeInput) => ({
       ok: false,

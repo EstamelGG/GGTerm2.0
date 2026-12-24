@@ -126,6 +126,7 @@ interface SecondaryViewsProps {
   drawerCollapsed: boolean
   hasUnseenDrawerTab?: boolean
   hasActiveLocalShell?: boolean
+  hasActiveBackgroundTasks?: boolean
   autoOpenAddHost?: boolean
   onExpandSidebar: () => void
   onExpandDrawer: () => void
@@ -422,7 +423,7 @@ function AuditLogEntryRow({
   const statusMeta = getAuditStatusMeta(entry)
 
   return (
-    <div className="group/audit px-4 py-3 transition-colors hover:bg-[var(--bg-subtle)]">
+  <div className="group/audit px-4 py-3 transition-colors hover:bg-[var(--bg-hover)]">
       <div className="flex items-start justify-between gap-3">
         <div className="min-w-0 flex-1">
           <div className="truncate text-[13.5px] font-medium leading-5 text-[var(--ink-primary)]">
@@ -535,6 +536,7 @@ export function SecondaryViews({
   drawerCollapsed,
   hasUnseenDrawerTab = false,
   hasActiveLocalShell = false,
+  hasActiveBackgroundTasks = false,
   autoOpenAddHost = false,
   onExpandSidebar,
   onExpandDrawer,
@@ -806,7 +808,7 @@ export function SecondaryViews({
             [groupKey]: Math.min(total, (prev[groupKey] ?? AUDIT_RENDER_STEP) + AUDIT_RENDER_STEP)
           }))
         }
-        className="flex h-10 w-full items-center justify-center gap-1.5 bg-[var(--bg-subtle)]/35 px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+        className="flex h-10 w-full items-center justify-center gap-1.5 bg-[var(--bg-subtle)] px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
       >
         <span>显示更多</span>
         <span className="font-mono text-[11.5px] tabular-nums opacity-70">
@@ -1735,7 +1737,7 @@ export function SecondaryViews({
                 })
               }}
               className={`inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
-                isMenuOpen ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]' : ''
+                isMenuOpen ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]' : ''
               }`}
             >
               <MoreHorizontalIcon size={13} />
@@ -1804,8 +1806,8 @@ export function SecondaryViews({
                   isFolderRoot ? 'mx-1.5 h-11' : 'mr-2 h-10'
                 } ${isDragOver ? '' : (
                   isFolderRoot
-                    ? 'hover:bg-[var(--bg-subtle)]/55'
-                    : 'hover:bg-[var(--bg-subtle)]/65'
+                    ? 'hover:bg-[var(--bg-hover)]'
+                    : 'hover:bg-[var(--bg-hover)]'
                 )}`}
               >
                 <button
@@ -1923,7 +1925,7 @@ export function SecondaryViews({
             )}
             <div
               className={`flex h-9 items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 text-[12px] font-medium text-[var(--ink-secondary)] ${
-                isDragOverDropTarget(null) ? 'bg-transparent' : 'bg-[var(--bg-subtle)]/30'
+                isDragOverDropTarget(null) ? 'bg-transparent' : 'bg-[var(--bg-subtle)]'
               }`}
             >
               <span className="inline-flex min-w-0 items-center gap-2">
@@ -1982,7 +1984,7 @@ export function SecondaryViews({
                 aria-label="导入资产"
                 title="从加密文件导入主机资产"
                 onClick={() => setHostAssetsImportOpen(true)}
-                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)] @[460px]:px-2.5"
+                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] @[460px]:px-2.5"
               >
                 <ArchiveRestoreIcon size={12} />
                 <span className="hidden @[600px]:inline">导入资产</span>
@@ -1992,7 +1994,7 @@ export function SecondaryViews({
                 aria-label="导出主机资产"
                 title="导出加密主机资产"
                 onClick={() => setHostAssetsExportOpen(true)}
-                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)] @[460px]:px-2.5"
+                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] @[460px]:px-2.5"
               >
                 <Download size={12} />
                 <span className="hidden @[520px]:inline">导出</span>
@@ -2007,7 +2009,7 @@ export function SecondaryViews({
                   setFolderNameInvalid(false)
                   setFolderNameError(null)
                 }}
-                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)] @[460px]:px-2.5"
+                className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] @[460px]:px-2.5"
               >
                 <FolderIcon size={12} />
                 <span className="hidden @[460px]:inline">新目录</span>
@@ -2025,6 +2027,7 @@ export function SecondaryViews({
                   onClick={onExpandDrawer}
                   hasUnseenDrawerTab={hasUnseenDrawerTab}
                   hasActiveLocalShell={hasActiveLocalShell}
+                  hasActiveBackgroundTasks={hasActiveBackgroundTasks}
                 />
               )}
             </>
@@ -2274,8 +2277,8 @@ export function SecondaryViews({
                         onClick={() => setAuditGroupMode(option.value)}
                         className={`h-7 rounded-md px-2.5 text-[12px] font-medium transition-[color,background-color,box-shadow] duration-150 ${
                           active
-                            ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
-                            : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                            ? 'bg-[var(--bg-active)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                            : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                         }`}
                       >
                         {option.label}
@@ -2292,7 +2295,7 @@ export function SecondaryViews({
                 <button
                   type="button"
                   onClick={() => setAuditReloadNonce((value) => value + 1)}
-                  className="shrink-0 rounded-md px-2 py-1 font-medium transition-colors hover:bg-[var(--status-err-bg)]/70"
+                  className="shrink-0 rounded-md px-2 py-1 font-medium transition-colors hover:bg-[var(--status-err-bg-hover)]"
                 >
                   重试
                 </button>

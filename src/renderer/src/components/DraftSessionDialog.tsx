@@ -6,6 +6,7 @@ import { CloseIcon } from './Icons'
 
 interface DraftSessionDialogProps {
   open: boolean
+  hasLocalTerminal?: boolean
   onCancel: () => void
   onKeep: () => void
   onDiscard: () => void
@@ -13,6 +14,7 @@ interface DraftSessionDialogProps {
 
 export function DraftSessionDialog({
   open,
+  hasLocalTerminal = false,
   onCancel,
   onKeep,
   onDiscard
@@ -32,7 +34,7 @@ export function DraftSessionDialog({
 
   return createPortal(
     <div
-      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
+      className="lightweight-dialog-overlay app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
       style={{ zIndex: overlayZIndex }}
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) onCancel()
@@ -43,7 +45,7 @@ export function DraftSessionDialog({
         role="dialog"
         aria-modal="true"
         aria-labelledby="draft-session-title"
-        className="w-full max-w-[420px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
+        className="lightweight-dialog-panel w-full max-w-[420px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
         style={{ boxShadow: 'var(--shadow-popover)' }}
       >
         <div className="flex items-start justify-between gap-3">
@@ -64,7 +66,10 @@ export function DraftSessionDialog({
         </div>
 
         <p className="mt-2 text-[14px] leading-relaxed text-[var(--ink-secondary)]">
-          草稿里已有资源授权或操作内容。保留后会生成一个会话并出现在左侧“最近”中；丢弃会关闭当前草稿的终端并清理临时目录。
+          草稿里已有未发送的资源或操作内容。保留后会生成一个会话并出现在左侧“最近”中；
+          {hasLocalTerminal
+            ? '丢弃会关闭当前草稿的本地终端并清理临时目录。'
+            : '丢弃会关闭当前草稿的终端并清理临时目录。'}
         </p>
 
         <div className="mt-5 flex flex-wrap items-center justify-end gap-2">

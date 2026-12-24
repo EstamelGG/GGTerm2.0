@@ -99,7 +99,7 @@ function FeedbackBanner({ feedback }: { feedback: FeedbackMessage }) {
       className={`mt-4 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-[12px] leading-relaxed ${
         feedback.tone === 'error'
           ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
-          : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 text-[var(--ink-secondary)]'
+          : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
       }`}
     >
       {feedback.tone === 'error' ? (
@@ -171,7 +171,7 @@ export function BrowserGeneralSettings({
               setFeedback(null)
               setConfirmHistoryOpen(true)
             }}
-            className="inline-flex h-8 items-center rounded-full border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] font-medium text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg)] disabled:cursor-not-allowed disabled:opacity-40"
+            className="inline-flex h-8 items-center rounded-full border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] font-medium text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
           >
             清除访问记录
           </button>
@@ -919,7 +919,7 @@ export function BrowserPasswordManagerSettings({
                   </div>
 
                   <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-                    <div className="flex flex-col gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/35 px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+                    <div className="flex flex-col gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
                       <div className="min-w-0">
                         <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">
                           允许此网站使用密码管理器
@@ -955,7 +955,7 @@ export function BrowserPasswordManagerSettings({
                         return (
                           <div
                             key={credential.id}
-                            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45 px-3 py-2.5"
+                            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5"
                           >
                             {editing ? (
                               <form

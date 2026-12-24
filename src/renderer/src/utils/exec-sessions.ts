@@ -21,6 +21,8 @@ export function collectExecShellSessions(
       const sessionId = part.execSessionId
       if (!sessionId) continue
       const toolName = part.toolName ?? ''
+      if (toolName === 'run_background_command') continue
+      if ('tty' in part && part.tty === false) continue
       const isPrimary =
         toolName !== 'write_stdin' &&
         toolName !== 'close_exec_session' &&

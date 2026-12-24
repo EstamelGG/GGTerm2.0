@@ -66,6 +66,8 @@ export interface UnifiedExecSessionSummary {
   createdAt: number
   lastActivityAt: number
   ownerThreadId?: string
+  backgroundTask?: boolean
+  label?: string
 }
 
 export interface UnifiedExecSessionView extends UnifiedExecSessionSummary {

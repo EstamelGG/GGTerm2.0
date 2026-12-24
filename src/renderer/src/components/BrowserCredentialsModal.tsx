@@ -267,11 +267,11 @@ export function BrowserCredentialsModal({
                 {loadError}
               </div>
             ) : loading && credentials.length === 0 ? (
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 px-3 py-5 text-center text-[12px] text-[var(--ink-secondary)]">
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-5 text-center text-[12px] text-[var(--ink-secondary)]">
                 正在读取已保存账号…
               </div>
             ) : credentials.length === 0 ? (
-              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 px-3 py-5 text-center text-[12px] text-[var(--ink-secondary)]">
+              <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-5 text-center text-[12px] text-[var(--ink-secondary)]">
                 尚未保存此网站的账号密码
               </div>
             ) : (
@@ -281,7 +281,7 @@ export function BrowserCredentialsModal({
                   return (
                     <div
                       key={credential.id}
-                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45 p-2.5"
+                      className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-2.5"
                     >
                       <div className="flex items-start gap-2">
                         <div className="min-w-0 flex-1">

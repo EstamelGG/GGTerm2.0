@@ -363,6 +363,17 @@ export function ActivityRingIcon({ className = '', size = 14 }: { className?: st
   )
 }
 
+export function BackgroundTasksIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <rect x="2.5" y="3.25" width="13" height="11.5" rx="2" />
+      <path d="M6.3 6.65L9.15 8.8L6.3 10.95V6.65Z" fill="currentColor" stroke="none" />
+      <line x1="10.75" y1="7" x2="12.75" y2="7" />
+      <line x1="10.75" y1="10.75" x2="12.75" y2="10.75" />
+    </BaseIcon>
+  )
+}
+
 export function BrandMarkIcon({ size = 44 }: { size?: number }) {
   const renderedSize = scaledIconSize(size)
   return (

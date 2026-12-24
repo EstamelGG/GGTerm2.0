@@ -17,12 +17,12 @@ const TAB_TITLES: Record<DrawerTabKind, string> = {
   'new-tab': '新标签页',
   browser: '网页',
   subagents: '子代理',
-  'remote-shell': '远程 Shell',
-  'local-shell': '本地 Shell',
+  terminal: '终端',
   files: '资源目录',
   audit: 'Agent 命令记录',
   metrics: '性能卡片',
-  'port-forward': '端口转发'
+  'port-forward': '端口转发',
+  'background-tasks': '后台任务'
 }
 
 interface DrawerTabState {
@@ -37,6 +37,9 @@ interface OpenDrawerTabOptions {
   subAgentId?: string
   title?: string
   url?: string
+  terminalMode?: 'local' | 'remote' | 'readonly'
+  execSessionId?: string
+  requestId?: string
   forceNew?: boolean
   background?: boolean
 }
@@ -91,13 +94,6 @@ function findSessionDrawerTab(
   return null
 }
 
-export function getShellPaneKey(
-  contextMode: 'session' | 'asset',
-  tab: Pick<DrawerTab, 'id' | 'kind'>
-): string {
-  return `${contextMode}:${tab.id}:${tab.kind}`
-}
-
 function createBlankTab(): DrawerTab {
   return {
     id: createTabId(),
@@ -116,10 +112,8 @@ function applyDrawerTabOpen(
     options?.tabId ??
     createTabId(`${kind}${options?.hostId ? `-${options.hostId}` : ''}`)
   const existing =
-    kind === 'remote-shell'
-      ? options?.hostId
-        ? prev.tabs.find((tab) => tab.kind === 'remote-shell' && tab.hostId === options.hostId)
-        : prev.tabs.find((tab) => tab.kind === 'remote-shell' && !tab.hostId)
+    kind === 'terminal'
+      ? prev.tabs.find((tab) => tab.kind === 'terminal')
       : kind === 'browser'
         ? !options?.forceNew && options?.url
           ? prev.tabs.find((tab) => tab.kind === 'browser' && tab.url === options.url)
@@ -128,13 +122,30 @@ function applyDrawerTabOpen(
 
   if (existing) {
     const updatedTabs =
-      options?.hostId || options?.subAgentId || options?.title || options?.url
+      options?.hostId ||
+      options?.subAgentId ||
+      options?.title ||
+      options?.url ||
+      options?.terminalMode ||
+      options?.execSessionId ||
+      options?.requestId
         ? prev.tabs.map((tab) =>
             tab.id === existing.id
               ? {
                   ...tab,
                   ...(options.title ? { title: options.title } : {}),
                   ...(options.hostId ? { hostId: options.hostId } : {}),
+                  ...(kind === 'terminal' && options.terminalMode === 'local'
+                    ? { hostId: undefined, execSessionId: undefined }
+                    : {}),
+                  ...(kind === 'terminal' && options.terminalMode === 'readonly'
+                    ? { hostId: undefined }
+                    : {}),
+                  ...(options.terminalMode ? { terminalMode: options.terminalMode } : {}),
+                  ...(options.execSessionId
+                    ? { execSessionId: options.execSessionId }
+                    : {}),
+                  ...(options.requestId ? { requestId: options.requestId } : {}),
                   ...(options.subAgentId ? { subAgentId: options.subAgentId } : {}),
                   ...(options.url
                     ? {
@@ -167,7 +178,10 @@ function applyDrawerTabOpen(
               title: options?.title ?? TAB_TITLES[kind],
               hostId: options?.hostId,
               subAgentId: options?.subAgentId,
-              url: options?.url
+              url: options?.url,
+              ...(options?.terminalMode ? { terminalMode: options.terminalMode } : {}),
+              ...(options?.execSessionId ? { execSessionId: options.execSessionId } : {}),
+              ...(options?.requestId ? { requestId: options.requestId } : {})
             }
           : tab
       ),
@@ -181,7 +195,10 @@ function applyDrawerTabOpen(
     title: options?.title ?? TAB_TITLES[kind],
     hostId: options?.hostId,
     subAgentId: options?.subAgentId,
-    url: options?.url
+    url: options?.url,
+    ...(options?.terminalMode ? { terminalMode: options.terminalMode } : {}),
+    ...(options?.execSessionId ? { execSessionId: options.execSessionId } : {}),
+    ...(options?.requestId ? { requestId: options.requestId } : {})
   }
   return {
     tabs: [...prev.tabs, newTab],
@@ -284,6 +301,9 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
         subAgentId?: string
         title?: string
         url?: string
+        terminalMode?: 'local' | 'remote' | 'readonly'
+        execSessionId?: string
+        requestId?: string
         forceNew?: boolean
         background?: boolean
       }
@@ -533,36 +553,6 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     []
   )
 
-  const bindRemoteShellTab = useCallback(
-    (fromTabId: string, hostId: string, title: string) => {
-      updateActiveDrawer((prev) => {
-        const existing = prev.tabs.find(
-          (tab) =>
-            tab.id !== fromTabId &&
-            tab.kind === 'remote-shell' &&
-            tab.hostId === hostId
-        )
-        if (existing) {
-          const nextTabs = prev.tabs.filter((tab) => tab.id !== fromTabId)
-          const resolvedTabs = nextTabs.length > 0 ? nextTabs : prev.tabs
-          return {
-            tabs: resolvedTabs,
-            activeTabId: existing.id,
-            unseenTabIds: pruneUnseenTabIds(prev.unseenTabIds, resolvedTabs)
-          }
-        }
-        return {
-          ...prev,
-          tabs: prev.tabs.map((tab) =>
-            tab.id === fromTabId ? { ...tab, hostId, title } : tab
-          ),
-          activeTabId: activeNav === 'hosts' ? prev.activeTabId : fromTabId
-        }
-      })
-    },
-    [activeNav, updateActiveDrawer]
-  )
-
   const migrateSessionDrawer = useCallback((fromKey: string, toKey: string) => {
     if (!fromKey || !toKey || fromKey === toKey) return
     setSessionDrawerByKey((prevMap) => {
@@ -628,7 +618,6 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     duplicateTab,
     updateTabUrl,
     updateTabFavicon,
-    bindRemoteShellTab,
     migrateSessionDrawer,
     resetSessionDrawer
   }

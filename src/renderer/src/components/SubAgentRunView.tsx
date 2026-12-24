@@ -20,11 +20,20 @@ import {
   SubAgentTreeIcon
 } from './Icons'
 import { MarkdownBlocks } from './MarkdownBlocks'
-import { ProcessTrace } from './ProcessTrace'
+import { SubAgentStepTrace } from './SubAgentStepTrace'
 import { StatusIcon } from './StatusIcon'
 import { Collapse } from './Collapse'
 import { useNow } from '../hooks/useNow'
 import { formatCommandDuration } from '../utils/format-duration'
+import {
+  TaskCard,
+  TaskCollectionEmptyState,
+  TaskCollectionSection,
+  TaskCollectionView,
+  TaskDetailHeader,
+  TaskStatusChip,
+  type TaskStatusTone
+} from './TaskCollectionView'
 
 interface SubAgentRunListProps {
   runs: SubAgentRun[]
@@ -38,12 +47,12 @@ interface SubAgentRunDetailProps {
   onOpenExecSessionView: (sessionId: string) => void
 }
 
-const STATUS_CHIP_CLASSES: Record<SubAgentRun['status'], string> = {
-  running: 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]',
-  'waiting-approval': 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]',
-  completed: 'bg-[var(--status-ok-bg)] text-[var(--status-ok-ink)]',
-  paused: 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]',
-  failed: 'bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
+const RUN_STATUS_TONES: Record<SubAgentRun['status'], TaskStatusTone> = {
+  running: 'running',
+  'waiting-approval': 'warning',
+  completed: 'success',
+  paused: 'neutral',
+  failed: 'error'
 }
 
 const ACTIVE_RUN_STATUSES = new Set<SubAgentRun['status']>([
@@ -101,7 +110,7 @@ function VerticalScrollPreview({
   return (
     <div
       className={`relative min-w-0 ${
-        fillAvailable ? 'flex min-h-0 flex-1 flex-col' : ''
+        fillAvailable ? 'flex min-h-0 flex-1 flex-col overflow-hidden' : ''
       }`}
     >
       <div
@@ -109,8 +118,8 @@ function VerticalScrollPreview({
         role="region"
         aria-label={label}
         tabIndex={0}
-        className={`subagent-text-preview overflow-y-auto overscroll-y-auto pr-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-          fillAvailable ? 'min-h-0 flex-1' : ''
+        className={`subagent-text-preview overflow-y-auto pr-1.5 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+          fillAvailable ? 'min-h-0 flex-1 overscroll-y-contain' : 'overscroll-y-auto'
         }`}
         style={fillAvailable ? undefined : { maxHeight }}
       >
@@ -144,14 +153,20 @@ function summarizeText(content: string): string {
 
 function RunStatusChip({ status }: { status: SubAgentRun['status'] }) {
   return (
-    <span
-      className={`inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium ${STATUS_CHIP_CLASSES[status]}`}
+    <TaskStatusChip
+      tone={RUN_STATUS_TONES[status]}
+      icon={
+        status === 'running' ? (
+          <ActivityRingIcon size={10} />
+        ) : status === 'completed' ? (
+          <CheckIcon size={9} strokeWidth={2.1} />
+        ) : status === 'failed' ? (
+          <AlertCircleIcon size={10} />
+        ) : undefined
+      }
     >
-      {status === 'running' && <ActivityRingIcon size={10} />}
-      {status === 'completed' && <CheckIcon size={9} strokeWidth={2.1} />}
-      {status === 'failed' && <AlertCircleIcon size={10} />}
       {SUB_AGENT_STATUS_LABELS[status]}
-    </span>
+    </TaskStatusChip>
   )
 }
 
@@ -240,47 +255,42 @@ function RunCard({
   const active = isSubAgentActive(run)
   const doneSteps = run.steps.filter((step) => step.status === 'done').length
   const previewSteps = run.steps.slice(-2)
+  const fallbackSummary =
+    run.resultSummary || run.messages?.[0]?.content || '等待子代理开始执行'
   return (
-    <button
-      type="button"
-      onClick={onOpen}
-      aria-label={`查看子代理 ${run.title}`}
-      className={`group relative w-full overflow-hidden rounded-2xl border bg-[var(--bg-elevated)] p-3.5 text-left shadow-[var(--shadow-inline-card)] transition-[border-color,background-color,box-shadow] duration-150 hover:border-[var(--accent)] hover:shadow-[var(--shadow-composer)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-        active
-          ? 'border-[var(--accent)]/35'
-          : 'border-[var(--border-hairline)]'
-      }`}
-    >
-      {active && (
-        <span
-          aria-hidden="true"
-          className="absolute inset-y-3 left-0 w-0.5 rounded-r-full bg-[var(--accent)]"
-        />
-      )}
-      <div className="flex min-w-0 items-start gap-2.5">
-        <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
-          <SubAgentGlyph variant={getRunVariant(run.id)} size={16} />
-        </span>
-        <span className="min-w-0 flex-1">
-          <span className="flex min-w-0 items-start justify-between gap-2">
-            <span className="min-w-0">
-              <span className="block truncate text-[14px] font-semibold leading-5 text-[var(--ink-primary)]">
-                {run.title}
-              </span>
-              <span className="mt-0.5 block truncate text-[11.5px] leading-4 text-[var(--ink-secondary)]">
-                {run.role ? `${run.role} · ` : ''}
-                {run.hostAlias}
-              </span>
+    <TaskCard
+      onOpen={onOpen}
+      openLabel={`查看子代理 ${run.title}`}
+      icon={<SubAgentGlyph variant={getRunVariant(run.id)} size={16} />}
+      title={run.title}
+      subtitle={`${run.role ? `${run.role} · ` : ''}${run.hostAlias}`}
+      status={<RunStatusChip status={run.status} />}
+      startedAt={run.startedAt}
+      highlighted={active}
+      footerLeft={
+        <>
+          <span className="inline-flex items-center gap-1">
+            <ClockTaskIcon size={11} />
+            <span className="font-mono tabular-nums">
+              {formatCommandDuration(runDuration(run, now))}
             </span>
-            <RunStatusChip status={run.status} />
           </span>
+          <span aria-hidden="true">·</span>
+          <span className="font-mono tabular-nums">
+            {doneSteps}/{run.steps.length} 步
+          </span>
+        </>
+      }
+      footerRight={
+        <span className="min-w-0 truncate text-right">
+          {run.modelLabel || run.modelId || '子代理'}
         </span>
-      </div>
-
+      }
+    >
       {previewSteps.length > 0 ? (
-        <span className="mt-3 block space-y-1.5 pl-0.5">
+        <div className="mt-3 space-y-1.5 pl-0.5">
           {previewSteps.map((step) => (
-            <span
+            <div
               key={step.id}
               className="flex min-w-0 items-center gap-2 text-[12px] leading-5 text-[var(--ink-secondary)]"
             >
@@ -288,35 +298,18 @@ function RunCard({
               <span className="min-w-0 flex-1 truncate text-[var(--ink-primary)]">
                 {step.label}
               </span>
-            </span>
+            </div>
           ))}
-        </span>
+        </div>
       ) : (
-        <span className="mt-3 block truncate rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12px] text-[var(--ink-secondary)]">
-          {run.resultSummary || run.messages?.[0]?.content || '等待子代理开始执行'}
-        </span>
+        <div
+          title={fallbackSummary}
+          className="mt-3 truncate rounded-lg bg-[var(--bg-subtle)] px-2.5 py-1.5 text-[12px] text-[var(--ink-secondary)]"
+        >
+          {fallbackSummary}
+        </div>
       )}
-
-      <span className="mt-3 flex items-center gap-2 border-t border-[var(--border-hairline)] pt-2.5 text-[11px] text-[var(--ink-secondary)]">
-        <span className="inline-flex items-center gap-1">
-          <ClockTaskIcon size={11} />
-          <span className="font-mono tabular-nums">
-            {formatCommandDuration(runDuration(run, now))}
-          </span>
-        </span>
-        <span aria-hidden="true">·</span>
-        <span className="font-mono tabular-nums">
-          {doneSteps}/{run.steps.length} 步
-        </span>
-        <span className="min-w-0 flex-1 truncate text-right">
-          {run.modelLabel || run.modelId || '子代理'}
-        </span>
-        <ChevronRightIcon
-          size={12}
-          className="shrink-0 transition-transform duration-150 group-hover:translate-x-0.5"
-        />
-      </span>
-    </button>
+    </TaskCard>
   )
 }
 
@@ -328,89 +321,47 @@ export function SubAgentRunList({ runs, onOpenRun }: SubAgentRunListProps) {
   const runningCount = runs.filter(isSubAgentActive).length
   const historyCount = runs.filter((run) => !ACTIVE_RUN_STATUSES.has(run.status)).length
 
-  if (runs.length === 0) {
-    return (
-      <div className="flex h-full items-center justify-center px-6 py-10">
-        <div className="max-w-[290px] text-center">
-          <span className="mx-auto inline-flex h-11 w-11 items-center justify-center rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
-            <SubAgentTreeIcon size={19} />
-          </span>
-          <h2 className="mt-3 text-[15px] font-semibold text-[var(--ink-primary)]">
-            暂无子代理运行
-          </h2>
-          <p className="mt-1 text-[12.5px] leading-5 text-[var(--ink-secondary)]">
-            主代理委派任务后，运行中和已完成的子代理会集中显示在这里。
-          </p>
-        </div>
-      </div>
-    )
-  }
-
   return (
-    <div className="@container mx-auto w-full max-w-[760px] px-3.5 py-4 @[520px]:px-5 @[520px]:py-5">
-      <header className="mb-4 flex items-end justify-between gap-3">
-        <div className="min-w-0">
-          <h1 className="text-[19px] font-semibold tracking-[-0.015em] text-[var(--ink-primary)]">
-            子代理运行
-          </h1>
-          <p className="mt-1 text-[12.5px] text-[var(--ink-secondary)]">
-            查看当前会话中所有正在执行和历史子代理任务
-          </p>
-        </div>
-        <span
-          className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-            runningCount > 0
-              ? 'border-[var(--accent)]/25 bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
-              : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
-          }`}
-        >
-          {runningCount > 0 && <ActivityRingIcon size={11} />}
-          {runningCount} 运行中
-        </span>
-      </header>
-
+    <TaskCollectionView
+      title="子代理运行"
+      description="查看当前会话中所有正在执行和历史子代理任务"
+      activeCount={runningCount}
+      emptyState={
+        runs.length === 0 ? (
+          <TaskCollectionEmptyState
+            icon={<SubAgentTreeIcon size={19} />}
+            title="暂无子代理运行"
+            description="主代理委派任务后，运行中和已完成的子代理会集中显示在这里。"
+          />
+        ) : undefined
+      }
+    >
       {activeRuns.length > 0 && (
-        <section className="mb-5">
-          <div className="mb-2 flex items-center justify-between px-0.5">
-            <h2 className="text-[12px] font-semibold text-[var(--ink-secondary)]">当前运行</h2>
-            <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-              {activeRuns.length}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-2.5 @[680px]:grid-cols-2">
-            {activeRuns.map((run) => (
-              <RunCard
-                key={run.id}
-                run={run}
-                now={now}
-                onOpen={() => onOpenRun(run.id)}
-              />
-            ))}
-          </div>
-        </section>
+        <TaskCollectionSection title="当前运行" count={activeRuns.length}>
+          {activeRuns.map((run) => (
+            <RunCard
+              key={run.id}
+              run={run}
+              now={now}
+              onOpen={() => onOpenRun(run.id)}
+            />
+          ))}
+        </TaskCollectionSection>
       )}
 
       {historyRuns.length > 0 && (
-        <section>
-          <div className="mb-2 flex items-center justify-between px-0.5">
-            <h2 className="text-[12px] font-semibold text-[var(--ink-secondary)]">历史运行</h2>
-            <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-              {historyCount}
-            </span>
-          </div>
-          <div className="grid grid-cols-1 gap-2.5 @[680px]:grid-cols-2">
-            {historyRuns.map((run) => (
-              <RunCard
-                key={run.id}
-                run={run}
-                now={now}
-                onOpen={() => onOpenRun(run.id)}
-              />
-            ))}
-          </div>
-        </section>
+        <TaskCollectionSection title="历史运行" count={historyCount}>
+          {historyRuns.map((run) => (
+            <RunCard
+              key={run.id}
+              run={run}
+              now={now}
+              onOpen={() => onOpenRun(run.id)}
+            />
+          ))}
+        </TaskCollectionSection>
       )}
-    </div>
+    </TaskCollectionView>
   )
 }
 
@@ -506,8 +457,8 @@ function StepTimelineList({
               <span
                 className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] py-1.5 pl-2 pr-1.5 transition-colors ${
                   expanded
-                    ? 'bg-[var(--bg-subtle)]/75'
-                    : 'group-hover:bg-[var(--bg-subtle)]/70 group-focus-visible:bg-[var(--bg-subtle)]/70'
+                    ? 'bg-[var(--bg-active)]'
+                    : 'group-hover:bg-[var(--bg-hover)] group-focus-visible:bg-[var(--bg-hover)]'
                 }`}
               >
                 <span className="min-w-0 flex-1 select-text truncate text-[13.5px] font-medium text-[var(--ink-primary)]">
@@ -543,9 +494,8 @@ function StepTimelineList({
                 </div>
                 {step.trace ? (
                   <div className="mt-1.5">
-                    <ProcessTrace
-                      entries={[step.trace]}
-                      defaultExpanded
+                    <SubAgentStepTrace
+                      trace={step.trace}
                       onOpenAuditDrawer={onOpenAuditDrawer}
                       onOpenExecSessionView={onOpenExecSessionView}
                     />
@@ -582,6 +532,7 @@ export function SubAgentRunDetail({
   const doneSteps = run.steps.filter((step) => step.status === 'done').length
   const taskText = taskMessage?.content.trim() || run.title
   const variant = getRunVariant(run.id)
+  const modelName = run.modelLabel || run.modelId || '子代理'
   const activeStepIndex = run.steps.findIndex(
     (step) => step.status === 'running' || step.status === 'waiting'
   )
@@ -629,37 +580,20 @@ export function SubAgentRunDetail({
     <div
       className="@container flex h-full min-h-0 w-full min-w-0 flex-col px-3 py-3 @[560px]:px-4 @[560px]:py-4"
     >
-      <header className="flex shrink-0 items-center gap-3 px-1.5 pb-3">
-        <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)] shadow-[var(--shadow-inline-card)]">
-          <SubAgentGlyph variant={variant} size={19} />
-        </span>
-        <div className="min-w-0 flex-1">
-          <div className="flex min-w-0 items-start justify-between gap-2">
-            <div className="min-w-0">
-              <h1 className="truncate text-[16px] font-semibold leading-6 tracking-[-0.01em] text-[var(--ink-primary)]">
-                {run.role || '子代理运行'}
-              </h1>
-              <p className="mt-0.5 truncate text-[12px] text-[var(--ink-secondary)]">
-                {run.hostAlias}
-                {run.modelLabel || run.modelId
-                  ? ` · ${run.modelLabel || run.modelId}`
-                  : ''}
-              </p>
-            </div>
-            <RunStatusChip status={run.status} />
-          </div>
-        </div>
-      </header>
+      <TaskDetailHeader
+        icon={<SubAgentGlyph variant={variant} size={19} />}
+        title={run.title}
+        subtitle={`${run.role ? `${run.role} · ` : ''}${run.hostAlias}`}
+        status={<RunStatusChip status={run.status} />}
+      />
 
       <div
-        className="flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-4 shadow-[var(--shadow-inline-card)] transition-[flex-grow] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] @[560px]:px-5 @[560px]:py-5"
+        className={`flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-4 shadow-[var(--shadow-inline-card)] transition-[flex-grow] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] @[560px]:px-5 @[560px]:py-5 ${
+          stepsExpanded ? 'basis-0' : 'shrink'
+        }`}
         style={{ flexGrow: stepsExpanded ? 1 : 0 }}
       >
-        <div
-          className={`relative min-w-0 ${
-            stepsExpanded ? 'flex min-h-0 flex-1 flex-col' : ''
-          }`}
-        >
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="relative shrink-0">
             {run.steps.length > 0 && (
               <span
@@ -752,28 +686,19 @@ export function SubAgentRunDetail({
           {run.steps.length > 0 && (
             <div
               key={stepsExpanded ? 'expanded' : 'preview'}
-              className={`subagent-step-list-transition ${
-                stepsExpanded ? 'flex min-h-0 flex-1 flex-col' : ''
-              }`}
+              className="subagent-step-list-transition flex min-h-0 flex-1 flex-col overflow-hidden"
             >
-              {stepsExpanded ? (
-                <VerticalScrollPreview
-                  fillAvailable
-                  previewKey={run.steps
-                    .map((step) => `${step.id}:${step.status}:${step.label}`)
-                    .join('\n')}
-                  label="全部执行步骤，可滚动查看"
-                >
-                  <StepTimelineList
-                    entries={visibleStepEntries}
-                    runFailed={run.status === 'failed'}
-                    expandedStepIds={expandedStepIds}
-                    onToggleStep={toggleStepDetails}
-                    onOpenAuditDrawer={onOpenAuditDrawer}
-                    onOpenExecSessionView={onOpenExecSessionView}
-                  />
-                </VerticalScrollPreview>
-              ) : (
+              <VerticalScrollPreview
+                fillAvailable
+                previewKey={run.steps
+                  .map((step) => `${step.id}:${step.status}:${step.label}`)
+                  .join('\n')}
+                label={
+                  stepsExpanded
+                    ? '全部执行步骤，可滚动查看'
+                    : '最近执行步骤，可滚动查看'
+                }
+              >
                 <StepTimelineList
                   entries={visibleStepEntries}
                   runFailed={run.status === 'failed'}
@@ -782,13 +707,13 @@ export function SubAgentRunDetail({
                   onOpenAuditDrawer={onOpenAuditDrawer}
                   onOpenExecSessionView={onOpenExecSessionView}
                 />
-              )}
+              </VerticalScrollPreview>
             </div>
           )}
         </div>
       </div>
 
-      <footer className="mt-3 flex shrink-0 flex-wrap items-center gap-2 px-1.5">
+      <footer className="mt-auto flex shrink-0 flex-wrap items-center gap-2 px-1.5 pt-3">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <div className="min-w-[64px]">
             <div className="text-[10.5px] text-[var(--ink-secondary)]">用时</div>
@@ -805,7 +730,7 @@ export function SubAgentRunDetail({
           </div>
           <span
             aria-hidden="true"
-            className="hidden h-7 w-px bg-[var(--border-hairline)] @[470px]:block"
+            className="h-7 w-px bg-[var(--border-hairline)]"
           />
           <div className="hidden min-w-0 @[470px]:block">
             <div className="text-[10.5px] text-[var(--ink-secondary)]">更新</div>
@@ -817,6 +742,19 @@ export function SubAgentRunDetail({
                 minute: '2-digit',
                 hour12: false
               })}
+            </div>
+          </div>
+          <span
+            aria-hidden="true"
+            className="hidden h-7 w-px bg-[var(--border-hairline)] @[470px]:block"
+          />
+          <div className="min-w-0 flex-1">
+            <div className="text-[10.5px] text-[var(--ink-secondary)]">模型</div>
+            <div
+              title={modelName}
+              className="mt-0.5 truncate text-[12px] font-medium text-[var(--ink-primary)]"
+            >
+              {modelName}
             </div>
           </div>
         </div>

@@ -39,7 +39,7 @@ export function ShellErrorToast({
           onClick={onDismiss}
           aria-label="关闭错误提示"
           title="关闭错误提示"
-          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-black/10 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--status-err-dot)]"
+          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)] focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-[var(--status-err-dot)]"
         >
           <CloseIcon size={8} />
         </button>

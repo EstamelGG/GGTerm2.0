@@ -8,12 +8,13 @@ import {
   SearchIcon,
   TerminalPromptIcon
 } from './Icons'
+import { HostPickerModal } from './HostPickerModal'
 
 interface RemoteShellQuickConnectProps {
   hosts: HostRecord[]
   folders?: HostFolder[]
   preferredHostIds?: string[]
-  onConnect: (hostId: string) => void
+  onConnect: (hostId: string) => void | Promise<void>
 }
 
 const QUICK_CONNECT_LIMIT = 8
@@ -26,7 +27,7 @@ export function RemoteShellQuickConnect({
 }: RemoteShellQuickConnectProps) {
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
-  const [showAll, setShowAll] = useState(false)
+  const [hostPickerOpen, setHostPickerOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
@@ -82,14 +83,13 @@ export function RemoteShellQuickConnect({
     })
   }, [orderedHosts, normalizedQuery, folderPathById])
 
-  const visibleHosts =
-    normalizedQuery || showAll
-      ? filteredHosts
-      : filteredHosts.slice(0, QUICK_CONNECT_LIMIT)
+  const visibleHosts = normalizedQuery
+    ? filteredHosts
+    : filteredHosts.slice(0, QUICK_CONNECT_LIMIT)
 
   useEffect(() => {
     setActiveIndex(0)
-  }, [normalizedQuery, showAll, hosts.length])
+  }, [normalizedQuery, hosts.length])
 
   const connectHost = (host: HostRecord) => {
     onConnect(host.id)
@@ -166,7 +166,7 @@ export function RemoteShellQuickConnect({
 
         <div className="mt-3 flex min-h-0 flex-1 flex-col">
           <div className="mb-1.5 flex items-center justify-between px-1 text-[11.5px] text-[var(--term-muted)]">
-            <span>{normalizedQuery ? '匹配主机' : '会话主机、置顶与最近使用'}</span>
+            <span>{normalizedQuery ? '匹配主机' : '全部主机 · 置顶与最近使用'}</span>
             <span className="font-mono tabular-nums">
               {normalizedQuery ? filteredHosts.length : hosts.length}
             </span>
@@ -196,7 +196,7 @@ export function RemoteShellQuickConnect({
                     className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 py-2 text-left transition-colors ${
                       active
                         ? 'bg-[var(--bg-hover)]'
-                        : 'hover:bg-[var(--bg-subtle)]'
+                        : 'hover:bg-[var(--bg-hover)]'
                     }`}
                   >
                     <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--term-header-bg)] text-[var(--term-muted)]">
@@ -236,12 +236,10 @@ export function RemoteShellQuickConnect({
           {!normalizedQuery && filteredHosts.length > QUICK_CONNECT_LIMIT && (
             <button
               type="button"
-              onClick={() => setShowAll((value) => !value)}
+              onClick={() => setHostPickerOpen(true)}
               className="mt-2 h-8 shrink-0 rounded-lg text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
             >
-              {showAll
-                ? '收起主机列表'
-                : `查看全部主机（${filteredHosts.length}）`}
+              查看全部主机（{filteredHosts.length}）
             </button>
           )}
         </div>
@@ -250,6 +248,21 @@ export function RemoteShellQuickConnect({
           ↑↓ 选择 · Enter 连接 · 每个主机使用独立标签页
         </div>
       </div>
+      <HostPickerModal
+        open={hostPickerOpen}
+        hosts={hosts}
+        folders={folders}
+        initialSelectedHostIds={[]}
+        title="选择要连接的主机"
+        selectionMode="single"
+        confirmLabel="连接"
+        onClose={() => setHostPickerOpen(false)}
+        onConfirm={(hostIds) => {
+          const host = hosts.find((item) => item.id === hostIds[0])
+          setHostPickerOpen(false)
+          if (host) connectHost(host)
+        }}
+      />
     </div>
   )
 }

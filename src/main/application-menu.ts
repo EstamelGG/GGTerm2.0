@@ -70,9 +70,7 @@ export function installMacApplicationMenu(
         {
           label: '切换浅色/深色模式',
           click: () => sendAction('toggle-theme')
-        },
-        { type: 'separator' },
-        { role: 'togglefullscreen', label: '切换全屏' }
+        }
       ]
     },
     {
@@ -80,6 +78,13 @@ export function installMacApplicationMenu(
       submenu: [
         { role: 'minimize', label: '最小化' },
         { role: 'zoom', label: '缩放' },
+        {
+          label: '切换全屏',
+          accelerator: 'Control+Command+F',
+          click: (_item, window) => {
+            if (window) window.setFullScreen(!window.isFullScreen())
+          }
+        },
         { type: 'separator' },
         { role: 'front', label: '全部置于前面' },
         { type: 'separator' },

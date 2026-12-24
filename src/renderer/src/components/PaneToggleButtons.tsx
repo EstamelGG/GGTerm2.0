@@ -27,19 +27,24 @@ interface DrawerExpandButtonProps {
   hasPendingApproval?: boolean
   hasUnseenDrawerTab?: boolean
   hasActiveLocalShell?: boolean
+  hasActiveBackgroundTasks?: boolean
 }
 
 export function DrawerExpandButton({
   onClick,
   hasPendingApproval = false,
   hasUnseenDrawerTab = false,
-  hasActiveLocalShell = false
+  hasActiveLocalShell = false,
+  hasActiveBackgroundTasks = false
 }: DrawerExpandButtonProps) {
-  const showActivityDot = hasUnseenDrawerTab || hasActiveLocalShell
+  const showActivityDot =
+    hasUnseenDrawerTab || hasActiveLocalShell || hasActiveBackgroundTasks
   const label = hasUnseenDrawerTab
     ? '展开右侧面板（有新的标签页）'
     : hasActiveLocalShell
       ? '展开右侧面板（有活跃的本地终端）'
+      : hasActiveBackgroundTasks
+        ? '展开右侧面板（有后台任务运行中）'
       : '展开右侧面板'
   return (
     <button

@@ -10,6 +10,7 @@ export interface ShellPaneSnapshot {
   sessionId: string | null
   status: ShellPaneStatus
   error: string | null
+  networkRelatedFailure: boolean
   selectedHostId: string
   selectedAccountId: string
   selectedRouteId: string
@@ -19,14 +20,20 @@ export interface ShellPaneSnapshot {
 const snapshots = new Map<string, ShellPaneSnapshot>()
 const closedPaneKeys = new Set<string>()
 const listeners = new Set<() => void>()
+let storeVersion = 0
 
 function notifyListeners(): void {
+  storeVersion += 1
   for (const listener of listeners) listener()
 }
 
 export function subscribeShellSessions(listener: () => void): () => void {
   listeners.add(listener)
   return () => listeners.delete(listener)
+}
+
+export function getShellSessionsVersion(): number {
+  return storeVersion
 }
 
 export function hasActiveLocalShellSession(): boolean {

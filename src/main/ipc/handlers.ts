@@ -108,6 +108,7 @@ import type {
   HostFolder,
   HostRecord,
   ImageAttachmentInput,
+  InteractiveShellSessionSummary,
   McpServerConfig,
   MessagePart,
   PendingMessageAction,
@@ -159,6 +160,7 @@ import {
 } from '../local/host-assets-import'
 import type { ManagedShellSession, ShellSessionOutput } from '../shell/types'
 import { sanitizeTerminalOutput } from '../shell/session-buffer'
+import { collectBackgroundTasks } from '../shell/background-tasks'
 import {
   inspectLocalPaths,
   listLocalDirectory,
@@ -1621,12 +1623,14 @@ export function registerIpcHandlers(
         return {
           ok: true,
           sessionId: stored.sessionId,
+          ...(stored.threadId ? { threadId: stored.threadId } : {}),
           kind: stored.kind,
           hostId: stored.hostId,
           hostAlias: stored.hostAlias,
           command: stored.command,
           cwd: stored.cwd,
           tty: stored.tty,
+          backgroundTask: Boolean(stored.backgroundTask),
           // A persisted snapshot without a live process cannot produce further output.
           running: false,
           exitCode: stored.exitCode,
@@ -1636,6 +1640,81 @@ export function registerIpcHandlers(
         }
       }
       return { ok: false, sessionId, error: '终端会话已过期或不存在' }
+    }
+  )
+
+  const listBackgroundTasks = () =>
+    collectBackgroundTasks(
+      [...sshManager.listExecSessions(), ...localShellManager.listExecSessions()],
+      db.listBackgroundTaskSnapshots()
+    )
+
+  const listInteractiveSessions = (threadId?: string): InteractiveShellSessionSummary[] => {
+    const scopedThreadId = typeof threadId === 'string' && threadId.trim() ? threadId : undefined
+    const live = [
+      ...sshManager.listInteractiveExecSessions(scopedThreadId),
+      ...localShellManager.listInteractiveExecSessions(scopedThreadId)
+    ]
+    const byId = new Map<string, InteractiveShellSessionSummary>()
+    for (const view of live) {
+      byId.set(view.sessionId, {
+        sessionId: view.sessionId,
+        ...(view.ownerThreadId ? { threadId: view.ownerThreadId } : {}),
+        kind: view.kind,
+        ...(view.kind === 'remote' ? { hostId: view.hostId } : {}),
+        hostAlias: view.hostAlias,
+        command: view.command,
+        ...(view.cwd ? { cwd: view.cwd } : {}),
+        ...(view.label ? { label: view.label } : {}),
+        tty: view.tty,
+        running: view.running,
+        exitCode: view.exitCode,
+        createdAt: view.createdAt,
+        lastActivityAt: view.lastActivityAt
+      })
+    }
+    for (const stored of db.listInteractiveExecSessionSnapshots(scopedThreadId)) {
+      if (byId.has(stored.sessionId)) continue
+      byId.set(stored.sessionId, {
+        sessionId: stored.sessionId,
+        ...(stored.threadId ? { threadId: stored.threadId } : {}),
+        kind: stored.kind,
+        ...(stored.kind === 'remote' ? { hostId: stored.hostId } : {}),
+        hostAlias: stored.hostAlias,
+        command: stored.command,
+        ...(stored.cwd ? { cwd: stored.cwd } : {}),
+        tty: stored.tty,
+        running: stored.running,
+        exitCode: stored.exitCode,
+        createdAt: stored.createdAt,
+        lastActivityAt: stored.lastActivityAt
+      })
+    }
+    return Array.from(byId.values()).sort((left, right) => right.createdAt - left.createdAt)
+  }
+
+  ipcMain.handle(IPC_CHANNELS.BACKGROUND_TASKS_LIST, () => listBackgroundTasks())
+  ipcMain.handle(IPC_CHANNELS.INTERACTIVE_SESSIONS_LIST, (_event, threadId?: string) =>
+    listInteractiveSessions(threadId)
+  )
+
+  ipcMain.handle(
+    IPC_CHANNELS.BACKGROUND_TASKS_STOP,
+    (_event, sessionId: string): { ok: boolean; error?: string } => {
+      if (typeof sessionId !== 'string' || !sessionId.trim()) {
+        return { ok: false, error: '无效的后台任务会话 ID' }
+      }
+      const session =
+        localShellManager.getExecSession(sessionId) ??
+        sshManager.getExecSession(sessionId)
+      if (!session?.backgroundTask || !session.running) {
+        return { ok: false, error: '后台任务不存在或已经结束' }
+      }
+      const closed =
+        session.kind === 'local'
+          ? localShellManager.closeExecSession(sessionId)
+          : sshManager.closeExecSession(sessionId)
+      return closed ? { ok: true } : { ok: false, error: '停止后台任务失败' }
     }
   )
 
@@ -2792,8 +2871,12 @@ export function registerIpcHandlers(
         return { ok: false, error: '当前会话没有正在执行的任务' }
       }
       runtime.secretGate.clearThread(input.threadId)
-      sshManager.closeShellSessionsForThread(input.threadId)
-      localShellManager.closeShellSessionsForThread(input.threadId)
+      sshManager.closeShellSessionsForThread(input.threadId, {
+        includeBackgroundTasks: false
+      })
+      localShellManager.closeShellSessionsForThread(input.threadId, {
+        includeBackgroundTasks: false
+      })
       browserController.releaseAgentControlForThread(input.threadId)
       return { ok: true }
     }

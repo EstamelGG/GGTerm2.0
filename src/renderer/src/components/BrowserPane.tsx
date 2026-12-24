@@ -1361,7 +1361,7 @@ export function BrowserPane({
       className="relative flex h-full flex-col bg-[var(--bg-canvas)]"
       onKeyDown={handleKeyDown}
     >
-      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border-panel)] bg-[var(--bg-subtle)]/60 px-2">
+      <div className="flex h-9 shrink-0 items-center gap-1 border-b border-[var(--border-panel)] bg-[var(--bg-subtle)] px-2">
         <button
           type="button"
           onClick={handleBack}
@@ -1460,7 +1460,7 @@ export function BrowserPane({
           aria-haspopup="dialog"
           className={`relative inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30 ${
             credentialDialogOpen
-              ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+              ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
               : 'text-[var(--ink-secondary)]'
           }`}
         >
@@ -1482,7 +1482,7 @@ export function BrowserPane({
           aria-haspopup="dialog"
           className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
             libraryOpen
-              ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+              ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
               : 'text-[var(--ink-secondary)]'
           }`}
         >
@@ -1525,7 +1525,7 @@ export function BrowserPane({
                   onClick={() => switchLibraryTab(tab)}
                   className={`inline-flex h-6 items-center gap-1 rounded-md px-2 text-[12px] font-medium transition-colors ${
                     libraryTab === tab
-                      ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
+                      ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
                       : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
@@ -1928,7 +1928,7 @@ export function BrowserPane({
               type="button"
               onClick={() => setLoadError(null)}
               aria-label="关闭错误提示"
-              className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded hover:bg-black/10"
+              className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
             >
               <CloseIcon size={8} />
             </button>

@@ -481,7 +481,7 @@ export function LocalFileActionsProvider({
                   type="button"
                   onClick={() => dismissToast(toast.id)}
                   aria-label="关闭提示"
-                  className="-mr-1 mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-black/10"
+                  className="-mr-1 mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <CloseIcon size={9} />
                 </button>

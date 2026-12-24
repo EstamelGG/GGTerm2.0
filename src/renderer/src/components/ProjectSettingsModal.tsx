@@ -523,8 +523,8 @@ export function ProjectSettingsModal({
               onClick={() => setActiveTab('folders')}
               className={`flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg px-3 text-[13.5px] font-medium transition-colors ${
                 activeTab === 'folders'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--ink-primary)]'
+                  ? 'bg-[var(--bg-active)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
               }`}
             >
               <FolderIcon
@@ -557,8 +557,8 @@ export function ProjectSettingsModal({
               onClick={() => setActiveTab('hosts')}
               className={`flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg px-3 text-[13.5px] font-medium transition-colors ${
                 activeTab === 'hosts'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--ink-primary)]'
+                  ? 'bg-[var(--bg-active)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
               }`}
             >
               <HostNodeIcon
@@ -591,8 +591,8 @@ export function ProjectSettingsModal({
               onClick={() => setActiveTab('prompt')}
               className={`flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg px-3 text-[13.5px] font-medium transition-colors ${
                 activeTab === 'prompt'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--ink-primary)]'
+                  ? 'bg-[var(--bg-active)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
               }`}
             >
               <FileTextIcon
@@ -626,8 +626,8 @@ export function ProjectSettingsModal({
               onClick={() => setActiveTab('commands')}
               className={`flex h-8 min-w-0 items-center justify-center gap-2 rounded-lg px-2 text-[13.5px] font-medium transition-colors ${
                 activeTab === 'commands'
-                  ? 'bg-[var(--bg-elevated)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
-                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]/60 hover:text-[var(--ink-primary)]'
+                  ? 'bg-[var(--bg-active)] text-[var(--ink-primary)] shadow-sm ring-1 ring-[var(--border-hairline)]'
+                  : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
               }`}
             >
               <CommandTraceIcon
@@ -731,7 +731,7 @@ export function ProjectSettingsModal({
                 <button
                   type="button"
                   onClick={() => void handleBrowseDir()}
-                  className="flex min-w-0 flex-1 items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                  className="flex min-w-0 flex-1 items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <FolderPlusIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
                   <span className="truncate">添加文件夹</span>
@@ -739,7 +739,7 @@ export function ProjectSettingsModal({
                 <button
                   type="button"
                   onClick={() => void handleBrowseFiles()}
-                  className="flex min-w-0 flex-1 items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                  className="flex min-w-0 flex-1 items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <FileTextIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
                   <span className="truncate">添加本地文件</span>
@@ -819,8 +819,8 @@ export function ProjectSettingsModal({
                                     onClick={() => toggleHostAccount(host, acc.id)}
                                     className={`inline-flex h-6 items-center gap-1 rounded-md border px-2 font-mono text-[12px] transition-colors ${
                                       checked
-                                        ? 'border-[var(--ink-primary)]/30 bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
-                                        : 'border-[var(--border-hairline)] bg-transparent text-[var(--ink-secondary)] opacity-60 hover:opacity-100'
+                                        ? 'border-[var(--ink-primary)]/30 bg-[var(--bg-active)] text-[var(--ink-primary)]'
+                                        : 'border-[var(--border-hairline)] bg-transparent text-[var(--ink-secondary)] opacity-60 hover:bg-[var(--bg-hover)] hover:opacity-100'
                                     }`}
                                   >
                                     {checked && <CheckIcon size={10} />}
@@ -840,7 +840,7 @@ export function ProjectSettingsModal({
               <button
                 type="button"
                 onClick={() => onOpenHostPickerForProject(selectedHostIds)}
-                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
                 <span>选择主机</span>
@@ -853,14 +853,14 @@ export function ProjectSettingsModal({
               aria-labelledby="project-tab-prompt"
               className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
             >
-              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/60 px-2.5">
+              <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-2.5">
                 <div className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-0.5">
                   <button
                     type="button"
                     onClick={() => setPromptMode('edit')}
                     className={`rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors ${
                       promptMode === 'edit'
-                        ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                        ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
                         : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
@@ -871,7 +871,7 @@ export function ProjectSettingsModal({
                     onClick={() => setPromptMode('preview')}
                     className={`rounded-md px-2.5 py-0.5 text-[12px] font-medium transition-colors ${
                       promptMode === 'preview'
-                        ? 'bg-[var(--bg-subtle)] text-[var(--ink-primary)]'
+                        ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
                         : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                     }`}
                   >
@@ -917,7 +917,7 @@ export function ProjectSettingsModal({
                 </div>
               )}
 
-              <div className="shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)]/40 px-3 py-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
+              <div className="shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
                 该项目下所有会话及子代理自动携带此提示词；会话移入自动生效，移出后自动移除。
               </div>
             </section>
@@ -985,7 +985,7 @@ export function ProjectSettingsModal({
                               onClick={() => removeCustomCommand(item.id)}
                               aria-label={`删除指令 /${item.command}`}
                               title="删除"
-                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err-ink)]"
+                              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-err-bg-hover)] hover:text-[var(--status-err-ink)]"
                             >
                               <TrashIcon size={12} />
                             </button>
@@ -1000,7 +1000,7 @@ export function ProjectSettingsModal({
               <button
                 type="button"
                 onClick={openAddCustomCommand}
-                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
                 <span>添加自定义指令</span>
@@ -1021,7 +1021,7 @@ export function ProjectSettingsModal({
                     ? '仅空项目可删除，请先移动或删除其中的会话'
                     : undefined
                 }
-                className="h-9 shrink-0 rounded-xl bg-[var(--status-err-bg,rgba(220,38,38,0.1))] px-3.5 text-[14px] font-medium text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg-hover,rgba(220,38,38,0.16))] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-[var(--status-err-bg,rgba(220,38,38,0.1))]"
+                className="h-9 shrink-0 rounded-xl bg-[var(--status-err-bg)] px-3.5 text-[14px] font-medium text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg-hover)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-[var(--status-err-bg)]"
               >
                 删除项目
               </button>

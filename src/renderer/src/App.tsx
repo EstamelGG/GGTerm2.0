@@ -37,6 +37,7 @@ import type {
   AppSettings,
   ApprovalPolicy,
   AuditLogEntry,
+  BackgroundTaskSummary,
   ChatMessage,
   HostFolder,
   HostMetricSnapshot,
@@ -56,7 +57,6 @@ import type {
   ViewLoadState
 } from '@shared/types'
 import { CenterStage } from './components/CenterStage'
-import { ExecSessionViewerModal } from './components/ExecSessionViewerModal'
 import { DraftSessionDialog } from './components/DraftSessionDialog'
 import { LeftSidebar } from './components/LeftSidebar'
 import { LocalFileActionsProvider } from './components/LocalFileActions'
@@ -99,14 +99,19 @@ const HostPickerModal = lazy(() =>
 const ProjectSettingsModal = lazy(() =>
   import('./components/ProjectSettingsModal').then((m) => ({ default: m.ProjectSettingsModal }))
 )
-import { getShellPaneKey, useDrawerTabs } from './hooks/useDrawerTabs'
+import { useDrawerTabs } from './hooks/useDrawerTabs'
 import { useNavigationHistory } from './hooks/useNavigationHistory'
 import { getBridge } from './state/bridge'
 import {
-  closeShellPane,
   hasActiveLocalShellSession,
   subscribeShellSessions
 } from './state/shell-sessions'
+import {
+  countLocalTerminalSessions,
+  createTerminalRequestId,
+  disposeTerminalWorkspace,
+  getTerminalWorkspaceKey
+} from './state/terminal-workspace'
 
 const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 80
 const SIDEBAR_GLASS_ALPHA = 56
@@ -159,7 +164,7 @@ export function App() {
   const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [auditFocusRequest, setAuditFocusRequest] = useState<AuditFocusRequest | null>(null)
   const [auditRecordsRequestNonce, setAuditRecordsRequestNonce] = useState(0)
-  const [execSessionViewerId, setExecSessionViewerId] = useState<string | null>(null)
+  const [backgroundTasks, setBackgroundTasks] = useState<BackgroundTaskSummary[]>([])
   const [browserHistory, setBrowserHistory] = useState<BrowserHistoryEntry[]>(() =>
     loadBrowserHistory()
   )
@@ -196,6 +201,28 @@ export function App() {
   const [systemDark, setSystemDark] = useState(() =>
     window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
   )
+
+  useEffect(() => {
+    let cancelled = false
+    const unsubscribe =
+      typeof bridge.onBackgroundTasksUpdate === 'function'
+        ? bridge.onBackgroundTasksUpdate((tasks) => {
+            if (!cancelled) setBackgroundTasks(tasks)
+          })
+        : () => {}
+    if (typeof bridge.listBackgroundTasks === 'function') {
+      void bridge.listBackgroundTasks().then(
+        (tasks) => {
+          if (!cancelled) setBackgroundTasks(tasks)
+        },
+        () => {}
+      )
+    }
+    return () => {
+      cancelled = true
+      unsubscribe()
+    }
+  }, [bridge])
 
   useEffect(() => {
     const mq = window.matchMedia?.('(prefers-color-scheme: dark)')
@@ -262,6 +289,25 @@ export function App() {
   const activeProjectId = currentEntry.projectId
   const activeThreadId = currentEntry.threadId
   const sessionKey = activeThreadId ?? (activeProjectId ? `draft:${activeProjectId}` : 'draft:temp')
+  const backgroundTasksByThread = useMemo(() => {
+    const counts: Record<string, number> = {}
+    for (const task of backgroundTasks) {
+      if (task.state !== 'running') continue
+      counts[task.threadId] = (counts[task.threadId] ?? 0) + 1
+    }
+    return counts
+  }, [backgroundTasks])
+  const sessionBackgroundTasks = useMemo(
+    () =>
+      activeThreadId
+        ? backgroundTasks.filter((task) => task.threadId === activeThreadId)
+        : [],
+    [activeThreadId, backgroundTasks]
+  )
+  const hasActiveBackgroundTasks = useMemo(
+    () => backgroundTasks.some((task) => task.state === 'running'),
+    [backgroundTasks]
+  )
 
   const [selectedLocalDirs, setSelectedLocalDirs] = useState<string[]>([])
   const [selectedLocalFiles, setSelectedLocalFiles] = useState<string[]>([])
@@ -530,7 +576,6 @@ export function App() {
     duplicateTab: handleDuplicateDrawerTab,
     updateTabUrl: updateDrawerTabUrl,
     updateTabFavicon: updateDrawerTabFavicon,
-    bindRemoteShellTab,
     migrateSessionDrawer,
     resetSessionDrawer
   } = useDrawerTabs({ activeNav, sessionKey })
@@ -562,6 +607,18 @@ export function App() {
     setAuditRecordsRequestNonce((value) => value + 1)
     openDrawerTab('audit')
   }, [openDrawerTab])
+  const handleOpenExecSessionView = useCallback(
+    (sessionId: string) => {
+      setFocusedSubAgentId(null)
+      openDrawerTab('terminal', {
+        terminalMode: 'readonly',
+        execSessionId: sessionId,
+        title: '终端会话',
+        requestId: createTerminalRequestId()
+      })
+    },
+    [openDrawerTab]
+  )
   const handleOpenSubAgentConversation = useCallback(
     (subAgentId?: string) => {
       const scoped = activeThreadId
@@ -577,6 +634,9 @@ export function App() {
     },
     [activeThreadId, openDrawerTab, setDrawerOpen, subAgents]
   )
+  const handleCloseSubAgentConversation = useCallback(() => {
+    setFocusedSubAgentId(null)
+  }, [])
   useEffect(() => {
     setFocusedSubAgentId(null)
   }, [activeThreadId, activeNav])
@@ -594,6 +654,8 @@ export function App() {
   sessionKeyRef.current = sessionKey
   const hostsRef = useRef(hosts)
   hostsRef.current = hosts
+  const projectsRef = useRef(projects)
+  projectsRef.current = projects
   const threadsRef = useRef(threads)
   threadsRef.current = threads
   const selectedLocalDirsRef = useRef(selectedLocalDirs)
@@ -723,8 +785,8 @@ export function App() {
     const key = sessionKeyRef.current
     if (key !== 'draft:temp' && !key.startsWith('draft:')) return
     for (const tab of activeDrawerTabsRef.current) {
-      if (tab.kind === 'remote-shell' || tab.kind === 'local-shell') {
-        void closeShellPane(getShellPaneKey('session', tab))
+      if (tab.kind === 'terminal') {
+        disposeTerminalWorkspace(getTerminalWorkspaceKey('session', tab.id))
       }
     }
     resetSessionDrawer(key)
@@ -1545,6 +1607,18 @@ export function App() {
 
   const handleStartTempChat = useCallback(() => {
     if (!activeThreadIdRef.current) {
+      if (
+        activeDrawerTabsRef.current.some(
+          (tab) =>
+            tab.kind === 'terminal' &&
+            countLocalTerminalSessions(
+              getTerminalWorkspaceKey('session', tab.id)
+            ) > 0
+        )
+      ) {
+        setDraftLeaveDialogOpen(true)
+        return
+      }
       cleanupCurrentDraftDrawer()
     }
     resetDraftContextAndNavigate()
@@ -1556,7 +1630,12 @@ export function App() {
         selectedLocalDirsRef.current.length > 0 ||
         selectedLocalFilesRef.current.length > 0 ||
         selectedHostIdsRef.current.length > 0
-      if (hasDraftResources) {
+      const hasLocalTerminal = activeDrawerTabsRef.current.some(
+        (tab) =>
+          tab.kind === 'terminal' &&
+          countLocalTerminalSessions(getTerminalWorkspaceKey('session', tab.id)) > 0
+      )
+      if (hasDraftResources || hasLocalTerminal) {
         setDraftLeaveDialogOpen(true)
         return
       }
@@ -1768,6 +1847,49 @@ export function App() {
     [bridge]
   )
 
+  const handleGrantTerminalHostInProject = useCallback(
+    async (hostId: string) => {
+      const threadId = activeThreadIdRef.current
+      const projectId =
+        activeProjectIdRef.current ??
+        (threadId
+          ? threadsRef.current.find((thread) => thread.id === threadId)?.projectId ?? null
+          : null)
+      if (!projectId) return
+      const project = projectsRef.current.find((item) => item.id === projectId)
+      if (!project) return
+
+      if (!project.hostIds.includes(hostId)) {
+        const nextProjectHostIds = [...project.hostIds, hostId]
+        const updatedProject = await bridge.updateProject(projectId, {
+          hostIds: nextProjectHostIds
+        })
+        if (!updatedProject) throw new Error('添加项目主机资源失败')
+        setProjects((prev) =>
+          prev.map((item) => (item.id === projectId ? updatedProject : item))
+        )
+      }
+
+      const nextHostIds = Array.from(new Set([...selectedHostIdsRef.current, hostId]))
+      setSelectedHostIds(nextHostIds)
+      if (threadId) {
+        setThreads((prev) =>
+          prev.map((thread) =>
+            thread.id === threadId ? { ...thread, hostIds: nextHostIds } : thread
+          )
+        )
+        const updatedThread = await bridge.updateThread(threadId, { hostIds: nextHostIds })
+        if (updatedThread) {
+          setThreads((prev) =>
+            prev.map((thread) => (thread.id === threadId ? { ...thread, ...updatedThread } : thread))
+          )
+        }
+      }
+      await touchHosts([hostId])
+    },
+    [bridge, touchHosts]
+  )
+
   const handleConfirmHostPicker = (nextHostIds: string[]) => {
     if (hostPickerMode === 'scheduled') {
       const onConfirmed = scheduledHostPickerConfirmedRef.current
@@ -1817,7 +1939,12 @@ export function App() {
   const handleConnectAssetHost = (host: HostRecord) => {
     setSelectedAssetHostId(host.id)
     void touchHosts([host.id])
-    openTabInStack('asset', 'remote-shell', { hostId: host.id, title: host.alias })
+    openTabInStack('asset', 'terminal', {
+      hostId: host.id,
+      title: host.alias,
+      terminalMode: 'remote',
+      requestId: createTerminalRequestId()
+    })
   }
 
   const handleCreateHostSession = async (host: HostRecord) => {
@@ -1859,11 +1986,14 @@ export function App() {
   const handleOpenHostShell = (hostId: string) => {
     const host = hosts.find((item) => item.id === hostId)
     if (!host) return
+    setFocusedSubAgentId(null)
     setSelectedAssetHostId(host.id)
     void touchHosts([host.id])
-    openTabInStack('session', 'remote-shell', {
+    openTabInStack('session', 'terminal', {
       hostId: host.id,
-      title: host.alias
+      title: host.alias,
+      terminalMode: 'remote',
+      requestId: createTerminalRequestId()
     })
   }
 
@@ -2685,6 +2815,7 @@ export function App() {
               pendingApprovalProjectIds={pendingApprovalProjectIds}
               pendingApprovalThreadIds={pendingApprovalThreadIds}
               runningThreadIds={runningThreadIds}
+              backgroundTaskCounts={backgroundTasksByThread}
               activityView={activityView}
               theme={settings.theme}
               onSelectNav={(nav) => {
@@ -2765,14 +2896,13 @@ export function App() {
               subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
               focusedSubAgentId={isHostsView ? null : focusedSubAgentId}
               onOpenSubAgentConversation={handleOpenSubAgentConversation}
-              onCloseSubAgentConversation={() => setFocusedSubAgentId(null)}
+              onCloseSubAgentConversation={handleCloseSubAgentConversation}
               auditLogs={isHostsView ? assetHostAuditLogs : scopedAuditLogs}
               auditScope={
                 isHostsView
                   ? { hostId: selectedAssetHost?.id ?? null }
                   : { threadId: activeThreadId }
               }
-              messages={isHostsView ? [] : activeMessages}
               auditRecordsRequestNonce={isHostsView ? 0 : auditRecordsRequestNonce}
               resourceAuthorizations={isHostsView ? [] : scopedResourceAuthorizations}
               auditFocusRequest={isHostsView ? null : auditFocusRequest}
@@ -2791,10 +2921,6 @@ export function App() {
               onOpenToolInTab={openDrawerTab}
               onUpdateTabUrl={handleUpdateTabUrl}
               onUpdateTabFavicon={updateDrawerTabFavicon}
-              onBindRemoteShellHost={(tabId, hostId, title) => {
-                bindRemoteShellTab(tabId, hostId, title)
-                void touchHosts([hostId])
-              }}
               onToggleFullscreen={() => {
                 if (layout.compact) setDrawerOpen(false)
                 triggerDrawerSnapAnimation()
@@ -2810,7 +2936,19 @@ export function App() {
               onRemoveLocalDir={handleRemoveLocalDir}
               onRemoveLocalFile={handleRemoveLocalFile}
               onOpenHostPicker={openSessionHostPicker}
-              onOpenExecSessionView={setExecSessionViewerId}
+              backgroundTasks={sessionBackgroundTasks}
+              projectId={
+                isHostsView ? null : activeThread?.projectId ?? activeProjectId
+              }
+              projectHostIds={
+                isHostsView
+                  ? []
+                  : projects.find(
+                      (project) =>
+                        project.id === (activeThread?.projectId ?? activeProjectId)
+                    )?.hostIds ?? []
+              }
+              onAddHostToProject={handleGrantTerminalHostInProject}
             />
           }
         >
@@ -2876,6 +3014,7 @@ export function App() {
               drawerCollapsed={!drawerOpen}
               hasUnseenDrawerTab={hasUnseenDrawerTab}
               hasActiveLocalShell={hasActiveLocalShell}
+              hasActiveBackgroundTasks={hasActiveBackgroundTasks}
               isSending={isSending}
               onStopExecution={handleStopExecution}
               onResumeExecution={handleResumeExecution}
@@ -2904,7 +3043,7 @@ export function App() {
               onOpenAuditDrawer={openAuditRecordsTab}
               onOpenAuditEntry={handleOpenAuditEntry}
               onOpenSettings={() => openSettings('models')}
-              onOpenExecSessionView={setExecSessionViewerId}
+              onOpenExecSessionView={handleOpenExecSessionView}
               onDecideApprovals={handleDecideApprovals}
               onRespondUserChoice={handleRespondUserChoice}
               onRespondSecret={handleRespondSecret}
@@ -2933,6 +3072,7 @@ export function App() {
               drawerCollapsed={!drawerOpen}
               hasUnseenDrawerTab={hasUnseenDrawerTab}
               hasActiveLocalShell={hasActiveLocalShell}
+              hasActiveBackgroundTasks={hasActiveBackgroundTasks}
               autoOpenAddHost={autoOpenAddHost}
               onExpandSidebar={openLeftDocked}
               onExpandDrawer={openRightDocked}
@@ -2956,11 +3096,6 @@ export function App() {
             />
           )}
         </WorkspaceLayout>
-        <ExecSessionViewerModal
-          sessionId={execSessionViewerId}
-          onClose={() => setExecSessionViewerId(null)}
-        />
-
       {hostPickerOpen && (
         <Suspense fallback={null}>
           <HostPickerModal
@@ -3032,6 +3167,11 @@ export function App() {
 
       <DraftSessionDialog
         open={draftLeaveDialogOpen}
+        hasLocalTerminal={activeDrawerTabs.some(
+          (tab) =>
+            tab.kind === 'terminal' &&
+            countLocalTerminalSessions(getTerminalWorkspaceKey('session', tab.id)) > 0
+        )}
         onCancel={() => setDraftLeaveDialogOpen(false)}
         onKeep={() => void handleKeepDraftAndStartNew()}
         onDiscard={handleDiscardDraftAndStartNew}

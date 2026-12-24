@@ -26,6 +26,8 @@ export interface BaseExecSession {
   readonly createdAt: number
   lastActivityAt: number
   readonly ownerThreadId?: string
+  readonly backgroundTask: boolean
+  readonly label?: string
   readonly ptyBuffer: ShellSessionBuffer | null
   stdoutChunk: string
   stderrChunk: string
@@ -154,7 +156,9 @@ export function toExecSummary(session: BaseExecSession): UnifiedExecSessionSumma
           : false,
     createdAt: session.createdAt,
     lastActivityAt: session.lastActivityAt,
-    ownerThreadId: session.ownerThreadId
+    ownerThreadId: session.ownerThreadId,
+    ...(session.backgroundTask ? { backgroundTask: true } : {}),
+    ...(session.label ? { label: session.label } : {})
   }
 }
 

@@ -326,7 +326,7 @@ function RoundDetail({
                     {toolCalls.map((call, index) => (
                       <div
                         key={`${call.toolCallId ?? call.toolName ?? 'tool'}-${index}`}
-                        className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/50 p-2"
+                        className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-2"
                       >
                         <div className="flex items-center gap-2 text-[11.5px] font-medium text-[var(--ink-primary)]">
                           <span className="font-mono">{call.toolName ?? 'tool'}</span>
@@ -651,7 +651,7 @@ export function AiDebugTool({
                                 onClick={() => setSelectedId(summary.id)}
                                 className={`w-full rounded-xl border px-2.5 py-2 text-left transition-colors ${
                                   selected
-                                    ? 'border-[var(--accent)]/35 bg-[var(--accent-soft-bg)]/70'
+                                    ? 'border-[var(--accent)]/35 bg-[var(--accent-soft-bg)]'
                                     : 'border-transparent hover:bg-[var(--bg-hover)]'
                                 }`}
                               >

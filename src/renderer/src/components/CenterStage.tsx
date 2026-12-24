@@ -161,6 +161,7 @@ interface CenterStageProps {
   drawerCollapsed: boolean
   hasUnseenDrawerTab?: boolean
   hasActiveLocalShell?: boolean
+  hasActiveBackgroundTasks?: boolean
   isSending: boolean
   onStopExecution: () => Promise<{ ok?: boolean } | void> | void
   onResumeExecution: (activeModes?: ComposerMode[]) => Promise<void> | void
@@ -447,6 +448,7 @@ export function CenterStage({
   drawerCollapsed,
   hasUnseenDrawerTab = false,
   hasActiveLocalShell = false,
+  hasActiveBackgroundTasks = false,
   isSending,
   onStopExecution,
   onResumeExecution,
@@ -1771,6 +1773,7 @@ export function CenterStage({
               hasPendingApproval={hasPendingApproval}
               hasUnseenDrawerTab={hasUnseenDrawerTab}
               hasActiveLocalShell={hasActiveLocalShell}
+              hasActiveBackgroundTasks={hasActiveBackgroundTasks}
             />
           )}
         </div>
@@ -2515,7 +2518,7 @@ export function CenterStage({
                       type="button"
                       onClick={() => setPlanMode(false)}
                       aria-label="关闭计划模式"
-                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded hover:bg-black/10"
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
                     >
                       <CloseIcon size={8} />
                     </button>
@@ -2529,7 +2532,7 @@ export function CenterStage({
                       type="button"
                       onClick={() => setGoalMode(false)}
                       aria-label="关闭后台目标"
-                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded hover:bg-black/10"
+                      className="inline-flex h-3.5 w-3.5 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
                     >
                       <CloseIcon size={8} />
                     </button>
@@ -2788,7 +2791,11 @@ export function CenterStage({
                     aria-expanded={policyPopoverOpen}
                     aria-label={`审批策略：${currentPolicy.label}`}
                     title={`审批策略：${currentPolicy.label}`}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[13px] font-medium transition-colors hover:bg-[var(--bg-hover)]"
+                    className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[13px] font-medium transition-colors ${
+                      policyPopoverOpen
+                        ? 'bg-[var(--bg-active)]'
+                        : 'hover:bg-[var(--bg-hover)]'
+                    }`}
                     style={{
                       color:
                         approvalPolicy === 'full-auto'

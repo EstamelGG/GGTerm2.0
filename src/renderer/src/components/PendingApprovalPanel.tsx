@@ -228,7 +228,7 @@ export function PendingApprovalPanel({
                     collapseDown
                   >
                     <div className="pt-2">
-                      <div className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 p-3">
+                      <div className="flex flex-col rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3">
                         <div className="flex items-center justify-between gap-2">
                           <span className="inline-flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--ink-primary)]">
                             <span

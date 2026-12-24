@@ -1703,7 +1703,7 @@ export function HostEditorModal({
                         { id: makeId('addr'), label: '', hostname: '', port: 22, isDefault: false }
                       ])
                     }
-                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                   >
                     <PlusIcon size={13} className="text-[var(--ink-secondary)]" />
                     <span>添加地址</span>
@@ -2085,7 +2085,7 @@ export function HostEditorModal({
                         }
                       ])
                     }
-                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-subtle)]"
+                    className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                   >
                     <PlusIcon size={13} className="text-[var(--ink-secondary)]" />
                     <span>添加账号</span>
@@ -2102,7 +2102,7 @@ export function HostEditorModal({
                     setInvalidKeys(new Set())
                     setView('jump-chains')
                   }}
-                  className="group flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--bg-subtle)]"
+                  className="group flex w-full items-center justify-between gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <span className="flex min-w-0 items-center gap-2.5">
                     <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
@@ -2222,7 +2222,7 @@ export function HostEditorModal({
                 onClick={setDefaultDirectConnection}
                 className={`flex w-full items-center gap-2.5 rounded-2xl border px-3 py-3 text-left transition-colors ${
                   !effectiveDefaultJumpChain
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]/55'
+                    ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]'
                     : 'border-[var(--border-hairline)] bg-[var(--bg-canvas)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
@@ -2289,7 +2289,7 @@ export function HostEditorModal({
                       className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
                     >
                       {/* Chain Header: index + name + test + delete */}
-                      <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45 px-3 py-2.5">
+                      <div className="flex items-center gap-2 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
                         <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] font-mono text-[11.5px] font-semibold tabular-nums text-[var(--accent-soft-ink)]">
                           {chainIdx + 1}
                         </span>

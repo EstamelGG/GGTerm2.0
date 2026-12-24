@@ -50,7 +50,9 @@ import {
 } from '@shared/ipc'
 import type {
   AppSettings,
+  BackgroundTaskSummary,
   DiscoverModelsInput,
+  InteractiveShellSessionSummary,
   McpServerConfig,
   SkillCreateInput,
   SkillUpdateInput,
@@ -242,6 +244,14 @@ const bridge: GGTermBridgeAPI = {
     subscribe(IPC_CHANNELS.PORT_FORWARD_UPDATE, listener),
   getExecSessionView: (sessionId: string, after?: number): Promise<ExecSessionViewResult> =>
     ipcRenderer.invoke(IPC_CHANNELS.EXEC_SESSION_VIEW_GET, sessionId, after),
+  listInteractiveSessions: (threadId?: string): Promise<InteractiveShellSessionSummary[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.INTERACTIVE_SESSIONS_LIST, threadId),
+  listBackgroundTasks: (): Promise<BackgroundTaskSummary[]> =>
+    ipcRenderer.invoke(IPC_CHANNELS.BACKGROUND_TASKS_LIST),
+  onBackgroundTasksUpdate: (listener) =>
+    subscribe(IPC_CHANNELS.BACKGROUND_TASKS_UPDATE, listener),
+  stopBackgroundTask: (sessionId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.BACKGROUND_TASKS_STOP, sessionId),
   resizeShellSession: (input: ShellResizeInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.SHELL_RESIZE, input),
   windowMinimize: () => ipcRenderer.send(IPC_CHANNELS.WINDOW_MINIMIZE),

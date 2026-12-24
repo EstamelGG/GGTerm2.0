@@ -2600,6 +2600,131 @@ export function createAgentTools(
         })
       }
     }),
+    run_background_command: tool({
+      description: `Start a long-running command in the background for the current conversation. Use this for temporary web servers, watchers, tunnels, daemons, and other services that should keep running after the turn completes. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" only after the user confirms local execution, or pass an authorized remote host ID. Always provide a concise summary describing the service. The process has no execution timeout and is attached to the current conversation: switching conversations keeps it alive, while deleting/closing the conversation terminates it. Returns a live sessionId when still running; use write_stdin to inspect/poll or send input, close_exec_session to stop it, and list_exec_sessions to inspect active sessions. If the command exits during the short startup check, its exit status and output are returned directly and no background task is created.`,
+      inputSchema: z.object({
+        command: z.string().min(1),
+        summary: z
+          .string()
+          .trim()
+          .min(1)
+          .max(100)
+          .describe('Short one-line description of the background service or task.'),
+        hostId: z
+          .string()
+          .trim()
+          .min(1)
+          .describe(`Required target host ID. Use "${LOCAL_EXECUTION_HOST_ID}" only after the user confirms local execution, or pass an authorized remote host ID.`),
+        cwd: z
+          .string()
+          .optional()
+          .describe('Optional working directory. Local commands require an authorized directory.'),
+        tty: z
+          .boolean()
+          .optional()
+          .describe('Allocate a PTY only for programs that require one. Defaults to false.'),
+        maxChars: z
+          .number()
+          .int()
+          .min(400)
+          .max(12_000)
+          .optional()
+          .describe('Maximum startup output characters returned (default 4000).'),
+        shell: z
+          .enum(['auto', 'powershell', 'cmd', 'bash', 'sh'])
+          .optional()
+          .describe('Local shell override (ignored for remote SSH commands).'),
+        reason: z.string().min(1),
+        ...remoteTargetSchema
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const category = executor.deps.approvalGate.classifyCommand(input.command)
+        const hostId = typeof input.hostId === 'string' ? input.hostId.trim() : ''
+        if (!hostId) {
+          return {
+            ok: false,
+            error: `run_background_command 必须传 hostId：本机请传 "${LOCAL_EXECUTION_HOST_ID}"，远端请传真实主机 ID`
+          }
+        }
+        const commandReview = (hostAlias: string) => {
+          const shellReview = prepareShellReview({
+            command: input.command,
+            hostAlias,
+            goal: executor.deps.userGoal,
+            reason: input.reason,
+            summary: input.summary
+          })
+          return {
+            shellReview,
+            action: shellReview.command,
+            summary: shellReview.summary,
+            reason: shellReview.reason
+          }
+        }
+        const summarizeBackgroundResult = (result: UnifiedExecResult): string => {
+          if (result.running && result.sessionId) {
+            return `已转入后台（sessionId: ${result.sessionId}）`
+          }
+          return summarizeUnifiedExecResult(result)
+        }
+        if (hostId !== LOCAL_EXECUTION_HOST_ID) {
+          const host = requireAuthorizedHost(executor, hostId, input.accountId)
+          if (isFailure(host)) return host
+          const options = remoteOptions(executor, host, input)
+          if (isFailure(options)) return options
+          return executor.runGated({
+            toolName: 'run_background_command',
+            toolCallId,
+            abortSignal,
+            ...commandReview(host.alias),
+            commandText: input.command,
+            category,
+            hostId: host.id,
+            hostAlias: host.alias,
+            execute: async (onOutput) =>
+              sshManager.execUnified(host, input.command, {
+                ...options,
+                cwd: input.cwd,
+                tty: input.tty,
+                yieldMs: 500,
+                maxChars: input.maxChars ?? 4_000,
+                ownerThreadId: executor.deps.threadId,
+                backgroundTask: true,
+                label: input.summary,
+                onOutput,
+                abortSignal: undefined
+              }),
+            summarize: summarizeBackgroundResult
+          })
+        }
+
+        const cwd = resolveLocalCwd(executor, input.cwd)
+        if (isFailure(cwd)) return cwd
+        return executor.runGated({
+          toolName: 'run_background_command',
+          toolCallId,
+          abortSignal,
+          ...commandReview('本机'),
+          commandText: input.command,
+          category,
+          hostAlias: '本机',
+          execute: async (onOutput) =>
+            localShellManager.execUnified(input.command, {
+              cwd,
+              tty: input.tty,
+              yieldMs: 500,
+              maxChars: input.maxChars ?? 4_000,
+              shell: input.shell as ShellLaunchKind | undefined,
+              ownerThreadId: executor.deps.threadId,
+              backgroundTask: true,
+              label: input.summary,
+              onOutput,
+              abortSignal: undefined
+            }),
+          summarize: summarizeBackgroundResult
+        })
+      }
+    }),
     write_stdin: tool({
       description:
         'Write characters to a running exec_command session (local or remote), or poll for newly produced output when chars is empty. Include "\\n" to submit a line or pass "\\x03" to send Ctrl+C. Local and remote input follow the same approval policy.',
@@ -2684,7 +2809,7 @@ export function createAgentTools(
       }
     }),
     list_exec_sessions: tool({
-      description: 'List active background/interactive exec_command sessions (remote and local) in this thread.',
+      description: 'List active background and interactive command sessions started by exec_command or run_background_command in this thread.',
       inputSchema: z.object({}),
       execute: async (_input, { toolCallId, abortSignal }) => {
         return executor.runGated({
@@ -2722,6 +2847,8 @@ export function createAgentTools(
               command: session.command,
               cwd: session.cwd,
               tty: session.tty,
+              ...(session.backgroundTask ? { backgroundTask: true } : {}),
+              ...(session.label ? { label: session.label } : {}),
               running: session.running,
               createdAt: session.createdAt,
               lastActivityAt: session.lastActivityAt

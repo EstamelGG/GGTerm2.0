@@ -9,6 +9,7 @@ import { ActivityRingIcon, CheckIcon, CloseIcon, CopyIcon, TerminalPromptIcon } 
 interface ReadOnlyTerminalProps {
   sessionId: string
   onClose?: () => void
+  variant?: 'full' | 'embedded'
 }
 
 const actionClass =
@@ -31,7 +32,11 @@ export function ReadOnlyTerminal(props: ReadOnlyTerminalProps) {
   return <SessionTerminal key={props.sessionId} {...props} />
 }
 
-function SessionTerminal({ sessionId, onClose }: ReadOnlyTerminalProps) {
+function SessionTerminal({
+  sessionId,
+  onClose,
+  variant = 'full'
+}: ReadOnlyTerminalProps) {
   const host = useRef<HTMLDivElement>(null)
   const terminal = useRef<Terminal | null>(null)
   const [view, setView] = useState<ExecSessionViewResult | null>(null)
@@ -160,66 +165,92 @@ function SessionTerminal({ sessionId, onClose }: ReadOnlyTerminalProps) {
           ? '等待输出…'
           : '暂无输出'
         : null
+  const copyButton = (
+    <button
+      type="button"
+      className={actionClass}
+      title={copyLabel}
+      aria-label={copyLabel}
+      disabled={!hasOutput}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={copy}
+    >
+      {copyState === 'copied' ? (
+        <CheckIcon size={13} className="text-[var(--status-ok-ink)]" />
+      ) : (
+        <CopyIcon size={13} />
+      )}
+    </button>
+  )
 
   return (
     <div className="flex h-full min-h-0 min-w-0 flex-1 flex-col bg-[var(--term-bg)] text-[var(--term-ink)]">
-      <div className="flex shrink-0 items-center gap-2 border-b border-[var(--term-border)] bg-[var(--term-header-bg)] px-3 py-2 text-[12px]">
-        <TerminalPromptIcon size={14} className="shrink-0 text-[var(--term-muted)]" />
-        <span className="max-w-[35%] truncate font-medium" title={view?.hostAlias}>
-          {view?.hostAlias || 'Shell'}
-        </span>
-        <span
-          className="min-w-0 flex-1 truncate font-mono text-[var(--term-muted)]"
-          title={view?.command}
-        >
-          {view?.command}
-        </span>
-        {view?.ok && (
-          <span
-            className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--term-muted)]"
-            title={sessionId}
-          >
-            {view.running ? (
-              <ActivityRingIcon size={10} />
-            ) : (
-              <span
-                className={`h-1.5 w-1.5 rounded-full ${failed ? 'bg-[var(--status-err-dot)]' : 'bg-[var(--term-muted)]'}`}
-              />
-            )}
-            {status}
+      {variant === 'embedded' ? (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--term-border)] bg-[var(--term-header-bg)] px-3 py-2 text-[12px]">
+          <TerminalPromptIcon
+            size={13}
+            className="shrink-0 text-[var(--term-muted)]"
+          />
+          <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--term-muted)]">
+            终端输出
           </span>
-        )}
-        <span className="inline-flex shrink-0 items-center gap-1 border-l border-[var(--term-border)] pl-2 text-[11px] text-[var(--term-muted)]">
-          <LockKeyhole size={11} />
-          只读
-        </span>
-        <button
-          type="button"
-          className={actionClass}
-          title={copyLabel}
-          aria-label={copyLabel}
-          disabled={!hasOutput}
-          onMouseDown={(event) => event.preventDefault()}
-          onClick={copy}
-        >
-          {copyState === 'copied' ? (
-            <CheckIcon size={13} className="text-[var(--status-ok-ink)]" />
-          ) : (
-            <CopyIcon size={13} />
-          )}
-        </button>
-        {onClose && (
-          <button
-            type="button"
-            className={actionClass}
-            onClick={onClose}
-            aria-label="关闭终端查看"
-            title="关闭"
+          <span className="inline-flex shrink-0 items-center gap-1 border-l border-[var(--term-border)] pl-2 text-[11px] text-[var(--term-muted)]">
+            <LockKeyhole size={11} />
+            只读
+          </span>
+          {copyButton}
+        </div>
+      ) : (
+        <div className="flex shrink-0 items-center gap-2 border-b border-[var(--term-border)] bg-[var(--term-header-bg)] px-3 py-2 text-[12px]">
+          <TerminalPromptIcon
+            size={14}
+            className="shrink-0 text-[var(--term-muted)]"
+          />
+          <span
+            className="max-w-[35%] truncate font-medium"
+            title={view?.hostAlias}
           >
-            <CloseIcon size={13} />
-          </button>
-        )}
-      </div>
+            {view?.hostAlias || 'Shell'}
+          </span>
+          <span
+            className="min-w-0 flex-1 truncate font-mono text-[var(--term-muted)]"
+            title={view?.command}
+          >
+            {view?.command}
+          </span>
+          {view?.ok && (
+            <span
+              className="inline-flex shrink-0 items-center gap-1.5 text-[11px] text-[var(--term-muted)]"
+              title={sessionId}
+            >
+              {view.running ? (
+                <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-ok-dot)]" />
+              ) : (
+                <span
+                  className={`h-1.5 w-1.5 rounded-full ${failed ? 'bg-[var(--status-err-dot)]' : 'bg-[var(--term-muted)]'}`}
+                />
+              )}
+              {status}
+            </span>
+          )}
+          <span className="inline-flex shrink-0 items-center gap-1 border-l border-[var(--term-border)] pl-2 text-[11px] text-[var(--term-muted)]">
+            <LockKeyhole size={11} />
+            只读
+          </span>
+          {copyButton}
+          {onClose && (
+            <button
+              type="button"
+              className={actionClass}
+              onClick={onClose}
+              aria-label="关闭终端查看"
+              title="关闭"
+            >
+              <CloseIcon size={13} />
+            </button>
+          )}
+        </div>
+      )}
       <div className="relative min-h-0 flex-1 overflow-hidden px-3 py-3">
         <div ref={host} aria-label="只读 Shell 终端" className="h-full w-full" />
         {message && (

@@ -137,7 +137,7 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
                       onClick={() =>
                         void submit({ selectedOptionId: option.id }, option.id)
                       }
-                      className="group/choice flex w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--accent-soft-bg)]/45 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] disabled:cursor-wait disabled:opacity-55"
+                      className="group/choice flex w-full min-w-0 items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--accent-soft-bg)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] disabled:cursor-wait disabled:opacity-55"
                     >
                       <span className="inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-full border border-[var(--border-control)] bg-[var(--bg-elevated)] text-[var(--accent-link)]">
                         {active ? (
@@ -171,7 +171,7 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
               {part.allowOther && (
                 <form
                   onSubmit={handleCustomSubmit}
-                  className="flex items-center gap-2 border-t border-[var(--border-hairline)] px-2.5 py-1 transition-colors focus-within:bg-[var(--bg-subtle)]/55"
+                  className="flex items-center gap-2 border-t border-[var(--border-hairline)] px-2.5 py-1 transition-colors focus-within:bg-[var(--bg-subtle)]"
                 >
                   <label
                     htmlFor={inputId}
