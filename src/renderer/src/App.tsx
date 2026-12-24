@@ -1,4 +1,13 @@
-import { Suspense, lazy, useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  Suspense,
+  lazy,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  useSyncExternalStore
+} from 'react'
 import type {
   AppMenuAction,
   BrowserDownloadEntry,
@@ -93,7 +102,11 @@ const ProjectSettingsModal = lazy(() =>
 import { getShellPaneKey, useDrawerTabs } from './hooks/useDrawerTabs'
 import { useNavigationHistory } from './hooks/useNavigationHistory'
 import { getBridge } from './state/bridge'
-import { closeShellPane } from './state/shell-sessions'
+import {
+  closeShellPane,
+  hasActiveLocalShellSession,
+  subscribeShellSessions
+} from './state/shell-sessions'
 
 const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 80
 const SIDEBAR_GLASS_ALPHA = 56
@@ -124,6 +137,11 @@ function resolveBrowserVisitContext(
 
 export function App() {
   const bridge = useMemo(() => getBridge(), [])
+  const hasActiveLocalShell = useSyncExternalStore(
+    subscribeShellSessions,
+    hasActiveLocalShellSession,
+    () => false
+  )
   const isElectronDarwin = bridge.getPlatform() === 'darwin'
 
   const [loadState, setLoadState] = useState<ViewLoadState>('loading')
@@ -2857,6 +2875,7 @@ export function App() {
               sidebarCollapsed={!leftVisible}
               drawerCollapsed={!drawerOpen}
               hasUnseenDrawerTab={hasUnseenDrawerTab}
+              hasActiveLocalShell={hasActiveLocalShell}
               isSending={isSending}
               onStopExecution={handleStopExecution}
               onResumeExecution={handleResumeExecution}
@@ -2913,6 +2932,7 @@ export function App() {
               sidebarCollapsed={!leftVisible}
               drawerCollapsed={!drawerOpen}
               hasUnseenDrawerTab={hasUnseenDrawerTab}
+              hasActiveLocalShell={hasActiveLocalShell}
               autoOpenAddHost={autoOpenAddHost}
               onExpandSidebar={openLeftDocked}
               onExpandDrawer={openRightDocked}

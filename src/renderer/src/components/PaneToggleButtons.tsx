@@ -26,14 +26,21 @@ interface DrawerExpandButtonProps {
   onClick: () => void
   hasPendingApproval?: boolean
   hasUnseenDrawerTab?: boolean
+  hasActiveLocalShell?: boolean
 }
 
 export function DrawerExpandButton({
   onClick,
   hasPendingApproval = false,
-  hasUnseenDrawerTab = false
+  hasUnseenDrawerTab = false,
+  hasActiveLocalShell = false
 }: DrawerExpandButtonProps) {
-  const label = hasUnseenDrawerTab ? '展开右侧面板（有新的标签页）' : '展开右侧面板'
+  const showActivityDot = hasUnseenDrawerTab || hasActiveLocalShell
+  const label = hasUnseenDrawerTab
+    ? '展开右侧面板（有新的标签页）'
+    : hasActiveLocalShell
+      ? '展开右侧面板（有活跃的本地终端）'
+      : '展开右侧面板'
   return (
     <button
       type="button"
@@ -49,7 +56,7 @@ export function DrawerExpandButton({
           className="absolute right-1 top-1 h-[6px] w-[6px] rounded-full bg-[var(--accent)]"
         />
       )}
-      {hasUnseenDrawerTab && (
+      {showActivityDot && (
         <span
           aria-hidden="true"
           className="drawer-new-tab-dot pointer-events-none absolute bottom-1 right-1"

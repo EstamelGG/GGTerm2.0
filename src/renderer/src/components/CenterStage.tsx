@@ -160,6 +160,7 @@ interface CenterStageProps {
   sidebarCollapsed: boolean
   drawerCollapsed: boolean
   hasUnseenDrawerTab?: boolean
+  hasActiveLocalShell?: boolean
   isSending: boolean
   onStopExecution: () => Promise<{ ok?: boolean } | void> | void
   onResumeExecution: (activeModes?: ComposerMode[]) => Promise<void> | void
@@ -445,6 +446,7 @@ export function CenterStage({
   sidebarCollapsed,
   drawerCollapsed,
   hasUnseenDrawerTab = false,
+  hasActiveLocalShell = false,
   isSending,
   onStopExecution,
   onResumeExecution,
@@ -1768,6 +1770,7 @@ export function CenterStage({
               onClick={onToggleDrawer}
               hasPendingApproval={hasPendingApproval}
               hasUnseenDrawerTab={hasUnseenDrawerTab}
+              hasActiveLocalShell={hasActiveLocalShell}
             />
           )}
         </div>

@@ -125,6 +125,7 @@ interface SecondaryViewsProps {
   sidebarCollapsed: boolean
   drawerCollapsed: boolean
   hasUnseenDrawerTab?: boolean
+  hasActiveLocalShell?: boolean
   autoOpenAddHost?: boolean
   onExpandSidebar: () => void
   onExpandDrawer: () => void
@@ -533,6 +534,7 @@ export function SecondaryViews({
   sidebarCollapsed,
   drawerCollapsed,
   hasUnseenDrawerTab = false,
+  hasActiveLocalShell = false,
   autoOpenAddHost = false,
   onExpandSidebar,
   onExpandDrawer,
@@ -2022,6 +2024,7 @@ export function SecondaryViews({
                 <DrawerExpandButton
                   onClick={onExpandDrawer}
                   hasUnseenDrawerTab={hasUnseenDrawerTab}
+                  hasActiveLocalShell={hasActiveLocalShell}
                 />
               )}
             </>

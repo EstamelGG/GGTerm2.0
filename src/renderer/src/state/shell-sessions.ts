@@ -5,6 +5,7 @@ export type ShellPaneStatus = 'idle' | 'connecting' | 'connected' | 'closed' | '
 
 export interface ShellPaneSnapshot {
   paneKey: string
+  mode: 'remote' | 'local'
   targetKey: string | null
   sessionId: string | null
   status: ShellPaneStatus
@@ -17,6 +18,23 @@ export interface ShellPaneSnapshot {
 
 const snapshots = new Map<string, ShellPaneSnapshot>()
 const closedPaneKeys = new Set<string>()
+const listeners = new Set<() => void>()
+
+function notifyListeners(): void {
+  for (const listener of listeners) listener()
+}
+
+export function subscribeShellSessions(listener: () => void): () => void {
+  listeners.add(listener)
+  return () => listeners.delete(listener)
+}
+
+export function hasActiveLocalShellSession(): boolean {
+  for (const snapshot of snapshots.values()) {
+    if (snapshot.mode === 'local' && snapshot.status === 'connected') return true
+  }
+  return false
+}
 
 export function getShellPaneSnapshot(paneKey: string): ShellPaneSnapshot | undefined {
   return snapshots.get(paneKey)
@@ -29,6 +47,7 @@ export function markShellPaneActive(paneKey: string): void {
 export function saveShellPaneSnapshot(snapshot: ShellPaneSnapshot): void {
   if (closedPaneKeys.has(snapshot.paneKey)) return
   snapshots.set(snapshot.paneKey, snapshot)
+  notifyListeners()
 }
 
 export function updateShellPaneSnapshot(
@@ -49,6 +68,7 @@ export async function closeShellPane(paneKey: string): Promise<void> {
   disposeShellTerminal(paneKey)
   const snapshot = snapshots.get(paneKey)
   snapshots.delete(paneKey)
+  if (snapshot) notifyListeners()
   if (!snapshot?.sessionId) return
   try {
     await getBridge().closeShellSession(snapshot.sessionId)

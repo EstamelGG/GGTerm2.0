@@ -257,6 +257,7 @@ export function ShellPane({
   useEffect(() => {
     saveShellPaneSnapshot({
       paneKey,
+      mode,
       targetKey,
       sessionId,
       status: sessionStatus,
@@ -268,6 +269,7 @@ export function ShellPane({
     })
   }, [
     paneKey,
+    mode,
     targetKey,
     sessionId,
     sessionStatus,
