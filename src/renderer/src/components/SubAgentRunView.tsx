@@ -127,83 +127,6 @@ function VerticalScrollPreview({
   )
 }
 
-function CollapsibleDetailRow({
-  contentId,
-  label,
-  summary,
-  leading,
-  trailing,
-  open,
-  onToggle,
-  previewKey,
-  previewLabel,
-  maxHeight,
-  children
-}: {
-  contentId: string
-  label: string
-  summary: string
-  leading?: ReactNode
-  trailing?: ReactNode
-  open: boolean
-  onToggle: () => void
-  previewKey: string
-  previewLabel: string
-  maxHeight: string
-  children: ReactNode
-}) {
-  return (
-    <div className="min-w-0">
-      <button
-        type="button"
-        aria-expanded={open}
-        aria-controls={contentId}
-        onClick={onToggle}
-        className="group flex min-h-12 w-full min-w-0 items-center gap-2.5 px-4 text-left transition-colors hover:bg-[var(--bg-subtle)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] @[560px]:px-5"
-      >
-        {leading && <span className="inline-flex shrink-0 items-center">{leading}</span>}
-        <span className="shrink-0 text-[12.5px] font-medium text-[var(--ink-primary)]">
-          {label}
-        </span>
-        <span
-          title={summary}
-          className="min-w-0 flex-1 truncate text-[12px] text-[var(--ink-secondary)]"
-        >
-          {summary}
-        </span>
-        {trailing && (
-          <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--ink-secondary)]">
-            {trailing}
-          </span>
-        )}
-        <ChevronRightIcon
-          size={12}
-          className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-            open ? 'rotate-90' : ''
-          }`}
-        />
-      </button>
-      <Collapse open={open} lightweight unmountWhenClosed durationMs={220}>
-        <div
-          id={contentId}
-          className="px-4 pb-4 pt-0.5 @[560px]:px-5"
-        >
-          <VerticalScrollPreview
-            maxHeight={maxHeight}
-            previewKey={previewKey}
-            label={previewLabel}
-            fadeColor="var(--bg-canvas)"
-          >
-            <div className="break-words pr-1 text-[12.5px] leading-5 text-[var(--ink-secondary)]">
-              {children}
-            </div>
-          </VerticalScrollPreview>
-        </div>
-      </Collapse>
-    </div>
-  )
-}
-
 function summarizeText(content: string): string {
   return content.replace(/\s+/g, ' ').trim()
 }
@@ -246,6 +169,24 @@ function StepStatusIcon({
       <ClockTaskIcon size={14} />
     </span>
   )
+}
+
+function getStepTone(status: SubAgentStep['status'], runFailed: boolean): string {
+  if (status === 'done') return 'var(--status-ok-dot)'
+  if (status === 'running') return 'var(--accent)'
+  if (runFailed) return 'var(--status-err-dot)'
+  return 'var(--status-warn-dot)'
+}
+
+function getStepStatusLabel(
+  status: SubAgentStep['status'],
+  runFailed: boolean
+): string {
+  if (status === 'done') return '已完成'
+  if (status === 'running') return '执行中'
+  if (runFailed) return '异常'
+  if (status === 'waiting') return '等待中'
+  return '已暂停'
 }
 
 function runDuration(run: SubAgentRun, now: number): number {
@@ -470,92 +411,37 @@ function getTaskMessage(messages: readonly SubAgentMessage[]): SubAgentMessage |
   )
 }
 
-function getResultMessage(
-  messages: readonly SubAgentMessage[]
-): SubAgentMessage | null {
-  return (
-    [...messages]
-      .reverse()
-      .find((message) => message.from === 'subagent' && message.kind === 'result') ?? null
-  )
-}
-
-function getMessageLabel(message: SubAgentMessage): string {
-  if (message.from === 'user') return '人工指示'
-  if (message.from === 'parent') return '主代理指示'
-  if (message.kind === 'question') return '请求确认'
-  if (message.kind === 'progress') return '进度更新'
-  if (message.kind === 'result') return '阶段结果'
-  return '子代理记录'
-}
-
-function formatMessageTime(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString('zh-CN', {
-    hour: '2-digit',
-    minute: '2-digit',
-    second: '2-digit',
-    hour12: false
-  })
-}
-
 export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps) {
   const active = isSubAgentActive(run)
   const now = useNow(active ? 1_000 : 60_000)
-  const [showAllMessages, setShowAllMessages] = useState(false)
-  const [openDetailRows, setOpenDetailRows] = useState<Record<string, boolean>>({})
+  const [taskExpanded, setTaskExpanded] = useState(false)
+  const [stepsExpanded, setStepsExpanded] = useState(false)
   const [toggling, setToggling] = useState(false)
   const [toggleError, setToggleError] = useState<string | null>(null)
   const messages = useMemo(() => run.messages ?? [], [run.messages])
   const taskMessage = useMemo(() => getTaskMessage(messages), [messages])
-  const resultMessage = useMemo(() => getResultMessage(messages), [messages])
-  const resultText = run.resultSummary?.trim() || resultMessage?.content.trim() || ''
-  const excludedMessageIds = new Set<string>(
-    [taskMessage?.id, resultMessage?.id].filter((id): id is string => Boolean(id))
-  )
-  const otherMessages = messages.filter((message) => !excludedMessageIds.has(message.id))
-  const visibleMessages = showAllMessages ? otherMessages : otherMessages.slice(-3)
-  const hiddenMessageCount = otherMessages.length - visibleMessages.length
   const doneSteps = run.steps.filter((step) => step.status === 'done').length
   const taskText = taskMessage?.content.trim() || run.title
   const variant = getRunVariant(run.id)
-  const activeStep =
-    run.steps.find((step) => step.status === 'running' || step.status === 'waiting') ??
-    run.steps[run.steps.length - 1]
-  const stepsSummary =
-    run.steps.length === 0
-      ? '暂无执行步骤'
-      : doneSteps === run.steps.length
-        ? `${run.steps.length} 步全部完成`
-        : `${doneSteps}/${run.steps.length} 已完成${activeStep ? ` · ${activeStep.label}` : ''}`
-  const resultLabel =
-    run.status === 'failed'
-      ? '异常信息'
-      : resultText
-        ? '最终结论'
-        : run.status === 'paused'
-          ? '已暂停'
-          : '正在整理结论'
-  const resultSummary = resultText
-    ? summarizeText(resultText)
-    : run.status === 'paused'
-      ? '子代理已暂停，继续运行后更新'
-      : '任务完成后在这里查看'
-  const resultLeading =
-    run.status === 'failed' ? (
-      <StatusIcon status="error" size={14} />
-    ) : resultText ? (
-      <StatusIcon status="success" size={14} />
-    ) : run.status === 'paused' ? (
-      <span className="inline-flex text-[var(--status-warn-text)]">
-        <ClockTaskIcon size={14} />
-      </span>
-    ) : (
-      <ActivityRingIcon size={13} />
+  const activeStepIndex = run.steps.findIndex(
+    (step) => step.status === 'running' || step.status === 'waiting'
+  )
+  const previewCount = 4
+  let previewStart =
+    run.steps.length <= previewCount ? 0 : Math.max(0, run.steps.length - previewCount)
+  if (activeStepIndex >= 0 && run.steps.length > previewCount) {
+    previewStart = Math.max(
+      0,
+      Math.min(activeStepIndex - 1, run.steps.length - previewCount)
     )
-  const isDetailRowOpen = (key: string) => Boolean(openDetailRows[key])
-  const toggleDetailRow = (key: string) => {
-    setOpenDetailRows((previous) => ({ ...previous, [key]: !previous[key] }))
   }
+  const previewSteps = run.steps
+    .slice(previewStart, previewStart + previewCount)
+    .map((step, offset) => ({ step, index: previewStart + offset }))
+  const stepsCanExpand = run.steps.length > previewSteps.length
+  const visibleStepEntries = stepsExpanded
+    ? run.steps.map((step, index) => ({ step, index }))
+    : previewSteps
 
   const handleTogglePause = async () => {
     if (toggling) return
