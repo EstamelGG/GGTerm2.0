@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DrawerTab, DrawerTabKind, PrimaryNavKey } from '@shared/types'
 import {
+  closeDrawerTabState,
   duplicateBrowserDrawerTab,
   moveDrawerTab,
   sanitizeTabFaviconUrl,
@@ -382,36 +383,37 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
 
   const closeTab = useCallback(
     (tabId: string) => {
-      const currentTabs = activeNav === 'hosts' ? assetDrawer.tabs : currentSessionDrawer.tabs
-      if (!currentTabs.some((t) => t.id === tabId)) return
-
-      if (currentTabs.length <= 1) {
-        const blankTab = createBlankTab()
-        updateActiveDrawer(() => ({
-          tabs: [blankTab],
-          activeTabId: blankTab.id,
-          unseenTabIds: []
-        }))
-        setDrawerOpen(false)
-        return
-      }
+      const currentDrawer = activeNav === 'hosts' ? assetDrawer : currentSessionDrawer
+      const homeTab = createBlankTab()
+      const currentResult = closeDrawerTabState(
+        currentDrawer.tabs,
+        currentDrawer.activeTabId,
+        currentDrawer.unseenTabIds,
+        tabId,
+        homeTab
+      )
+      if (!currentResult) return
 
       updateActiveDrawer((prev) => {
-        const idx = prev.tabs.findIndex((t) => t.id === tabId)
-        if (idx < 0) return prev
-        const next = prev.tabs.filter((t) => t.id !== tabId)
-        const nextActive =
-          prev.activeTabId === tabId
-            ? (next[Math.max(0, idx - 1)] ?? next[0])?.id ?? prev.activeTabId
-            : prev.activeTabId
+        const result = closeDrawerTabState(
+          prev.tabs,
+          prev.activeTabId,
+          prev.unseenTabIds,
+          tabId,
+          homeTab
+        )
+        if (!result) return prev
         return {
-          tabs: next,
-          activeTabId: nextActive,
-          unseenTabIds: pruneUnseenTabIds(prev.unseenTabIds, next)
+          tabs: result.tabs,
+          activeTabId: result.activeTabId,
+          unseenTabIds: result.unseenTabIds
         }
       })
+      if (currentResult.closeDrawer) {
+        setDrawerOpen(false)
+      }
     },
-    [activeNav, assetDrawer.tabs, currentSessionDrawer.tabs, updateActiveDrawer]
+    [activeNav, assetDrawer, currentSessionDrawer, setDrawerOpen, updateActiveDrawer]
   )
 
   const closeOtherTabs = useCallback(
@@ -454,8 +456,8 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
       activeTabId: blankTab.id,
       unseenTabIds: []
     }))
-    setDrawerOpen(false)
-  }, [updateActiveDrawer])
+    setDrawerOpen(true)
+  }, [setDrawerOpen, updateActiveDrawer])
 
   const reorderTab = useCallback(
     (

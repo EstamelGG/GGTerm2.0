@@ -4,6 +4,45 @@ export const DRAWER_TAB_DRAG_MIME = 'text/ggterm-drawer-tab-id'
 
 export type DrawerTabDropPosition = 'before' | 'after'
 
+export interface DrawerTabCloseResult<T extends DrawerTab> {
+  tabs: T[]
+  activeTabId: string
+  unseenTabIds: string[]
+  closeDrawer: boolean
+}
+
+export function closeDrawerTabState<T extends DrawerTab>(
+  tabs: readonly T[],
+  activeTabId: string,
+  unseenTabIds: readonly string[] | undefined,
+  tabId: string,
+  homeTab: T
+): DrawerTabCloseResult<T> | null {
+  const closingIndex = tabs.findIndex((tab) => tab.id === tabId)
+  if (closingIndex < 0) return null
+  if (tabs.length === 1) {
+    return {
+      tabs: [homeTab],
+      activeTabId: homeTab.id,
+      unseenTabIds: [],
+      closeDrawer: tabs[0]!.kind === 'new-tab'
+    }
+  }
+  const next = tabs.filter((tab) => tab.id !== tabId)
+  const nextActive =
+    next.find((tab) => tab.id === activeTabId) ??
+    next[Math.max(0, closingIndex - 1)] ??
+    next[0] ??
+    homeTab
+  const nextIds = new Set(next.map((tab) => tab.id))
+  return {
+    tabs: next,
+    activeTabId: nextActive.id,
+    unseenTabIds: (unseenTabIds ?? []).filter((id) => nextIds.has(id)),
+    closeDrawer: false
+  }
+}
+
 export function sanitizeTabFaviconUrl(raw: string | undefined): string | undefined {
   const value = raw?.trim()
   if (!value) return undefined
