@@ -21,6 +21,7 @@ import {
 } from './Icons'
 import { MarkdownBlocks } from './MarkdownBlocks'
 import { StatusIcon } from './StatusIcon'
+import { Collapse } from './Collapse'
 import { useNow } from '../hooks/useNow'
 import { formatCommandDuration } from '../utils/format-duration'
 
@@ -124,6 +125,87 @@ function VerticalScrollPreview({
       )}
     </div>
   )
+}
+
+function CollapsibleDetailRow({
+  contentId,
+  label,
+  summary,
+  leading,
+  trailing,
+  open,
+  onToggle,
+  previewKey,
+  previewLabel,
+  maxHeight,
+  children
+}: {
+  contentId: string
+  label: string
+  summary: string
+  leading?: ReactNode
+  trailing?: ReactNode
+  open: boolean
+  onToggle: () => void
+  previewKey: string
+  previewLabel: string
+  maxHeight: string
+  children: ReactNode
+}) {
+  return (
+    <div className="min-w-0">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-controls={contentId}
+        onClick={onToggle}
+        className="group flex min-h-12 w-full min-w-0 items-center gap-2.5 px-4 text-left transition-colors hover:bg-[var(--bg-subtle)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[var(--accent)] @[560px]:px-5"
+      >
+        {leading && <span className="inline-flex shrink-0 items-center">{leading}</span>}
+        <span className="shrink-0 text-[12.5px] font-medium text-[var(--ink-primary)]">
+          {label}
+        </span>
+        <span
+          title={summary}
+          className="min-w-0 flex-1 truncate text-[12px] text-[var(--ink-secondary)]"
+        >
+          {summary}
+        </span>
+        {trailing && (
+          <span className="shrink-0 font-mono text-[10px] tabular-nums text-[var(--ink-secondary)]">
+            {trailing}
+          </span>
+        )}
+        <ChevronRightIcon
+          size={12}
+          className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+            open ? 'rotate-90' : ''
+          }`}
+        />
+      </button>
+      <Collapse open={open} lightweight unmountWhenClosed durationMs={220}>
+        <div
+          id={contentId}
+          className="px-4 pb-4 pt-0.5 @[560px]:px-5"
+        >
+          <VerticalScrollPreview
+            maxHeight={maxHeight}
+            previewKey={previewKey}
+            label={previewLabel}
+            fadeColor="var(--bg-canvas)"
+          >
+            <div className="break-words pr-1 text-[12.5px] leading-5 text-[var(--ink-secondary)]">
+              {children}
+            </div>
+          </VerticalScrollPreview>
+        </div>
+      </Collapse>
+    </div>
+  )
+}
+
+function summarizeText(content: string): string {
+  return content.replace(/\s+/g, ' ').trim()
 }
 
 function RunStatusChip({ status }: { status: SubAgentRun['status'] }) {
@@ -420,6 +502,7 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
   const active = isSubAgentActive(run)
   const now = useNow(active ? 1_000 : 60_000)
   const [showAllMessages, setShowAllMessages] = useState(false)
+  const [openDetailRows, setOpenDetailRows] = useState<Record<string, boolean>>({})
   const [toggling, setToggling] = useState(false)
   const [toggleError, setToggleError] = useState<string | null>(null)
   const messages = useMemo(() => run.messages ?? [], [run.messages])
@@ -435,6 +518,44 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
   const doneSteps = run.steps.filter((step) => step.status === 'done').length
   const taskText = taskMessage?.content.trim() || run.title
   const variant = getRunVariant(run.id)
+  const activeStep =
+    run.steps.find((step) => step.status === 'running' || step.status === 'waiting') ??
+    run.steps[run.steps.length - 1]
+  const stepsSummary =
+    run.steps.length === 0
+      ? '暂无执行步骤'
+      : doneSteps === run.steps.length
+        ? `${run.steps.length} 步全部完成`
+        : `${doneSteps}/${run.steps.length} 已完成${activeStep ? ` · ${activeStep.label}` : ''}`
+  const resultLabel =
+    run.status === 'failed'
+      ? '异常信息'
+      : resultText
+        ? '最终结论'
+        : run.status === 'paused'
+          ? '已暂停'
+          : '正在整理结论'
+  const resultSummary = resultText
+    ? summarizeText(resultText)
+    : run.status === 'paused'
+      ? '子代理已暂停，继续运行后更新'
+      : '任务完成后在这里查看'
+  const resultLeading =
+    run.status === 'failed' ? (
+      <StatusIcon status="error" size={14} />
+    ) : resultText ? (
+      <StatusIcon status="success" size={14} />
+    ) : run.status === 'paused' ? (
+      <span className="inline-flex text-[var(--status-warn-text)]">
+        <ClockTaskIcon size={14} />
+      </span>
+    ) : (
+      <ActivityRingIcon size={13} />
+    )
+  const isDetailRowOpen = (key: string) => Boolean(openDetailRows[key])
+  const toggleDetailRow = (key: string) => {
+    setOpenDetailRows((previous) => ({ ...previous, [key]: !previous[key] }))
+  }
 
   const handleTogglePause = async () => {
     if (toggling) return
@@ -451,228 +572,178 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
   }
 
   return (
-    <div className="@container mx-auto w-full max-w-[780px] px-3 py-4 @[520px]:px-5 @[520px]:py-5">
-      <div className="overflow-hidden rounded-[22px] border border-[var(--border-hairline)] bg-[var(--border-panel)] p-1.5 shadow-[var(--shadow-inline-card)]">
-        <section className="overflow-hidden rounded-[17px] bg-[var(--bg-elevated)]">
-          <header className="flex items-start gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-subtle)]/70 px-4 py-4 @[560px]:px-5">
-            <span className="inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-[13px] bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)]">
-              <SubAgentGlyph variant={variant} size={18} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 items-start justify-between gap-2">
-                <div className="min-w-0">
-                  <h1 className="break-words text-[16px] font-semibold leading-6 tracking-[-0.01em] text-[var(--ink-primary)]">
-                    {run.title}
-                  </h1>
-                  <p className="mt-0.5 truncate text-[12px] text-[var(--ink-secondary)]">
-                    {run.role || '子代理任务'} · {run.hostAlias}
-                  </p>
-                </div>
-                <RunStatusChip status={run.status} />
-              </div>
+    <div className="@container w-full min-w-0">
+      <header className="flex items-start gap-3 border-b border-[var(--border-panel)] px-4 py-4 @[560px]:px-5">
+        <span className="inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-[11px] bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)]">
+          <SubAgentGlyph variant={variant} size={17} />
+        </span>
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-start justify-between gap-2">
+            <div className="min-w-0">
+              <h1 className="break-words text-[15.5px] font-semibold leading-6 tracking-[-0.01em] text-[var(--ink-primary)]">
+                {run.title}
+              </h1>
+              <p className="mt-0.5 truncate text-[12px] text-[var(--ink-secondary)]">
+                {run.role || '子代理任务'} · {run.hostAlias}
+              </p>
             </div>
-          </header>
-
-          <div className="px-4 py-4 @[560px]:px-5 @[560px]:py-5">
-            <section aria-labelledby={`subagent-task-${run.id}`}>
-              <div className="flex items-start gap-3">
-                <span
-                  aria-hidden="true"
-                  className="mt-[7px] h-2 w-2 shrink-0 rounded-full bg-[var(--ink-primary)]"
-                />
-                <div className="min-w-0 flex-1 select-text">
-                  <h2
-                    id={`subagent-task-${run.id}`}
-                    className="mb-2 text-[11px] font-semibold text-[var(--ink-secondary)]"
-                  >
-                    任务目标
-                  </h2>
-                  <VerticalScrollPreview
-                    maxHeight="168px"
-                    previewKey={taskText}
-                    label="任务目标，可滚动查看全文"
-                  >
-                    <div className="break-words text-[14px] leading-6 text-[var(--ink-primary)]">
-                      <MarkdownBlocks content={taskText} />
-                    </div>
-                  </VerticalScrollPreview>
-                </div>
-              </div>
-            </section>
-
-            {run.steps.length > 0 && (
-              <section aria-labelledby={`subagent-steps-${run.id}`} className="mt-5">
-                <div className="ml-1 flex items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
-                  <BranchForkIcon size={13} className="shrink-0" />
-                  <span id={`subagent-steps-${run.id}`}>
-                    拆分为 {run.steps.length} 个执行步骤
-                  </span>
-                  <span
-                    aria-hidden="true"
-                    className="h-px min-w-3 flex-1 bg-[var(--border-hairline)]"
-                  />
-                </div>
-
-                <div className="mt-2">
-                  <VerticalScrollPreview
-                    maxHeight="196px"
-                    previewKey={run.steps
-                      .map((step) => `${step.id}:${step.status}:${step.label}`)
-                      .join('\n')}
-                    label="执行步骤，可滚动查看全部"
-                  >
-                    <ol className="relative ml-[5px] space-y-1 border-l border-[var(--border-hairline)] pl-5">
-                      {run.steps.map((step, index) => (
-                        <li key={step.id} className="relative">
-                          <span
-                            aria-hidden="true"
-                            className="absolute -left-5 top-[15px] h-px w-5 bg-[var(--border-hairline)]"
-                          />
-                          <div className="flex min-w-0 items-start gap-2.5 rounded-xl px-2 py-2 transition-colors hover:bg-[var(--bg-subtle)]/70">
-                            <span className="mt-0.5 shrink-0">
-                              <StepStatusIcon
-                                status={step.status}
-                                runFailed={run.status === 'failed'}
-                              />
-                            </span>
-                            <span className="min-w-0 flex-1 select-text break-words text-[13.5px] leading-5 text-[var(--ink-primary)]">
-                              {step.label}
-                            </span>
-                            <span className="mt-0.5 shrink-0 font-mono text-[10px] tabular-nums text-[var(--ink-secondary)]">
-                              {String(index + 1).padStart(2, '0')}
-                            </span>
-                          </div>
-                        </li>
-                      ))}
-                    </ol>
-                  </VerticalScrollPreview>
-                </div>
-              </section>
-            )}
-
-            {otherMessages.length > 0 && (
-              <section className="mt-5 border-t border-[var(--border-hairline)] pt-4">
-                <div className="mb-2 flex items-center justify-between gap-2">
-                  <h2 className="text-[11px] font-semibold text-[var(--ink-secondary)]">
-                    运行记录
-                  </h2>
-                  <span className="font-mono text-[10px] tabular-nums text-[var(--ink-secondary)]">
-                    {otherMessages.length}
-                  </span>
-                </div>
-                {hiddenMessageCount > 0 && (
-                  <button
-                    type="button"
-                    onClick={() => setShowAllMessages(true)}
-                    className="mb-2 inline-flex items-center gap-1 rounded-lg px-1 py-1 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                  >
-                    <ChevronDownIcon size={11} />
-                    展开更早的 {hiddenMessageCount} 条记录
-                  </button>
-                )}
-                <div className="space-y-2">
-                  {visibleMessages.map((message) => {
-                    const isQuestion = message.kind === 'question'
-                    return (
-                      <div
-                        key={message.id}
-                        className={`rounded-xl border px-3 py-2.5 ${
-                          isQuestion
-                            ? 'border-[var(--warning-border)]/40 bg-[var(--status-warn-bg)]/45'
-                            : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]/45'
-                        }`}
-                      >
-                        <div className="mb-1.5 flex items-center gap-2 text-[10.5px] text-[var(--ink-secondary)]">
-                          <span className="font-semibold text-[var(--ink-primary)]">
-                            {getMessageLabel(message)}
-                          </span>
-                          <span aria-hidden="true">·</span>
-                          <time className="font-mono tabular-nums">
-                            {formatMessageTime(message.createdAt)}
-                          </time>
-                        </div>
-                        <VerticalScrollPreview
-                          maxHeight="100px"
-                          previewKey={message.content}
-                          label={`${getMessageLabel(message)}，可滚动查看全文`}
-                          fadeColor={
-                            isQuestion
-                              ? 'color-mix(in srgb, var(--status-warn-bg) 45%, var(--bg-elevated))'
-                              : 'color-mix(in srgb, var(--bg-subtle) 45%, var(--bg-elevated))'
-                          }
-                        >
-                          <div className="select-text break-words text-[13px] leading-5 text-[var(--ink-primary)]">
-                            <MarkdownBlocks content={message.content} />
-                          </div>
-                        </VerticalScrollPreview>
-                      </div>
-                    )
-                  })}
-                </div>
-              </section>
-            )}
-
-            {(resultText || active || run.status === 'paused') && (
-              <section className="mt-5 border-t border-[var(--border-hairline)] pt-5">
-                <div className="mb-2 flex items-center gap-2">
-                  {run.status === 'failed' ? (
-                    <StatusIcon status="error" size={15} />
-                  ) : resultText ? (
-                    <StatusIcon status="success" size={15} />
-                  ) : run.status === 'paused' ? (
-                    <span className="inline-flex text-[var(--status-warn-text)]">
-                      <ClockTaskIcon size={15} />
-                    </span>
-                  ) : (
-                    <ActivityRingIcon size={14} />
-                  )}
-                  <h2 className="text-[12px] font-semibold text-[var(--ink-primary)]">
-                    {run.status === 'failed'
-                      ? '异常信息'
-                      : resultText
-                        ? '最终结论'
-                        : run.status === 'paused'
-                          ? '已暂停'
-                          : '正在整理结论'}
-                  </h2>
-                </div>
-                {resultText ? (
-                  <div
-                    className={`select-text break-words rounded-xl px-3.5 py-3 text-[14px] leading-6 ${
-                      run.status === 'failed'
-                        ? 'bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
-                        : 'bg-[var(--bg-subtle)]/55 text-[var(--ink-primary)]'
-                    }`}
-                  >
-                    <VerticalScrollPreview
-                      maxHeight="216px"
-                      previewKey={resultText}
-                      label="最终结论，可滚动查看全文"
-                      fadeColor={
-                        run.status === 'failed'
-                          ? 'var(--status-err-bg)'
-                          : 'color-mix(in srgb, var(--bg-subtle) 55%, var(--bg-elevated))'
-                      }
-                    >
-                      <div className="select-text break-words">
-                        <MarkdownBlocks content={resultText} />
-                      </div>
-                    </VerticalScrollPreview>
-                  </div>
-                ) : (
-                  <div className="rounded-xl bg-[var(--bg-subtle)]/55 px-3.5 py-3 text-[12.5px] text-[var(--ink-secondary)]">
-                    {run.status === 'paused'
-                      ? '子代理已暂停，继续运行后会更新执行记录和结论。'
-                      : '子代理仍在执行，完成后会在这里沉淀结果。'}
-                  </div>
-                )}
-              </section>
-            )}
+            <RunStatusChip status={run.status} />
           </div>
+        </div>
+      </header>
+
+      <div className="min-w-0">
+        <section className="border-b border-[var(--border-panel)]">
+          <CollapsibleDetailRow
+            contentId={`subagent-task-${run.id}`}
+            label="任务目标"
+            summary={summarizeText(taskText)}
+            leading={
+              <span
+                aria-hidden="true"
+                className="h-1.5 w-1.5 rounded-full bg-[var(--ink-secondary)]"
+              />
+            }
+            open={isDetailRowOpen('task')}
+            onToggle={() => toggleDetailRow('task')}
+            previewKey={taskText}
+            previewLabel="任务目标详情，可滚动查看全文"
+            maxHeight="140px"
+          >
+            <div className="select-text">
+              <MarkdownBlocks content={taskText} />
+            </div>
+          </CollapsibleDetailRow>
         </section>
+
+        {run.steps.length > 0 && (
+          <section className="border-b border-[var(--border-panel)]">
+            <CollapsibleDetailRow
+              contentId={`subagent-steps-${run.id}`}
+              label="执行步骤"
+              summary={stepsSummary}
+              leading={<BranchForkIcon size={13} />}
+              open={isDetailRowOpen('steps')}
+              onToggle={() => toggleDetailRow('steps')}
+              previewKey={run.steps
+                .map((step) => `${step.id}:${step.status}:${step.label}`)
+                .join('\n')}
+              previewLabel="执行步骤详情，可滚动查看全部步骤"
+              maxHeight="224px"
+            >
+              <ol className="space-y-0.5">
+                {run.steps.map((step, index) => (
+                  <li
+                    key={step.id}
+                    title={step.label}
+                    className="flex h-8 min-w-0 items-center gap-2.5"
+                  >
+                    <span className="shrink-0">
+                      <StepStatusIcon
+                        status={step.status}
+                        runFailed={run.status === 'failed'}
+                      />
+                    </span>
+                    <span className="min-w-0 flex-1 select-text truncate">
+                      {step.label}
+                    </span>
+                    <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
+                      {String(index + 1).padStart(2, '0')}
+                    </span>
+                  </li>
+                ))}
+              </ol>
+            </CollapsibleDetailRow>
+          </section>
+        )}
+
+        {otherMessages.length > 0 && (
+          <section className="border-b border-[var(--border-panel)]">
+            <div className="flex h-10 items-center justify-between gap-2 px-4 @[560px]:px-5">
+              <h2 className="text-[11px] font-semibold text-[var(--ink-secondary)]">
+                运行记录
+              </h2>
+              <span className="font-mono text-[10px] tabular-nums text-[var(--ink-secondary)]">
+                {otherMessages.length}
+              </span>
+            </div>
+            {hiddenMessageCount > 0 && (
+              <button
+                type="button"
+                onClick={() => setShowAllMessages(true)}
+                className="flex h-8 w-full items-center gap-1.5 px-4 text-left text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-subtle)]/60 hover:text-[var(--ink-primary)] @[560px]:px-5"
+              >
+                <ChevronDownIcon size={11} />
+                展开更早的 {hiddenMessageCount} 条记录
+              </button>
+            )}
+            <div className="divide-y divide-[var(--border-hairline)] border-t border-[var(--border-hairline)]">
+              {visibleMessages.map((message) => {
+                const isQuestion = message.kind === 'question'
+                const label = getMessageLabel(message)
+                return (
+                  <CollapsibleDetailRow
+                    key={message.id}
+                    contentId={`subagent-message-${run.id}-${message.id}`}
+                    label={label}
+                    summary={summarizeText(message.content)}
+                    leading={
+                      <span
+                        aria-hidden="true"
+                        className={`h-1.5 w-1.5 rounded-full ${
+                          isQuestion
+                            ? 'bg-[var(--warning-border)]'
+                            : 'bg-[var(--border-control)]'
+                        }`}
+                      />
+                    }
+                    trailing={formatMessageTime(message.createdAt)}
+                    open={isDetailRowOpen(`message:${message.id}`)}
+                    onToggle={() => toggleDetailRow(`message:${message.id}`)}
+                    previewKey={message.content}
+                    previewLabel={`${label}详情，可滚动查看全文`}
+                    maxHeight="140px"
+                  >
+                    <div className="select-text">
+                      <MarkdownBlocks content={message.content} />
+                    </div>
+                  </CollapsibleDetailRow>
+                )
+              })}
+            </div>
+          </section>
+        )}
+
+        {(resultText || active || run.status === 'paused') && (
+          <section>
+            <CollapsibleDetailRow
+              contentId={`subagent-result-${run.id}`}
+              label={resultLabel}
+              summary={resultSummary}
+              leading={resultLeading}
+              open={isDetailRowOpen('result')}
+              onToggle={() => toggleDetailRow('result')}
+              previewKey={resultText || resultSummary}
+              previewLabel={`${resultLabel}详情，可滚动查看全文`}
+              maxHeight="140px"
+            >
+              {resultText ? (
+                <div className="select-text">
+                  <MarkdownBlocks content={resultText} />
+                </div>
+              ) : (
+                <span>
+                  {run.status === 'paused'
+                    ? '子代理已暂停，继续运行后会更新执行记录和结论。'
+                    : '子代理仍在执行，完成后会在这里沉淀结果。'}
+                </span>
+              )}
+            </CollapsibleDetailRow>
+          </section>
+        )}
       </div>
 
-      <footer className="mt-3 flex flex-wrap items-center gap-2 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-3 shadow-[var(--shadow-inline-card)]">
+      <footer className="flex flex-wrap items-center gap-2 px-4 py-3 @[560px]:px-5">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <div className="min-w-[64px]">
             <div className="text-[10.5px] text-[var(--ink-secondary)]">用时</div>
