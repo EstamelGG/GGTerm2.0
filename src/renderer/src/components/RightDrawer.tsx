@@ -1083,8 +1083,10 @@ export function RightDrawer({
     Record<string, string[]>
   >(() => loadMetricSelectionStore())
   const [metricHostPickerOpen, setMetricHostPickerOpen] = useState(false)
+  const [metricCardRowSpans, setMetricCardRowSpans] = useState<Record<string, number>>({})
   const samplingHostIdsRef = useRef<Set<string>>(new Set())
   const metricBackoffRef = useRef<Map<string, HostMetricsBackoffState>>(new Map())
+  const metricCardsGridRef = useRef<HTMLDivElement>(null)
 
   const metricSelectionKey = contextMode === 'asset' ? 'asset:dashboard' : sessionKey
   const defaultMetricHostIds = useMemo(
@@ -1121,6 +1123,52 @@ export function RightDrawer({
   useEffect(() => {
     if (!isOpen || activeTab?.kind !== 'metrics') setMetricHostPickerOpen(false)
   }, [activeTab?.kind, isOpen])
+
+  useLayoutEffect(() => {
+    if (!isOpen || activeTab?.kind !== 'metrics') return
+    const grid = metricCardsGridRef.current
+    if (!grid || visibleMetricHostIds.length === 0) {
+      setMetricCardRowSpans((prev) => (Object.keys(prev).length === 0 ? prev : {}))
+      return
+    }
+
+    const updateRowSpans = () => {
+      const cards = grid.querySelectorAll<HTMLElement>('[data-metric-host-id]')
+      const next: Record<string, number> = {}
+      for (const card of cards) {
+        const hostId = card.dataset.metricHostId
+        if (!hostId) continue
+        const marginBottom =
+          Number.parseFloat(window.getComputedStyle(card).marginBottom) || 0
+        const occupiedHeight = card.getBoundingClientRect().height + marginBottom
+        next[hostId] = Math.max(1, Math.ceil(occupiedHeight))
+      }
+      setMetricCardRowSpans((prev) => {
+        const nextEntries = Object.entries(next)
+        if (
+          nextEntries.length === Object.keys(prev).length &&
+          nextEntries.every(([hostId, span]) => prev[hostId] === span)
+        ) {
+          return prev
+        }
+        return next
+      })
+    }
+
+    updateRowSpans()
+    const observer = new ResizeObserver(updateRowSpans)
+    grid
+      .querySelectorAll<HTMLElement>('[data-metric-host-id]')
+      .forEach((card) => observer.observe(card))
+    return () => observer.disconnect()
+  }, [
+    activeTab?.kind,
+    contextMode,
+    isOpen,
+    metricSelectionKey,
+    visibleMetricHostIds.length,
+    visibleMetricHostIdsKey
+  ])
 
   const updateMetricSelection = useCallback(
     (updater: (current: string[]) => string[]) => {
@@ -2667,7 +2715,10 @@ export function RightDrawer({
                     </button>
                   </div>
                 ) : (
-                  <div className="grid grid-cols-1 items-start gap-2 @[540px]:grid-cols-2 @[900px]:grid-cols-3">
+                  <div
+                    ref={metricCardsGridRef}
+                    className="grid grid-flow-row-dense auto-rows-[1px] grid-cols-1 gap-x-1.5 @[540px]:grid-cols-2 @[900px]:grid-cols-3"
+                  >
                     {visibleMetricHosts.map((host) => {
                   const snapshot = metricsByHost[host.id]
                   const isSampling = samplingHostIds.has(host.id)
@@ -2723,7 +2774,11 @@ export function RightDrawer({
                   return (
                     <section
                       key={host.id}
-                      className="group @container rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 transition-colors duration-150 hover:border-[var(--accent)]/70"
+                      data-metric-host-id={host.id}
+                      style={{
+                        gridRowEnd: `span ${metricCardRowSpans[host.id] ?? 1}`
+                      }}
+                      className="group @container mb-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 transition-colors duration-150 hover:border-[var(--accent)]/70"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
