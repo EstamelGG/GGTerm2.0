@@ -1,0 +1,161 @@
+name: Manual desktop release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Release version without the v prefix, for example 2.1.0'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-v${{ inputs.version }}
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            platform: mac
+          - os: windows-latest
+            platform: windows
+    runs-on: ${{ matrix.os }}
+    steps:
+      - name: Validate version
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Version must be semver, without a leading v (example: 2.1.0)" >&2
+            exit 1
+          fi
+
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+
+      - name: Import Apple signing credentials
+        if: matrix.platform == 'mac'
+        shell: bash
+        env:
+          MAC_CERTIFICATE_BASE64: ${{ secrets.MAC_CERTIFICATE_BASE64 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          MAC_PROVISIONING_PROFILE_BASE64: ${{ secrets.MAC_PROVISIONING_PROFILE_BASE64 }}
+          MAC_SIGN_IDENTITY: ${{ secrets.MAC_SIGN_IDENTITY }}
+          MAC_TEAM_ID: ${{ secrets.MAC_TEAM_ID }}
+        run: |
+          for name in MAC_CERTIFICATE_BASE64 MAC_CERTIFICATE_PASSWORD MAC_PROVISIONING_PROFILE_BASE64 MAC_SIGN_IDENTITY MAC_TEAM_ID; do
+            if [[ -z "${!name}" ]]; then
+              echo "Missing repository secret: $name" >&2
+              exit 1
+            fi
+          done
+          umask 077
+          KEYCHAIN_PATH="$RUNNER_TEMP/ggterm-signing.keychain-db"
+          KEYCHAIN_PASSWORD="$(openssl rand -hex 32)"
+          echo "::add-mask::$KEYCHAIN_PASSWORD"
+          printf '%s' "$MAC_CERTIFICATE_BASE64" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          printf '%s' "$MAC_PROVISIONING_PROFILE_BASE64" | base64 --decode > "$RUNNER_TEMP/ggterm.provisionprofile"
+          security create-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$KEYCHAIN_PATH"
+          security unlock-keychain -p "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security import "$RUNNER_TEMP/certificate.p12" -P "$MAC_CERTIFICATE_PASSWORD" -A -k "$KEYCHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$KEYCHAIN_PASSWORD" "$KEYCHAIN_PATH"
+          security list-keychains -d user -s "$KEYCHAIN_PATH"
+          security default-keychain -d user -s "$KEYCHAIN_PATH"
+
+      - name: Build macOS ARM64 package
+        if: matrix.platform == 'mac'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          GGTERM_MAC_SIGN_IDENTITY: ${{ secrets.MAC_SIGN_IDENTITY }}
+          GGTERM_MAC_TEAM_ID: ${{ secrets.MAC_TEAM_ID }}
+          GGTERM_MAC_PROVISIONING_PROFILE: ${{ runner.temp }}/ggterm.provisionprofile
+        run: |
+          pnpm build
+          pnpm exec electron-builder --mac dir --arm64 --config.extraMetadata.version="$VERSION" -c.electronDist=node_modules/electron/dist -c.electronVersion=45.8.0
+          node scripts/patch-mac-uuid.mjs dist/mac-arm64/GGTerm2.app
+          node scripts/sign-mac-app.mjs dist/mac-arm64/GGTerm2.app
+          ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm2.app "dist/GGTerm2-$VERSION-arm64-mac.zip"
+
+      - name: Clean up Apple signing credentials
+        if: always() && matrix.platform == 'mac'
+        shell: bash
+        run: |
+          if [[ -f "$RUNNER_TEMP/ggterm-signing.keychain-db" ]]; then
+            security delete-keychain "$RUNNER_TEMP/ggterm-signing.keychain-db"
+          fi
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/ggterm.provisionprofile"
+
+      - name: Build Windows x64 installer
+        if: matrix.platform == 'windows'
+        shell: bash
+        env:
+          VERSION: ${{ inputs.version }}
+        run: |
+          pnpm build
+          pnpm exec electron-builder --win --x64 --config.extraMetadata.version="$VERSION"
+
+      - name: Upload macOS artifact
+        if: matrix.platform == 'mac'
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-arm64
+          path: dist/GGTerm2-${{ inputs.version }}-arm64-mac.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Upload Windows artifact
+        if: matrix.platform == 'windows'
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-x64
+          path: dist/GGTerm2-${{ inputs.version }}-x64-setup.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  release:
+    name: Create tag and GitHub Release
+    needs: build
+    permissions:
+      contents: write
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+      - name: Create release tag and publish assets
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ inputs.version }}
+          GH_REPO: ${{ github.repository }}
+        shell: bash
+        run: |
+          TAG="v$VERSION"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists" >&2
+            exit 1
+          fi
+          gh release create "$TAG" release-assets/macos-arm64/GGTerm2-"$VERSION"-arm64-mac.zip release-assets/windows-x64/GGTerm2-"$VERSION"-x64-setup.exe \
+            --target "$GITHUB_SHA" \
+            --title "GGTerm2 $TAG" \
+            --generate-notes
