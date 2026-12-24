@@ -15,6 +15,7 @@ export interface PersistedBrowserTabEntry {
 const TAB_TITLES: Record<DrawerTabKind, string> = {
   'new-tab': '新标签页',
   browser: '网页',
+  subagents: '子代理',
   'remote-shell': '远程 Shell',
   'local-shell': '本地 Shell',
   files: '资源目录',

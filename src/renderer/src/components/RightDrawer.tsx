@@ -26,9 +26,6 @@ import type {
 } from '@shared/types'
 import type {
   BrowserDownloadEntry,
-  ComposerPredictCancelInput,
-  ComposerPredictInput,
-  ComposerPredictResult,
   CreatePortForwardInput,
   PortForwardCloseResult,
   PortForwardCreateResult,
@@ -55,6 +52,7 @@ import {
   RefreshIcon,
   SearchIcon,
   SubAgentGlyph,
+  SubAgentTreeIcon,
   TerminalPromptIcon,
   VirtualCursorIcon
 } from './Icons'
@@ -74,7 +72,7 @@ import { ReadOnlyTerminal } from './ReadOnlyTerminal'
 import { closeShellPane } from '../state/shell-sessions'
 import { getBridge } from '../state/bridge'
 import { useNow } from '../hooks/useNow'
-import { SubAgentChat } from './SubAgentChat'
+import { SubAgentRunDetail, SubAgentRunList } from './SubAgentRunView'
 import { MetricsHostPickerModal } from './MetricsHostPickerModal'
 import { PortForwardPanel } from './PortForwardPanel'
 import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
@@ -197,14 +195,7 @@ interface RightDrawerProps {
   onBindRemoteShellHost: (tabId: string, hostId: string, title: string) => void
   onToggleFullscreen: () => void
   onCollapseDrawer: () => void
-  onSendSubAgentMessage: (
-    runId: string,
-    message: string
-  ) => Promise<{ ok: boolean; error?: string; run?: SubAgentRun }>
-  onPredictComposer: (input: ComposerPredictInput) => Promise<ComposerPredictResult>
-  onCancelComposerPrediction?: (
-    input: ComposerPredictCancelInput
-  ) => Promise<{ ok: boolean }> | void
+  onToggleSubAgentPause: (runId: string) => Promise<SubAgentRun | null>
   onAddLocalDir: () => void
   onAddLocalFiles: () => void
   onRemoveLocalDir: (dirPath: string) => void
@@ -218,6 +209,7 @@ const SESSION_TILES: Array<{
   title: string
   Icon: typeof TerminalPromptIcon
 }> = [
+  { kind: 'subagents', title: '子代理', Icon: SubAgentTreeIcon },
   { kind: 'remote-shell', title: '远程 Shell', Icon: HostNodeIcon },
   { kind: 'local-shell', title: '本地 Shell', Icon: TerminalPromptIcon },
   { kind: 'files', title: '资源目录', Icon: FolderIcon },
@@ -615,9 +607,7 @@ export function RightDrawer({
   onBindRemoteShellHost,
   onToggleFullscreen,
   onCollapseDrawer,
-  onSendSubAgentMessage,
-  onPredictComposer,
-  onCancelComposerPrediction,
+  onToggleSubAgentPause,
   onAddLocalDir,
   onAddLocalFiles,
   onRemoveLocalDir,
@@ -1409,6 +1399,7 @@ export function RightDrawer({
         : null
 
   const tileCounts: Partial<Record<Exclude<DrawerTabKind, 'new-tab'>, number>> = {
+    subagents: subAgents.length,
     files:
       contextMode === 'session'
         ? activeResourceAuthorizations.length
@@ -1640,6 +1631,7 @@ export function RightDrawer({
                     className="flex min-w-0 flex-1 items-center gap-1 text-left"
                   >
                     {tab.kind === 'new-tab' && <PlusIcon size={12} />}
+                    {tab.kind === 'subagents' && <SubAgentTreeIcon size={12} />}
                     {tab.kind === 'browser' && (
                       <BrowserTabFavicon
                         url={tab.faviconUrl}
@@ -1721,13 +1713,10 @@ export function RightDrawer({
       <div className="relative min-h-0 flex-1 overflow-hidden">
         {focusedSubAgent && (
           <div className="relative z-20 h-full min-h-0 bg-[var(--bg-canvas)]">
-            <SubAgentChat
-              runs={[focusedSubAgent]}
-              focusRunId={focusedSubAgent.id}
-              contextMode={contextMode}
-              onSendMessage={onSendSubAgentMessage}
-              onPredictComposer={onPredictComposer}
-              onCancelComposerPrediction={onCancelComposerPrediction}
+            <SubAgentRunDetail
+              key={focusedSubAgent.id}
+              run={focusedSubAgent}
+              onTogglePause={onToggleSubAgentPause}
             />
           </div>
         )}
@@ -1793,6 +1782,12 @@ export function RightDrawer({
                 : 'overflow-y-auto'
             }`}
           >
+        {activeTab?.kind === 'subagents' && (
+          <SubAgentRunList
+            runs={subAgents}
+            onOpenRun={(runId) => onOpenSubAgentConversation?.(runId)}
+          />
+        )}
         {activeTab?.kind === 'new-tab' && (
           <div className="mx-auto flex h-full max-w-[380px] flex-col justify-center px-5 pb-12">
             <form

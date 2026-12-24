@@ -56,6 +56,7 @@ export interface ScheduledTask {
 export type DrawerTabKind =
   | 'new-tab'
   | 'browser'
+  | 'subagents'
   | 'remote-shell'
   | 'local-shell'
   | 'files'

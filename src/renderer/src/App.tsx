@@ -552,12 +552,12 @@ export function App() {
       const targetId =
         subAgentId && scoped.some((run) => run.id === subAgentId)
           ? subAgentId
-          : scoped[0]?.id
-      if (!targetId) return
+          : null
       setFocusedSubAgentId(targetId)
+      openDrawerTab('subagents')
       setDrawerOpen(true)
     },
-    [activeThreadId, subAgents, setDrawerOpen]
+    [activeThreadId, openDrawerTab, setDrawerOpen, subAgents]
   )
   useEffect(() => {
     setFocusedSubAgentId(null)
@@ -2378,10 +2378,9 @@ export function App() {
     )
   }
 
-  const handleSendSubAgentMessage = async (runId: string, message: string) => {
-    const result = await bridge.sendSubAgentMessage({ runId, message })
-    if (result.ok && result.run) {
-      const updatedRun = result.run
+  const handleToggleSubAgentPause = async (runId: string) => {
+    const updatedRun = await bridge.toggleSubAgentPause(runId)
+    if (updatedRun) {
       setSubAgents((prev) => {
         const index = prev.findIndex((item) => item.id === updatedRun.id)
         if (index === -1) return [updatedRun, ...prev]
@@ -2390,7 +2389,7 @@ export function App() {
         return next
       })
     }
-    return result
+    return updatedRun
   }
 
   const activeMessages = activeThreadId ? messagesByThread[activeThreadId] ?? [] : []
@@ -2787,9 +2786,7 @@ export function App() {
                 setDrawerFullscreen(false)
                 setDrawerOpen(false)
               }}
-              onSendSubAgentMessage={handleSendSubAgentMessage}
-              onPredictComposer={(input) => bridge.predictComposer(input)}
-              onCancelComposerPrediction={(input) => bridge.cancelComposerPrediction(input)}
+              onToggleSubAgentPause={handleToggleSubAgentPause}
               onAddLocalDir={() => void handleAddLocalDirFromDrawer()}
               onAddLocalFiles={() => void handleAddLocalFilesFromDrawer()}
               onRemoveLocalDir={handleRemoveLocalDir}
