@@ -641,24 +641,59 @@ export class SubAgentManager {
               ...part,
               hostAlias: `[子代理:${session.run.title}] ${part.hostAlias}`
             })
+            const prefix = part.hostAlias ? `${part.hostAlias} · ` : ''
+            const stepId = `approval-${part.id}`
+            const existingIdx = session.run.steps.findIndex(
+              (item) => item.id === stepId
+            )
+            const nextStatus: SubAgentStep['status'] =
+              part.status === 'pending'
+                ? 'waiting'
+                : part.status === 'approved'
+                  ? 'running'
+                  : part.status === 'executed'
+                    ? 'done'
+                    : 'paused'
+            const label =
+              part.status === 'pending'
+                ? `等待人工审批：${part.command}`
+                : part.status === 'rejected'
+                  ? `已拒绝：${part.command}`
+                  : `${prefix}${part.command}`
+            const nextStep: SubAgentStep = {
+              id: stepId,
+              label,
+              status: nextStatus,
+              trace: { kind: 'approval', part: { ...part } }
+            }
+            const nextSteps = [...session.run.steps]
+            if (existingIdx >= 0) nextSteps[existingIdx] = nextStep
+            else nextSteps.push(nextStep)
+            if (nextSteps.length > MAX_STORED_STEPS) {
+              nextSteps.splice(0, nextSteps.length - MAX_STORED_STEPS)
+            }
             if (part.status === 'pending') {
               session.run = {
                 ...session.run,
                 status: 'waiting-approval',
+                steps: nextSteps,
                 updatedAt: Date.now()
               }
-              this.appendStep(session, {
-                label: `等待人工审批：${part.command}`,
-                status: 'waiting'
-              })
             } else if (session.run.status === 'waiting-approval') {
               session.run = {
                 ...session.run,
                 status: 'running',
+                steps: nextSteps,
                 updatedAt: Date.now()
               }
-              this.emitRun(session.run, session.parentCtx)
+            } else {
+              session.run = {
+                ...session.run,
+                steps: nextSteps,
+                updatedAt: Date.now()
+              }
             }
+            this.emitRun(session.run, session.parentCtx)
             return
           }
 
@@ -669,7 +704,12 @@ export class SubAgentManager {
               (item) => item.id === `exec-${part.id}`
             )
             const nextStatus: SubAgentStep['status'] =
-              part.status === 'running' ? 'running' : 'done'
+              part.status === 'running'
+                ? 'running'
+                : part.status === 'completed'
+                  ? 'done'
+                  : 'paused'
+            const trace = { kind: 'execution' as const, part: { ...part } }
             const nextSteps = [...session.run.steps]
             if (existingIdx >= 0) {
               nextSteps[existingIdx] = {
@@ -677,14 +717,18 @@ export class SubAgentManager {
                 label:
                   part.status === 'failed'
                     ? `${stepLabel}（失败）`
-                    : stepLabel,
-                status: nextStatus
+                    : part.status === 'cancelled'
+                      ? `${stepLabel}（已停止）`
+                      : stepLabel,
+                status: nextStatus,
+                trace
               }
             } else {
               nextSteps.push({
                 id: `exec-${part.id}`,
                 label: stepLabel,
-                status: nextStatus
+                status: nextStatus,
+                trace
               })
               if (nextSteps.length > MAX_STORED_STEPS) {
                 nextSteps.splice(0, nextSteps.length - MAX_STORED_STEPS)

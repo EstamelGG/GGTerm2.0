@@ -332,7 +332,26 @@ test('sensitive database fields are encrypted at rest and decrypt through the da
     modelId: 'model-1',
     modelLabel: secrets.subagentModelLabel,
     status: 'completed',
-    steps: [{ id: 'step-1', label: secrets.subagentStepLabel, status: 'done' }],
+    steps: [
+      {
+        id: 'step-1',
+        label: secrets.subagentStepLabel,
+        status: 'done',
+        trace: {
+          kind: 'execution',
+          part: {
+            id: 'part-exec-1',
+            type: 'execution-badge',
+            hostAlias: secrets.hostAlias,
+            command: secrets.execCommand,
+            status: 'completed',
+            resultSummary: '命令执行完成',
+            liveOutput: secrets.transcript,
+            exitCode: 0
+          }
+        }
+      }
+    ],
     resultSummary: secrets.subagentResult,
     messages: [
       {
@@ -449,6 +468,8 @@ test('sensitive database fields are encrypted at rest and decrypt through the da
   assert.equal(subagent.hostAlias, secrets.hostAlias)
   assert.equal(subagent.modelLabel, secrets.subagentModelLabel)
   assert.equal(subagent.steps[0].label, secrets.subagentStepLabel)
+  assert.equal(subagent.steps[0].trace?.part.command, secrets.execCommand)
+  assert.equal(subagent.steps[0].trace?.part.liveOutput, secrets.transcript)
   assert.equal(subagent.resultSummary, secrets.subagentResult)
   assert.equal(subagent.messages[0].content, secrets.subagentMessage)
 

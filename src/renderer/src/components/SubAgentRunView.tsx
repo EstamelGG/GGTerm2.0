@@ -20,6 +20,7 @@ import {
   SubAgentTreeIcon
 } from './Icons'
 import { MarkdownBlocks } from './MarkdownBlocks'
+import { ProcessTrace } from './ProcessTrace'
 import { StatusIcon } from './StatusIcon'
 import { Collapse } from './Collapse'
 import { useNow } from '../hooks/useNow'
@@ -33,6 +34,8 @@ interface SubAgentRunListProps {
 interface SubAgentRunDetailProps {
   run: SubAgentRun
   onTogglePause: (runId: string) => Promise<SubAgentRun | null>
+  onOpenAuditDrawer: (hostId?: string) => void
+  onOpenExecSessionView: (sessionId: string) => void
 }
 
 const STATUS_CHIP_CLASSES: Record<SubAgentRun['status'], string> = {
@@ -428,12 +431,16 @@ function StepTimelineList({
   entries,
   runFailed,
   expandedStepIds,
-  onToggleStep
+  onToggleStep,
+  onOpenAuditDrawer,
+  onOpenExecSessionView
 }: {
   entries: StepEntry[]
   runFailed: boolean
   expandedStepIds: ReadonlySet<string>
   onToggleStep: (stepId: string) => void
+  onOpenAuditDrawer: (hostId?: string) => void
+  onOpenExecSessionView: (sessionId: string) => void
 }) {
   const listRef = useRef<HTMLOListElement>(null)
   const [lastArcOffset, setLastArcOffset] = useState(9)
@@ -534,9 +541,20 @@ function StepTimelineList({
                   <span aria-hidden="true">·</span>
                   <span>{getStepStatusLabel(step.status, runFailed)}</span>
                 </div>
-                <p className="break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
-                  {step.label}
-                </p>
+                {step.trace ? (
+                  <div className="mt-1.5">
+                    <ProcessTrace
+                      entries={[step.trace]}
+                      defaultExpanded
+                      onOpenAuditDrawer={onOpenAuditDrawer}
+                      onOpenExecSessionView={onOpenExecSessionView}
+                    />
+                  </div>
+                ) : (
+                  <p className="break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
+                    {step.label}
+                  </p>
+                )}
               </div>
             </Collapse>
           </li>
@@ -546,7 +564,12 @@ function StepTimelineList({
   )
 }
 
-export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps) {
+export function SubAgentRunDetail({
+  run,
+  onTogglePause,
+  onOpenAuditDrawer,
+  onOpenExecSessionView
+}: SubAgentRunDetailProps) {
   const active = isSubAgentActive(run)
   const now = useNow(active ? 1_000 : 60_000)
   const [taskExpanded, setTaskExpanded] = useState(false)
@@ -746,6 +769,8 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
                     runFailed={run.status === 'failed'}
                     expandedStepIds={expandedStepIds}
                     onToggleStep={toggleStepDetails}
+                    onOpenAuditDrawer={onOpenAuditDrawer}
+                    onOpenExecSessionView={onOpenExecSessionView}
                   />
                 </VerticalScrollPreview>
               ) : (
@@ -754,6 +779,8 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
                   runFailed={run.status === 'failed'}
                   expandedStepIds={expandedStepIds}
                   onToggleStep={toggleStepDetails}
+                  onOpenAuditDrawer={onOpenAuditDrawer}
+                  onOpenExecSessionView={onOpenExecSessionView}
                 />
               )}
             </div>

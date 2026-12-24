@@ -484,7 +484,18 @@ export interface SubAgentStep {
   id: string
   label: string
   status: 'done' | 'running' | 'waiting' | 'paused'
+  trace?: SubAgentStepTrace
 }
+
+export type SubAgentStepTrace =
+  | {
+      kind: 'execution'
+      part: Extract<MessagePart, { type: 'execution-badge' }>
+    }
+  | {
+      kind: 'approval'
+      part: Extract<MessagePart, { type: 'approval-request' }>
+    }
 
 export interface SubAgentMessage {
   id: string

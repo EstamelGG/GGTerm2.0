@@ -254,6 +254,7 @@ const OUTPUT_PREVIEW_LINES_BELOW_COMMAND = 6
 interface ProcessTraceProps {
   entries: ProcessTraceEntry[]
   category?: ProcessCategory
+  defaultExpanded?: boolean
   onOpenAuditDrawer: (hostId?: string) => void
   onOpenExecSessionView: (sessionId: string) => void
 }
@@ -424,15 +425,17 @@ function getExitCode(entry: ProcessTraceEntry): number | undefined {
 function ProcessEntryRow({
   entry,
   category,
+  defaultExpanded,
   onOpenAuditDrawer,
   onOpenExecSessionView
 }: {
   entry: ProcessTraceEntry
   category: ProcessCategory
+  defaultExpanded: boolean
   onOpenAuditDrawer: (hostId?: string) => void
   onOpenExecSessionView: (sessionId: string) => void
 }) {
-  const [expanded, setExpanded] = useState(false)
+  const [expanded, setExpanded] = useState(defaultExpanded)
   const [now, setNow] = useState(() => Date.now())
   const [outputFade, setOutputFade] = useState({ top: false, bottom: false })
   const [outputHScroll, setOutputHScroll] = useState({
@@ -938,6 +941,7 @@ function ProcessEntryRow({
 
 export function ProcessTrace({
   entries,
+  defaultExpanded = false,
   onOpenAuditDrawer,
   onOpenExecSessionView
 }: ProcessTraceProps) {
@@ -948,6 +952,7 @@ export function ProcessTrace({
           key={entry.part.id}
           entry={entry}
           category={getProcessCategory(entry)}
+          defaultExpanded={defaultExpanded}
           onOpenAuditDrawer={onOpenAuditDrawer}
           onOpenExecSessionView={onOpenExecSessionView}
         />

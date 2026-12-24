@@ -1826,6 +1826,8 @@ export function RightDrawer({
               <SubAgentRunDetail
                 run={exitingSubagentPane.run}
                 onTogglePause={async () => null}
+                onOpenAuditDrawer={() => {}}
+                onOpenExecSessionView={() => {}}
               />
             )}
           </div>
@@ -1841,6 +1843,11 @@ export function RightDrawer({
               key={focusedSubAgent.id}
               run={focusedSubAgent}
               onTogglePause={onToggleSubAgentPause}
+              onOpenAuditDrawer={() => {
+                onCloseSubAgentConversation?.()
+                onOpenToolInTab('audit')
+              }}
+              onOpenExecSessionView={onOpenExecSessionView}
             />
           </div>
         )}
