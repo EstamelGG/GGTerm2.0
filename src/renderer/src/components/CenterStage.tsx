@@ -1718,18 +1718,18 @@ export function CenterStage({
       <header className={`app-drag-region relative flex shrink-0 items-center justify-between px-2.5 @[440px]:px-3.5 ${
         integratedTitleBar ? 'mac-pane-title h-10 gap-2' : 'h-11'
       } ${drawerCollapsed ? '' : 'border-b border-[var(--border-panel)]'}`}>
-        <div className="flex min-w-0 items-center gap-1.5">
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
           {sidebarCollapsed && !integratedTitleBar && (
             <SidebarExpandButton onClick={onExpandSidebar} />
           )}
 
-          <div className="flex min-w-0 items-center gap-1 px-1 text-[14.5px] font-semibold text-[var(--ink-primary)]">
+          <div className="flex min-w-0 flex-1 items-center gap-1 px-1 text-[14.5px] font-semibold text-[var(--ink-primary)]">
             {activeProject && activeThread && (
               <span className="hidden max-w-[45%] shrink-0 truncate font-normal text-[var(--ink-secondary)] @[500px]:inline">
                 {activeProject.name} /
               </span>
             )}
-            <span className="truncate">{headerTitle}</span>
+            <span className="min-w-0 flex-1 truncate" title={headerTitle}>{headerTitle}</span>
           </div>
 
           {canOfferSaveAsProject && (
