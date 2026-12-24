@@ -85,21 +85,43 @@ function getAuditStatusColor(entry: AuditLogEntry): string {
 function SummarySection({
   title,
   count,
+  collapsed,
+  onToggleCollapsed,
   children
 }: {
   title: string
   count: number
+  collapsed: boolean
+  onToggleCollapsed: () => void
   children: ReactNode
 }) {
   return (
     <section className="py-3 first:pt-0 last:pb-0">
-      <div className="flex items-center justify-between px-1.5 pb-1">
-        <h3 className="text-[13.5px] font-semibold text-[var(--ink-secondary)]">{title}</h3>
-        <span className="font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
+      <button
+        type="button"
+        aria-expanded={!collapsed}
+        onClick={onToggleCollapsed}
+        title={collapsed ? `展开${title}` : `收起${title}`}
+        className="mb-0.5 flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-0.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+      >
+        <span className="inline-flex min-w-0 items-center gap-1">
+          <ChevronDownIcon
+            size={11}
+            className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ${
+              collapsed ? '-rotate-90' : 'rotate-0'
+            }`}
+          />
+          <span className="truncate text-[13.5px] font-semibold text-[var(--ink-secondary)]">
+            {title}
+          </span>
+        </span>
+        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
           {count}
         </span>
-      </div>
-      <div className="space-y-0.5">{children}</div>
+      </button>
+      <Collapse open={!collapsed} lightweight unmountWhenClosed durationMs={180}>
+        <div className="space-y-0.5">{children}</div>
+      </Collapse>
     </section>
   )
 }
@@ -192,6 +214,9 @@ export function SessionSummaryButton({
   const [expandedSummarySections, setExpandedSummarySections] = useState<Set<string>>(
     () => new Set()
   )
+  const [collapsedSummarySections, setCollapsedSummarySections] = useState<Set<string>>(
+    () => new Set()
+  )
   const rootRef = useRef<HTMLDivElement>(null)
   const panelId = useId()
 
@@ -204,11 +229,21 @@ export function SessionSummaryButton({
   useEffect(() => {
     if (!open) {
       setExpandedSummarySections((prev) => (prev.size === 0 ? prev : new Set()))
+      setCollapsedSummarySections((prev) => (prev.size === 0 ? prev : new Set()))
     }
   }, [open])
 
   const toggleSummarySection = (sectionKey: string) => {
     setExpandedSummarySections((prev) => {
+      const next = new Set(prev)
+      if (next.has(sectionKey)) next.delete(sectionKey)
+      else next.add(sectionKey)
+      return next
+    })
+  }
+
+  const toggleSummarySectionCollapsed = (sectionKey: string) => {
+    setCollapsedSummarySections((prev) => {
       const next = new Set(prev)
       if (next.has(sectionKey)) next.delete(sectionKey)
       else next.add(sectionKey)
@@ -414,7 +449,12 @@ export function SessionSummaryButton({
         ) : (
           <div className="max-h-[min(420px,calc(100dvh-120px))] divide-y divide-[var(--border-hairline)] overflow-y-auto pr-0.5">
             {summary.hosts.length > 0 && (
-              <SummarySection title="主机" count={summary.hosts.length}>
+              <SummarySection
+                title="主机"
+                count={summary.hosts.length}
+                collapsed={collapsedSummarySections.has('hosts')}
+                onToggleCollapsed={() => toggleSummarySectionCollapsed('hosts')}
+              >
                 <SummaryItemList
                   items={summary.hosts}
                   getKey={(host) => host.id}
@@ -461,7 +501,12 @@ export function SessionSummaryButton({
             )}
 
             {summary.pages.length > 0 && (
-              <SummarySection title="网页" count={summary.pages.length}>
+              <SummarySection
+                title="网页"
+                count={summary.pages.length}
+                collapsed={collapsedSummarySections.has('pages')}
+                onToggleCollapsed={() => toggleSummarySectionCollapsed('pages')}
+              >
                 <SummaryItemList
                   items={summary.pages}
                   getKey={(page) => page.url}
@@ -494,7 +539,12 @@ export function SessionSummaryButton({
             )}
 
             {summary.localDirs.length > 0 && (
-              <SummarySection title="本地目录" count={summary.localDirs.length}>
+              <SummarySection
+                title="本地目录"
+                count={summary.localDirs.length}
+                collapsed={collapsedSummarySections.has('local-dirs')}
+                onToggleCollapsed={() => toggleSummarySectionCollapsed('local-dirs')}
+              >
                 <SummaryItemList
                   items={summary.localDirs}
                   getKey={(dir) => dir}
@@ -519,7 +569,12 @@ export function SessionSummaryButton({
             )}
 
             {summary.localFiles.length > 0 && (
-              <SummarySection title="本地文件" count={summary.localFiles.length}>
+              <SummarySection
+                title="本地文件"
+                count={summary.localFiles.length}
+                collapsed={collapsedSummarySections.has('local-files')}
+                onToggleCollapsed={() => toggleSummarySectionCollapsed('local-files')}
+              >
                 <SummaryItemList
                   items={summary.localFiles}
                   getKey={(file) => file}
@@ -544,7 +599,12 @@ export function SessionSummaryButton({
             )}
 
             {summary.subAgents.length > 0 && (
-              <SummarySection title="子代理" count={summary.subAgents.length}>
+              <SummarySection
+                title="子代理"
+                count={summary.subAgents.length}
+                collapsed={collapsedSummarySections.has('sub-agents')}
+                onToggleCollapsed={() => toggleSummarySectionCollapsed('sub-agents')}
+              >
                 <SummaryItemList
                   items={summary.subAgents}
                   getKey={(run) => run.id}
@@ -574,7 +634,12 @@ export function SessionSummaryButton({
             )}
 
             {hasActivity && (
-              <SummarySection title="动态" count={summary.commandCount}>
+              <SummarySection
+                title="动态"
+                count={summary.commandCount}
+                collapsed={collapsedSummarySections.has('commands')}
+                onToggleCollapsed={() => toggleSummarySectionCollapsed('commands')}
+              >
                 <SummaryItemList
                   items={summary.commands}
                   getKey={(entry) => entry.id}
