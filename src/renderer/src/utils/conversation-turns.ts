@@ -6,6 +6,11 @@ export interface ConversationTurn {
   messages: ChatMessage[]
 }
 
+export interface ConversationTurnPreview {
+  question: string
+  answer: string
+}
+
 function getMessageText(message: ChatMessage): string {
   const text = message.parts
     .filter((part): part is Extract<MessagePart, { type: 'text' }> => part.type === 'text')
@@ -24,7 +29,7 @@ function getMessageText(message: ChatMessage): string {
   return ''
 }
 
-export function buildTurnPreview(messages: readonly ChatMessage[]): string {
+export function buildTurnPreview(messages: readonly ChatMessage[]): ConversationTurnPreview {
   const userText = messages
     .filter((message) => message.role === 'user')
     .map(getMessageText)
@@ -35,7 +40,18 @@ export function buildTurnPreview(messages: readonly ChatMessage[]): string {
     .map(getMessageText)
     .filter(Boolean)
     .join('\n\n')
-  return [userText, assistantText].filter(Boolean).join('\n\n').slice(0, 800).trim()
+  const questionLines = userText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter(Boolean)
+  const firstQuestionLine = questionLines[0]?.slice(0, 800) ?? ''
+  return {
+    question:
+      firstQuestionLine && questionLines.length > 1
+        ? `${firstQuestionLine}…`
+        : firstQuestionLine,
+    answer: assistantText.slice(0, 800).trim()
+  }
 }
 
 export function buildConversationTurns(messages: readonly ChatMessage[]): ConversationTurn[] {

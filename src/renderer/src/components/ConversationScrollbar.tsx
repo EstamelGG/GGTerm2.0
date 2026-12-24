@@ -81,7 +81,10 @@ export function ConversationScrollbar({
     railHeight > 192
       ? Math.min(railHeight - 96, Math.max(96, hoveredCenter))
       : hoveredCenter
-  const hoveredPreview = hoveredTurn ? buildTurnPreview(hoveredTurn.messages) : ''
+  const hoveredPreview = hoveredTurn
+    ? buildTurnPreview(hoveredTurn.messages)
+    : { question: '', answer: '' }
+  const hasHoveredPreview = Boolean(hoveredPreview.question || hoveredPreview.answer)
 
   return (
     <div
@@ -142,7 +145,7 @@ export function ConversationScrollbar({
           )
         })}
 
-        {hoveredTurn && hoveredPreview && (
+        {hoveredTurn && hasHoveredPreview && (
           <div
             className="pointer-events-none absolute left-full z-30 ml-2 w-[320px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[13.5px] leading-[21px] text-[var(--ink-primary)]"
             style={{
@@ -151,9 +154,20 @@ export function ConversationScrollbar({
               boxShadow: 'var(--shadow-popover)'
             }}
           >
-            <div className="conversation-minimap-preview text-[var(--ink-secondary)]">
-              {hoveredPreview}
-            </div>
+            {hoveredPreview.question && (
+              <div className="truncate text-[var(--ink-primary)]">
+                {hoveredPreview.question}
+              </div>
+            )}
+            {hoveredPreview.answer && (
+              <div
+                className={`conversation-minimap-preview text-[var(--ink-secondary)] ${
+                  hoveredPreview.question ? 'mt-2' : ''
+                }`}
+              >
+                {hoveredPreview.answer}
+              </div>
+            )}
           </div>
         )}
       </div>
