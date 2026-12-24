@@ -105,6 +105,8 @@ test('parses Linux cold-start metrics including per-core CPU, memory breakdown, 
   assert.equal(snapshot.uptime, '12天 4小时')
   assert.deepEqual(snapshot.cpuSeries, [40])
   assert.deepEqual(snapshot.memorySeries, [75])
+  assert.deepEqual(snapshot.diskReadSeries, [2])
+  assert.deepEqual(snapshot.diskWriteSeries, [1])
   assert.equal(nextCounters.cpuCoreCounters?.length, 2)
 })
 
@@ -161,6 +163,8 @@ test('computes warm-start deltas from previous counters and appends rolling seri
   assert.deepEqual(second.snapshot.memorySeries, [40, 50])
   assert.deepEqual(second.snapshot.networkRxSeries, [0, 1])
   assert.deepEqual(second.snapshot.networkTxSeries, [0, 0.5])
+  assert.deepEqual(second.snapshot.diskReadSeries, [0, 2])
+  assert.deepEqual(second.snapshot.diskWriteSeries, [0, 1])
 })
 
 test('builds cold vs warm probe commands and formats uptime cleanly', () => {

@@ -628,6 +628,8 @@ export interface HostMetricSnapshot {
   memorySeries: number[]
   networkRxSeries?: number[]
   networkTxSeries?: number[]
+  diskReadSeries?: number[]
+  diskWriteSeries?: number[]
 }
 
 export type ContextWindowSource =

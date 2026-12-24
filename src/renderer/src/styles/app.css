@@ -1234,6 +1234,21 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   }
 }
 
+.metric-trend-chart-enter {
+  animation: ggterm-metric-trend-chart-enter 180ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+@keyframes ggterm-metric-trend-chart-enter {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
 @keyframes ggterm-user-message-enter {
   0% {
     opacity: 0;
@@ -1382,6 +1397,7 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   .lightweight-dialog-overlay,
   .lightweight-dialog-panel,
   .metric-details-expand,
+  .metric-trend-chart-enter,
   .user-message-enter,
   .topology-fullscreen-enter,
   .topology-fullscreen-exit,
@@ -1418,6 +1434,7 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
 :root[data-reduce-motion='true'] .lightweight-dialog-overlay,
 :root[data-reduce-motion='true'] .lightweight-dialog-panel,
 :root[data-reduce-motion='true'] .metric-details-expand,
+:root[data-reduce-motion='true'] .metric-trend-chart-enter,
 :root[data-reduce-motion='true'] .user-message-enter,
 :root[data-reduce-motion='true'] .topology-fullscreen-enter,
 :root[data-reduce-motion='true'] .topology-fullscreen-exit,

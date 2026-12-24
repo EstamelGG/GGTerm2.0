@@ -8,8 +8,7 @@ import type {
 } from '@shared/types'
 import type { SshManager, SshSftpOptions } from './ssh-manager'
 
-const MAX_SERIES_POINTS = 24
-const MAX_NET_SERIES_POINTS = 120
+const MAX_TREND_SERIES_POINTS = 120
 const COUNTER_FRESH_WINDOW_MS = 30_000
 const COLD_START_DELAY_SEC = 0.3
 const GPU_PROCESS_LIMIT = 5
@@ -32,6 +31,8 @@ export interface PreviousHostCounters {
   memorySeries: number[]
   networkRxSeries: number[]
   networkTxSeries: number[]
+  diskReadSeries: number[]
+  diskWriteSeries: number[]
   lastSnapshot?: HostMetricSnapshot
 }
 
@@ -766,14 +767,26 @@ export function parseHostMetricsOutput(
   const sysInfo = parseSysInfo(sections.SYS)
   const { interfaces: networkInterfaces, ipAddresses } = parseNetworkInterfaces(sections.IP)
 
-  const cpuSeries = [...(previous?.cpuSeries ?? []), cpuPercent].slice(-MAX_SERIES_POINTS)
-  const memorySeries = [...(previous?.memorySeries ?? []), memory.percent].slice(-MAX_SERIES_POINTS)
+  const cpuSeries = [...(previous?.cpuSeries ?? []), cpuPercent].slice(
+    -MAX_TREND_SERIES_POINTS
+  )
+  const memorySeries = [...(previous?.memorySeries ?? []), memory.percent].slice(
+    -MAX_TREND_SERIES_POINTS
+  )
   const networkRxSeries = [...(previous?.networkRxSeries ?? []), networkRxMBps].slice(
-    -MAX_NET_SERIES_POINTS
+    -MAX_TREND_SERIES_POINTS
   )
   const networkTxSeries = [...(previous?.networkTxSeries ?? []), networkTxMBps].slice(
-    -MAX_NET_SERIES_POINTS
+    -MAX_TREND_SERIES_POINTS
   )
+  const diskReadSeries = [
+    ...(previous?.diskReadSeries ?? []),
+    diskReadMBps ?? 0
+  ].slice(-MAX_TREND_SERIES_POINTS)
+  const diskWriteSeries = [
+    ...(previous?.diskWriteSeries ?? []),
+    diskWriteMBps ?? 0
+  ].slice(-MAX_TREND_SERIES_POINTS)
 
   const snapshot: HostMetricSnapshot = {
     hostId: host.id,
@@ -806,7 +819,9 @@ export function parseHostMetricsOutput(
     cpuSeries,
     memorySeries,
     networkRxSeries,
-    networkTxSeries
+    networkTxSeries,
+    diskReadSeries,
+    diskWriteSeries
   }
 
   return {
@@ -821,6 +836,8 @@ export function parseHostMetricsOutput(
       memorySeries,
       networkRxSeries,
       networkTxSeries,
+      diskReadSeries,
+      diskWriteSeries,
       lastSnapshot: snapshot
     }
   }

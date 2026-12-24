@@ -264,7 +264,7 @@ const TAB_GAP = 2
 const TAB_CLOSE_ANIMATION_MS = 180
 const METRIC_CARD_REMOVE_ANIMATION_MS = 220
 
-const NET_CHART_SLOTS = 120
+const METRIC_TREND_SLOTS = 120
 const EMPTY_METRIC_HOST_SELECTION: string[] = []
 
 function BrowserTabFavicon({
@@ -439,6 +439,269 @@ function getRingColor(percent: number, baseColor: string): string {
   if (percent >= 92) return '#ef4444'
   if (percent >= 80 && baseColor !== METRIC_RED) return METRIC_AMBER
   return baseColor
+}
+
+type MetricTrendMode = 'performance' | 'network' | 'disk'
+
+const METRIC_TREND_OPTIONS: Array<{
+  id: MetricTrendMode
+  label: string
+  title: string
+}> = [
+  { id: 'performance', label: '性能', title: 'CPU 与内存使用率' },
+  { id: 'network', label: '网络', title: '网络上下行速率' },
+  { id: 'disk', label: '磁盘', title: '磁盘读写速率' }
+]
+
+function MetricTrendChart({
+  hostId,
+  hostAlias,
+  snapshot
+}: {
+  hostId: string
+  hostAlias: string
+  snapshot: HostMetricSnapshot
+}) {
+  const [mode, setMode] = useState<MetricTrendMode>('performance')
+  const networkRx = snapshot.networkRxMBps ?? snapshot.networkMBps
+  const networkTx = snapshot.networkTxMBps
+  const netRxSeries =
+    snapshot.networkRxSeries ?? (networkRx !== undefined ? [networkRx] : [])
+  const netTxSeries =
+    snapshot.networkTxSeries ?? (networkTx !== undefined ? [networkTx] : [])
+  const diskReadSeries =
+    snapshot.diskReadSeries ??
+    (snapshot.diskReadMBps !== undefined ? [snapshot.diskReadMBps] : [])
+  const diskWriteSeries =
+    snapshot.diskWriteSeries ??
+    (snapshot.diskWriteMBps !== undefined ? [snapshot.diskWriteMBps] : [])
+
+  const primarySeries =
+    mode === 'performance'
+      ? snapshot.cpuSeries
+      : mode === 'network'
+        ? netRxSeries
+        : diskReadSeries
+  const secondarySeries =
+    mode === 'performance'
+      ? snapshot.memorySeries
+      : mode === 'network'
+        ? netTxSeries
+        : diskWriteSeries
+  const hasData = primarySeries.length > 0 || secondarySeries.length > 0
+  const rawPeak = Math.max(0, ...primarySeries, ...secondarySeries)
+  const scaleMax =
+    mode === 'performance' ? 100 : Math.max(0.05, rawPeak * 1.15)
+  const peakLabel = hasData
+    ? mode === 'performance'
+      ? `${Math.round(rawPeak)}%`
+      : formatThroughput(rawPeak)
+    : '--'
+  const ariaLabel =
+    mode === 'performance'
+      ? `${hostAlias} CPU 与内存使用率趋势图`
+      : mode === 'network'
+        ? `${hostAlias} 网络上下行速率趋势图`
+        : `${hostAlias} 磁盘读写速率趋势图`
+
+  const safeHostKey = hostId.replace(/[^a-zA-Z0-9_-]/g, '')
+  const primaryGradientId = `metric-primary-${safeHostKey}-${mode}`
+  const secondaryGradientId = `metric-secondary-${safeHostKey}-${mode}`
+  const primaryLegend =
+    mode === 'performance'
+      ? { label: 'CPU', value: `${snapshot.cpuPercent}%` }
+      : mode === 'network'
+        ? { label: '下行', value: formatThroughput(networkRx) }
+        : { label: '读', value: formatThroughput(snapshot.diskReadMBps) }
+  const secondaryLegend =
+    mode === 'performance'
+      ? { label: '内存', value: `${snapshot.memoryPercent}%` }
+      : mode === 'network'
+        ? { label: '上行', value: formatThroughput(networkTx) }
+        : { label: '写', value: formatThroughput(snapshot.diskWriteMBps) }
+
+  return (
+    <div className="metric-inset mt-1.5 overflow-hidden rounded-lg px-2 pb-1 pt-1">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--ink-secondary)]">
+        <div className="flex items-center gap-2.5">
+          {mode === 'network' ? (
+            <>
+              <span className="inline-flex items-center gap-1">
+                <ArrowUpIcon
+                  size={9}
+                  className="rotate-180"
+                  style={{ color: METRIC_GREEN }}
+                />
+                <span>{primaryLegend.label}</span>
+                <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                  {primaryLegend.value}
+                </span>
+              </span>
+              <span className="inline-flex items-center gap-1">
+                <ArrowUpIcon size={9} style={{ color: METRIC_RED }} />
+                <span>{secondaryLegend.label}</span>
+                <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                  {secondaryLegend.value}
+                </span>
+              </span>
+            </>
+          ) : (
+            [
+              { ...primaryLegend, color: METRIC_GREEN },
+              { ...secondaryLegend, color: METRIC_RED }
+            ].map((item) => (
+              <span key={item.label} className="inline-flex items-center gap-1">
+                <span
+                  aria-hidden="true"
+                  className="h-[2px] w-2.5 rounded-full"
+                  style={{ backgroundColor: item.color }}
+                />
+                <span>{item.label}</span>
+                <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                  {item.value}
+                </span>
+              </span>
+            ))
+          )}
+        </div>
+        <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
+          10m · 峰值 {peakLabel}
+        </span>
+      </div>
+
+      <div className="mt-0.5 flex items-stretch gap-2">
+        <div
+          key={`${safeHostKey}-${mode}`}
+          className="metric-trend-chart-enter min-w-0 flex-1"
+        >
+          {hasData ? (
+            <svg
+              viewBox="0 0 280 58"
+              preserveAspectRatio="none"
+              className="block h-[58px] w-full"
+              role="img"
+              aria-label={ariaLabel}
+            >
+              <defs>
+                <linearGradient
+                  id={primaryGradientId}
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="1"
+                >
+                  <stop offset="0%" stopColor={METRIC_GREEN} stopOpacity="0.22" />
+                  <stop offset="100%" stopColor={METRIC_GREEN} stopOpacity="0" />
+                </linearGradient>
+                <linearGradient
+                  id={secondaryGradientId}
+                  x1="0"
+                  y1="0"
+                  x2="0"
+                  y2="1"
+                >
+                  <stop offset="0%" stopColor={METRIC_RED} stopOpacity="0.16" />
+                  <stop offset="100%" stopColor={METRIC_RED} stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              {[14, 29, 44].map((y) => (
+                <line
+                  key={y}
+                  x1="0"
+                  y1={y}
+                  x2="280"
+                  y2={y}
+                  stroke="var(--border-hairline)"
+                  strokeWidth="1"
+                  strokeDasharray="2 3"
+                  vectorEffect="non-scaling-stroke"
+                />
+              ))}
+              <path
+                d={buildSparkAreaPath(
+                  secondarySeries,
+                  280,
+                  58,
+                  scaleMax,
+                  METRIC_TREND_SLOTS
+                )}
+                fill={`url(#${secondaryGradientId})`}
+              />
+              <path
+                d={buildSparkAreaPath(
+                  primarySeries,
+                  280,
+                  58,
+                  scaleMax,
+                  METRIC_TREND_SLOTS
+                )}
+                fill={`url(#${primaryGradientId})`}
+              />
+              <path
+                d={buildSparkPath(
+                  secondarySeries,
+                  280,
+                  58,
+                  scaleMax,
+                  METRIC_TREND_SLOTS
+                )}
+                fill="none"
+                stroke={METRIC_RED}
+                strokeWidth="1.45"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
+              <path
+                d={buildSparkPath(
+                  primarySeries,
+                  280,
+                  58,
+                  scaleMax,
+                  METRIC_TREND_SLOTS
+                )}
+                fill="none"
+                stroke={METRIC_GREEN}
+                strokeWidth="1.65"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                vectorEffect="non-scaling-stroke"
+              />
+            </svg>
+          ) : (
+            <div className="flex h-[58px] items-center justify-center rounded-md border border-dashed border-[var(--border-hairline)] text-[10.5px] text-[var(--ink-secondary)]">
+              暂无磁盘读写采样
+            </div>
+          )}
+        </div>
+        <div
+          role="group"
+          aria-label="趋势指标"
+          className="flex shrink-0 flex-col justify-between gap-0.5 border-l border-[var(--border-hairline)] pl-1.5"
+        >
+          {METRIC_TREND_OPTIONS.map((option) => {
+            const selected = mode === option.id
+            return (
+              <button
+                key={option.id}
+                type="button"
+                aria-pressed={selected}
+                title={option.title}
+                onClick={() => setMode(option.id)}
+                className={`inline-flex h-[18px] w-10 items-center justify-center rounded-md border px-1 text-[10px] font-medium transition-[color,background-color,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                  selected
+                    ? 'border-[var(--accent)]/25 bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                    : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
+                }`}
+              >
+                {option.label}
+              </button>
+            )
+          })}
+        </div>
+      </div>
+    </div>
+  )
 }
 
 function MetricRingGauge({
@@ -2922,17 +3185,8 @@ export function RightDrawer({
                   ]
                     .filter(Boolean)
                     .join(' · ')
-                  const networkRx = snapshot?.networkRxMBps ?? snapshot?.networkMBps
-                  const networkTx = snapshot?.networkTxMBps
-                  const netRxSeries = snapshot?.networkRxSeries ?? (networkRx !== undefined ? [networkRx] : [])
-                  const netTxSeries = snapshot?.networkTxSeries ?? (networkTx !== undefined ? [networkTx] : [])
-                  const netPeakMBps = Math.max(0, ...netRxSeries, ...netTxSeries)
-                  const netScaleMax = Math.max(0.05, netPeakMBps * 1.15)
                   const hasGpu = snapshot?.gpuPercent !== undefined
                   const gpuDevices = snapshot?.gpuDevices ?? []
-                  const safeHostKey = host.id.replace(/[^a-zA-Z0-9_-]/g, '')
-                  const netRxGradientId = `net-rx-area-${safeHostKey}`
-                  const netTxGradientId = `net-tx-area-${safeHostKey}`
                   const rootPart =
                     snapshot?.diskPartitions?.find((p) => p.mount === '/') ??
                     snapshot?.diskPartitions?.[0]
@@ -3226,115 +3480,11 @@ export function RightDrawer({
                             </div>
                           )}
 
-                          <div className="metric-inset mt-1.5 overflow-hidden rounded-lg px-2 pb-1 pt-1">
-                            <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--ink-secondary)]">
-                              <div className="flex items-center gap-2.5">
-                                <span className="inline-flex items-center gap-1">
-                                  <ArrowUpIcon
-                                    size={9}
-                                    className="rotate-180"
-                                    style={{ color: METRIC_GREEN }}
-                                  />
-                                  <span>下行</span>
-                                  <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
-                                    {formatThroughput(networkRx)}
-                                  </span>
-                                </span>
-                                <span className="inline-flex items-center gap-1">
-                                  <ArrowUpIcon size={9} style={{ color: METRIC_RED }} />
-                                  <span>上行</span>
-                                  <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
-                                    {formatThroughput(networkTx)}
-                                  </span>
-                                </span>
-                              </div>
-                              <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
-                                10m · 峰值 {formatThroughput(netPeakMBps)}
-                              </span>
-                            </div>
-
-                            <svg
-                              viewBox="0 0 280 40"
-                              preserveAspectRatio="none"
-                              className="mt-0.5 block h-[40px] w-full"
-                              role="img"
-                              aria-label={`${host.alias} 网络上下行速率趋势图`}
-                            >
-                              <defs>
-                                <linearGradient id={netRxGradientId} x1="0" y1="0" x2="0" y2="1">
-                                  <stop offset="0%" stopColor={METRIC_GREEN} stopOpacity="0.22" />
-                                  <stop offset="100%" stopColor={METRIC_GREEN} stopOpacity="0" />
-                                </linearGradient>
-                                <linearGradient id={netTxGradientId} x1="0" y1="0" x2="0" y2="1">
-                                  <stop offset="0%" stopColor={METRIC_RED} stopOpacity="0.16" />
-                                  <stop offset="100%" stopColor={METRIC_RED} stopOpacity="0" />
-                                </linearGradient>
-                              </defs>
-                              {[10, 20, 30].map((y) => (
-                                <line
-                                  key={y}
-                                  x1="0"
-                                  y1={y}
-                                  x2="280"
-                                  y2={y}
-                                  stroke="var(--border-hairline)"
-                                  strokeWidth="1"
-                                  strokeDasharray="2 3"
-                                  vectorEffect="non-scaling-stroke"
-                                />
-                              ))}
-                              <path
-                                d={buildSparkAreaPath(
-                                  netTxSeries,
-                                  280,
-                                  40,
-                                  netScaleMax,
-                                  NET_CHART_SLOTS
-                                )}
-                                fill={`url(#${netTxGradientId})`}
-                              />
-                              <path
-                                d={buildSparkAreaPath(
-                                  netRxSeries,
-                                  280,
-                                  40,
-                                  netScaleMax,
-                                  NET_CHART_SLOTS
-                                )}
-                                fill={`url(#${netRxGradientId})`}
-                              />
-                              <path
-                                d={buildSparkPath(
-                                  netTxSeries,
-                                  280,
-                                  40,
-                                  netScaleMax,
-                                  NET_CHART_SLOTS
-                                )}
-                                fill="none"
-                                stroke={METRIC_RED}
-                                strokeWidth="1.45"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                vectorEffect="non-scaling-stroke"
-                              />
-                              <path
-                                d={buildSparkPath(
-                                  netRxSeries,
-                                  280,
-                                  40,
-                                  netScaleMax,
-                                  NET_CHART_SLOTS
-                                )}
-                                fill="none"
-                                stroke={METRIC_GREEN}
-                                strokeWidth="1.65"
-                                strokeLinecap="round"
-                                strokeLinejoin="round"
-                                vectorEffect="non-scaling-stroke"
-                              />
-                            </svg>
-                          </div>
+                          <MetricTrendChart
+                            hostId={host.id}
+                            hostAlias={host.alias}
+                            snapshot={snapshot}
+                          />
 
                           {snapshot.networkInterfaces && snapshot.networkInterfaces.length > 0 && (
                             <div className="metric-inset mt-1.5 space-y-0.5 rounded-lg px-2 py-1.5">

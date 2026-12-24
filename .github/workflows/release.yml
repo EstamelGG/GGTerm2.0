@@ -2,22 +2,42 @@ name: Manual desktop release
 
 on:
   workflow_dispatch:
-    inputs:
-      version:
-        description: 'Release version without the v prefix, for example 2.1.0'
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-v${{ inputs.version }}
+  group: release
   cancel-in-progress: false
 
 jobs:
+  preflight:
+    name: Check version and tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate version and ensure tag is unused
+        id: version
+        shell: bash
+        run: |
+          VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('package.json','utf8')).version)")"
+          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "package.json version must be semver without a leading v (example: 2.1.0), got: $VERSION" >&2
+            exit 1
+          fi
+          TAG="v$VERSION"
+          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "Tag $TAG already exists. Bump package.json version before releasing." >&2
+            exit 1
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "Releasing $TAG"
+
   build:
     name: Build ${{ matrix.os }}
+    needs: preflight
     strategy:
       fail-fast: false
       matrix:
@@ -27,17 +47,9 @@ jobs:
           - os: windows-latest
             platform: windows
     runs-on: ${{ matrix.os }}
+    env:
+      VERSION: ${{ needs.preflight.outputs.version }}
     steps:
-      - name: Validate version
-        shell: bash
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
-            echo "Version must be semver, without a leading v (example: 2.1.0)" >&2
-            exit 1
-          fi
-
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
         with:
@@ -52,29 +64,26 @@ jobs:
         if: matrix.platform == 'mac'
         shell: bash
         env:
-          VERSION: ${{ inputs.version }}
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           pnpm build
-          pnpm exec electron-builder --mac dir --arm64 --config.extraMetadata.version="$VERSION" -c.electronDist=node_modules/electron/dist -c.electronVersion=45.8.0
+          pnpm exec electron-builder --mac dir --arm64 --publish never -c.electronDist=node_modules/electron/dist -c.electronVersion=45.8.0
           node scripts/patch-mac-uuid.mjs dist/mac-arm64/GGTerm2.app
           ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm2.app "dist/GGTerm2-$VERSION-arm64-mac.zip"
 
       - name: Build Windows x64 installer
         if: matrix.platform == 'windows'
         shell: bash
-        env:
-          VERSION: ${{ inputs.version }}
         run: |
           pnpm build
-          pnpm exec electron-builder --win --x64 --config.extraMetadata.version="$VERSION"
+          pnpm exec electron-builder --win --x64 --publish never
 
       - name: Upload macOS artifact
         if: matrix.platform == 'mac'
         uses: actions/upload-artifact@v4
         with:
           name: macos-arm64
-          path: dist/GGTerm2-${{ inputs.version }}-arm64-mac.zip
+          path: dist/GGTerm2-${{ needs.preflight.outputs.version }}-arm64-mac.zip
           if-no-files-found: error
           retention-days: 7
 
@@ -83,33 +92,31 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: windows-x64
-          path: dist/GGTerm2-${{ inputs.version }}-x64-setup.exe
+          path: dist/GGTerm2-${{ needs.preflight.outputs.version }}-x64-setup.exe
           if-no-files-found: error
           retention-days: 7
 
   release:
     name: Create tag and GitHub Release
-    needs: build
+    needs: [preflight, build]
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
       - uses: actions/download-artifact@v4
         with:
           path: release-assets
       - name: Create release tag and publish assets
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ inputs.version }}
+          VERSION: ${{ needs.preflight.outputs.version }}
           GH_REPO: ${{ github.repository }}
         shell: bash
         run: |
           TAG="v$VERSION"
           if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists" >&2
+            echo "Tag $TAG already exists. Bump package.json version before releasing." >&2
             exit 1
           fi
           gh release create "$TAG" release-assets/macos-arm64/GGTerm2-"$VERSION"-arm64-mac.zip release-assets/windows-x64/GGTerm2-"$VERSION"-x64-setup.exe \
