@@ -77,16 +77,50 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
 
-      - name: Build macOS ARM64 package
+      - name: Import macOS Developer ID certificate and profile
         if: matrix.platform == 'mac'
         shell: bash
         env:
-          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+          MAC_CERTIFICATE_P12: ${{ secrets.MAC_CERTIFICATE_P12 }}
+          MAC_CERTIFICATE_PASSWORD: ${{ secrets.MAC_CERTIFICATE_PASSWORD }}
+          MAC_PROVISIONING_PROFILE: ${{ secrets.MAC_PROVISIONING_PROFILE }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          pnpm build
-          pnpm exec electron-builder --mac dir --arm64 --publish never
-          node scripts/patch-mac-uuid.mjs dist/mac-arm64/GGTerm2.app
-          ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm2.app "dist/GGTerm2-$VERSION-arm64-mac.zip"
+          set -euo pipefail
+          if [ -z "$MAC_CERTIFICATE_P12" ] || [ -z "$MAC_CERTIFICATE_PASSWORD" ] || [ -z "$MAC_PROVISIONING_PROFILE" ] || [ -z "$APPLE_ID" ] || [ -z "$APPLE_APP_SPECIFIC_PASSWORD" ] || [ -z "$APPLE_TEAM_ID" ]; then
+            echo "::error::Missing macOS distribution secrets. Configure MAC_CERTIFICATE_P12, MAC_CERTIFICATE_PASSWORD, MAC_PROVISIONING_PROFILE, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID in Settings -> Secrets and variables -> Actions."
+            exit 1
+          fi
+          CERT_PATH="$RUNNER_TEMP/developer-id-application.p12"
+          PROFILE_PATH="$RUNNER_TEMP/developer-id.provisionprofile"
+          CHAIN_PATH="$RUNNER_TEMP/ggterm-build.keychain-db"
+          CHAIN_PASSWORD="$(openssl rand -base64 32)"
+          printf '%s' "$MAC_CERTIFICATE_P12" | base64 -D > "$CERT_PATH"
+          printf '%s' "$MAC_PROVISIONING_PROFILE" | base64 -D > "$PROFILE_PATH"
+          security create-keychain -p "$CHAIN_PASSWORD" "$CHAIN_PATH"
+          security set-keychain-settings -lut 21600 "$CHAIN_PATH"
+          security unlock-keychain -p "$CHAIN_PASSWORD" "$CHAIN_PATH"
+          security import "$CERT_PATH" -P "$MAC_CERTIFICATE_PASSWORD" -A -t cert -f pkcs12 -k "$CHAIN_PATH"
+          security set-key-partition-list -S apple-tool:,apple:,codesign: -s -k "$CHAIN_PASSWORD" "$CHAIN_PATH"
+          EXISTING_KEYCHAINS="$(security list-keychain -d user | tr -d '"')"
+          security list-keychain -d user -s "$CHAIN_PATH" $EXISTING_KEYCHAINS
+          rm -f "$CERT_PATH"
+          echo "KEYCHAIN_PATH=$CHAIN_PATH" >> "$GITHUB_ENV"
+          echo "GGTERM_MAC_PROVISIONING_PROFILE=$PROFILE_PATH" >> "$GITHUB_ENV"
+          security find-identity -v -p codesigning "$CHAIN_PATH"
+
+      - name: Build signed macOS ARM64 package
+        if: matrix.platform == 'mac'
+        shell: bash
+        env:
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GGTERM_MAC_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          GGTERM_MAC_SIGN_IDENTITY: ${{ secrets.MAC_SIGN_IDENTITY }}
+        run: pnpm dist:mac
 
       - name: Build Windows x64 installer
         if: matrix.platform == 'windows'
@@ -104,6 +138,14 @@ jobs:
         if: matrix.platform == 'windows'
         shell: bash
         run: gh release upload "$TAG" "dist/GGTerm2-$VERSION-x64-setup.exe" --clobber
+
+      - name: Remove temporary macOS signing keychain
+        if: always() && matrix.platform == 'mac'
+        shell: bash
+        run: |
+          if [ -n "${KEYCHAIN_PATH:-}" ] && [ -f "$KEYCHAIN_PATH" ]; then
+            security delete-keychain "$KEYCHAIN_PATH" || true
+          fi
 
   release:
     name: Publish GitHub Release

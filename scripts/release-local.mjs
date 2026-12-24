@@ -53,6 +53,12 @@ if (existsSync(installedApp)) {
 }
 
 execFileSync('ditto', [builtApp, installedApp], { stdio: 'inherit' })
+execFileSync('xcrun', ['stapler', 'validate', installedApp], { stdio: 'inherit' })
+execFileSync(
+  'spctl',
+  ['--assess', '--type', 'execute', '--verbose=4', installedApp],
+  { stdio: 'inherit' }
+)
 
 const launchInstalledApp = async () => {
   await sleep(400)

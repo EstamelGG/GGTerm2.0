@@ -40,4 +40,21 @@ pnpm typecheck  # 类型检查
 pnpm test       # 测试
 ```
 
-手动发布：在 GitHub Actions 中运行 **Manual desktop release**，输入版本号（如 `2.1.0`），构建成功后自动创建 tag 和 Release。
+## macOS 发行签名
+
+`pnpm dist:mac`、`pnpm release:local` 和 `pnpm ship` 只接受 **Developer ID Application** 发行证书，并会执行 Hardened Runtime 签名、Apple 公证、stapling 与 Gatekeeper 校验。
+
+本地打包前需把 Developer ID Application 证书和私钥安装到钥匙串，并安装包含对应 Bundle ID 与 `keychain-access-groups` 的 Developer ID provisioning profile（也可用 `GGTERM_MAC_PROVISIONING_PROFILE` 指定文件）。公证凭据支持：
+
+- `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`
+- `APPLE_API_KEY`、`APPLE_API_KEY_ID`、`APPLE_API_ISSUER`
+- `GGTERM_NOTARY_KEYCHAIN_PROFILE`
+
+GitHub Actions 在线发布需在仓库 **Settings → Secrets and variables → Actions** 配置：
+
+- `MAC_CERTIFICATE_P12`：Developer ID Application `.p12` 的 Base64 内容
+- `MAC_CERTIFICATE_PASSWORD`：`.p12` 密码
+- `MAC_PROVISIONING_PROFILE`：Developer ID provisioning profile 的 Base64 内容
+- `APPLE_ID`、`APPLE_APP_SPECIFIC_PASSWORD`、`APPLE_TEAM_ID`：Apple 公证凭据
+
+手动发布前先更新 `package.json` 版本并推送提交，然后在 GitHub Actions 中运行 **Manual desktop release**；构建通过后会创建 tag 和 Release。
