@@ -1,0 +1,47 @@
+name: Cleanup old artifacts
+
+on:
+  workflow_dispatch:
+    inputs:
+      older_than_days:
+        description: 'Delete artifacts older than this many days (0 = delete all)'
+        required: false
+        default: '0'
+        type: string
+  schedule:
+    - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+  actions: write
+
+concurrency:
+  group: cleanup-artifacts
+  cancel-in-progress: false
+
+jobs:
+  cleanup:
+    name: Delete old artifacts
+    runs-on: ubuntu-latest
+    steps:
+      - name: Delete artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          OLDER_THAN_DAYS: ${{ inputs.older_than_days }}
+        run: |
+          DAYS="${OLDER_THAN_DAYS:-1}"
+          if [[ ! "$DAYS" =~ ^[0-9]+$ ]]; then
+            echo "older_than_days must be a non-negative integer, got: $DAYS" >&2
+            exit 1
+          fi
+          CUTOFF="$(date -u -d "$DAYS days ago" +%Y-%m-%dT%H:%M:%SZ)"
+          echo "Deleting artifacts created before $CUTOFF"
+          gh api --paginate "repos/$GH_REPO/actions/artifacts?per_page=100" \
+            --jq ".artifacts[] | select(.created_at < \"$CUTOFF\") | [.id, .name, .created_at, (.size_in_bytes | tostring)] | @tsv" |
+          while IFS=$'\t' read -r ID NAME CREATED SIZE; do
+            [[ -z "$ID" ]] && continue
+            echo "Deleting artifact $ID ($NAME, created $CREATED, $SIZE bytes)"
+            gh api -X DELETE "repos/$GH_REPO/actions/artifacts/$ID"
+          done

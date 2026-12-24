@@ -14,13 +14,19 @@ jobs:
   preflight:
     name: Check version and tag
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     outputs:
       version: ${{ steps.version.outputs.version }}
+      tag: ${{ steps.version.outputs.tag }}
     steps:
       - uses: actions/checkout@v4
-      - name: Validate version and ensure tag is unused
+      - name: Validate version and create draft release
         id: version
         shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           VERSION="$(node -e "console.log(JSON.parse(require('fs').readFileSync('package.json','utf8')).version)")"
           if [[ ! "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
@@ -32,12 +38,20 @@ jobs:
             echo "Tag $TAG already exists. Bump package.json version before releasing." >&2
             exit 1
           fi
+          DRAFT_IDS="$(gh api --paginate "repos/$GH_REPO/releases" --jq ".[] | select(.draft and .tag_name == \"$TAG\") | .id")"
+          for DRAFT_ID in $DRAFT_IDS; do
+            echo "Removing leftover draft release for $TAG (id $DRAFT_ID)"
+            gh api -X DELETE "repos/$GH_REPO/releases/$DRAFT_ID"
+          done
           echo "version=$VERSION" >> "$GITHUB_OUTPUT"
-          echo "Releasing $TAG"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "GGTerm2 $TAG" --generate-notes
 
   build:
     name: Build ${{ matrix.os }}
     needs: preflight
+    permissions:
+      contents: write
     strategy:
       fail-fast: false
       matrix:
@@ -49,6 +63,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     env:
       VERSION: ${{ needs.preflight.outputs.version }}
+      TAG: ${{ needs.preflight.outputs.tag }}
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -67,7 +84,7 @@ jobs:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
           pnpm build
-          pnpm exec electron-builder --mac dir --arm64 --publish never -c.electronDist=node_modules/electron/dist -c.electronVersion=45.8.0
+          pnpm exec electron-builder --mac dir --arm64 --publish never
           node scripts/patch-mac-uuid.mjs dist/mac-arm64/GGTerm2.app
           ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm2.app "dist/GGTerm2-$VERSION-arm64-mac.zip"
 
@@ -78,48 +95,28 @@ jobs:
           pnpm build
           pnpm exec electron-builder --win --x64 --publish never
 
-      - name: Upload macOS artifact
+      - name: Upload macOS asset to draft release
         if: matrix.platform == 'mac'
-        uses: actions/upload-artifact@v4
-        with:
-          name: macos-arm64
-          path: dist/GGTerm2-${{ needs.preflight.outputs.version }}-arm64-mac.zip
-          if-no-files-found: error
-          retention-days: 7
+        shell: bash
+        run: gh release upload "$TAG" "dist/GGTerm2-$VERSION-arm64-mac.zip" --clobber
 
-      - name: Upload Windows artifact
+      - name: Upload Windows asset to draft release
         if: matrix.platform == 'windows'
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-x64
-          path: dist/GGTerm2-${{ needs.preflight.outputs.version }}-x64-setup.exe
-          if-no-files-found: error
-          retention-days: 7
+        shell: bash
+        run: gh release upload "$TAG" "dist/GGTerm2-$VERSION-x64-setup.exe" --clobber
 
   release:
-    name: Create tag and GitHub Release
+    name: Publish GitHub Release
     needs: [preflight, build]
     permissions:
       contents: write
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
-        with:
-          path: release-assets
-      - name: Create release tag and publish assets
+      - name: Publish draft release
         env:
           GH_TOKEN: ${{ github.token }}
-          VERSION: ${{ needs.preflight.outputs.version }}
           GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.preflight.outputs.tag }}
         shell: bash
         run: |
-          TAG="v$VERSION"
-          if git ls-remote --exit-code --tags origin "refs/tags/$TAG" >/dev/null 2>&1; then
-            echo "Tag $TAG already exists. Bump package.json version before releasing." >&2
-            exit 1
-          fi
-          gh release create "$TAG" release-assets/macos-arm64/GGTerm2-"$VERSION"-arm64-mac.zip release-assets/windows-x64/GGTerm2-"$VERSION"-x64-setup.exe \
-            --target "$GITHUB_SHA" \
-            --title "GGTerm2 $TAG" \
-            --generate-notes
+          gh release edit "$TAG" --draft=false --latest
