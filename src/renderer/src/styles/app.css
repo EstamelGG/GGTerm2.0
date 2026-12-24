@@ -982,6 +982,21 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   }
 }
 
+@keyframes ggterm-subagent-step-list-in {
+  from {
+    opacity: 0.25;
+    transform: translate3d(0, 6px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.subagent-step-list-transition {
+  animation: ggterm-subagent-step-list-in 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
 .subagent-pane-enter-forward {
   animation: ggterm-subagent-pane-forward 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
   will-change: transform, opacity;
@@ -1022,7 +1037,8 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   .subagent-pane-enter-back,
   .subagent-pane-exit-back,
   .subagent-pane-exit-forward,
-  .drawer-tab-pane-enter {
+  .drawer-tab-pane-enter,
+  .subagent-step-list-transition {
     animation: none;
   }
 }
@@ -1207,6 +1223,7 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   .subagent-pane-exit-back,
   .subagent-pane-exit-forward,
   .drawer-tab-pane-enter,
+  .subagent-step-list-transition,
   .setting-flash,
   .reasoning-effort-label {
     animation: none;
@@ -1234,6 +1251,7 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
 :root[data-reduce-motion='true'] .subagent-pane-exit-back,
 :root[data-reduce-motion='true'] .subagent-pane-exit-forward,
 :root[data-reduce-motion='true'] .drawer-tab-pane-enter,
+:root[data-reduce-motion='true'] .subagent-step-list-transition,
 :root[data-reduce-motion='true'] .setting-flash,
 :root[data-reduce-motion='true'] .reasoning-effort-label {
   animation: none !important;

@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -418,11 +419,139 @@ function getTaskMessage(messages: readonly SubAgentMessage[]): SubAgentMessage |
   )
 }
 
+interface StepEntry {
+  step: SubAgentStep
+  index: number
+}
+
+function StepTimelineList({
+  entries,
+  runFailed,
+  expandedStepIds,
+  onToggleStep
+}: {
+  entries: StepEntry[]
+  runFailed: boolean
+  expandedStepIds: ReadonlySet<string>
+  onToggleStep: (stepId: string) => void
+}) {
+  const listRef = useRef<HTMLOListElement>(null)
+  const [lastArcOffset, setLastArcOffset] = useState(9)
+  const lastStepId = entries[entries.length - 1]?.step.id ?? null
+
+  useLayoutEffect(() => {
+    const list = listRef.current
+    if (!list) return
+    const lastRow = list.lastElementChild
+    if (!(lastRow instanceof HTMLElement)) return
+    const updateOffset = () => {
+      setLastArcOffset(Math.max(9, lastRow.offsetTop + 9))
+    }
+    updateOffset()
+    const observer = new ResizeObserver(updateOffset)
+    observer.observe(list)
+    observer.observe(lastRow)
+    return () => observer.disconnect()
+  }, [entries.length, lastStepId])
+
+  return (
+    <ol
+      ref={listRef}
+      aria-label="执行步骤"
+      className="relative ml-[7px] space-y-0.5"
+    >
+      <span
+        aria-hidden="true"
+        className="absolute left-0 top-0 w-0.5 rounded-b-full"
+        style={{
+          backgroundColor: 'var(--status-ok-dot)',
+          height: `${lastArcOffset}px`
+        }}
+      />
+      {entries.map(({ step, index }) => {
+        const tone = getStepTone(step.status, runFailed)
+        const showStatus = step.status !== 'done'
+        const expanded = expandedStepIds.has(step.id)
+        const detailId = `subagent-step-detail-${step.id}`
+        return (
+          <li key={step.id} className="relative">
+            <button
+              type="button"
+              aria-expanded={expanded}
+              aria-controls={detailId}
+              onClick={() => onToggleStep(step.id)}
+              className="group relative flex min-h-9 w-full min-w-0 items-center gap-2.5 rounded-md pl-7 pr-0.5 text-left focus-visible:outline-none"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 28 18"
+                className="pointer-events-none absolute left-0 top-0 h-[18px] w-7 overflow-visible"
+              >
+                <path
+                  d="M1 9C1 14 5 18 10.5 18H28"
+                  fill="none"
+                  stroke={tone}
+                  strokeWidth="2"
+                  strokeLinecap="round"
+                />
+              </svg>
+              <StepStatusIcon status={step.status} runFailed={runFailed} />
+              <span
+                className={`flex min-w-0 flex-1 items-center gap-2.5 rounded-[10px] py-1.5 pl-2 pr-1.5 transition-colors ${
+                  expanded
+                    ? 'bg-[var(--bg-subtle)]/75'
+                    : 'group-hover:bg-[var(--bg-subtle)]/70 group-focus-visible:bg-[var(--bg-subtle)]/70'
+                }`}
+              >
+                <span className="min-w-0 flex-1 select-text truncate text-[13.5px] font-medium text-[var(--ink-primary)]">
+                  {step.label}
+                </span>
+                <span
+                  className="shrink-0 font-mono text-[10px] tabular-nums"
+                  style={{ color: showStatus ? tone : 'var(--ink-secondary)' }}
+                >
+                  {showStatus
+                    ? getStepStatusLabel(step.status, runFailed)
+                    : String(index + 1).padStart(2, '0')}
+                </span>
+                <ChevronRightIcon
+                  size={11}
+                  className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    expanded ? 'rotate-90' : ''
+                  }`}
+                />
+              </span>
+            </button>
+            <Collapse open={expanded} lightweight unmountWhenClosed durationMs={200}>
+              <div
+                id={detailId}
+                className="ml-[60px] mr-1 mb-2 mt-1 select-text rounded-xl bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[11.5px] leading-[1.6] text-[var(--ink-secondary)]"
+              >
+                <div className="mb-1 flex items-center gap-1.5 text-[10.5px] opacity-80">
+                  <span className="font-mono tabular-nums">
+                    步骤 {String(index + 1).padStart(2, '0')}
+                  </span>
+                  <span aria-hidden="true">·</span>
+                  <span>{getStepStatusLabel(step.status, runFailed)}</span>
+                </div>
+                <p className="break-words whitespace-pre-wrap text-[var(--ink-secondary)]">
+                  {step.label}
+                </p>
+              </div>
+            </Collapse>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
 export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps) {
   const active = isSubAgentActive(run)
   const now = useNow(active ? 1_000 : 60_000)
   const [taskExpanded, setTaskExpanded] = useState(false)
   const [stepsExpanded, setStepsExpanded] = useState(false)
+  const [expandedStepIds, setExpandedStepIds] = useState<Set<string>>(() => new Set())
   const [toggling, setToggling] = useState(false)
   const [toggleError, setToggleError] = useState<string | null>(null)
   const messages = useMemo(() => run.messages ?? [], [run.messages])
@@ -464,53 +593,18 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
     }
   }
 
-  const renderStepList = (entries: typeof previewSteps) => (
-    <ol className="relative ml-[7px] mt-2 space-y-0.5">
-      {entries.map(({ step, index }) => {
-        const tone = getStepTone(step.status, run.status === 'failed')
-        const showStatus = step.status !== 'done'
-        return (
-          <li
-            key={step.id}
-            title={step.label}
-            className="relative flex min-h-9 min-w-0 items-center gap-2.5 pl-7 pr-1"
-          >
-            <svg
-              aria-hidden="true"
-              viewBox="0 0 28 18"
-              className="pointer-events-none absolute left-0 top-0 h-[18px] w-7 overflow-visible"
-            >
-              <path
-                d="M1 9C1 14 5 18 10.5 18H28"
-                fill="none"
-                stroke={tone}
-                strokeWidth="2"
-                strokeLinecap="round"
-              />
-            </svg>
-            <StepStatusIcon status={step.status} runFailed={run.status === 'failed'} />
-            <span className="min-w-0 flex-1 select-text truncate text-[13.5px] font-medium text-[var(--ink-primary)]">
-              {step.label}
-            </span>
-            <span
-              className="shrink-0 font-mono text-[10px] tabular-nums"
-              style={{ color: showStatus ? tone : 'var(--ink-secondary)' }}
-            >
-              {showStatus
-                ? getStepStatusLabel(step.status, run.status === 'failed')
-                : String(index + 1).padStart(2, '0')}
-            </span>
-          </li>
-        )
-      })}
-    </ol>
-  )
+  const toggleStepDetails = (stepId: string) => {
+    setExpandedStepIds((previous) => {
+      const next = new Set(previous)
+      if (next.has(stepId)) next.delete(stepId)
+      else next.add(stepId)
+      return next
+    })
+  }
 
   return (
     <div
-      className={`@container flex w-full min-w-0 flex-col px-3 py-3 @[560px]:px-4 @[560px]:py-4 ${
-        stepsExpanded ? 'h-full min-h-0' : ''
-      }`}
+      className="@container flex h-full min-h-0 w-full min-w-0 flex-col px-3 py-3 @[560px]:px-4 @[560px]:py-4"
     >
       <header className="flex shrink-0 items-center gap-3 px-1.5 pb-3">
         <span className="inline-flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)] shadow-[var(--shadow-inline-card)]">
@@ -535,105 +629,110 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
       </header>
 
       <div
-        className={`overflow-hidden rounded-[20px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-4 shadow-[var(--shadow-inline-card)] @[560px]:px-5 @[560px]:py-5 ${
-          stepsExpanded ? 'flex min-h-0 flex-1 flex-col' : ''
-        }`}
+        className="flex min-h-0 flex-col overflow-hidden rounded-[20px] border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-4 shadow-[var(--shadow-inline-card)] transition-[flex-grow] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] @[560px]:px-5 @[560px]:py-5"
+        style={{ flexGrow: stepsExpanded ? 1 : 0 }}
       >
         <div
           className={`relative min-w-0 ${
             stepsExpanded ? 'flex min-h-0 flex-1 flex-col' : ''
           }`}
         >
-          <span
-            aria-hidden="true"
-            className="absolute bottom-2 left-[7px] top-[9px] w-0.5 rounded-full"
-            style={{
-              backgroundColor: 'var(--status-ok-dot)'
-            }}
-          />
-          <section className="relative shrink-0">
-            <button
-              type="button"
-              aria-expanded={taskExpanded}
-              aria-controls={`subagent-task-${run.id}`}
-              onClick={() => setTaskExpanded((expanded) => !expanded)}
-              className="group relative flex w-full min-w-0 items-start gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-            >
-              <span className="flex h-5 w-4 shrink-0 items-center justify-center">
-                <span
-                  aria-hidden="true"
-                  className="relative z-10 h-2 w-2 rounded-full bg-[var(--ink-primary)]"
-                />
-              </span>
+          <div className="relative shrink-0">
+            {run.steps.length > 0 && (
               <span
-                title={summarizeText(taskText)}
-                className="min-w-0 flex-1 truncate text-[14px] font-medium leading-5 text-[var(--ink-primary)]"
-              >
-                {summarizeText(taskText)}
-              </span>
-              <ChevronRightIcon
-                size={13}
-                className={`mt-1 shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                  taskExpanded ? 'rotate-90' : ''
-                }`}
+                aria-hidden="true"
+                className="absolute bottom-0 left-[7px] top-[9px] w-0.5 rounded-t-full"
+                style={{ backgroundColor: 'var(--status-ok-dot)' }}
               />
-            </button>
-            <Collapse open={taskExpanded} lightweight unmountWhenClosed durationMs={220}>
-              <div
-                id={`subagent-task-${run.id}`}
-                className="ml-7 mt-2 pr-1"
+            )}
+            <section className="relative shrink-0">
+              <button
+                type="button"
+                aria-expanded={taskExpanded}
+                aria-controls={`subagent-task-${run.id}`}
+                onClick={() => setTaskExpanded((expanded) => !expanded)}
+                className="group relative flex w-full min-w-0 items-start gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               >
-                <VerticalScrollPreview
-                  maxHeight="140px"
-                  previewKey={taskText}
-                  label="任务目标详情，可滚动查看全文"
+                <span className="flex h-5 w-4 shrink-0 items-center justify-center">
+                  <span
+                    aria-hidden="true"
+                    className="relative z-10 h-2 w-2 rounded-full bg-[var(--ink-primary)]"
+                  />
+                </span>
+                <span
+                  title={summarizeText(taskText)}
+                  className="min-w-0 flex-1 truncate text-[14px] font-medium leading-5 text-[var(--ink-primary)]"
                 >
-                  <div className="select-text break-words text-[12.5px] leading-5 text-[var(--ink-secondary)]">
-                    <MarkdownBlocks content={taskText} />
+                  {summarizeText(taskText)}
+                </span>
+                <ChevronRightIcon
+                  size={13}
+                  className={`mt-1 shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                    taskExpanded ? 'rotate-90' : ''
+                  }`}
+                />
+              </button>
+              <Collapse open={taskExpanded} lightweight unmountWhenClosed durationMs={220}>
+                <div
+                  id={`subagent-task-${run.id}`}
+                  className="ml-7 mt-2 pr-1"
+                >
+                  <VerticalScrollPreview
+                    maxHeight="140px"
+                    previewKey={taskText}
+                    label="任务目标详情，可滚动查看全文"
+                  >
+                    <div className="select-text break-words text-[12.5px] leading-5 text-[var(--ink-secondary)]">
+                      <MarkdownBlocks content={taskText} />
+                    </div>
+                  </VerticalScrollPreview>
+                </div>
+              </Collapse>
+            </section>
+
+            {run.steps.length > 0 && (
+              <div className="relative mt-4 pb-2">
+                {stepsCanExpand ? (
+                  <button
+                    type="button"
+                    aria-expanded={stepsExpanded}
+                    onClick={() => setStepsExpanded((expanded) => !expanded)}
+                    className="group relative flex w-full items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+                  >
+                    <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
+                      <BranchForkIcon size={13} />
+                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-secondary)]">
+                      拆分为 {run.steps.length} 个执行步骤
+                    </span>
+                    <ChevronRightIcon
+                      size={13}
+                      className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                        stepsExpanded ? 'rotate-90' : ''
+                      }`}
+                    />
+                  </button>
+                ) : (
+                  <div className="flex items-center gap-3">
+                    <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
+                      <BranchForkIcon size={13} />
+                    </span>
+                    <span className="text-[12.5px] text-[var(--ink-secondary)]">
+                      拆分为 {run.steps.length} 个执行步骤
+                    </span>
                   </div>
-                </VerticalScrollPreview>
+                )}
               </div>
-            </Collapse>
-          </section>
+            )}
+          </div>
 
           {run.steps.length > 0 && (
-            <section
-              className={`relative mt-4 ${
+            <div
+              key={stepsExpanded ? 'expanded' : 'preview'}
+              className={`subagent-step-list-transition ${
                 stepsExpanded ? 'flex min-h-0 flex-1 flex-col' : ''
               }`}
-              aria-label="执行步骤"
             >
-              {stepsCanExpand ? (
-                <button
-                  type="button"
-                  aria-expanded={stepsExpanded}
-                  onClick={() => setStepsExpanded((expanded) => !expanded)}
-                  className="group relative flex w-full items-center gap-3 rounded-lg text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-                >
-                  <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
-                    <BranchForkIcon size={13} />
-                  </span>
-                  <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-secondary)]">
-                    拆分为 {run.steps.length} 个执行步骤
-                  </span>
-                  <ChevronRightIcon
-                    size={13}
-                    className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                      stepsExpanded ? 'rotate-90' : ''
-                    }`}
-                  />
-                </button>
-              ) : (
-                <div className="flex items-center gap-3">
-                  <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
-                    <BranchForkIcon size={13} />
-                  </span>
-                  <span className="text-[12.5px] text-[var(--ink-secondary)]">
-                    拆分为 {run.steps.length} 个执行步骤
-                  </span>
-                </div>
-              )}
-
               {stepsExpanded ? (
                 <VerticalScrollPreview
                   fillAvailable
@@ -642,12 +741,22 @@ export function SubAgentRunDetail({ run, onTogglePause }: SubAgentRunDetailProps
                     .join('\n')}
                   label="全部执行步骤，可滚动查看"
                 >
-                  {renderStepList(visibleStepEntries)}
+                  <StepTimelineList
+                    entries={visibleStepEntries}
+                    runFailed={run.status === 'failed'}
+                    expandedStepIds={expandedStepIds}
+                    onToggleStep={toggleStepDetails}
+                  />
                 </VerticalScrollPreview>
               ) : (
-                renderStepList(visibleStepEntries)
+                <StepTimelineList
+                  entries={visibleStepEntries}
+                  runFailed={run.status === 'failed'}
+                  expandedStepIds={expandedStepIds}
+                  onToggleStep={toggleStepDetails}
+                />
               )}
-            </section>
+            </div>
           )}
         </div>
       </div>
