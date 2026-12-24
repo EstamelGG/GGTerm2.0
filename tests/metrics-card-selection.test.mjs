@@ -1,11 +1,10 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import {
+  getDefaultMetricHostIds,
   parseMetricsSelectionStore,
   resolveVisibleMetricHosts,
-  serializeMetricsSelectionStore,
-  shouldChooseMetricCards,
-  toggleMetricHostSelection
+  serializeMetricsSelectionStore
 } from '../src/renderer/src/utils/metrics-card-selection.ts'
 
 const HOSTS = [
@@ -14,32 +13,26 @@ const HOSTS = [
   { id: 'host-c', alias: 'gamma' }
 ]
 
-test('only multi-host sessions require choosing which metric cards to show', () => {
-  assert.equal(shouldChooseMetricCards('session', 0), false)
-  assert.equal(shouldChooseMetricCards('session', 1), false)
-  assert.equal(shouldChooseMetricCards('session', 2), true)
-  assert.equal(shouldChooseMetricCards('asset', 2), false)
+test('sessions with one host start with a card while multi-host sessions start empty', () => {
+  assert.deepEqual(getDefaultMetricHostIds('session', []), [])
+  assert.deepEqual(getDefaultMetricHostIds('session', [HOSTS[0]]), ['host-a'])
+  assert.deepEqual(getDefaultMetricHostIds('session', HOSTS), [])
 })
 
-test('single-host sessions and asset mode show cards directly', () => {
-  assert.deepEqual(resolveVisibleMetricHosts('session', [HOSTS[0]], []), [HOSTS[0]])
-  assert.deepEqual(resolveVisibleMetricHosts('asset', HOSTS, []), HOSTS)
+test('asset mode starts with the selected asset host when it is available', () => {
+  assert.deepEqual(getDefaultMetricHostIds('asset', HOSTS, 'host-b'), ['host-b'])
+  assert.deepEqual(getDefaultMetricHostIds('asset', HOSTS, 'host-missing'), [])
+  assert.deepEqual(getDefaultMetricHostIds('asset', HOSTS), [])
 })
 
-test('multi-host sessions render only explicitly selected hosts in host order', () => {
-  assert.deepEqual(resolveVisibleMetricHosts('session', HOSTS, []), [])
-  assert.deepEqual(resolveVisibleMetricHosts('session', HOSTS, ['host-c', 'host-a']), [
+test('renders only explicitly selected hosts in host order, including an empty selection', () => {
+  assert.deepEqual(resolveVisibleMetricHosts(HOSTS, []), [])
+  assert.deepEqual(resolveVisibleMetricHosts(HOSTS, ['host-c', 'host-a']), [
     HOSTS[0],
     HOSTS[2]
   ])
-  assert.deepEqual(resolveVisibleMetricHosts('session', HOSTS, ['host-missing']), [])
-})
-
-test('toggles host selection without duplicating ids', () => {
-  assert.deepEqual(toggleMetricHostSelection([], 'host-a'), ['host-a'])
-  assert.deepEqual(toggleMetricHostSelection(['host-a'], 'host-b'), ['host-a', 'host-b'])
-  assert.deepEqual(toggleMetricHostSelection(['host-a', 'host-b'], 'host-a'), ['host-b'])
-  assert.deepEqual(toggleMetricHostSelection(['host-a'], ''), ['host-a'])
+  assert.deepEqual(resolveVisibleMetricHosts([HOSTS[0]], []), [])
+  assert.deepEqual(resolveVisibleMetricHosts(HOSTS, ['host-missing']), [])
 })
 
 test('persisted selection store tolerates malformed or stale data', () => {

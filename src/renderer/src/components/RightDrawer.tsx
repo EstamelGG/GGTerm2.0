@@ -41,7 +41,6 @@ import {
   CommandTraceIcon,
   CopyIcon,
   DrawerToggleIcon,
-  EyeIcon,
   ExpandIcon,
   FolderIcon,
   GlobeIcon,
@@ -54,6 +53,7 @@ import {
   SubAgentGlyph,
   SubAgentTreeIcon,
   TerminalPromptIcon,
+  TrashIcon,
   VirtualCursorIcon
 } from './Icons'
 import { HoverAutoScroll, HoverScrollText } from './HoverScroll'
@@ -79,11 +79,11 @@ import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
 import { collectExecShellSessions } from '../utils/exec-sessions'
 import { formatCommandDuration } from '../utils/format-duration'
 import {
+  getDefaultMetricHostIds,
   METRICS_CARD_SELECTION_STORAGE_KEY,
   parseMetricsSelectionStore,
   resolveVisibleMetricHosts,
-  serializeMetricsSelectionStore,
-  shouldChooseMetricCards
+  serializeMetricsSelectionStore
 } from '../utils/metrics-card-selection'
 import {
   canAttemptHostMetricsSample,
@@ -1073,11 +1073,8 @@ export function RightDrawer({
   }
 
   const metricHosts = useMemo(() => {
-    if (contextMode === 'asset') {
-      return selectedAssetHost ? [selectedAssetHost] : []
-    }
-    return scopedHosts
-  }, [contextMode, selectedAssetHost, scopedHosts])
+    return contextMode === 'asset' ? allHosts : scopedHosts
+  }, [allHosts, contextMode, scopedHosts])
 
   const [samplingHostIds, setSamplingHostIds] = useState<Set<string>>(() => new Set())
   const [metricErrorsByHost, setMetricErrorsByHost] = useState<Record<string, string>>({})
@@ -1089,20 +1086,26 @@ export function RightDrawer({
   const samplingHostIdsRef = useRef<Set<string>>(new Set())
   const metricBackoffRef = useRef<Map<string, HostMetricsBackoffState>>(new Map())
 
-  const requiresMetricSelection = shouldChooseMetricCards(contextMode, metricHosts.length)
+  const metricSelectionKey = contextMode === 'asset' ? 'asset:dashboard' : sessionKey
+  const defaultMetricHostIds = useMemo(
+    () => getDefaultMetricHostIds(contextMode, metricHosts, selectedAssetHost?.id),
+    [contextMode, metricHosts, selectedAssetHost?.id]
+  )
   const selectedMetricHostIds =
-    contextMode === 'session'
-      ? metricSelectionsBySession[sessionKey] ?? EMPTY_METRIC_HOST_SELECTION
-      : EMPTY_METRIC_HOST_SELECTION
+    metricSelectionsBySession[metricSelectionKey] ?? defaultMetricHostIds
   const visibleMetricHosts = useMemo(
-    () => resolveVisibleMetricHosts(contextMode, metricHosts, selectedMetricHostIds),
-    [contextMode, metricHosts, selectedMetricHostIds]
+    () => resolveVisibleMetricHosts(metricHosts, selectedMetricHostIds),
+    [metricHosts, selectedMetricHostIds]
   )
   const visibleMetricHostIds = useMemo(
     () => visibleMetricHosts.map((host) => host.id),
     [visibleMetricHosts]
   )
   const visibleMetricHostIdsKey = visibleMetricHostIds.join(',')
+  const addableMetricHosts = useMemo(() => {
+    const visibleIds = new Set(visibleMetricHostIds)
+    return metricHosts.filter((host) => !visibleIds.has(host.id))
+  }, [metricHosts, visibleMetricHostIds])
   const hasVisibleMetricFailure = visibleMetricHosts.some((host) =>
     Boolean(metricErrorsByHost[host.id])
   )
@@ -1121,17 +1124,26 @@ export function RightDrawer({
 
   const updateMetricSelection = useCallback(
     (updater: (current: string[]) => string[]) => {
-      if (contextMode !== 'session') return
       setMetricSelectionsBySession((prev) => {
-        const current = prev[sessionKey] ?? EMPTY_METRIC_HOST_SELECTION
+        const hasStoredSelection = Object.prototype.hasOwnProperty.call(
+          prev,
+          metricSelectionKey
+        )
+        const current = hasStoredSelection
+          ? prev[metricSelectionKey] ?? EMPTY_METRIC_HOST_SELECTION
+          : [...selectedMetricHostIds]
         const next = updater(current)
-        if (next.length === current.length && next.every((id, index) => id === current[index])) {
+        if (
+          hasStoredSelection &&
+          next.length === current.length &&
+          next.every((id, index) => id === current[index])
+        ) {
           return prev
         }
-        return { ...prev, [sessionKey]: next }
+        return { ...prev, [metricSelectionKey]: next }
       })
     },
-    [contextMode, sessionKey]
+    [metricSelectionKey, selectedMetricHostIds]
   )
 
   const availableMetricHostIdSet = useMemo(
@@ -1141,30 +1153,27 @@ export function RightDrawer({
 
   const handleHideMetricHost = useCallback(
     (hostId: string) => {
-      if (!requiresMetricSelection) return
       updateMetricSelection((current) =>
         current.filter((id) => availableMetricHostIdSet.has(id) && id !== hostId)
       )
     },
-    [availableMetricHostIdSet, requiresMetricSelection, updateMetricSelection]
+    [availableMetricHostIdSet, updateMetricSelection]
   )
 
-  const handleApplyMetricHostSelection = useCallback(
+  const handleAddMetricHosts = useCallback(
     (hostIds: string[]) => {
-      if (!requiresMetricSelection) return
-      const selectedIds = new Set(hostIds)
-      updateMetricSelection(() =>
-        metricHosts.filter((host) => selectedIds.has(host.id)).map((host) => host.id)
-      )
+      updateMetricSelection((current) => {
+        const selectedIds = new Set([...current, ...hostIds])
+        return metricHosts.filter((host) => selectedIds.has(host.id)).map((host) => host.id)
+      })
       setMetricHostPickerOpen(false)
     },
-    [metricHosts, requiresMetricSelection, updateMetricSelection]
+    [metricHosts, updateMetricSelection]
   )
 
   const handleOpenMetricHostPicker = useCallback(() => {
-    if (!requiresMetricSelection) return
     setMetricHostPickerOpen(true)
-  }, [requiresMetricSelection])
+  }, [])
 
   const sampleHostMetric = useCallback(
     async (hostId: string, options: { manual?: boolean } = {}) => {
@@ -2095,7 +2104,13 @@ export function RightDrawer({
                             className={DRAWER_TOOL_ICON_CLASS[kind]}
                           />
                           {count !== undefined && (
-                            <span className="font-mono text-[12px] tabular-nums text-[var(--ink-secondary)]">
+                            <span
+                              className={`font-mono text-[12px] tabular-nums ${
+                                count === 0
+                                  ? 'text-[var(--ink-secondary)]'
+                                  : 'font-semibold text-[var(--accent)]'
+                              }`}
+                            >
                               {count}
                             </span>
                           )}
@@ -2546,7 +2561,7 @@ export function RightDrawer({
             {metricHosts.length === 0 ? (
               <div className="py-10 text-center">
                 <p className="text-[13.5px] text-[var(--ink-secondary)]">
-                  {contextMode === 'asset' ? '点击左侧主机查看性能' : '暂无主机'}
+                  暂无主机
                 </p>
                 {contextMode === 'session' && (
                   <button
@@ -2581,7 +2596,7 @@ export function RightDrawer({
                       }
                     >
                       {visibleMetricHosts.length === 0
-                        ? '未选择展示主机'
+                        ? '未添加监控项'
                         : metricsPaused
                           ? '采样已暂停'
                           : hasVisibleMetricFailure
@@ -2590,22 +2605,24 @@ export function RightDrawer({
                     </span>
                   </span>
                   <div className="flex items-center gap-1">
-                    {requiresMetricSelection && (
-                      <button
-                        type="button"
-                        onClick={handleOpenMetricHostPicker}
-                        aria-haspopup="dialog"
-                        aria-label="选择要展示性能卡片的主机"
-                        className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]"
-                      >
-                        <EyeIcon size={11} />
-                        <span>
-                          选择主机 {visibleMetricHosts.length}/{metricHosts.length}
-                        </span>
-                      </button>
-                    )}
                     {visibleMetricHosts.length > 0 && (
                       <>
+                        <button
+                          type="button"
+                          disabled={addableMetricHosts.length === 0}
+                          onClick={handleOpenMetricHostPicker}
+                          aria-haspopup="dialog"
+                          aria-label="添加性能监控项"
+                          title={
+                            addableMetricHosts.length === 0
+                              ? '所有主机均已添加'
+                              : '从主机列表添加性能监控卡片'
+                          }
+                          className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-45 disabled:hover:border-[var(--border-hairline)] disabled:hover:text-[var(--ink-secondary)]"
+                        >
+                          <PlusIcon size={11} />
+                          <span>添加监控项</span>
+                        </button>
                         <button
                           type="button"
                           onClick={() => setMetricsPaused((prev) => !prev)}
@@ -2629,15 +2646,25 @@ export function RightDrawer({
                     )}
                   </div>
                 </div>
-                {requiresMetricSelection && visibleMetricHosts.length === 0 ? (
+                {visibleMetricHosts.length === 0 ? (
                   <div className="mx-auto flex max-w-[420px] flex-col items-center rounded-xl border border-dashed border-[var(--border-hairline)] px-4 py-8 text-center">
                     <MetricsPulseIcon size={20} className="text-[var(--ink-secondary)]" />
                     <p className="mt-2 text-[13px] text-[var(--ink-secondary)]">
-                      还没有选择要展示的主机
+                      还没有监控项
                     </p>
                     <p className="mt-1 text-[11px] text-[var(--ink-secondary)]/80">
-                      仅展示并采样所选主机的性能卡片
+                      添加主机后会在性能卡片页实时采样并展示
                     </p>
+                    <button
+                      type="button"
+                      disabled={addableMetricHosts.length === 0}
+                      onClick={handleOpenMetricHostPicker}
+                      aria-haspopup="dialog"
+                      className="mt-3 inline-flex h-7 items-center gap-1 rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[12px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-default disabled:opacity-45"
+                    >
+                      <PlusIcon size={12} />
+                      <span>添加监控项</span>
+                    </button>
                   </div>
                 ) : (
                   <div className="grid grid-cols-1 items-start gap-2 @[540px]:grid-cols-2 @[900px]:grid-cols-3">
@@ -2696,7 +2723,7 @@ export function RightDrawer({
                   return (
                     <section
                       key={host.id}
-                      className="@container rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 transition-colors duration-150 hover:border-[var(--accent)]/70"
+                      className="group @container rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2 transition-colors duration-150 hover:border-[var(--accent)]/70"
                     >
                       <div className="flex items-center justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-1.5">
@@ -2709,17 +2736,6 @@ export function RightDrawer({
                           <span className="whitespace-nowrap font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
                             {snapshot ? snapshot.updatedAt : isSampling ? '采样中...' : '未采样'}
                           </span>
-                          {requiresMetricSelection && (
-                            <button
-                              type="button"
-                              onClick={() => handleHideMetricHost(host.id)}
-                              aria-label={`不再展示 ${host.alias} 的性能卡片`}
-                              title="不再展示此卡片"
-                              className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                            >
-                              <CloseIcon size={10} />
-                            </button>
-                          )}
                           <button
                             type="button"
                             disabled={isSampling}
@@ -2732,6 +2748,15 @@ export function RightDrawer({
                               size={11}
                               className={isSampling ? 'activity-ring' : undefined}
                             />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleHideMetricHost(host.id)}
+                            aria-label={`删除 ${host.alias} 性能监控卡片`}
+                            title="删除监控卡片"
+                            className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] opacity-0 transition-[color,background-color,opacity] duration-150 hover:bg-[var(--status-err-bg)] hover:text-[var(--status-err-ink)] focus-visible:opacity-100 group-hover:opacity-100 group-focus-within:opacity-100 motion-reduce:transition-none"
+                          >
+                            <TrashIcon size={11} />
                           </button>
                         </div>
                       </div>
@@ -3314,15 +3339,13 @@ export function RightDrawer({
                 )}
               </div>
             )}
-            {requiresMetricSelection && (
-              <MetricsHostPickerModal
-                open={metricHostPickerOpen}
-                hosts={metricHosts}
-                selectedHostIds={visibleMetricHostIds}
-                onClose={() => setMetricHostPickerOpen(false)}
-                onApply={handleApplyMetricHostSelection}
-              />
-            )}
+            <MetricsHostPickerModal
+              open={metricHostPickerOpen}
+              hosts={addableMetricHosts}
+              selectedHostIds={EMPTY_METRIC_HOST_SELECTION}
+              onClose={() => setMetricHostPickerOpen(false)}
+              onApply={handleAddMetricHosts}
+            />
           </div>
         )}
           </div>

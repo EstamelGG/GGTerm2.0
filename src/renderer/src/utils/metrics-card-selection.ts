@@ -2,32 +2,25 @@ export type MetricsContextMode = 'session' | 'asset'
 
 export const METRICS_CARD_SELECTION_STORAGE_KEY = 'ggterm2.metrics-card-selection.v1'
 
-export function shouldChooseMetricCards(
+export function getDefaultMetricHostIds(
   mode: MetricsContextMode,
-  availableHostCount: number
-): boolean {
-  return mode === 'session' && availableHostCount > 1
+  hosts: readonly { id: string }[],
+  selectedAssetHostId?: string | null
+): string[] {
+  if (mode === 'asset') {
+    return selectedAssetHostId && hosts.some((host) => host.id === selectedAssetHostId)
+      ? [selectedAssetHostId]
+      : []
+  }
+  return hosts.length === 1 ? [hosts[0]!.id] : []
 }
 
 export function resolveVisibleMetricHosts<T extends { id: string }>(
-  mode: MetricsContextMode,
   hosts: readonly T[],
   selectedHostIds: readonly string[]
 ): T[] {
-  if (!shouldChooseMetricCards(mode, hosts.length)) return [...hosts]
   const selected = new Set(selectedHostIds)
   return hosts.filter((host) => selected.has(host.id))
-}
-
-export function toggleMetricHostSelection(
-  selectedHostIds: readonly string[],
-  hostId: string
-): string[] {
-  if (!hostId) return [...selectedHostIds]
-  if (selectedHostIds.includes(hostId)) {
-    return selectedHostIds.filter((id) => id !== hostId)
-  }
-  return [...selectedHostIds, hostId]
 }
 
 export function parseMetricsSelectionStore(raw: string | null): Record<string, string[]> {

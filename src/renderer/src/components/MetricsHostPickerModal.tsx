@@ -100,16 +100,16 @@ export function MetricsHostPickerModal({
               id={titleId}
               className="text-[15px] font-semibold leading-snug text-[var(--ink-primary)]"
             >
-              选择要展示的主机
+              添加监控项
             </h2>
             <p className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">
-              已选 {draftIds.length} / {hosts.length} 台 · 仅采样并展示所选主机的性能卡片
+              选择要添加到性能卡片页的主机 · 可添加 {hosts.length} 台
             </p>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭主机选择弹窗"
+            aria-label="关闭添加监控项弹窗"
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           >
             <CloseIcon size={14} />
@@ -131,7 +131,7 @@ export function MetricsHostPickerModal({
               type="search"
               value={query}
               onChange={(event) => setQuery(event.target.value)}
-              placeholder="搜索主机"
+              placeholder="搜索可添加的主机"
               className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-3 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
             />
           </div>
@@ -176,7 +176,7 @@ export function MetricsHostPickerModal({
         <div className="min-h-0 flex-1 overflow-y-auto px-2 pb-2">
           {filteredHosts.length === 0 ? (
             <div className="px-3 py-8 text-center text-[13px] text-[var(--ink-secondary)]">
-              未找到匹配的主机
+              {hosts.length === 0 ? '没有可添加的主机' : '未找到匹配的主机'}
             </div>
           ) : (
             <div className="space-y-0.5">
@@ -226,7 +226,7 @@ export function MetricsHostPickerModal({
 
         <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border-panel)] bg-[var(--bg-sidebar)]/40 px-4 py-2.5">
           <span className="hidden text-[11.5px] text-[var(--ink-secondary)] @[380px]:inline">
-            未选择的主机不会采样
+            确定后生成独立监控卡片
           </span>
           <div className="ml-auto flex items-center gap-1.5">
             <button
@@ -238,10 +238,11 @@ export function MetricsHostPickerModal({
             </button>
             <button
               type="button"
+              disabled={draftIds.length === 0}
               onClick={() => onApply(draftIds)}
-              className="h-8 whitespace-nowrap rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+              className="h-8 whitespace-nowrap rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-default disabled:opacity-45 disabled:hover:bg-[var(--btn-solid-bg)]"
             >
-              确定 ({draftIds.length})
+              添加 ({draftIds.length})
             </button>
           </div>
         </div>
