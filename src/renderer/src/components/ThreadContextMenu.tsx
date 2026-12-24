@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ProjectRecord, ThreadRecord } from '@shared/types'
@@ -144,7 +145,7 @@ export function ThreadContextMenu({
       ref={menuRef}
       role="menu"
       aria-label={
-        isMulti ? `已选择 ${targets.length} 个会话的操作` : `${thread.title} 会话操作`
+        isMulti ? translate("已选择 {0} 个会话的操作", { 0: targets.length }) : translate("{0} 会话操作", { 0: thread.title })
       }
       onMouseDown={(e) => e.stopPropagation()}
       onContextMenu={(e) => e.preventDefault()}
@@ -157,9 +158,7 @@ export function ThreadContextMenu({
       className="fixed flex w-[216px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[14px] text-[var(--ink-primary)] select-none"
     >
       {isMulti && (
-        <div className="px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-secondary)]">
-          已选择 {targets.length} 个会话
-        </div>
+        <div className="px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-secondary)]">{(translate("已选择") + " ")}{targets.length}{(" " + translate("个会话"))}</div>
       )}
 
       {!isMulti && (
@@ -175,7 +174,7 @@ export function ThreadContextMenu({
         >
           <span className="inline-flex items-center gap-2.5">
             <EditPencilIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-            <span>重命名</span>
+            <span>{translate("重命名")}</span>
           </span>
           <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">R</span>
         </button>
@@ -200,11 +199,11 @@ export function ThreadContextMenu({
           <span>
             {isMulti
               ? allPinned
-                ? '取消置顶所选会话'
-                : '置顶所选会话'
+                ? translate("取消置顶所选会话")
+                : translate("置顶所选会话")
               : allPinned
-                ? '取消置顶'
-                : '置顶'}
+                ? translate("取消置顶")
+                : translate("置顶")}
           </span>
         </span>
         <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">P</span>
@@ -222,7 +221,7 @@ export function ThreadContextMenu({
       >
         <span className="inline-flex items-center gap-2.5">
           <EyeIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>{allUnread ? '标记为已读' : '标记为未读'}</span>
+          <span>{allUnread ? translate("标记为已读") : translate("标记为未读")}</span>
         </span>
         <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">U</span>
       </button>
@@ -244,7 +243,7 @@ export function ThreadContextMenu({
         >
           <span className="inline-flex items-center gap-2.5">
             <FolderMoveIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-            <span>移至项目</span>
+            <span>{translate("移至项目")}</span>
           </span>
           <ChevronRightIcon size={12} className="text-[var(--ink-secondary)]" />
         </button>
@@ -265,7 +264,7 @@ export function ThreadContextMenu({
               }}
               className="flex w-full shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
             >
-              <span className="truncate text-[var(--ink-secondary)]">无项目（临时对话）</span>
+              <span className="truncate text-[var(--ink-secondary)]">{translate("无项目（临时对话）")}</span>
               {commonProjectId === null && (
                 <CheckIcon size={12} className="shrink-0 text-[var(--ink-primary)]" />
               )}
@@ -313,7 +312,7 @@ export function ThreadContextMenu({
             className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
           >
             <BranchForkIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-            <span>创建聊天分支</span>
+            <span>{translate("创建聊天分支")}</span>
           </button>
 
           {/* Copy submenu */}
@@ -333,7 +332,7 @@ export function ThreadContextMenu({
             >
               <span className="inline-flex items-center gap-2.5">
                 <CopyIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-                <span>复制</span>
+                <span>{translate("复制")}</span>
               </span>
               <ChevronRightIcon size={12} className="text-[var(--ink-secondary)]" />
             </button>
@@ -352,9 +351,7 @@ export function ThreadContextMenu({
                     onCopyTitle(thread)
                   }}
                   className="block w-full rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  复制标题
-                </button>
+                >{translate("复制标题")}</button>
                 <button
                   type="button"
                   role="menuitem"
@@ -363,9 +360,7 @@ export function ThreadContextMenu({
                     onCopyTranscript(thread)
                   }}
                   className="block w-full rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                >
-                  复制对话内容
-                </button>
+                >{translate("复制对话内容")}</button>
               </div>
             )}
           </div>
@@ -393,11 +388,11 @@ export function ThreadContextMenu({
           <span>
             {isMulti
               ? allArchived
-                ? '取消归档所选会话'
-                : '归档所选会话'
+                ? translate("取消归档所选会话")
+                : translate("归档所选会话")
               : allArchived
-                ? '取消归档'
-                : '归档'}
+                ? translate("取消归档")
+                : translate("归档")}
           </span>
         </span>
         <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">A</span>
@@ -414,7 +409,7 @@ export function ThreadContextMenu({
         className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
       >
         <TrashIcon size={14} className="shrink-0" />
-        <span>{isMulti ? `永久删除 ${targets.length} 个会话` : '永久删除'}</span>
+        <span>{isMulti ? translate("永久删除 {0} 个会话", { 0: targets.length }) : translate("永久删除")}</span>
       </button>
     </div>,
     document.body

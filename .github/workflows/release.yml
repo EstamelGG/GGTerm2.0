@@ -132,12 +132,21 @@ jobs:
       - name: Upload macOS asset to draft release
         if: matrix.platform == 'mac'
         shell: bash
-        run: gh release upload "$TAG" "dist/GGTerm2-$VERSION-arm64-mac.zip" --clobber
+        run: |
+          gh release upload "$TAG" \
+            "dist/GGTerm2-$VERSION-arm64-mac.zip" \
+            "dist/latest-mac.yml" \
+            --clobber
 
       - name: Upload Windows asset to draft release
         if: matrix.platform == 'windows'
         shell: bash
-        run: gh release upload "$TAG" "dist/GGTerm2-$VERSION-x64-setup.exe" --clobber
+        run: |
+          gh release upload "$TAG" \
+            "dist/GGTerm2-$VERSION-x64-setup.exe" \
+            "dist/GGTerm2-$VERSION-x64-setup.exe.blockmap" \
+            "dist/latest.yml" \
+            --clobber
 
       - name: Remove temporary macOS signing keychain
         if: always() && matrix.platform == 'mac'

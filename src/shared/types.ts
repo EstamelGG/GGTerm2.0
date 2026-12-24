@@ -1,3 +1,6 @@
+import type { AppLanguage } from './i18n'
+export type { AppLanguage } from './i18n'
+
 export type ThemeMode = 'light' | 'dark' | 'system'
 
 export type ThemePreset = 'default' | 'graphite' | 'warm' | 'ocean'
@@ -789,6 +792,7 @@ export interface SkillScanResult {
 }
 
 export interface AppSettings {
+  language: AppLanguage
   theme: ThemeMode
   themePreset: ThemePreset
   accentColor: AccentColor

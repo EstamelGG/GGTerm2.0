@@ -1,5 +1,4 @@
-export const BROWSER_LOGIN_CAPTURE_CHANNEL = 'ggterm:browser-login-submit'
-export const BROWSER_AUTOFILL_ANCHOR_CHANNEL = 'ggterm:browser-autofill-anchor'
+import { translate } from './i18n'
 
 export interface BrowserCredential {
   id: string
@@ -74,27 +73,27 @@ export function validateBrowserCredentialInput(
   | { ok: true; value: SaveBrowserCredentialInput }
   | { ok: false; error: string; field?: 'origin' | 'username' | 'password' } {
   if (!raw || typeof raw !== 'object') {
-    return { ok: false, error: '账号信息格式无效' }
+    return { ok: false, error: translate("账号信息格式无效") }
   }
   const input = raw as Partial<SaveBrowserCredentialInput>
   const origin = normalizeBrowserCredentialOrigin(
     typeof input.origin === 'string' ? input.origin : undefined
   )
   if (!origin) {
-    return { ok: false, field: 'origin', error: '仅支持保存 HTTP/HTTPS 网站账号' }
+    return { ok: false, field: 'origin', error: translate("仅支持保存 HTTP/HTTPS 网站账号") }
   }
   const username = typeof input.username === 'string' ? input.username.trim() : ''
   if (!username) {
-    return { ok: false, field: 'username', error: '请输入账号' }
+    return { ok: false, field: 'username', error: translate("请输入账号") }
   }
   if (username.length > 256) {
-    return { ok: false, field: 'username', error: '账号不能超过 256 个字符' }
+    return { ok: false, field: 'username', error: translate("账号不能超过 256 个字符") }
   }
   if (typeof input.password !== 'string' || input.password.length === 0) {
-    return { ok: false, field: 'password', error: '请输入密码' }
+    return { ok: false, field: 'password', error: translate("请输入密码") }
   }
   if (input.password.length > 4096) {
-    return { ok: false, field: 'password', error: '密码不能超过 4096 个字符' }
+    return { ok: false, field: 'password', error: translate("密码不能超过 4096 个字符") }
   }
   const id = typeof input.id === 'string' && input.id.trim() ? input.id.trim() : undefined
   return {

@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useRef } from 'react'
 import { MAX_REJECTION_REASON_LENGTH } from '@shared/approval-policy'
 import { Collapse } from './Collapse'
@@ -32,8 +33,8 @@ export function RejectionForm({ open, disabled, count = 1, onCancel, onConfirm }
       >
         <textarea
           ref={field}
-          aria-label="拒绝原因（选填）"
-          placeholder="拒绝原因（选填），例如：只查看日志，不修改配置"
+          aria-label={translate("拒绝原因（选填）")}
+          placeholder={translate("拒绝原因（选填），例如：只查看日志，不修改配置")}
           rows={2}
           maxLength={MAX_REJECTION_REASON_LENGTH}
           disabled={disabled}
@@ -51,14 +52,12 @@ export function RejectionForm({ open, disabled, count = 1, onCancel, onConfirm }
           className="block w-full resize-none rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] leading-5 text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
         />
         <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-          <span className="mr-auto text-[11.5px] text-[var(--ink-secondary)]">原因会发给 Agent，请勿填写敏感信息</span>
+          <span className="mr-auto text-[11.5px] text-[var(--ink-secondary)]">{translate("原因会发给 Agent，请勿填写敏感信息")}</span>
           <button type="button" disabled={disabled} onClick={onCancel}
-            className="rounded-lg px-3 py-1.5 text-[13px] hover:bg-[var(--bg-hover)]">
-            取消
-          </button>
+            className="rounded-lg px-3 py-1.5 text-[13px] hover:bg-[var(--bg-hover)]">{translate("取消")}</button>
           <button type="submit" disabled={disabled}
             className="rounded-lg bg-[var(--btn-solid-bg)] px-3 py-1.5 text-[13px] font-medium text-[var(--btn-solid-ink)] hover:bg-[var(--btn-solid-hover)] disabled:opacity-50">
-            {count > 1 ? `确认拒绝（${count}）` : '确认拒绝'}
+            {count > 1 ? translate("确认拒绝（{0}）", { 0: count }) : translate("确认拒绝")}
           </button>
         </div>
       </form>

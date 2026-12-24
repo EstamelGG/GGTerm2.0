@@ -1,0 +1,5 @@
+provider: github
+owner: EstamelGG
+repo: GGTerm2.0
+releaseType: release
+updaterCacheDirName: ggterm2-updater

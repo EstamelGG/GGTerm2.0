@@ -93,13 +93,10 @@ test('macOS distribution scripts and workflow require signing and notarization',
   assert.match(packageJson.scripts['dist:mac'], /scripts\/notarize-mac-app\.mjs/)
   assert.match(packageJson.scripts['dist:mac'], /scripts\/sign-mac-app\.mjs/)
 
-  const entitlements = readFileSync(
-    join(root, 'build', 'entitlements.mac.plist'),
-    'utf8'
-  )
-  assert.match(entitlements, /com\.apple\.security\.cs\.allow-jit/)
-  assert.match(entitlements, /com\.apple\.security\.cs\.allow-unsigned-executable-memory/)
-  assert.match(entitlements, /com\.apple\.security\.cs\.disable-library-validation/)
+  const signScript = readFileSync(join(root, 'scripts', 'sign-mac-app.mjs'), 'utf8')
+  assert.match(signScript, /com\.apple\.security\.cs\.allow-jit/)
+  assert.match(signScript, /com\.apple\.security\.cs\.allow-unsigned-executable-memory/)
+  assert.match(signScript, /com\.apple\.security\.cs\.disable-library-validation/)
 
   const workflow = readFileSync(
     join(root, '.github', 'workflows', 'release.yml'),

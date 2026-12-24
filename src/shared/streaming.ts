@@ -5,15 +5,25 @@ import type {
   StreamDoneEvent,
   StreamPartUpdate
 } from './types'
+import { i18n, translate } from './i18n'
 
 export const USER_STOPPED_TEXT = '已停止执行。'
+const STOPPED_TEXT_LANGUAGES = ['zh-CN', 'en-US'] as const
+
+export function getUserStoppedText(): string {
+  return translate(USER_STOPPED_TEXT)
+}
 
 export function isUserStoppedAssistantMessage(
   message: ChatMessage | null | undefined
 ): boolean {
   if (!message || message.role !== 'assistant' || message.isStreaming) return false
+  const stoppedTexts = new Set([
+    USER_STOPPED_TEXT,
+    ...STOPPED_TEXT_LANGUAGES.map((language) => i18n.t(USER_STOPPED_TEXT, { lng: language }))
+  ])
   return message.parts.some(
-    (part) => part.type === 'text' && part.text.trim() === USER_STOPPED_TEXT
+    (part) => part.type === 'text' && stoppedTexts.has(part.text.trim())
   )
 }
 

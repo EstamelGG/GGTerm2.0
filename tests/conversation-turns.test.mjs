@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { buildTurnPreview } from '../src/renderer/src/utils/conversation-turns.ts'
+import test, { after } from 'node:test'
+import { createModuleLoader } from './load-modules.mjs'
+
+const loader = await createModuleLoader()
+after(() => loader.close())
+
+const { buildTurnPreview } = await loader.load('/src/renderer/src/utils/conversation-turns.ts')
 
 function textMessage(role, text) {
   return {

@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import { ExecTranscript, isPythonRepl } from '../src/main/shell/exec-transcript.ts'
-import { ShellSessionBuffer } from '../src/main/shell/session-buffer.ts'
+import test, { after } from 'node:test'
+import { createModuleLoader } from './load-modules.mjs'
+
+const loader = await createModuleLoader()
+after(() => loader.close())
+
+const [{ ExecTranscript, isPythonRepl }, { ShellSessionBuffer }] = await Promise.all([
+  loader.load('/src/main/shell/exec-transcript.ts'),
+  loader.load('/src/main/shell/session-buffer.ts')
+])
 
 test('incremental reads cross the history limit without replaying the entire window', () => {
   const log = new ExecTranscript()

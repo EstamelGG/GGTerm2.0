@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   useCallback,
   useEffect,
@@ -88,7 +89,7 @@ export function Select({
   ariaLabel,
   value,
   options,
-  placeholder = '请选择',
+  placeholder = translate("请选择"),
   onChange,
   size = 'md',
   variant = 'canvas',
@@ -351,9 +352,7 @@ export function Select({
             }}
           >
             {options.length === 0 ? (
-              <div className="px-2.5 py-2 text-center text-[13px] text-[var(--ink-secondary)]">
-                暂无选项
-              </div>
+              <div className="px-2.5 py-2 text-center text-[13px] text-[var(--ink-secondary)]">{translate("暂无选项")}</div>
             ) : (
               options.map((opt, idx) => {
                 const isSelected = !hideCheck && opt.value === value

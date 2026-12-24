@@ -1,11 +1,16 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import {
+import test, { after } from 'node:test'
+import { createModuleLoader } from './load-modules.mjs'
+
+const loader = await createModuleLoader()
+after(() => loader.close())
+
+const {
   HOST_ASSETS_EXPORT_FORMAT,
   HOST_ASSETS_EXPORT_VERSION,
   createEncryptedHostAssetsFile,
   decryptHostAssetsFile
-} from '../src/main/local/host-assets-export.ts'
+} = await loader.load('/src/main/local/host-assets-export.ts')
 
 const PAYLOAD = {
   formatVersion: HOST_ASSETS_EXPORT_VERSION,

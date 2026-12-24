@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import type { ChatMessage, ProjectRecord, ThreadRecord } from '@shared/types'
 
 function byLastMessage(times: ReadonlyMap<string, number>) {
@@ -41,15 +42,9 @@ export interface ActivityThreadGroup {
   threads: ThreadRecord[]
 }
 
-const WEEKDAY_LABELS = [
-  '星期日',
-  '星期一',
-  '星期二',
-  '星期三',
-  '星期四',
-  '星期五',
-  '星期六'
-] as const
+function getWeekdayLabels(): readonly string[] {
+  return [translate("星期日"), translate("星期一"), translate("星期二"), translate("星期三"), translate("星期四"), translate("星期五"), translate("星期六")]
+}
 
 const DAY_MS = 86_400_000
 
@@ -68,13 +63,13 @@ export function formatActivityDateLabel(timestamp: number, now = Date.now()): st
   const today = new Date(now)
   const dayDiff = toLocalDayIndex(today) - toLocalDayIndex(date)
 
-  if (dayDiff === 0) return '今天'
-  if (dayDiff === 1) return '昨天'
-  if (dayDiff > 1 && dayDiff < 7) return WEEKDAY_LABELS[date.getDay()]!
+  if (dayDiff === 0) return translate("今天")
+  if (dayDiff === 1) return translate("昨天")
+  if (dayDiff > 1 && dayDiff < 7) return getWeekdayLabels()[date.getDay()]!
   if (date.getFullYear() === today.getFullYear()) {
-    return `${date.getMonth() + 1}月${date.getDate()}日`
+    return translate("{0}月{1}日", { 0: date.getMonth() + 1, 1: date.getDate() })
   }
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`
+  return translate("{0}年{1}月{2}日", { 0: date.getFullYear(), 1: date.getMonth() + 1, 2: date.getDate() })
 }
 
 export function groupThreadsByActivityDate(
@@ -91,7 +86,7 @@ export function groupThreadsByActivityDate(
     if (!group) {
       group = {
         key,
-        label: time === undefined ? '暂无消息' : formatActivityDateLabel(time, now),
+        label: time === undefined ? translate("暂无消息") : formatActivityDateLabel(time, now),
         threads: []
       }
       groups.set(key, group)

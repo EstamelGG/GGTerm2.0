@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { formatHostAlias } from '../utils/host-alias'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowDown, LockKeyhole } from 'lucide-react'
 import type { Terminal } from '@xterm/xterm'
@@ -119,7 +121,7 @@ function SessionTerminal({
         }
       } catch (error) {
         if (!disposed) {
-          setView({ ok: false, error: error instanceof Error ? error.message : '读取终端会话失败' })
+          setView({ ok: false, error: error instanceof Error ? error.message : translate("读取终端会话失败") })
         }
       }
     }
@@ -153,17 +155,17 @@ function SessionTerminal({
   }
 
   const failed = view?.exitCode != null && view.exitCode !== 0
-  const status = view?.running ? '运行中' : failed ? `退出码 ${view.exitCode}` : '已结束'
+  const status = view?.running ? translate("运行中") : failed ? translate("退出码 {0}", { 0: view.exitCode }) : translate("已结束")
   const copyLabel =
-    copyState === 'failed' ? '复制失败' : copyState === 'copied' ? '已复制' : '复制选区或终端内容'
+    copyState === 'failed' ? translate("复制失败") : copyState === 'copied' ? translate("已复制") : translate("复制选区或终端内容")
   const message = !view
-    ? '正在读取终端会话…'
+    ? translate("正在读取终端会话…")
     : !view.ok
-      ? view.error || '终端会话不可用'
+      ? view.error || translate("终端会话不可用")
       : !hasOutput
         ? view.running
-          ? '等待输出…'
-          : '暂无输出'
+          ? translate("等待输出…")
+          : translate("暂无输出")
         : null
   const copyButton = (
     <button
@@ -191,13 +193,9 @@ function SessionTerminal({
             size={13}
             className="shrink-0 text-[var(--term-muted)]"
           />
-          <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--term-muted)]">
-            终端输出
-          </span>
+          <span className="min-w-0 flex-1 truncate text-[11.5px] font-medium text-[var(--term-muted)]">{translate("终端输出")}</span>
           <span className="inline-flex shrink-0 items-center gap-1 border-l border-[var(--term-border)] pl-2 text-[11px] text-[var(--term-muted)]">
-            <LockKeyhole size={11} />
-            只读
-          </span>
+            <LockKeyhole size={11} />{translate("只读")}</span>
           {copyButton}
         </div>
       ) : (
@@ -208,9 +206,9 @@ function SessionTerminal({
           />
           <span
             className="max-w-[35%] truncate font-medium"
-            title={view?.hostAlias}
+            title={formatHostAlias(view?.hostAlias)}
           >
-            {view?.hostAlias || 'Shell'}
+            {formatHostAlias(view?.hostAlias, 'Shell')}
           </span>
           <span
             className="min-w-0 flex-1 truncate font-mono text-[var(--term-muted)]"
@@ -234,17 +232,15 @@ function SessionTerminal({
             </span>
           )}
           <span className="inline-flex shrink-0 items-center gap-1 border-l border-[var(--term-border)] pl-2 text-[11px] text-[var(--term-muted)]">
-            <LockKeyhole size={11} />
-            只读
-          </span>
+            <LockKeyhole size={11} />{translate("只读")}</span>
           {copyButton}
           {onClose && (
             <button
               type="button"
               className={actionClass}
               onClick={onClose}
-              aria-label="关闭终端查看"
-              title="关闭"
+              aria-label={translate("关闭终端查看")}
+              title={translate("关闭")}
             >
               <CloseIcon size={13} />
             </button>
@@ -252,7 +248,7 @@ function SessionTerminal({
         </div>
       )}
       <div className="relative min-h-0 flex-1 overflow-hidden px-3 py-3">
-        <div ref={host} aria-label="只读 Shell 终端" className="h-full w-full" />
+        <div ref={host} aria-label={translate("只读 Shell 终端")} className="h-full w-full" />
         {message && (
           <div
             role="status"
@@ -265,8 +261,8 @@ function SessionTerminal({
         {scrolledUp && (
           <button
             type="button"
-            aria-label="回到底部"
-            title="回到底部"
+            aria-label={translate("回到底部")}
+            title={translate("回到底部")}
             className="absolute bottom-4 left-1/2 flex h-7 w-7 -translate-x-1/2 items-center justify-center rounded-full border border-[var(--term-border)] bg-[var(--bg-elevated)] shadow-sm hover:bg-[var(--bg-hover)]"
             onClick={() => terminal.current?.scrollToBottom()}
           >

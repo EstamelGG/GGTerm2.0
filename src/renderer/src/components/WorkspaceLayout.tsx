@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { Activity, type CSSProperties, type ReactNode } from 'react'
 import type { getDrawerLayout } from '../utils/drawer-layout'
 
@@ -89,7 +90,7 @@ export function WorkspaceLayout({
             </div>
           </div>
           {leftVisible && (
-            <ResizeHandle label="拖动调整左侧边栏宽度" active={resizingSidebar} onStart={onResizeSidebar} />
+            <ResizeHandle label={translate("拖动调整左侧边栏宽度")} active={resizingSidebar} onStart={onResizeSidebar} />
           )}
 
           {/* Allow chat popovers to extend over the sidebar. Only a full-width drawer needs clipping. */}
@@ -123,7 +124,7 @@ export function WorkspaceLayout({
             </div>
             {drawerOpen && !drawerFullscreen && (
               <ResizeHandle
-                label="拖动调整右侧面板宽度"
+                label={translate("拖动调整右侧面板宽度")}
                 active={resizingDrawer}
                 onStart={onResizeDrawer}
                 onReset={onResetDrawer}

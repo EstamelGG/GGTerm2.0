@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { join } from 'node:path'
 import { existsSync, mkdirSync } from 'node:fs'
 import { readFile, rename, writeFile } from 'node:fs/promises'
@@ -17,6 +18,7 @@ import { IPC_CHANNELS } from '@shared/ipc'
 import { resolveBrowserShortcut } from '@shared/browser-shortcuts'
 import { configureModelsDevCatalog } from '@shared/model-catalog'
 import type { AppSettings, ThemePreset } from '@shared/types'
+import { setLanguage } from '@shared/i18n'
 import { installMacApplicationMenu } from './application-menu'
 import { AgentRuntime } from './agent/runtime'
 import { SubAgentManager } from './agent/subagent-manager'
@@ -37,6 +39,7 @@ import type { UnifiedExecSessionView } from './shell/types'
 import { collectBackgroundTasks } from './shell/background-tasks'
 import { PortForwardManager } from './ssh/port-forward-manager'
 import { SshManager } from './ssh/ssh-manager'
+import { initializeAppUpdater } from './update/app-updater'
 
 const APP_NAME = 'GGTerm2'
 const APP_ID = 'com.estamelgg.ggterm2'
@@ -135,7 +138,7 @@ function supportsWindowsAcrylic(): boolean {
 }
 
 function createMainWindow(
-  appearance: Pick<AppSettings, 'theme' | 'themePreset'>
+  appearance: Pick<AppSettings, 'theme' | 'themePreset' | 'language'>
 ): BrowserWindow {
   nativeTheme.themeSource = appearance.theme
   const resolvedTheme: 'light' | 'dark' = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
@@ -370,7 +373,8 @@ function createMainWindow(
   const query: Record<string, string> = {
     initialTheme: appearance.theme,
     resolvedTheme,
-    themePreset: appearance.themePreset
+    themePreset: appearance.themePreset,
+    language: appearance.language
   }
 
   if (process.env.ELECTRON_RENDERER_URL) {
@@ -399,13 +403,6 @@ app.whenReady().then(async () => {
 
   if (app.isPackaged && process.platform !== 'darwin') {
     Menu.setApplicationMenu(null)
-  }
-  if (process.platform === 'darwin') {
-    installMacApplicationMenu((action) => {
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send(IPC_CHANNELS.APP_MENU_ACTION, action)
-      }
-    })
   }
 
   const browserDownloads = configureBrowserSession({
@@ -438,6 +435,14 @@ app.whenReady().then(async () => {
   })
   const targetDbExistedBeforeOpen = existsSync(dbPath)
   db = new GGTermDatabase(dbPath)
+  setLanguage(db.getSettings().language)
+  if (process.platform === 'darwin') {
+    installMacApplicationMenu((action) => {
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send(IPC_CHANNELS.APP_MENU_ACTION, action)
+      }
+    })
+  }
   const legacyAssetDbPath = join(app.getPath('userData'), 'ggterm2.db')
   if (legacyAssetDbPath !== dbPath) {
     const migration = db.migrateLegacyAssetsIfNeeded(legacyAssetDbPath)
@@ -488,10 +493,10 @@ app.whenReady().then(async () => {
         outputPreview:
           transcriptTail ||
           (view.state === 'exited'
-            ? `命令已结束（exit ${view.exitCode ?? 'unknown'}）`
+            ? translate("命令已结束（exit {0}）", { 0: view.exitCode ?? 'unknown' })
             : view.state === 'terminated'
-              ? '命令已终止'
-              : '命令执行失败')
+              ? translate("命令已终止")
+              : translate("命令执行失败"))
       })
       if (updated && mainWindow && !mainWindow.isDestroyed()) {
         const { output: _output, outputCompressed: _outputCompressed, ...uiEntry } = updated
@@ -545,6 +550,7 @@ app.whenReady().then(async () => {
     }
   })
   mainWindow = createMainWindow(db.getSettings())
+  initializeAppUpdater()
 
   const repaintAllWindows = (reason: string) => {
     for (const win of BrowserWindow.getAllWindows()) {

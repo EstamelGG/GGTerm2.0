@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { CheckIcon, CopyIcon } from './Icons'
 
@@ -47,7 +48,7 @@ export function CopyButton({
       type="button"
       disabled={!value.trim()}
       onClick={handleCopy}
-      title={copied ? '已复制' : title}
+      title={copied ? translate("已复制") : title}
       className={`group/copy min-w-0 text-left transition-colors disabled:cursor-default ${className}`}
     >
       {children}

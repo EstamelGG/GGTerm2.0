@@ -1,7 +1,12 @@
 import assert from 'node:assert/strict'
 import { Writable } from 'node:stream'
-import test from 'node:test'
-import { ShellInput } from '../src/main/shell/shell-input.ts'
+import test, { after } from 'node:test'
+import { createModuleLoader } from './load-modules.mjs'
+
+const loader = await createModuleLoader()
+after(() => loader.close())
+
+const { ShellInput } = await loader.load('/src/main/shell/shell-input.ts')
 
 test('PTY negotiates bracketed paste across reads and keeps Enter outside one UTF-8 frame', async () => {
   const writes = []

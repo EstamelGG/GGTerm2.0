@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useLocaleSubscription } from '../i18n'
 import {
   Fragment,
   memo,
@@ -280,8 +282,8 @@ function ResourceLinkChip({
     const host = getKnownHost(link.hostId)
     const text = label.trim() || host?.alias || link.hostId
     const title = host
-      ? `打开远程 Shell：${host.alias} (${host.hostname}:${host.port || 22})`
-      : `打开远程 Shell：${link.hostId}`
+      ? translate("打开远程 Shell：{0} ({1}:{2})", { 0: host.alias, 1: host.hostname, 2: host.port || 22 })
+      : translate("打开远程 Shell：{0}", { 0: link.hostId })
     return (
       <span className="group inline-flex max-w-full items-center align-baseline">
         <button
@@ -300,7 +302,7 @@ function ResourceLinkChip({
   if (link.kind === 'remote-file') {
     const host = getKnownHost(link.hostId)
     const display = formatResourceLinkLabel(label, link.path)
-    const title = `通过 SFTP 在 ${host?.alias ?? link.hostId} 上打开 ${link.path}`
+    const title = translate("通过 SFTP 在 {0} 上打开 {1}", { 0: host?.alias ?? link.hostId, 1: link.path })
     return (
       <span className="group my-0.5 inline-flex max-w-full items-center rounded-md border border-[var(--remote-link-border)] bg-[var(--remote-link-bg)] py-0.5 pl-1.5 pr-1.5 align-baseline font-mono text-[12.5px] text-[var(--remote-link-ink)]">
         <button
@@ -323,8 +325,8 @@ function ResourceLinkChip({
   const Icon = isDirectory ? FolderOpenIcon : FileTextIcon
   const display = formatResourceLinkLabel(label, link.path)
   const title = isDirectory
-    ? `打开本地目录 ${link.path}`
-    : `在本地文件查看器中打开 ${link.path}`
+    ? translate("打开本地目录 {0}", { 0: link.path })
+    : translate("在本地文件查看器中打开 {0}", { 0: link.path })
   return (
     <span className="group my-0.5 inline-flex max-w-full items-center gap-0.5 rounded-md bg-[var(--accent-soft-bg)] py-0.5 pl-1.5 pr-0.5 align-baseline font-mono text-[12.5px] text-[var(--accent-soft-ink)]">
       <button
@@ -343,8 +345,8 @@ function ResourceLinkChip({
             event.stopPropagation()
             void openExternal(link.path)
           }}
-          aria-label={`在外部打开 ${link.path}`}
-          title="使用外部方式打开"
+          aria-label={translate("在外部打开 {0}", { 0: link.path })}
+          title={translate("使用外部方式打开")}
           className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-current opacity-65 transition-all hover:bg-[var(--bg-hover)] hover:opacity-100"
         >
           <ExternalLinkIcon size={10} />
@@ -364,7 +366,10 @@ function CommandChip({
   const label = `/${command.command}`
   const className =
     'inline-flex items-center rounded-[5px] bg-[var(--accent-soft-bg)] px-1.5 py-0.5 align-baseline font-mono text-[12.5px] font-medium text-[var(--accent-soft-ink)]'
-  const title = `${command.title}：${command.description}`
+  const title = translate('{0}：{1}', {
+    0: translate(command.title),
+    1: translate(command.description)
+  })
 
   if (!onSelectCommand) {
     return (
@@ -378,8 +383,8 @@ function CommandChip({
     <button
       type="button"
       onClick={() => onSelectCommand(command)}
-      title={`${title}（点击填入输入框）`}
-      aria-label={`使用命令 ${label}：${command.title}`}
+      title={translate("{0}（点击填入输入框）", { 0: title })}
+      aria-label={translate("使用命令 {0}：{1}", { 0: label, 1: translate(command.title) })}
       className={`${className} cursor-pointer transition-opacity hover:opacity-80`}
     >
       {label}
@@ -728,6 +733,7 @@ const MemoMarkdownBlock = memo(
     renderPlainText,
     onSelectCommand
   }: BlockViewProps) {
+    useLocaleSubscription()
     const [copied, setCopied] = useState(false)
     const [highlightedCode, setHighlightedCode] = useState<{
       key: string
@@ -883,8 +889,8 @@ const MemoMarkdownBlock = memo(
           <button
             type="button"
             onClick={handleCopyTable}
-            aria-label={copied ? '已复制表格' : '复制表格'}
-            title={copied ? '已复制表格' : '复制表格'}
+            aria-label={copied ? translate("已复制表格") : translate("复制表格")}
+            title={copied ? translate("已复制表格") : translate("复制表格")}
             className={`absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-sm transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
               copied ? 'text-[var(--accent-link)]' : 'text-[var(--ink-secondary)]'
             }`}
@@ -940,10 +946,10 @@ const MemoMarkdownBlock = memo(
                 type="button"
                 onClick={handleCopy}
                 className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                aria-label="复制代码块"
+                aria-label={translate("复制代码块")}
               >
                 {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                <span>{copied ? '已复制' : '复制'}</span>
+                <span>{copied ? translate("已复制") : translate("复制")}</span>
               </button>
             )}
           </div>
@@ -1013,6 +1019,7 @@ export const MarkdownBlocks = memo(function MarkdownBlocks({
   renderPlainText,
   onSelectCommand
 }: MarkdownBlocksProps) {
+  useLocaleSubscription()
   const visibleContent = useSmoothStreamingText(content, isStreaming)
   const [showStreamFade, setShowStreamFade] = useState(isStreaming)
   useEffect(() => {

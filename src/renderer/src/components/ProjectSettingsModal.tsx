@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useI18n } from '../i18n'
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
 import type { DeleteProjectResult } from '@shared/ipc'
 import { getHostAccounts } from '@shared/host-utils'
@@ -95,6 +97,7 @@ export function ProjectSettingsModal({
   onCreate,
   onSave
 }: ProjectSettingsModalProps) {
+  const { language } = useI18n()
   const [name, setName] = useState('')
   const [prompt, setPrompt] = useState('')
   const [promptMode, setPromptMode] = useState<PromptEditorMode>('edit')
@@ -191,13 +194,13 @@ export function ProjectSettingsModal({
           item.id !== customCommandEditor.originalId &&
           normalizeProjectCustomCommandName(item.command) === command
       )
-        ? `项目内已存在同名指令：/${command}`
+        ? translate("项目内已存在同名指令：/{0}", { 0: command })
         : null)
     return {
       name: nameError,
-      prompt: customCommandEditor.prompt.trim() ? null : '请输入指令提示词'
+      prompt: customCommandEditor.prompt.trim() ? null : translate("请输入指令提示词")
     }
-  }, [customCommandEditor, customCommands])
+  }, [customCommandEditor, customCommands, language])
 
   const visibleCustomCommandNameError = customCommandTouched.name
     ? customCommandValidation.name
@@ -330,7 +333,7 @@ export function ProjectSettingsModal({
       return
     }
     if (customCommandEditor) {
-      setSaveError('请先保存或取消正在编辑的自定义指令')
+      setSaveError(translate("请先保存或取消正在编辑的自定义指令"))
       return
     }
     const commandError = validateProjectCustomCommands(customCommands)
@@ -366,7 +369,7 @@ export function ProjectSettingsModal({
       }
       onClose()
     } catch (error) {
-      setSaveError(error instanceof Error ? error.message : '保存项目失败')
+      setSaveError(error instanceof Error ? error.message : translate("保存项目失败"))
     } finally {
       setSaving(false)
     }
@@ -381,14 +384,14 @@ export function ProjectSettingsModal({
       if (!result.deleted) {
         setDeleteError(
           result.reason === 'not-empty'
-            ? '项目中仍有会话，无法删除。请先移动或删除其中的会话。'
-            : '项目不存在或已被删除。'
+            ? translate("项目中仍有会话，无法删除。请先移动或删除其中的会话。")
+            : translate("项目不存在或已被删除。")
         )
         return
       }
       onClose()
     } catch (error) {
-      setDeleteError(error instanceof Error ? error.message : '删除项目失败')
+      setDeleteError(error instanceof Error ? error.message : translate("删除项目失败"))
     } finally {
       setSaving(false)
     }
@@ -425,12 +428,12 @@ export function ProjectSettingsModal({
             id="project-settings-title"
             className="text-[17px] font-semibold text-[var(--ink-primary)]"
           >
-            {isCreateMode ? '创建项目' : '编辑项目'}
+            {isCreateMode ? translate("创建项目") : translate("编辑项目")}
           </h2>
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭"
+            aria-label={translate("关闭")}
             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           >
             <CloseIcon size={14} />
@@ -442,9 +445,7 @@ export function ProjectSettingsModal({
             <label
               htmlFor="project-edit-name"
               className="block text-[13.5px] font-medium text-[var(--ink-primary)]"
-            >
-              项目名称
-              <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
+            >{translate("项目名称")}<span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
                 *
               </span>
             </label>
@@ -474,7 +475,7 @@ export function ProjectSettingsModal({
                     void handleSubmit()
                   }
                 }}
-                placeholder="输入项目名称"
+                placeholder={translate("输入项目名称")}
                 className="h-full min-w-0 flex-1 bg-transparent px-3 text-[14.5px] text-[var(--ink-primary)] focus:outline-none"
               />
             </div>
@@ -482,7 +483,7 @@ export function ProjectSettingsModal({
 
           <div
             role="tablist"
-            aria-label="项目设置"
+            aria-label={translate("项目设置")}
             onKeyDown={handleTabListKeyDown}
             className="grid shrink-0 grid-cols-4 gap-1 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1"
           >
@@ -508,7 +509,7 @@ export function ProjectSettingsModal({
                     : 'text-[var(--ink-secondary)]'
                 }`}
               />
-              <span className="truncate">本地资源</span>
+              <span className="truncate">{translate("本地资源")}</span>
               <span
                 className={`inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[11.5px] leading-none tabular-nums ${
                   activeTab === 'folders'
@@ -542,7 +543,7 @@ export function ProjectSettingsModal({
                     : 'text-[var(--ink-secondary)]'
                 }`}
               />
-              <span className="truncate">远程主机</span>
+              <span className="truncate">{translate("远程主机")}</span>
               <span
                 className={`inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[11.5px] leading-none tabular-nums ${
                   activeTab === 'hosts'
@@ -576,10 +577,10 @@ export function ProjectSettingsModal({
                     : 'text-[var(--ink-secondary)]'
                 }`}
               />
-              <span className="truncate">提示词</span>
+              <span className="truncate">{translate("提示词")}</span>
               {hasPrompt && (
                 <span
-                  aria-label="已配置项目提示词"
+                  aria-label={translate("已配置项目提示词")}
                   className={`h-1.5 w-1.5 shrink-0 rounded-full ${
                     activeTab === 'prompt'
                       ? 'bg-[var(--accent)]'
@@ -611,7 +612,7 @@ export function ProjectSettingsModal({
                     : 'text-[var(--ink-secondary)]'
                 }`}
               />
-              <span className="truncate">指令</span>
+              <span className="truncate">{translate("指令")}</span>
               <span
                 className={`inline-flex h-5 min-w-5 shrink-0 items-center justify-center rounded-full px-1.5 font-mono text-[11.5px] leading-none tabular-nums ${
                   activeTab === 'commands'
@@ -638,12 +639,8 @@ export function ProjectSettingsModal({
                       <FolderIcon size={18} />
                     </span>
                     <div>
-                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">
-                        暂无本地资源
-                      </div>
-                      <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-                        添加项目关联的本地目录或文件，Agent 只能访问这些已授权资源。
-                      </div>
+                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">{translate("暂无本地资源")}</div>
+                      <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("添加项目关联的本地目录或文件，Agent 只能访问这些已授权资源。")}</div>
                     </div>
                   </div>
                 ) : (
@@ -665,7 +662,7 @@ export function ProjectSettingsModal({
                         <button
                           type="button"
                           onClick={() => setLocalDirs((prev) => prev.filter((d) => d !== dir))}
-                          aria-label={`移除 ${dir}`}
+                          aria-label={translate("移除 {0}", { 0: dir })}
                           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <CloseIcon size={11} />
@@ -689,7 +686,7 @@ export function ProjectSettingsModal({
                         <button
                           type="button"
                           onClick={() => setLocalFiles((prev) => prev.filter((f) => f !== file))}
-                          aria-label={`移除 ${file}`}
+                          aria-label={translate("移除 {0}", { 0: file })}
                           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <CloseIcon size={11} />
@@ -707,7 +704,7 @@ export function ProjectSettingsModal({
                   className="flex min-w-0 flex-1 items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <FolderPlusIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <span className="truncate">添加文件夹</span>
+                  <span className="truncate">{translate("添加文件夹")}</span>
                 </button>
                 <button
                   type="button"
@@ -715,7 +712,7 @@ export function ProjectSettingsModal({
                   className="flex min-w-0 flex-1 items-center gap-2 px-3 text-left text-[13.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <FileTextIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <span className="truncate">添加本地文件</span>
+                  <span className="truncate">{translate("添加本地文件")}</span>
                 </button>
               </div>
             </section>
@@ -733,12 +730,8 @@ export function ProjectSettingsModal({
                       <HostNodeIcon size={18} />
                     </span>
                     <div>
-                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">
-                        暂无远程主机
-                      </div>
-                      <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-                        选择项目可访问的远程主机，并配置可用账号范围。
-                      </div>
+                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">{translate("暂无远程主机")}</div>
+                      <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("选择项目可访问的远程主机，并配置可用账号范围。")}</div>
                     </div>
                   </div>
                 ) : (
@@ -773,7 +766,7 @@ export function ProjectSettingsModal({
                                   prev.filter((id) => id !== host.id)
                                 )
                               }
-                              aria-label={`移除 ${host.alias}`}
+                              aria-label={translate("移除 {0}", { 0: host.alias })}
                               className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                             >
                               <CloseIcon size={11} />
@@ -816,7 +809,7 @@ export function ProjectSettingsModal({
                 className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-                <span>选择主机</span>
+                <span>{translate("选择主机")}</span>
               </button>
             </section>
           ) : activeTab === 'prompt' ? (
@@ -836,9 +829,7 @@ export function ProjectSettingsModal({
                         ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
                         : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                     }`}
-                  >
-                    编辑
-                  </button>
+                  >{translate("编辑")}</button>
                   <button
                     type="button"
                     onClick={() => setPromptMode('preview')}
@@ -847,23 +838,18 @@ export function ProjectSettingsModal({
                         ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
                         : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                     }`}
-                  >
-                    预览
-                  </button>
+                  >{translate("预览")}</button>
                 </div>
 
                 <div className="flex items-center gap-2.5 text-[11.5px] text-[var(--ink-secondary)]">
                   <span className="font-mono tabular-nums">
-                    {prompt.trim().length} 字符
-                  </span>
+                    {prompt.trim().length}{(" " + translate("字符"))}</span>
                   {hasPrompt && (
                     <button
                       type="button"
                       onClick={() => setPrompt('')}
                       className="rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      清空
-                    </button>
+                    >{translate("清空")}</button>
                   )}
                 </div>
               </div>
@@ -873,7 +859,7 @@ export function ProjectSettingsModal({
                   value={prompt}
                   onChange={(e) => setPrompt(e.target.value)}
                   placeholder={
-                    '输入项目级提示词（支持 Markdown），例如：\n- 环境架构与主机分工约定\n- 变更前必须执行的检查步骤\n- 回答格式、语言或禁止操作规范'
+                    translate("输入项目级提示词（支持 Markdown），例如：\n- 环境架构与主机分工约定\n- 变更前必须执行的检查步骤\n- 回答格式、语言或禁止操作规范")
                   }
                   spellCheck={false}
                   className="min-h-0 flex-1 resize-none bg-transparent p-3 font-mono text-[13px] leading-[1.65] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/70 focus:outline-none"
@@ -883,16 +869,12 @@ export function ProjectSettingsModal({
                   {hasPrompt ? (
                     <MarkdownBlocks content={prompt} />
                   ) : (
-                    <div className="flex h-full min-h-[140px] items-center justify-center text-[13px] text-[var(--ink-secondary)]">
-                      暂无项目级提示词，切换到「编辑」输入 Markdown 内容
-                    </div>
+                    <div className="flex h-full min-h-[140px] items-center justify-center text-[13px] text-[var(--ink-secondary)]">{translate("暂无项目级提示词，切换到「编辑」输入 Markdown 内容")}</div>
                   )}
                 </div>
               )}
 
-              <div className="shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                该项目下所有会话及子代理自动携带此提示词；会话移入自动生效，移出后自动移除。
-              </div>
+              <div className="shrink-0 border-t border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("该项目下所有会话及子代理自动携带此提示词；会话移入自动生效，移出后自动移除。")}</div>
             </section>
           ) : (
             <section
@@ -908,12 +890,8 @@ export function ProjectSettingsModal({
                       <CommandTraceIcon size={18} />
                     </span>
                     <div>
-                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">
-                        暂无自定义指令
-                      </div>
-                      <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-                        添加项目专用指令后，可在输入框中通过 / 指令名快速调用。
-                      </div>
+                      <div className="text-[14px] font-medium text-[var(--ink-primary)]">{translate("暂无自定义指令")}</div>
+                      <div className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("添加项目专用指令后，可在输入框中通过 / 指令名快速调用。")}</div>
                     </div>
                   </div>
                 ) : customCommands.length > 0 ? (
@@ -947,8 +925,8 @@ export function ProjectSettingsModal({
                             <button
                               type="button"
                               onClick={() => openEditCustomCommand(item)}
-                              aria-label={`编辑指令 /${item.command}`}
-                              title="编辑"
+                              aria-label={translate("编辑指令 /{0}", { 0: item.command })}
+                              title={translate("编辑")}
                               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                             >
                               <EditPencilIcon size={12} />
@@ -956,8 +934,8 @@ export function ProjectSettingsModal({
                             <button
                               type="button"
                               onClick={() => removeCustomCommand(item.id)}
-                              aria-label={`删除指令 /${item.command}`}
-                              title="删除"
+                              aria-label={translate("删除指令 /{0}", { 0: item.command })}
+                              title={translate("删除")}
                               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-err-bg-hover)] hover:text-[var(--status-err-ink)]"
                             >
                               <TrashIcon size={12} />
@@ -976,7 +954,7 @@ export function ProjectSettingsModal({
                 className="flex h-10 w-full shrink-0 items-center gap-2.5 border-t border-[var(--border-hairline)] px-3 text-left text-[14px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <PlusIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-                <span>添加自定义指令</span>
+                <span>{translate("添加自定义指令")}</span>
               </button>
             </section>
           )}
@@ -991,13 +969,11 @@ export function ProjectSettingsModal({
                 onClick={() => void handleDelete()}
                 title={
                   projectThreadCount > 0
-                    ? '仅空项目可删除，请先移动或删除其中的会话'
+                    ? translate("仅空项目可删除，请先移动或删除其中的会话")
                     : undefined
                 }
                 className="h-9 shrink-0 rounded-xl bg-[var(--status-err-bg)] px-3.5 text-[14px] font-medium text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg-hover)] disabled:cursor-not-allowed disabled:opacity-45 disabled:hover:bg-[var(--status-err-bg)]"
-              >
-                删除项目
-              </button>
+              >{translate("删除项目")}</button>
             )}
             {saveError ? (
               <span role="alert" className="min-w-0 text-[12px] leading-snug text-[var(--status-err-ink)]">
@@ -1010,9 +986,7 @@ export function ProjectSettingsModal({
             ) : (
               !isCreateMode &&
               projectThreadCount > 0 && (
-                <span className="min-w-0 text-[12px] leading-snug text-[var(--ink-secondary)]">
-                  仅空项目可删除
-                </span>
+                <span className="min-w-0 text-[12px] leading-snug text-[var(--ink-secondary)]">{translate("仅空项目可删除")}</span>
               )
             )}
           </div>
@@ -1022,16 +996,14 @@ export function ProjectSettingsModal({
               type="button"
               onClick={onClose}
               className="h-9 rounded-xl px-3.5 text-[14px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              取消
-            </button>
+            >{translate("取消")}</button>
             <button
               type="button"
               disabled={saving}
               onClick={() => void handleSubmit()}
               className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-40"
             >
-              {isCreateMode ? '创建项目' : '保存'}
+              {isCreateMode ? translate("创建项目") : translate("保存")}
             </button>
           </div>
         </div>
@@ -1048,12 +1020,12 @@ export function ProjectSettingsModal({
                   id="project-command-dialog-title"
                   className="text-[16px] font-semibold text-[var(--ink-primary)]"
                 >
-                  {customCommandEditor.originalId ? '编辑自定义指令' : '添加自定义指令'}
+                  {customCommandEditor.originalId ? translate("编辑自定义指令") : translate("添加自定义指令")}
                 </h2>
                 <button
                   type="button"
                   onClick={cancelCustomCommandEdit}
-                  aria-label="关闭"
+                  aria-label={translate("关闭")}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <CloseIcon size={14} />
@@ -1066,9 +1038,7 @@ export function ProjectSettingsModal({
                     <label
                       htmlFor="project-command-name"
                       className="shrink-0 text-[13px] font-medium text-[var(--ink-primary)]"
-                    >
-                      指令名称
-                    </label>
+                    >{translate("指令名称")}</label>
                     <div
                       aria-live="polite"
                       className="min-w-0 text-right text-[11.5px] leading-snug text-[var(--ink-secondary)]"
@@ -1139,20 +1109,14 @@ export function ProjectSettingsModal({
                   <div
                     id="project-command-name-help"
                     className="text-[11.5px] leading-relaxed text-[var(--ink-secondary)]"
-                  >
-                    以字母开头，支持字母、数字、下划线和连字符，最多 32 个字符；不可与系统指令重名。
-                  </div>
+                  >{translate("以字母开头，支持字母、数字、下划线和连字符，最多 32 个字符；不可与系统指令重名。")}</div>
                 </div>
 
                 <div className="space-y-1.5">
                   <label
                     htmlFor="project-command-description"
                     className="block text-[13px] font-medium text-[var(--ink-primary)]"
-                  >
-                    简短说明
-                    <span className="ml-1 font-normal text-[var(--ink-secondary)]">
-                      （可选）
-                    </span>
+                  >{translate("简短说明")}<span className="ml-1 font-normal text-[var(--ink-secondary)]">{translate("（可选）")}</span>
                   </label>
                   <input
                     id="project-command-description"
@@ -1165,7 +1129,7 @@ export function ProjectSettingsModal({
                       )
                       setSaveError(null)
                     }}
-                    placeholder="显示在 / 指令列表中"
+                    placeholder={translate("显示在 / 指令列表中")}
                     className="h-10 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)]/20"
                   />
                 </div>
@@ -1175,9 +1139,7 @@ export function ProjectSettingsModal({
                     <label
                       htmlFor="project-command-prompt"
                       className="shrink-0 text-[13px] font-medium text-[var(--ink-primary)]"
-                    >
-                      指令提示词
-                    </label>
+                    >{translate("指令提示词")}</label>
                     <div
                       aria-live="polite"
                       className="min-w-0 text-right text-[11.5px] leading-snug text-[var(--ink-secondary)]"
@@ -1192,8 +1154,7 @@ export function ProjectSettingsModal({
                         </span>
                       ) : (
                         <span className="tabular-nums">
-                          {customCommandEditor.prompt.length} 字符
-                        </span>
+                          {customCommandEditor.prompt.length}{(" " + translate("字符"))}</span>
                       )}
                     </div>
                   </div>
@@ -1222,7 +1183,7 @@ export function ProjectSettingsModal({
                         prev.prompt ? prev : { ...prev, prompt: true }
                       )
                     }
-                    placeholder="例如：按项目部署流程发布 Web 服务，先检查目标主机现状与变更差异，再执行上传和服务重载，并验证健康状态。"
+                    placeholder={translate("例如：按项目部署流程发布 Web 服务，先检查目标主机现状与变更差异，再执行上传和服务重载，并验证健康状态。")}
                     spellCheck={false}
                     className={`min-h-[160px] w-full resize-none rounded-xl border bg-[var(--bg-canvas)] px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]/60 focus:outline-none focus:ring-2 ${
                       visibleCustomCommandPromptError
@@ -1238,16 +1199,12 @@ export function ProjectSettingsModal({
                   type="button"
                   onClick={cancelCustomCommandEdit}
                   className="h-9 rounded-xl px-3.5 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  取消
-                </button>
+                >{translate("取消")}</button>
                 <button
                   type="button"
                   onClick={commitCustomCommand}
                   className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                >
-                  保存指令
-                </button>
+                >{translate("保存指令")}</button>
               </div>
         </Modal>
       )}

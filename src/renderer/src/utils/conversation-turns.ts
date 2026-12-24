@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import type { ChatMessage, MessagePart } from '@shared/types'
 
 export interface ConversationTurn {
@@ -18,13 +19,13 @@ function getMessageText(message: ChatMessage): string {
     .filter(Boolean)
     .join('\n\n')
   if (text) return text
-  if (message.parts.some((part) => part.type === 'image')) return '[图片附件]'
+  if (message.parts.some((part) => part.type === 'image')) return translate("[图片附件]")
   if (
     message.parts.some(
       (part) => part.type === 'approval-request' || part.type === 'execution-badge'
     )
   ) {
-    return '[执行操作]'
+    return translate("[执行操作]")
   }
   return ''
 }

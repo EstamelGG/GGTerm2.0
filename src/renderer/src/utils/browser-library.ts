@@ -1,4 +1,8 @@
-import { formatBrowserTabTitle, normalizeBrowserUrl } from '@shared/browser-url'
+import {
+  formatBrowserTabTitle,
+  isPlaceholderBrowserTitle,
+  normalizeBrowserUrl
+} from '@shared/browser-url'
 
 export interface BrowserHistoryEntry {
   id: string
@@ -43,7 +47,7 @@ export function normalizeStoredBrowserUrl(raw: string): string | null {
 
 function browserEntryTitle(url: string, rawTitle?: string): string {
   const title = rawTitle?.trim()
-  if (title && title !== '网页' && title !== '新标签页') return title
+  if (title && !isPlaceholderBrowserTitle(title)) return title
   return formatBrowserTabTitle(url)
 }
 
@@ -165,9 +169,9 @@ export function refreshFavoriteTitle(
   const url = normalizeStoredBrowserUrl(rawUrl)
   if (!url) return favorites
   const title = rawTitle?.trim()
-  if (!title || title === '网页' || title === '新标签页') return favorites
+  if (isPlaceholderBrowserTitle(title)) return favorites
   const fallbackTitle = formatBrowserTabTitle(url)
-  if (title === fallbackTitle) return favorites
+  if (!title || title === fallbackTitle) return favorites
   let changed = false
   const next = favorites.map((favorite) => {
     if (favorite.url !== url || favorite.title === title) return favorite

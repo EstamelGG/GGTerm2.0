@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useI18n } from '../../i18n'
 import { memo, useMemo, useState } from 'react'
 import type { HostMetricSnapshot, HostRecord } from '@shared/types'
 import {
@@ -53,6 +55,7 @@ export const MetricHostCard = memo(function MetricHostCard({
   onSample,
   onRemove
 }: MetricHostCardProps) {
+  const { language } = useI18n()
   const [showAllCores, setShowAllCores] = useState(false)
   const [showAllNetworkInterfaces, setShowAllNetworkInterfaces] = useState(false)
   const extraMeta = useMemo(() => {
@@ -60,13 +63,13 @@ export const MetricHostCard = memo(function MetricHostCard({
     const accCount = getHostAccounts(host).length
     const jumpCount = getHostJumpChains(host).length
     return [
-      addrCount > 1 ? `${addrCount} 地址` : null,
-      accCount > 1 ? `${accCount} 账号` : null,
-      jumpCount > 0 ? `${jumpCount} 跳板` : null
+      addrCount > 1 ? translate("{0} 地址", { 0: addrCount }) : null,
+      accCount > 1 ? translate("{0} 账号", { 0: accCount }) : null,
+      jumpCount > 0 ? translate("{0} 跳板", { 0: jumpCount }) : null
     ]
       .filter(Boolean)
       .join(' · ')
-  }, [host])
+  }, [host, language])
 
   const hasGpu = snapshot?.gpuPercent !== undefined
   const gpuDevices = snapshot?.gpuDevices ?? []
@@ -87,17 +90,17 @@ export const MetricHostCard = memo(function MetricHostCard({
     return [
       snapshot.osName
         ? {
-            label: '系统',
+            label: translate("系统"),
             value: snapshot.arch
               ? `${snapshot.osName} (${snapshot.arch})`
               : snapshot.osName
           }
         : null,
-      snapshot.kernel ? { label: '内核', value: snapshot.kernel } : null,
-      snapshot.timezone ? { label: '时区', value: snapshot.timezone } : null,
-      snapshot.uptime ? { label: '开机', value: snapshot.uptime } : null
+      snapshot.kernel ? { label: translate("内核"), value: snapshot.kernel } : null,
+      snapshot.timezone ? { label: translate("时区"), value: snapshot.timezone } : null,
+      snapshot.uptime ? { label: translate("开机"), value: snapshot.uptime } : null
     ].filter((item): item is { label: string; value: string } => Boolean(item))
-  }, [snapshot])
+  }, [snapshot, language])
 
   const cpuCores = snapshot?.cpuCores ?? []
   const visibleCpuCores = showAllCores
@@ -135,8 +138,8 @@ export const MetricHostCard = memo(function MetricHostCard({
                 type="button"
                 disabled={isSampling}
                 onClick={() => onSample(host.id)}
-                aria-label={`刷新 ${host.alias} 性能指标`}
-                title="立即采样"
+                aria-label={translate("刷新 {0} 性能指标", { 0: host.alias })}
+                title={translate("立即采样")}
                 className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
               >
                 <RefreshIcon
@@ -147,8 +150,8 @@ export const MetricHostCard = memo(function MetricHostCard({
               <button
                 type="button"
                 onClick={() => onRemove(host.id)}
-                aria-label={`删除 ${host.alias} 性能监控卡片`}
-                title="删除监控卡片"
+                aria-label={translate("删除 {0} 性能监控卡片", { 0: host.alias })}
+                title={translate("删除监控卡片")}
                 className="inline-flex h-5 w-5 items-center justify-center rounded bg-[var(--status-err-bg)] text-[var(--status-err-ink)] transition-colors duration-150 hover:bg-[var(--status-err-bg-hover)]"
               >
                 <TrashIcon size={11} />
@@ -161,7 +164,7 @@ export const MetricHostCard = memo(function MetricHostCard({
               {extraMeta ? ` · ${extraMeta}` : ''}
             </span>
             <span className="shrink-0 whitespace-nowrap tabular-nums">
-              {snapshot ? snapshot.updatedAt : isSampling ? '采样中...' : '未采样'}
+              {snapshot ? snapshot.updatedAt : isSampling ? translate("采样中...") : translate("未采样")}
             </span>
           </div>
 
@@ -171,7 +174,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                 <CopyButton
                   key={row.label}
                   value={row.value}
-                  title={`点击复制${row.label}信息：${row.value}`}
+                  title={translate("点击复制{0}信息：{1}", { 0: row.label, 1: row.value })}
                   className="-mx-1 flex items-center gap-1 rounded-md px-1 py-0.5 hover:bg-[var(--bg-hover)]"
                 >
                   <span className="w-7 shrink-0 text-[var(--ink-secondary)]">
@@ -195,16 +198,14 @@ export const MetricHostCard = memo(function MetricHostCard({
                 disabled={isSampling}
                 onClick={() => onSample(host.id)}
                 className="shrink-0 font-medium underline-offset-2 hover:underline disabled:opacity-50"
-              >
-                重试
-              </button>
+              >{translate("重试")}</button>
             </div>
           )}
 
           {!snapshot ? (
             <div className="metric-inset mt-1.5 flex items-center gap-2 rounded-lg px-2.5 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
               {isSampling && <ActivityRingIcon size={12} />}
-              <span>{isSampling ? '正在连接主机并采样指标...' : '暂无采样'}</span>
+              <span>{isSampling ? translate("正在连接主机并采样指标...") : translate("暂无采样")}</span>
             </div>
           ) : (
             <div className="metric-details-expand">
@@ -215,23 +216,23 @@ export const MetricHostCard = memo(function MetricHostCard({
                     percent={snapshot.cpuPercent}
                     color={METRIC_GREEN}
                     headerMeta={
-                      snapshot.cpuCoreCount ? `${snapshot.cpuCoreCount} 核` : undefined
+                      snapshot.cpuCoreCount ? translate("{0} 核", { 0: snapshot.cpuCoreCount }) : undefined
                     }
                     legend={[
                       {
-                        label: '已用',
+                        label: translate("已用"),
                         value: `${snapshot.cpuPercent}%`,
                         color: getMetricRingColor(snapshot.cpuPercent, METRIC_GREEN)
                       },
                       {
-                        label: '空闲',
+                        label: translate("空闲"),
                         value: `${Math.max(0, 100 - snapshot.cpuPercent)}%`,
                         color: METRIC_IDLE
                       }
                     ]}
                   />
                   <MetricRingGauge
-                    label="内存"
+                    label={translate("内存")}
                     percent={snapshot.memoryPercent}
                     color={METRIC_RED}
                     segments={memSegments}
@@ -244,29 +245,29 @@ export const MetricHostCard = memo(function MetricHostCard({
                       snapshot.memoryTotalMB !== undefined
                         ? [
                             {
-                              label: '已用',
+                              label: translate("已用"),
                               value: formatMemorySize(snapshot.memoryUsedMB),
                               color: METRIC_RED
                             },
                             {
-                              label: '缓存',
+                              label: translate("缓存"),
                               value: formatMemorySize(snapshot.memoryCachedMB),
                               color: METRIC_AMBER
                             },
                             {
-                              label: '空闲',
+                              label: translate("空闲"),
                               value: formatMemorySize(snapshot.memoryFreeMB),
                               color: METRIC_IDLE
                             }
                           ]
                         : [
                             {
-                              label: '已用',
+                              label: translate("已用"),
                               value: `${snapshot.memoryPercent}%`,
                               color: METRIC_RED
                             },
                             {
-                              label: '空闲',
+                              label: translate("空闲"),
                               value: `${Math.max(0, 100 - snapshot.memoryPercent)}%`,
                               color: METRIC_IDLE
                             }
@@ -274,7 +275,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                     }
                   />
                   <MetricRingGauge
-                    label="磁盘"
+                    label={translate("磁盘")}
                     percent={snapshot.diskPercent}
                     color={METRIC_BLUE}
                     headerMeta={
@@ -284,12 +285,12 @@ export const MetricHostCard = memo(function MetricHostCard({
                       rootPart
                         ? [
                             {
-                              label: '已用',
+                              label: translate("已用"),
                               value: formatStorageSize(rootPart.usedGB),
                               color: getMetricRingColor(snapshot.diskPercent, METRIC_BLUE)
                             },
                             {
-                              label: '可用',
+                              label: translate("可用"),
                               value: formatStorageSize(
                                 Math.max(0, rootPart.totalGB - rootPart.usedGB)
                               ),
@@ -298,12 +299,12 @@ export const MetricHostCard = memo(function MetricHostCard({
                           ]
                         : [
                             {
-                              label: '已用',
+                              label: translate("已用"),
                               value: `${snapshot.diskPercent}%`,
                               color: getMetricRingColor(snapshot.diskPercent, METRIC_BLUE)
                             },
                             {
-                              label: '空闲',
+                              label: translate("空闲"),
                               value: `${Math.max(0, 100 - snapshot.diskPercent)}%`,
                               color: METRIC_IDLE
                             }
@@ -323,18 +324,18 @@ export const MetricHostCard = memo(function MetricHostCard({
                       title={snapshot.gpuName}
                       legend={[
                         {
-                          label: '算力',
+                          label: translate("算力"),
                           value: `${snapshot.gpuPercent}%`,
                           color: METRIC_VIOLET
                         },
                         {
-                          label: '显存',
+                          label: translate("显存"),
                           value:
                             snapshot.gpuMemoryUsedMB !== undefined &&
                             snapshot.gpuMemoryTotalMB !== undefined &&
                             snapshot.gpuMemoryTotalMB > 0
                               ? `${formatMemorySize(snapshot.gpuMemoryUsedMB)}/${formatMemorySize(snapshot.gpuMemoryTotalMB)}`
-                              : '无法采集',
+                              : translate("无法采集"),
                           color: METRIC_BLUE
                         }
                       ]}
@@ -345,28 +346,23 @@ export const MetricHostCard = memo(function MetricHostCard({
                 {cpuCores.length > 0 && (
                   <div className="metric-inset mt-1.5 rounded-lg px-2 py-1.5">
                     <div className="mb-1 flex items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
-                      <span>CPU 核心 ({cpuCores.length})</span>
+                      <span>{translate("CPU 核心 (")}{cpuCores.length})</span>
                       <span className="flex items-center gap-1.5">
                         {hiddenCoreCount > 0 && (
                           <button
                             type="button"
                             onClick={() => setShowAllCores(true)}
                             className="rounded px-1 text-[var(--accent-link)] hover:bg-[var(--bg-hover)]"
-                          >
-                            展开其余 {hiddenCoreCount} 核
-                          </button>
+                          >{(translate("展开其余") + " ")}{hiddenCoreCount}{(" " + translate("核"))}</button>
                         )}
                         {showAllCores && cpuCores.length > MAX_VISIBLE_CPU_CORES && (
                           <button
                             type="button"
                             onClick={() => setShowAllCores(false)}
                             className="rounded px-1 text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                          >
-                            收起
-                          </button>
+                          >{translate("收起")}</button>
                         )}
-                        <span className="font-mono tabular-nums">
-                          峰值 {Math.max(...cpuCores)}%
+                        <span className="font-mono tabular-nums">{(translate("峰值") + " ")}{Math.max(...cpuCores)}%
                         </span>
                       </span>
                     </div>
@@ -405,15 +401,13 @@ export const MetricHostCard = memo(function MetricHostCard({
                 {networkInterfaces.length > 0 && (
                   <div className="metric-inset mt-1.5 space-y-0.5 rounded-lg px-2 py-1.5">
                     <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
-                      <span>网卡与 IP ({networkInterfaces.length})</span>
+                      <span>{translate("网卡与 IP (")}{networkInterfaces.length})</span>
                       {hiddenNetworkInterfaceCount > 0 && (
                         <button
                           type="button"
                           onClick={() => setShowAllNetworkInterfaces(true)}
                           className="rounded px-1 text-[var(--accent-link)] hover:bg-[var(--bg-hover)]"
-                        >
-                          展开其余 {hiddenNetworkInterfaceCount} 项
-                        </button>
+                        >{(translate("展开其余") + " ")}{hiddenNetworkInterfaceCount}{(" " + translate("项"))}</button>
                       )}
                       {showAllNetworkInterfaces &&
                         networkInterfaces.length > MAX_VISIBLE_NETWORK_INTERFACES && (
@@ -421,9 +415,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                             type="button"
                             onClick={() => setShowAllNetworkInterfaces(false)}
                             className="rounded px-1 text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                          >
-                            收起
-                          </button>
+                          >{translate("收起")}</button>
                         )}
                     </div>
                     {visibleNetworkInterfaces.map((nic) => (
@@ -436,7 +428,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                         </span>
                         <CopyButton
                           value={nic.addresses.join('\n')}
-                          title={`点击复制 ${nic.name} 的 IP 地址：${nic.addresses.join(', ')}`}
+                          title={translate("点击复制 {0} 的 IP 地址：{1}", { 0: nic.name, 1: nic.addresses.join(', ') })}
                           className="flex min-w-0 flex-1 items-center justify-end gap-1 rounded-md px-1 py-0.5 hover:bg-[var(--bg-hover)]"
                         >
                           <span className="min-w-0 truncate text-right text-[var(--ink-primary)]">
@@ -460,8 +452,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                       {snapshot.gpuMemoryUsedMB !== undefined &&
                         snapshot.gpuMemoryTotalMB !== undefined &&
                         snapshot.gpuMemoryTotalMB > 0 && (
-                          <span className="shrink-0 font-mono tabular-nums">
-                            显存{' '}
+                          <span className="shrink-0 font-mono tabular-nums">{translate("显存")}{' '}
                             <span className="text-[var(--ink-primary)]">
                               {formatMemorySize(snapshot.gpuMemoryUsedMB)}/
                               {formatMemorySize(snapshot.gpuMemoryTotalMB)}
@@ -494,12 +485,12 @@ export const MetricHostCard = memo(function MetricHostCard({
                             : `${device.powerW}W`
                           : null,
                         device.fanPercent !== undefined
-                          ? `风扇 ${device.fanPercent}%`
+                          ? translate("风扇 {0}%", { 0: device.fanPercent })
                           : null
                       ].filter((item): item is string => Boolean(item))
                       const deviceTitle = [
                         `#${device.index} ${device.name || 'GPU'}`,
-                        device.driver ? `驱动 ${device.driver}` : null,
+                        device.driver ? translate("驱动 {0}", { 0: device.driver }) : null,
                         ...deviceMeta
                       ]
                         .filter(Boolean)
@@ -521,7 +512,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                               {gpuDevices.length > 1
                                 ? `#${device.index} ${device.name || 'GPU'}`
                                 : device.driver
-                                  ? `驱动 ${device.driver}`
+                                  ? translate("驱动 {0}", { 0: device.driver })
                                   : `GPU #${device.index}`}
                             </span>
                             {deviceMeta.length > 0 && (
@@ -533,9 +524,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                             )}
                           </div>
                           <div className="flex items-center gap-1.5 font-mono text-[10px] leading-tight tabular-nums">
-                            <span className="w-7 shrink-0 font-sans text-[var(--ink-secondary)]">
-                              算力
-                            </span>
+                            <span className="w-7 shrink-0 font-sans text-[var(--ink-secondary)]">{translate("算力")}</span>
                             <div className="h-[4px] flex-1 overflow-hidden rounded-full bg-[var(--border-hairline)]">
                               <div
                                 className="h-full rounded-full transition-[width] duration-300"
@@ -554,9 +543,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                           </div>
                           {hasMemory ? (
                             <div className="flex items-center gap-1.5 font-mono text-[10px] leading-tight tabular-nums">
-                              <span className="w-7 shrink-0 font-sans text-[var(--ink-secondary)]">
-                                显存
-                              </span>
+                              <span className="w-7 shrink-0 font-sans text-[var(--ink-secondary)]">{translate("显存")}</span>
                               <div className="h-[4px] flex-1 overflow-hidden rounded-full bg-[var(--border-hairline)]">
                                 <div
                                   className="h-full rounded-full transition-[width] duration-300"
@@ -576,21 +563,16 @@ export const MetricHostCard = memo(function MetricHostCard({
                             </div>
                           ) : (
                             <div
-                              title="nvidia-smi 未提供显存总量/占用量（部分统一内存设备如 GB10 不支持该字段）"
+                              title={translate("nvidia-smi 未提供显存总量/占用量（部分统一内存设备如 GB10 不支持该字段）")}
                               className="flex items-center justify-between gap-2 text-[10px] leading-tight"
                             >
-                              <span className="shrink-0 font-sans text-[var(--ink-secondary)]">
-                                显存
-                              </span>
-                              <span className="shrink-0 text-[9.5px] text-[var(--ink-secondary)]">
-                                无法采集
-                              </span>
+                              <span className="shrink-0 font-sans text-[var(--ink-secondary)]">{translate("显存")}</span>
+                              <span className="shrink-0 text-[9.5px] text-[var(--ink-secondary)]">{translate("无法采集")}</span>
                             </div>
                           )}
                           {device.processes.length > 0 && (
                             <div className="space-y-0.5 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/85 px-1.5 py-1">
-                              <div className="text-[9.5px] leading-tight text-[var(--ink-secondary)]">
-                                进程显存占用 Top {device.processes.length}
+                              <div className="text-[9.5px] leading-tight text-[var(--ink-secondary)]">{(translate("进程显存占用 Top") + " ")}{device.processes.length}
                               </div>
                               {device.processes.map((proc) => (
                                 <div
@@ -623,9 +605,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                     snapshot.diskPartitions.length > 0)) && (
                   <div className="metric-inset mt-1.5 space-y-1 rounded-lg px-2 py-1.5">
                     <div className="flex items-center justify-between gap-2 text-[10px] text-[var(--ink-secondary)]">
-                      <span>
-                        磁盘分区
-                        {snapshot.diskPartitions?.length
+                      <span>{translate("磁盘分区")}{snapshot.diskPartitions?.length
                           ? ` (${snapshot.diskPartitions.length})`
                           : ''}
                       </span>
@@ -633,11 +613,11 @@ export const MetricHostCard = memo(function MetricHostCard({
                         snapshot.diskWriteMBps !== undefined) && (
                         <span className="flex items-center gap-2 font-mono tabular-nums text-[var(--ink-primary)]">
                           <span>
-                            <span style={{ color: METRIC_GREEN }}>读 </span>
+                            <span style={{ color: METRIC_GREEN }}>{(translate("读") + " ")}</span>
                             {formatThroughput(snapshot.diskReadMBps)}
                           </span>
                           <span>
-                            <span style={{ color: METRIC_RED }}>写 </span>
+                            <span style={{ color: METRIC_RED }}>{(translate("写") + " ")}</span>
                             {formatThroughput(snapshot.diskWriteMBps)}
                           </span>
                         </span>
@@ -650,7 +630,7 @@ export const MetricHostCard = memo(function MetricHostCard({
                       >
                         <CopyButton
                           value={partition.mount}
-                          title={`点击复制分区地址：${partition.mount}${partition.device ? `（${partition.device}）` : ''}`}
+                          title={translate("点击复制分区地址：{0}{1}", { 0: partition.mount, 1: partition.device ? translate("（{0}）", { 0: partition.device }) : '' })}
                           className="flex w-24 shrink-0 items-center gap-1 rounded-md px-1 py-0.5 hover:bg-[var(--bg-hover)]"
                         >
                           <span className="min-w-0 flex-1 truncate text-left text-[var(--ink-primary)]">

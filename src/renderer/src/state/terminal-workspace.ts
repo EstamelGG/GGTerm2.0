@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { closeShellPane } from './shell-sessions'
 
 export interface InteractiveTerminalSession {
@@ -18,54 +19,19 @@ export type TerminalSelection = {
 export interface TerminalWorkspaceState {
   sessions: InteractiveTerminalSession[]
   selection: TerminalSelection | null
-  dismissedReadonlyIds: string[]
   readonlySessionIds: string[]
 }
 
 const EMPTY_WORKSPACE: TerminalWorkspaceState = {
   sessions: [],
   selection: null,
-  dismissedReadonlyIds: [],
   readonlySessionIds: []
-}
-
-const DISMISSED_READONLY_STORAGE_KEY = 'ggterm2.dismissed-readonly-sessions.v1'
-
-function readPersistedDismissedReadonlyIds(): Set<string> {
-  if (typeof window === 'undefined') return new Set()
-  try {
-    const raw = window.localStorage.getItem(DISMISSED_READONLY_STORAGE_KEY)
-    if (!raw) return new Set()
-    const parsed: unknown = JSON.parse(raw)
-    return new Set(
-      Array.isArray(parsed)
-        ? parsed.filter((value): value is string => typeof value === 'string' && value.length > 0)
-        : []
-    )
-  } catch {
-    return new Set()
-  }
-}
-
-const persistedDismissedReadonlyIds = readPersistedDismissedReadonlyIds()
-
-function persistDismissedReadonlyIds(): void {
-  if (typeof window === 'undefined') return
-  try {
-    window.localStorage.setItem(
-      DISMISSED_READONLY_STORAGE_KEY,
-      JSON.stringify(Array.from(persistedDismissedReadonlyIds))
-    )
-  } catch {
-    // Ignore storage failures; the current runtime still keeps the dismissal.
-  }
 }
 
 function createEmptyWorkspace(): TerminalWorkspaceState {
   return {
     sessions: [],
     selection: null,
-    dismissedReadonlyIds: Array.from(persistedDismissedReadonlyIds),
     readonlySessionIds: []
   }
 }
@@ -147,7 +113,7 @@ export function createInteractiveTerminalSession(
     ...(input.hostId ? { hostId: input.hostId } : {}),
     title:
       input.title?.trim() ||
-      (input.mode === 'local' ? '本地终端' : '远程终端'),
+      (input.mode === 'local' ? translate("本地终端") : translate("远程终端")),
     createdAt: Date.now(),
     ...(input.requestId ? { requestId: input.requestId } : {})
   }
@@ -163,77 +129,50 @@ export function selectTerminalSession(
   workspaceKey: string,
   selection: TerminalSelection | null
 ): void {
-  if (selection?.kind === 'readonly' && persistedDismissedReadonlyIds.delete(selection.id)) {
-    persistDismissedReadonlyIds()
-  }
   updateWorkspace(workspaceKey, (state) => {
-    const dismissedReadonlyIds =
-      selection?.kind === 'readonly' && state.dismissedReadonlyIds.includes(selection.id)
-        ? state.dismissedReadonlyIds.filter((id) => id !== selection.id)
-        : state.dismissedReadonlyIds
-    return {
-      ...state,
-      selection,
-      dismissedReadonlyIds
+    const readonlySessionIds =
+      selection?.kind === 'readonly' &&
+      !state.readonlySessionIds.includes(selection.id)
+        ? [...state.readonlySessionIds, selection.id]
+        : state.readonlySessionIds
+    if (selection === state.selection && readonlySessionIds === state.readonlySessionIds) {
+      return state
     }
+    return { ...state, selection, readonlySessionIds }
   })
 }
 
-export function dismissReadonlyTerminalSession(
+export function closeReadonlyTerminalSession(
   workspaceKey: string,
   sessionId: string
 ): void {
-  dismissReadonlyTerminalSessions(workspaceKey, [sessionId])
+  closeReadonlyTerminalSessions(workspaceKey, [sessionId])
 }
 
-export function dismissReadonlyTerminalSessions(
+export function closeReadonlyTerminalSessions(
   workspaceKey: string,
   sessionIds: string[]
 ): void {
   const uniqueIds = [...new Set(sessionIds)]
   if (uniqueIds.length === 0) return
-  let persistedChanged = false
-  for (const sessionId of uniqueIds) {
-    if (persistedDismissedReadonlyIds.has(sessionId)) continue
-    persistedDismissedReadonlyIds.add(sessionId)
-    persistedChanged = true
-  }
-  if (persistedChanged) {
-    persistDismissedReadonlyIds()
-  }
   const idSet = new Set(uniqueIds)
   updateWorkspace(workspaceKey, (state) => {
-    const nextDismissed = uniqueIds.filter(
-      (sessionId) => !state.dismissedReadonlyIds.includes(sessionId)
+    const readonlySessionIds = state.readonlySessionIds.filter(
+      (sessionId) => !idSet.has(sessionId)
     )
-    const selection =
+    const selectionCleared =
       state.selection?.kind === 'readonly' && idSet.has(state.selection.id)
-        ? null
-        : state.selection
-    if (nextDismissed.length === 0 && selection === state.selection) return state
-    return {
-      ...state,
-      selection,
-      dismissedReadonlyIds:
-        nextDismissed.length === 0
-          ? state.dismissedReadonlyIds
-          : [...state.dismissedReadonlyIds, ...nextDismissed]
-    }
-  })
-}
-
-export function syncReadonlyTerminalSessions(
-  workspaceKey: string,
-  sessionIds: string[]
-): void {
-  updateWorkspace(workspaceKey, (state) => {
     if (
-      state.readonlySessionIds.length === sessionIds.length &&
-      state.readonlySessionIds.every((id, index) => id === sessionIds[index])
+      readonlySessionIds.length === state.readonlySessionIds.length &&
+      !selectionCleared
     ) {
       return state
     }
-    return { ...state, readonlySessionIds: sessionIds }
+    return {
+      ...state,
+      selection: selectionCleared ? null : state.selection,
+      readonlySessionIds
+    }
   })
 }
 
@@ -335,9 +274,5 @@ export function countLocalTerminalSessions(workspaceKey: string): number {
 export function countVisibleTerminalSessions(workspaceKey: string): number {
   const current = workspaces.get(workspaceKey)
   if (!current) return 0
-  const dismissed = new Set(current.dismissedReadonlyIds)
-  const visibleReadonlyCount = current.readonlySessionIds.filter(
-    (sessionId) => !dismissed.has(sessionId)
-  ).length
-  return current.sessions.length + visibleReadonlyCount
+  return current.sessions.length + current.readonlySessionIds.length
 }

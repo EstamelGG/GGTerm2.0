@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import { makeUniqueEntityName, normalizeEntityNameKey } from './entity-names'
 import {
   buildFolderPath,
@@ -90,81 +91,79 @@ export function buildHostClipboardText(
   const defaultJumpChain = getDefaultHostJumpChain(host)
 
   const lines: string[] = [
-    'GGTerm2 主机资产',
-    `名称：${host.alias}`,
-    `分组：${buildFolderPath(options.folders ?? [], host.folderId, '未分组')}`,
-    `备注：${normalizeHostNotes(host.notes) || '（无）'}`,
-    `置顶：${host.isPinned ? '是' : '否'}`,
-    `默认连接：${defaultJumpChain ? `跳板（${defaultJumpChain.name}）` : '直连'}`,
+    translate("GGTerm2 主机资产"),
+    translate("名称：{0}", { 0: host.alias }),
+    translate("分组：{0}", { 0: buildFolderPath(options.folders ?? [], host.folderId, translate("未分组")) }),
+    translate("备注：{0}", { 0: normalizeHostNotes(host.notes) || translate("（无）") }),
+    translate("置顶：{0}", { 0: host.isPinned ? translate("是") : translate("否") }),
+    translate("默认连接：{0}", { 0: defaultJumpChain ? translate("跳板（{0}）", { 0: defaultJumpChain.name }) : translate("直连") }),
     '',
-    `地址（${addresses.length}）`
+    translate("地址（{0}）", { 0: addresses.length })
   ]
 
   addresses.forEach((address, index) => {
     const tags = [
-      address.id === defaultAddress.id ? '默认' : '',
+      address.id === defaultAddress.id ? translate("默认") : '',
       address.label?.trim() ?? ''
     ]
       .filter(Boolean)
       .join(' · ')
     lines.push(`${index + 1}.${tags ? ` ${tags}` : ''}`)
-    lines.push(`   主机：${address.hostname}`)
-    lines.push(`   端口：${address.port}`)
+    lines.push(("   " + translate("主机：{0}", { 0: address.hostname })))
+    lines.push(("   " + translate("端口：{0}", { 0: address.port })))
   })
 
-  lines.push('', `账号（${accounts.length}）`)
+  lines.push('', translate("账号（{0}）", { 0: accounts.length }))
   accounts.forEach((account, index) => {
     const tags = [
-      account.id === defaultAccount.id ? '默认' : '',
+      account.id === defaultAccount.id ? translate("默认") : '',
       account.label?.trim() ?? ''
     ]
       .filter(Boolean)
       .join(' · ')
     lines.push(`${index + 1}.${tags ? ` ${tags}` : ''}`)
-    lines.push(`   用户名：${account.username}`)
-    lines.push(`   认证方式：${account.authMethod === 'password' ? '密码' : '密钥'}`)
+    lines.push(("   " + translate("用户名：{0}", { 0: account.username })))
+    lines.push(("   " + translate("认证方式：{0}", { 0: translate(account.authMethod === 'password' ? "密码" : "密钥") })))
     if (account.authMethod === 'password') {
       lines.push(
-        `   密码：${
-          account.password ? (includeCredentials ? account.password : '（未复制）') : '（未设置）'
-        }`
+        ("   " + translate("密码：{0}", { 0: account.password ? (includeCredentials ? account.password : translate("（未复制）")) : translate("（未设置）") }))
       )
     } else {
       if (account.privateKeyPath?.trim()) {
-        lines.push(`   私钥路径：${account.privateKeyPath.trim()}`)
+        lines.push(("   " + translate("私钥路径：{0}", { 0: account.privateKeyPath.trim() })))
       }
       if (account.privateKey) {
         if (includeCredentials) {
-          lines.push('   私钥：')
+          lines.push(("   " + translate("私钥：")))
           for (const keyLine of account.privateKey.replace(/\r\n?/g, '\n').split('\n')) {
             lines.push(`      ${keyLine}`)
           }
         } else {
-          lines.push('   私钥：（未复制）')
+          lines.push(("   " + translate("私钥：（未复制）")))
         }
       } else if (!account.privateKeyPath?.trim()) {
-        lines.push('   私钥：（未设置）')
+        lines.push(("   " + translate("私钥：（未设置）")))
       }
     }
   })
 
   if (jumpChains.length > 0) {
-    lines.push('', `跳板链（${jumpChains.length}）`)
+    lines.push('', translate("跳板链（{0}）", { 0: jumpChains.length }))
     jumpChains.forEach((chain, index) => {
       const tags = [
-        chain.id === defaultJumpChain?.id ? '默认' : '',
-        chain.name?.trim() || `跳板链 ${index + 1}`
+        chain.id === defaultJumpChain?.id ? translate("默认") : '',
+        chain.name?.trim() || translate("跳板链 {0}", { 0: index + 1 })
       ]
         .filter(Boolean)
         .join(' · ')
       const targetAddress = addresses.find((address) => address.id === chain.addressId)
       const targetText = targetAddress
         ? `${targetAddress.label?.trim() ? `${targetAddress.label.trim()} ` : ''}${targetAddress.hostname}:${targetAddress.port}`
-        : '（未知地址）'
+        : translate("（未知地址）")
       const hopAliases = chain.hopHostIds.map((id) => aliasById.get(id) ?? id)
       lines.push(`${index + 1}. ${tags}`)
-      lines.push(`   目标地址：${targetText}`)
-      lines.push(`   跳板主机：${hopAliases.length > 0 ? hopAliases.join(' → ') : '（无）'}`)
+      lines.push(("   " + translate("目标地址：{0}", { 0: targetText })))
+      lines.push(("   " + translate("跳板主机：{0}", { 0: hopAliases.length > 0 ? hopAliases.join(' → ') : translate("（无）") })))
     })
   }
 

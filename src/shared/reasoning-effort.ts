@@ -1,4 +1,5 @@
 import type { ModelPreset, ReasoningEffort } from './types'
+import { translate } from './i18n'
 
 const REASONING_EFFORT_LABELS: Record<string, string> = {
   default: '默认',
@@ -133,7 +134,7 @@ export function extractModelReasoningEfforts(
 
 export function getReasoningEffortLabel(effort: ReasoningEffort): string {
   const normalized = normalizeReasoningEffort(effort)
-  return (
+  return translate(
     REASONING_EFFORT_LABELS[normalized] ??
     REASONING_EFFORT_LABELS[normalized.toLowerCase()] ??
     normalized

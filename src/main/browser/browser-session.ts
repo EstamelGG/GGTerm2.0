@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -112,7 +113,7 @@ export function configureBrowserSession(options?: {
   browserSession.on('will-download', (_event, item) => {
     const suggestedFilename = path.basename(item.getFilename()) || 'download'
     item.setSaveDialogOptions({
-      title: '保存文件',
+      title: translate("保存文件"),
       defaultPath: path.join(app.getPath('downloads'), suggestedFilename)
     })
 

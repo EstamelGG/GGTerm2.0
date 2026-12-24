@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { StringDecoder } from 'node:string_decoder'
 
 const ANSI_PATTERN =
@@ -105,7 +106,7 @@ export class ShellSessionBuffer {
     const limit = Math.max(200, maxChars)
     if (sanitized.length > limit) {
       const dropped = sanitized.length - limit
-      return `...[已截断较早的 ${dropped} 个字符]\n${sanitized.slice(-limit)}`
+      return translate("...[已截断较早的 {0} 个字符]\n{1}", { 0: dropped, 1: sanitized.slice(-limit) })
     }
     return sanitized
   }

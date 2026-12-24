@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useI18n } from '../i18n'
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import type {
@@ -14,9 +16,10 @@ import {
   parseComposerInput,
   parseStandaloneUrl
 } from '@shared/composer-directives'
-import { formatBrowserTabTitle } from '@shared/browser-url'
+import { formatBrowserTabTitle, isPlaceholderBrowserTitle } from '@shared/browser-url'
 import { useDismissable } from '../hooks/useDismissable'
 import { collectActiveSummaryHostIds } from '../utils/summary-active-hosts'
+import { formatHostAlias } from '../utils/host-alias'
 import {
   ChevronDownIcon,
   ChevronRightIcon,
@@ -101,7 +104,7 @@ function SummarySection({
         type="button"
         aria-expanded={!collapsed}
         onClick={onToggleCollapsed}
-        title={collapsed ? `展开${title}` : `收起${title}`}
+        title={collapsed ? translate("展开{0}", { 0: title }) : translate("收起{0}", { 0: title })}
         className="mb-0.5 flex w-full items-center justify-between gap-2 rounded-lg px-1.5 py-0.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
       >
         <span className="inline-flex min-w-0 items-center gap-1">
@@ -152,7 +155,7 @@ function SummaryOverflowButton({
         key={expanded ? 'collapse' : `expand-${remaining}`}
         className="lightweight-text-enter"
       >
-        {expanded ? '收起' : `显示其他${remaining}个`}
+        {expanded ? translate("收起") : translate("显示其他{0}个", { 0: remaining })}
       </span>
     </button>
   )
@@ -215,6 +218,7 @@ export function SessionSummaryButton({
   onOpenAuditEntry,
   onOpenSubAgents
 }: SessionSummaryButtonProps) {
+  const { language } = useI18n()
   const [open, setOpen] = useState(false)
   const [expandedSummarySections, setExpandedSummarySections] = useState<Set<string>>(
     () => new Set()
@@ -271,9 +275,8 @@ export function SessionSummaryButton({
       if (existing) {
         if (
           title &&
-          title !== '网页' &&
-          title !== '新标签页' &&
-          (existing.title === fallbackTitle || existing.title === formatBrowserTabTitle(url))
+          !isPlaceholderBrowserTitle(title) &&
+          (isPlaceholderBrowserTitle(existing.title) || existing.title === fallbackTitle)
         ) {
           existing.title = title
         }
@@ -281,7 +284,7 @@ export function SessionSummaryButton({
       }
       pages.set(url, {
         url,
-        title: title && title !== '网页' && title !== '新标签页' ? title : fallbackTitle
+        title: title && !isPlaceholderBrowserTitle(title) ? title : fallbackTitle
       })
     }
 
@@ -317,8 +320,8 @@ export function SessionSummaryButton({
         ) {
           const urlMatch = part.command.match(/https?:\/\/[^\s]+/i)
           if (urlMatch) {
-            const title = part.resultSummary?.startsWith('已打开 ')
-              ? part.resultSummary.slice('已打开 '.length)
+            const title = part.resultSummary?.startsWith((translate("已打开") + " "))
+              ? part.resultSummary.slice((translate("已打开") + " ").length)
               : undefined
             addPage(urlMatch[0].replace(/[)\]}>,，。；]+$/u, ''), title)
           }
@@ -406,7 +409,8 @@ export function SessionSummaryButton({
     selectedLocalDirs,
     selectedLocalFiles,
     subAgents,
-    auditLogs
+    auditLogs,
+    language
   ])
 
   const hasActivity = summary.commandCount > 0
@@ -423,10 +427,10 @@ export function SessionSummaryButton({
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
-        aria-label="会话摘要"
+        aria-label={translate("会话摘要")}
         aria-expanded={open}
         aria-controls={panelId}
-        title="会话摘要"
+        title={translate("会话摘要")}
         className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
           open
             ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
@@ -439,7 +443,7 @@ export function SessionSummaryButton({
       <div
         id={panelId}
         role="dialog"
-        aria-label="会话摘要"
+        aria-label={translate("会话摘要")}
         aria-hidden={!open}
         inert={!open}
         className="session-summary-panel absolute right-0 top-[calc(100%+8px)] z-50 w-[min(344px,calc(100vw-24px))] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 shadow-[var(--shadow-popover)]"
@@ -447,15 +451,13 @@ export function SessionSummaryButton({
         {itemCount === 0 ? (
           <div className="flex flex-col items-center gap-1.5 px-4 py-7 text-center">
             <ListStatusIcon size={18} className="text-[var(--ink-secondary)]" />
-            <div className="text-[12px] text-[var(--ink-secondary)]">
-              会话中暂无需要关注的信息
-            </div>
+            <div className="text-[12px] text-[var(--ink-secondary)]">{translate("会话中暂无需要关注的信息")}</div>
           </div>
         ) : (
           <div className="max-h-[min(420px,calc(100dvh-120px))] divide-y divide-[var(--border-hairline)] overflow-y-auto pr-0.5">
             {summary.hosts.length > 0 && (
               <SummarySection
-                title="主机"
+                title={translate("主机")}
                 count={summary.hosts.length}
                 collapsed={collapsedSummarySections.has('hosts')}
                 onToggleCollapsed={() => toggleSummarySectionCollapsed('hosts')}
@@ -482,7 +484,7 @@ export function SessionSummaryButton({
                             : 'text-[var(--ink-secondary)]'
                         }`}
                       />
-                      {host.isActive && <span className="sr-only">活跃中</span>}
+                      {host.isActive && <span className="sr-only">{translate("活跃中")}</span>}
                       <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-primary)]">
                         {host.alias}
                         <span className="ml-1.5 font-mono text-[11.5px] font-normal text-[var(--ink-secondary)]">
@@ -491,8 +493,7 @@ export function SessionSummaryButton({
                       </span>
                       {host.commandCount > 0 ? (
                         <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-                          {host.commandCount} 次
-                        </span>
+                          {host.commandCount}{(" " + translate("次"))}</span>
                       ) : (
                         <ChevronRightIcon
                           size={12}
@@ -507,7 +508,7 @@ export function SessionSummaryButton({
 
             {summary.pages.length > 0 && (
               <SummarySection
-                title="网页"
+                title={translate("网页")}
                 count={summary.pages.length}
                 collapsed={collapsedSummarySections.has('pages')}
                 onToggleCollapsed={() => toggleSummarySectionCollapsed('pages')}
@@ -545,7 +546,7 @@ export function SessionSummaryButton({
 
             {summary.localDirs.length > 0 && (
               <SummarySection
-                title="本地目录"
+                title={translate("本地目录")}
                 count={summary.localDirs.length}
                 collapsed={collapsedSummarySections.has('local-dirs')}
                 onToggleCollapsed={() => toggleSummarySectionCollapsed('local-dirs')}
@@ -575,7 +576,7 @@ export function SessionSummaryButton({
 
             {summary.localFiles.length > 0 && (
               <SummarySection
-                title="本地文件"
+                title={translate("本地文件")}
                 count={summary.localFiles.length}
                 collapsed={collapsedSummarySections.has('local-files')}
                 onToggleCollapsed={() => toggleSummarySectionCollapsed('local-files')}
@@ -605,7 +606,7 @@ export function SessionSummaryButton({
 
             {summary.subAgents.length > 0 && (
               <SummarySection
-                title="子代理"
+                title={translate("子代理")}
                 count={summary.subAgents.length}
                 collapsed={collapsedSummarySections.has('sub-agents')}
                 onToggleCollapsed={() => toggleSummarySectionCollapsed('sub-agents')}
@@ -630,7 +631,7 @@ export function SessionSummaryButton({
                         {run.title}
                       </span>
                       <span className="shrink-0 text-[11.5px] text-[var(--ink-secondary)]">
-                        {SUB_AGENT_STATUS_LABELS[run.status]}
+                        {translate(SUB_AGENT_STATUS_LABELS[run.status])}
                       </span>
                     </button>
                   )}
@@ -640,7 +641,7 @@ export function SessionSummaryButton({
 
             {hasActivity && (
               <SummarySection
-                title="动态"
+                title={translate("动态")}
                 count={summary.commandCount}
                 collapsed={collapsedSummarySections.has('commands')}
                 onToggleCollapsed={() => toggleSummarySectionCollapsed('commands')}
@@ -669,7 +670,7 @@ export function SessionSummaryButton({
                         {entry.summary || entry.command}
                       </span>
                       <span className="max-w-[72px] shrink-0 truncate text-[11px] text-[var(--ink-secondary)]">
-                        {entry.hostAlias}
+                        {formatHostAlias(entry.hostAlias)}
                       </span>
                     </button>
                   )}

@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { errorMessage } from '@shared/error-message'
 import type { CommandOutputListener } from '@shared/types'
 import {
@@ -174,14 +175,14 @@ export abstract class ShellSessionManager {
       session.transcript.finish()
       const completionLabel =
         session.state === 'exited'
-          ? `任务已结束 · 退出码 ${code ?? 'unknown'}`
+          ? translate("任务已结束 · 退出码 {0}", { 0: code ?? 'unknown' })
           : session.state === 'terminated'
-            ? '任务已终止'
+            ? translate("任务已终止")
             : session.state === 'start_failed'
-              ? '任务启动失败'
+              ? translate("任务启动失败")
               : session.state === 'failed'
-                ? '任务执行失败'
-                : '任务已结束'
+                ? translate("任务执行失败")
+                : translate("任务已结束")
       const completionLine = `${session.tty ? '\r\n' : '\n'}[${completionLabel}]${session.tty ? '\r\n' : '\n'}`
       session.transcript.append(completionLine)
       session.ptyBuffer?.markClosed()
@@ -208,7 +209,7 @@ export abstract class ShellSessionManager {
         const seconds = execTimeoutMs % 1000 === 0
           ? `${execTimeoutMs / 1000}`
           : (execTimeoutMs / 1000).toFixed(1)
-        finish(null, `命令执行超时（>${seconds} 秒）`, 'failed', 'timeout')
+        finish(null, translate("命令执行超时（>{0} 秒）", { 0: seconds }), 'failed', 'timeout')
       }, execTimeoutMs)
       execTimeoutTimer.unref?.()
     }
@@ -260,8 +261,11 @@ export abstract class ShellSessionManager {
         exitCode: null,
         durationMs: 0,
         tty: false,
-        hostAlias: this.kind === 'local' ? '本机' : '远程主机',
-        error: `${this.kind === 'local' ? '本地' : '远程'}执行会话不存在或已结束：${sessionId}`,
+        hostAlias: this.kind === 'local' ? '本机' : translate("远程主机"),
+        error: translate("{0}执行会话不存在或已结束：{1}", {
+          0: this.kind === 'local' ? translate("本地") : translate("远程"),
+          1: sessionId
+        }),
         errorKind: 'start'
       }
     }

@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { Check, Eye, EyeOff, Lock, ShieldAlert } from 'lucide-react'
 import { getBridge } from '../state/bridge'
@@ -53,12 +54,12 @@ export function HostAssetsExportDialog({
     event.preventDefault()
     if (exporting) return
     if (!password) {
-      setError('请输入导出密码')
+      setError(translate("请输入导出密码"))
       passwordRef.current?.focus()
       return
     }
     if (password !== confirmPassword) {
-      setError('两次输入的密码不一致')
+      setError(translate("两次输入的密码不一致"))
       return
     }
     setError(null)
@@ -67,7 +68,7 @@ export function HostAssetsExportDialog({
       const next = await bridge.exportHostAssets({ password })
       if (next.canceled) return
       if (!next.ok) {
-        setError(next.error || '导出主机资产失败')
+        setError(next.error || translate("导出主机资产失败"))
         return
       }
       setResult({
@@ -79,7 +80,7 @@ export function HostAssetsExportDialog({
       setPassword('')
       setConfirmPassword('')
     } catch (err) {
-      setError(err instanceof Error ? err.message : '导出主机资产失败')
+      setError(err instanceof Error ? err.message : translate("导出主机资产失败"))
     } finally {
       setExporting(false)
     }
@@ -103,19 +104,15 @@ export function HostAssetsExportDialog({
               <h2
                 id="host-assets-export-title"
                 className="text-[16px] font-semibold leading-snug text-[var(--ink-primary)]"
-              >
-                导出主机资产
-              </h2>
-              <p className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">
-                加密导出 · 用于迁移到其他设备
-              </p>
+              >{translate("导出主机资产")}</h2>
+              <p className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">{translate("加密导出 · 用于迁移到其他设备")}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             disabled={exporting}
-            aria-label="关闭"
+            aria-label={translate("关闭")}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
           >
             <CloseIcon size={14} />
@@ -127,45 +124,41 @@ export function HostAssetsExportDialog({
             <div className="flex items-start gap-2.5 rounded-xl border border-[var(--status-ok-dot)]/30 bg-[var(--status-ok-bg)] px-3 py-3 text-[var(--status-ok-ink)]">
               <Check size={15} className="mt-0.5 shrink-0" />
               <div className="min-w-0 text-[12.5px] leading-relaxed">
-                <div className="font-medium">加密资产文件已导出</div>
+                <div className="font-medium">{translate("加密资产文件已导出")}</div>
                 <div className="mt-1 break-all font-mono text-[11.5px]">
                   {result.filePath}
                 </div>
                 <div className="mt-1 text-[11.5px] opacity-85">
-                  主机 {result.hosts ?? 0} 台 · 分组 {result.folders ?? 0} 个 · 项目{' '}
-                  {result.projects ?? 0} 个
+                  {translate("主机：{0} 台 · 分组：{1} 个 · 项目：{2} 个", {
+                    0: result.hosts ?? 0,
+                    1: result.folders ?? 0,
+                    2: result.projects ?? 0
+                  })}
                 </div>
               </div>
             </div>
-            <p className="mt-3 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-              请妥善保管导出文件和密码；没有密码无法解密恢复。
-            </p>
+            <p className="mt-3 text-[12px] leading-relaxed text-[var(--ink-secondary)]">{translate("请妥善保管导出文件和密码；没有密码无法解密恢复。")}</p>
             <div className="mt-4 flex justify-end">
               <button
                 type="button"
                 onClick={onClose}
                 className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-              >
-                完成
-              </button>
+              >{translate("完成")}</button>
             </div>
           </div>
         ) : (
           <form onSubmit={(event) => void handleSubmit(event)} className="mt-4">
             <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[12.5px] text-[var(--ink-secondary)]">
-              将导出：主机{' '}
-              <span className="font-medium text-[var(--ink-primary)]">{hostCount}</span> 台 ·
-              分组{' '}
-              <span className="font-medium text-[var(--ink-primary)]">{folderCount}</span> 个 ·
-              关联项目{' '}
-              <span className="font-medium text-[var(--ink-primary)]">{projectCount}</span> 个
+              {translate("将导出：{0} 台主机 · {1} 个分组 · {2} 个关联项目", {
+                0: hostCount,
+                1: folderCount,
+                2: projectCount
+              })}
             </div>
 
             <div className="mt-3 flex items-start gap-2 rounded-xl bg-[var(--warning-bg)] px-3 py-2.5 text-[12px] leading-relaxed text-[var(--warning-ink)]">
               <ShieldAlert size={14} className="mt-0.5 shrink-0" />
-              <span>
-                导出内容包含主机地址、账号、密码、私钥等敏感信息，忘记密码无法恢复
-              </span>
+              <span>{translate("导出内容包含主机地址、账号、密码、私钥等敏感信息，忘记密码无法恢复")}</span>
             </div>
 
             <div className="mt-4 space-y-3">
@@ -173,9 +166,7 @@ export function HostAssetsExportDialog({
                 <label
                   htmlFor={passwordId}
                   className="mb-1.5 block text-[12.5px] font-medium text-[var(--ink-primary)]"
-                >
-                  导出密码
-                </label>
+                >{translate("导出密码")}</label>
                 <div className="relative">
                   <input
                     ref={passwordRef}
@@ -188,13 +179,13 @@ export function HostAssetsExportDialog({
                     }}
                     autoComplete="new-password"
                     spellCheck={false}
-                    placeholder="输入任意长度密码"
+                    placeholder={translate("输入任意长度密码")}
                     className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-3 pr-9 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft-bg)]"
                   />
                   <button
                     type="button"
                     onClick={() => setShowPassword((value) => !value)}
-                    aria-label={showPassword ? '隐藏密码' : '显示密码'}
+                    aria-label={showPassword ? translate("隐藏密码") : translate("显示密码")}
                     className="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -206,9 +197,7 @@ export function HostAssetsExportDialog({
                 <label
                   htmlFor={confirmId}
                   className="mb-1.5 block text-[12.5px] font-medium text-[var(--ink-primary)]"
-                >
-                  确认密码
-                </label>
+                >{translate("确认密码")}</label>
                 <input
                   id={confirmId}
                   type={showPassword ? 'text' : 'password'}
@@ -219,7 +208,7 @@ export function HostAssetsExportDialog({
                   }}
                   autoComplete="new-password"
                   spellCheck={false}
-                  placeholder="再次输入密码"
+                  placeholder={translate("再次输入密码")}
                   className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft-bg)]"
                 />
               </div>
@@ -240,9 +229,7 @@ export function HostAssetsExportDialog({
                 onClick={onClose}
                 disabled={exporting}
                 className="h-9 rounded-xl bg-[var(--bg-subtle)] px-4 text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              >
-                取消
-              </button>
+              >{translate("取消")}</button>
               <button
                 type="submit"
                 disabled={exporting}
@@ -251,7 +238,7 @@ export function HostAssetsExportDialog({
                 {exporting && (
                   <span className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
                 )}
-                <span>{exporting ? '正在加密…' : '选择位置并导出'}</span>
+                <span>{exporting ? translate("正在加密…") : translate("选择位置并导出")}</span>
               </button>
             </div>
           </form>

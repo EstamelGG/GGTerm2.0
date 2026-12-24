@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import type { ShellRemoteProgressEvent } from '@shared/ipc'
 import type { SshFailureDetail, SshFailureCode } from '@shared/ssh-errors'
 
@@ -34,7 +35,7 @@ export class ShellConnectionProgressTracker {
     const key = `${attemptId}:start`
     if (this.emitted.has(key)) return null
     this.emitted.add(key)
-    return `正在连接 ${targetLabel}`
+    return translate("正在连接 {0}", { 0: targetLabel })
   }
 
   retry(event: ShellRemoteProgressEvent): string | null {
@@ -51,7 +52,7 @@ export class ShellConnectionProgressTracker {
     const key = `${event.attemptId}:retry:${event.attempt}`
     if (this.emitted.has(key)) return null
     this.emitted.add(key)
-    return `正在重试连接 ${active.targetLabel}（第 ${event.attempt}/${event.totalAttempts} 次尝试）`
+    return translate("正在重试连接 {0}（第 {1}/{2} 次尝试）", { 0: active.targetLabel, 1: event.attempt, 2: event.totalAttempts })
   }
 
   clear(attemptId: string): void {

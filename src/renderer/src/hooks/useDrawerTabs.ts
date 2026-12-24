@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { DrawerTab, DrawerTabKind, PrimaryNavKey } from '@shared/types'
 import {
@@ -13,16 +14,27 @@ export interface PersistedBrowserTabEntry {
   tab: DrawerTab
 }
 
-const TAB_TITLES: Record<DrawerTabKind, string> = {
-  'new-tab': '新标签页',
-  browser: '网页',
-  subagents: '子代理',
-  terminal: '终端',
-  files: '资源目录',
-  audit: 'Agent 命令记录',
-  metrics: '性能卡片',
-  'port-forward': '端口转发',
-  'background-tasks': '后台任务'
+function getTabTitle(kind: DrawerTabKind): string {
+  switch (kind) {
+    case 'new-tab':
+      return translate("新标签页")
+    case 'browser':
+      return translate("网页")
+    case 'subagents':
+      return translate("子代理")
+    case 'terminal':
+      return translate("终端")
+    case 'files':
+      return translate("资源目录")
+    case 'audit':
+      return translate("Agent 命令记录")
+    case 'metrics':
+      return translate("性能卡片")
+    case 'port-forward':
+      return translate("端口转发")
+    case 'background-tasks':
+      return translate("后台任务")
+  }
 }
 
 interface DrawerTabState {
@@ -44,16 +56,20 @@ interface OpenDrawerTabOptions {
   background?: boolean
 }
 
-const DEFAULT_SESSION_DRAWER: DrawerTabState = {
-  tabs: [{ id: 'tab-initial', kind: 'new-tab', title: '新标签页' }],
-  activeTabId: 'tab-initial',
-  unseenTabIds: []
+function createDefaultSessionDrawer(): DrawerTabState {
+  return {
+    tabs: [{ id: 'tab-initial', kind: 'new-tab', title: getTabTitle('new-tab') }],
+    activeTabId: 'tab-initial',
+    unseenTabIds: []
+  }
 }
 
-const DEFAULT_ASSET_DRAWER: DrawerTabState = {
-  tabs: [{ id: 'asset-metrics', kind: 'metrics', title: '性能卡片' }],
-  activeTabId: 'asset-metrics',
-  unseenTabIds: []
+function createDefaultAssetDrawer(): DrawerTabState {
+  return {
+    tabs: [{ id: 'asset-metrics', kind: 'metrics', title: getTabTitle('metrics') }],
+    activeTabId: 'asset-metrics',
+    unseenTabIds: []
+  }
 }
 
 function pruneUnseenTabIds(unseenTabIds: string[] | undefined, nextTabs: DrawerTab[]): string[] {
@@ -98,7 +114,7 @@ function createBlankTab(): DrawerTab {
   return {
     id: createTabId(),
     kind: 'new-tab',
-    title: '新标签页'
+    title: getTabTitle('new-tab')
   }
 }
 
@@ -175,7 +191,7 @@ function applyDrawerTabOpen(
               ...tab,
               id: nextId,
               kind,
-              title: options?.title ?? TAB_TITLES[kind],
+              title: options?.title ?? getTabTitle(kind),
               hostId: options?.hostId,
               subAgentId: options?.subAgentId,
               url: options?.url,
@@ -192,7 +208,7 @@ function applyDrawerTabOpen(
   const newTab: DrawerTab = {
     id: createId(),
     kind,
-    title: options?.title ?? TAB_TITLES[kind],
+    title: options?.title ?? getTabTitle(kind),
     hostId: options?.hostId,
     subAgentId: options?.subAgentId,
     url: options?.url,
@@ -216,7 +232,9 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   const [drawerOpen, setDrawerOpen] = useState(false)
   const [drawerFullscreen, setDrawerFullscreen] = useState(false)
   const [sessionDrawerByKey, setSessionDrawerByKey] = useState<Record<string, DrawerTabState>>({})
-  const [assetDrawer, setAssetDrawer] = useState<DrawerTabState>(DEFAULT_ASSET_DRAWER)
+  const [assetDrawer, setAssetDrawer] = useState<DrawerTabState>(() =>
+    createDefaultAssetDrawer()
+  )
 
   const drawerOpenRef = useRef(drawerOpen)
   drawerOpenRef.current = drawerOpen
@@ -225,7 +243,7 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   const sessionKeyRef = useRef(sessionKey)
   sessionKeyRef.current = sessionKey
 
-  const currentSessionDrawer = sessionDrawerByKey[sessionKey] ?? DEFAULT_SESSION_DRAWER
+  const currentSessionDrawer = sessionDrawerByKey[sessionKey] ?? createDefaultSessionDrawer()
 
   useEffect(() => {
     if (!drawerOpen) return
@@ -250,7 +268,7 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   const updateSessionDrawer = useCallback(
     (updater: (prev: DrawerTabState) => DrawerTabState) => {
       setSessionDrawerByKey((prevMap) => {
-        const current = prevMap[sessionKey] ?? DEFAULT_SESSION_DRAWER
+        const current = prevMap[sessionKey] ?? createDefaultSessionDrawer()
         return { ...prevMap, [sessionKey]: updater(current) }
       })
     },
@@ -332,7 +350,7 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
         return nextId
       }
       setSessionDrawerByKey((prevMap) => {
-        const current = prevMap[targetSessionKey] ?? DEFAULT_SESSION_DRAWER
+        const current = prevMap[targetSessionKey] ?? createDefaultSessionDrawer()
         const isVisibleNow =
           drawerOpenRef.current &&
           activeNavRef.current === 'chat' &&
@@ -553,6 +571,23 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     []
   )
 
+  const updateTabTitle = useCallback(
+    (tabId: string, title: string) => {
+      const nextTitle = title.trim()
+      if (!nextTitle) return
+      updateActiveDrawer((prev) => {
+        const index = prev.tabs.findIndex((tab) => tab.id === tabId)
+        if (index < 0) return prev
+        const existing = prev.tabs[index]!
+        if (existing.title === nextTitle) return prev
+        const tabs = [...prev.tabs]
+        tabs[index] = { ...existing, title: nextTitle }
+        return { ...prev, tabs }
+      })
+    },
+    [updateActiveDrawer]
+  )
+
   const migrateSessionDrawer = useCallback((fromKey: string, toKey: string) => {
     if (!fromKey || !toKey || fromKey === toKey) return
     setSessionDrawerByKey((prevMap) => {
@@ -618,6 +653,7 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
     duplicateTab,
     updateTabUrl,
     updateTabFavicon,
+    updateTabTitle,
     migrateSessionDrawer,
     resetSessionDrawer
   }

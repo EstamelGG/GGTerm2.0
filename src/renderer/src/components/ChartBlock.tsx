@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useLocaleSubscription } from '../i18n'
 import {
   memo,
   useCallback,
@@ -39,12 +41,19 @@ const PIE_CENTER_Y = 120
 const PIE_RADIUS = 94
 const PIE_INNER_RADIUS = 56
 
-const KIND_LABELS: Record<ChartPart['kind'], string> = {
-  line: '折线图',
-  area: '面积图',
-  bar: '柱状图',
-  pie: '饼图',
-  doughnut: '环形图'
+function getChartKindLabel(kind: ChartPart['kind']): string {
+  switch (kind) {
+    case 'line':
+      return translate("折线图")
+    case 'area':
+      return translate("面积图")
+    case 'bar':
+      return translate("柱状图")
+    case 'pie':
+      return translate("饼图")
+    case 'doughnut':
+      return translate("环形图")
+  }
 }
 
 function isPiePart(part: ChartPart): part is PiePart {
@@ -190,7 +199,10 @@ function CartesianChart({ part }: { part: CartesianPart }) {
           viewBox={`0 0 ${CHART_VIEW_WIDTH} ${CHART_VIEW_HEIGHT}`}
           className="block h-auto w-full touch-none select-none"
           role="img"
-          aria-label={`${part.title || '数据图表'}，${KIND_LABELS[part.kind]}`}
+          aria-label={translate("{0}，{1}", {
+            0: part.title || translate("数据图表"),
+            1: getChartKindLabel(part.kind)
+          })}
           onPointerMove={handlePointerMove}
           onPointerLeave={() => setHoverIndex(null)}
         >
@@ -570,7 +582,10 @@ function PieChart({ part }: { part: PiePart }) {
             viewBox={`0 0 ${PIE_VIEW_WIDTH} ${PIE_VIEW_HEIGHT}`}
             className="block h-auto w-full select-none"
             role="img"
-            aria-label={`${part.title || '数据图表'}，${KIND_LABELS[part.kind]}`}
+            aria-label={translate("{0}，{1}", {
+              0: part.title || translate("数据图表"),
+              1: getChartKindLabel(part.kind)
+            })}
           >
             {renderedSlices.length === 1 ? (
               part.kind === 'doughnut' ? (
@@ -584,7 +599,10 @@ function PieChart({ part }: { part: PiePart }) {
                   onMouseEnter={() => setActiveIndex(0)}
                   onMouseLeave={() => setActiveIndex(null)}
                 >
-                  <title>{`${renderedSlices[0]!.slice.label}：${formatValueWithUnit(renderedSlices[0]!.slice.value, part.unit)} (100%)`}</title>
+                  <title>{translate("{0}：{1} (100%)", {
+                    0: renderedSlices[0]!.slice.label,
+                    1: formatValueWithUnit(renderedSlices[0]!.slice.value, part.unit)
+                  })}</title>
                 </circle>
               ) : (
                 <circle
@@ -595,7 +613,10 @@ function PieChart({ part }: { part: PiePart }) {
                   onMouseEnter={() => setActiveIndex(0)}
                   onMouseLeave={() => setActiveIndex(null)}
                 >
-                  <title>{`${renderedSlices[0]!.slice.label}：${formatValueWithUnit(renderedSlices[0]!.slice.value, part.unit)} (100%)`}</title>
+                  <title>{translate("{0}：{1} (100%)", {
+                    0: renderedSlices[0]!.slice.label,
+                    1: formatValueWithUnit(renderedSlices[0]!.slice.value, part.unit)
+                  })}</title>
                 </circle>
               )
             ) : (
@@ -611,7 +632,11 @@ function PieChart({ part }: { part: PiePart }) {
                   onMouseEnter={() => setActiveIndex(index)}
                   onMouseLeave={() => setActiveIndex(null)}
                 >
-                  <title>{`${slice.label}：${formatValueWithUnit(slice.value, part.unit)} (${percent.toFixed(1)}%)`}</title>
+                  <title>{translate("{0}：{1} ({2}%)", {
+                    0: slice.label,
+                    1: formatValueWithUnit(slice.value, part.unit),
+                    2: percent.toFixed(1)
+                  })}</title>
                 </path>
               ))
             )}
@@ -635,7 +660,7 @@ function PieChart({ part }: { part: PiePart }) {
                   fontSize="10.5"
                   fill="var(--ink-secondary)"
                 >
-                  {shortenLabel(active ? active.slice.label : '总计', 14)}
+                  {shortenLabel(active ? active.slice.label : translate("总计"), 14)}
                 </text>
               </>
             )}
@@ -681,17 +706,16 @@ function ChartBlockComponent({
   part: ChartPart
   displayMode?: 'inline' | 'modal'
 }) {
+  useLocaleSubscription()
   const isModal = displayMode === 'modal'
   const [fullscreen, setFullscreen] = useState(false)
   const [fullscreenClosing, setFullscreenClosing] = useState(false)
   const fullscreenCloseTimerRef = useRef<number | null>(null)
   const pie = isPiePart(part)
   const statsLabel = pie
-    ? `${part.slices.length} 个分片${part.unit ? ` · ${part.unit}` : ''}`
-    : `${part.series.length} 个系列 · ${part.categories.length} 个数据点${
-        part.unit ? ` · ${part.unit}` : ''
-      }`
-  const title = part.title || KIND_LABELS[part.kind]
+    ? translate("{0} 个分片{1}", { 0: part.slices.length, 1: part.unit ? ` · ${part.unit}` : '' })
+    : translate("{0} 个系列 · {1} 个数据点{2}", { 0: part.series.length, 1: part.categories.length, 2: part.unit ? ` · ${part.unit}` : '' })
+  const title = part.title || getChartKindLabel(part.kind)
   const fullscreenHost =
     !isModal && fullscreen && typeof document !== 'undefined'
       ? document.querySelector<HTMLElement>('[data-chat-fullscreen-host]')
@@ -743,7 +767,7 @@ function ChartBlockComponent({
   return (
     <>
       <section
-        aria-label={part.title ? `图表：${part.title}` : '数据图表'}
+        aria-label={part.title ? translate("图表：{0}", { 0: part.title }) : translate("数据图表")}
         className={
           isModal
             ? 'bg-[var(--bg-canvas)]'
@@ -761,7 +785,7 @@ function ChartBlockComponent({
                   {title}
                 </h3>
                 <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                  {KIND_LABELS[part.kind]}
+                  {getChartKindLabel(part.kind)}
                 </span>
                 <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
                   {statsLabel}
@@ -776,8 +800,8 @@ function ChartBlockComponent({
             <button
               type="button"
               onClick={openFullscreen}
-              aria-label="全屏查看图表"
-              title="全屏查看"
+              aria-label={translate("全屏查看图表")}
+              title={translate("全屏查看")}
               className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <ExpandIcon size={13} />
@@ -801,7 +825,7 @@ function ChartBlockComponent({
             style={fullscreenHost ? undefined : { zIndex: overlayZIndex ?? undefined }}
             role="dialog"
             aria-modal="true"
-            aria-label={part.title ? `全屏查看图表：${part.title}` : '全屏查看图表'}
+            aria-label={part.title ? translate("全屏查看图表：{0}", { 0: part.title }) : translate("全屏查看图表")}
           >
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3">
               <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
@@ -814,7 +838,7 @@ function ChartBlockComponent({
                       {title}
                     </h2>
                     <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                      {KIND_LABELS[part.kind]}
+                      {getChartKindLabel(part.kind)}
                     </span>
                     <span className="hidden shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)] sm:inline">
                       {statsLabel}
@@ -830,8 +854,8 @@ function ChartBlockComponent({
               <button
                 type="button"
                 onClick={closeFullscreen}
-                aria-label="关闭全屏图表"
-                title="关闭全屏 (Esc)"
+                aria-label={translate("关闭全屏图表")}
+                title={translate("关闭全屏 (Esc)")}
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
                 <CloseIcon size={15} />

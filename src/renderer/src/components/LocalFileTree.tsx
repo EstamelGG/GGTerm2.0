@@ -1,3 +1,4 @@
+import { getLanguage, translate } from '@shared/i18n'
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import type { LocalFileEntry } from '@shared/ipc'
 import type { HostRecord, SessionResourceAuthorization } from '@shared/types'
@@ -53,24 +54,24 @@ function formatAuthorizationBadge(
 ): { label: string; title?: string; tone: string } | null {
   if (!authorization) return null
   if (authorization.source === 'session-temp') {
-    return { label: '会话临时', tone: 'text-[var(--ink-secondary)]' }
+    return { label: translate("会话临时"), tone: 'text-[var(--ink-secondary)]' }
   }
   if (authorization.expiresAt !== undefined) {
     const remainingMs = Math.max(0, authorization.expiresAt - now)
     const minutes = Math.ceil(remainingMs / 60_000)
     return {
-      label: minutes <= 1 ? '临时 · <1 分钟' : `临时 · ${minutes} 分钟`,
-      title: `授权至 ${new Date(authorization.expiresAt).toLocaleTimeString('zh-CN', {
+      label: minutes <= 1 ? translate("临时 · <1 分钟") : translate("临时 · {0} 分钟", { 0: minutes }),
+      title: translate("授权至 {0}", { 0: new Date(authorization.expiresAt).toLocaleTimeString(getLanguage(), {
         hour: '2-digit',
         minute: '2-digit'
-      })}`,
+      }) }),
       tone: 'text-[var(--status-warn-text)]'
     }
   }
   if (authorization.source === 'jump-dependency') {
-    return { label: '跳板 · 长期', tone: 'text-[var(--ink-secondary)]' }
+    return { label: translate("跳板 · 长期"), tone: 'text-[var(--ink-secondary)]' }
   }
-  return { label: '长期有效', tone: 'text-[var(--status-ok-ink)]' }
+  return { label: translate("长期有效"), tone: 'text-[var(--status-ok-ink)]' }
 }
 
 type ResourceCategoryKey = 'hosts' | 'directories' | 'files'
@@ -177,7 +178,7 @@ export function LocalFileTree({
           [targetPath]: {
             loading: false,
             loaded: true,
-            error: result.error ?? '读取目录失败',
+            error: result.error ?? translate("读取目录失败"),
             entries: [],
             total: 0,
             truncated: false
@@ -246,7 +247,7 @@ export function LocalFileTree({
       return (
         <div className="flex items-center gap-1.5 px-2 py-1.5 text-[12px] text-[var(--ink-secondary)]">
           <RefreshIcon size={11} className="animate-spin" />
-          <span>加载中…</span>
+          <span>{translate("加载中…")}</span>
         </div>
       )
     }
@@ -261,16 +262,14 @@ export function LocalFileTree({
             type="button"
             onClick={() => void loadDirectory(dirPath, true)}
             className="shrink-0 underline underline-offset-2 transition-opacity hover:opacity-75"
-          >
-            重试
-          </button>
+          >{translate("重试")}</button>
         </div>
       )
     }
 
     const entries = state?.entries ?? []
     if (entries.length === 0) {
-      return <div className="px-2 py-1.5 text-[12px] text-[var(--ink-secondary)]">空目录</div>
+      return <div className="px-2 py-1.5 text-[12px] text-[var(--ink-secondary)]">{translate("空目录")}</div>
     }
 
     return (
@@ -286,7 +285,7 @@ export function LocalFileTree({
               <button
                 type="button"
                 onClick={() => void openLocalPath(entry.path)}
-                title={`在本地文件查看器中打开 ${entry.path}`}
+                title={translate("在本地文件查看器中打开 {0}", { 0: entry.path })}
                 className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
               >
                 <FileTextIcon size={12} className="shrink-0 opacity-75" />
@@ -296,8 +295,8 @@ export function LocalFileTree({
                 <button
                   type="button"
                   onClick={() => void openExternal(entry.path)}
-                  aria-label={`外部打开 ${entry.name}`}
-                  title="使用外部应用打开"
+                  aria-label={translate("外部打开 {0}", { 0: entry.name })}
+                  title={translate("使用外部应用打开")}
                   className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <ExternalLinkIcon size={11} />
@@ -307,9 +306,7 @@ export function LocalFileTree({
           )
         )}
         {state?.truncated && (
-          <div className="px-2 py-1 text-[11.5px] text-[var(--ink-secondary)]">
-            仅显示前 {entries.length} 项，共 {state.total ?? entries.length} 项
-          </div>
+          <div className="px-2 py-1 text-[11.5px] text-[var(--ink-secondary)]">{(translate("仅显示前") + " ")}{entries.length}{(" " + translate("项，共") + " ")}{state.total ?? entries.length}{(" " + translate("项"))}</div>
         )}
       </>
     )
@@ -348,8 +345,8 @@ export function LocalFileTree({
             <button
               type="button"
               onClick={() => void openExternal(entry.path)}
-              aria-label={`外部打开目录 ${entry.name}`}
-              title="在系统文件管理器中打开"
+              aria-label={translate("外部打开目录 {0}", { 0: entry.name })}
+              title={translate("在系统文件管理器中打开")}
               className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <ExternalLinkIcon size={11} />
@@ -371,7 +368,7 @@ export function LocalFileTree({
         <div className="order-1 mb-3">
           <div className="mb-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
             <ResourceCategoryToggle
-              label={`主机 (${hostAuthorizations.length})`}
+              label={translate("主机 ({0})", { 0: hostAuthorizations.length })}
               open={expandedCategories.hosts}
               onToggle={() => toggleCategory('hosts')}
             />
@@ -382,15 +379,13 @@ export function LocalFileTree({
                 className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <PlusIcon size={10} />
-                <span>添加</span>
+                <span>{translate("添加")}</span>
               </button>
             )}
           </div>
           <Collapse open={expandedCategories.hosts} durationMs={240}>
             {hostAuthorizations.length === 0 ? (
-              <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
-                暂无授权主机
-              </div>
+              <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">{translate("暂无授权主机")}</div>
             ) : (
               <div className="space-y-0.5">
                 {hostAuthorizations.map((authorization) => {
@@ -447,7 +442,7 @@ export function LocalFileTree({
 
       <div className="order-2 mb-2 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
         <ResourceCategoryToggle
-          label={`目录 (${dirs.length})`}
+          label={translate("目录 ({0})", { 0: dirs.length })}
           open={expandedCategories.directories}
           onToggle={() => toggleCategory('directories')}
         />
@@ -455,8 +450,8 @@ export function LocalFileTree({
           <button
             type="button"
             onClick={refreshAll}
-            aria-label="刷新资源目录"
-            title="刷新"
+            aria-label={translate("刷新资源目录")}
+            title={translate("刷新")}
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           >
             <RefreshIcon size={11} />
@@ -467,7 +462,7 @@ export function LocalFileTree({
             className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
           >
             <PlusIcon size={10} />
-            <span>添加</span>
+            <span>{translate("添加")}</span>
           </button>
         </div>
       </div>
@@ -475,7 +470,7 @@ export function LocalFileTree({
       <div className="order-4 mb-0">
         <div className="mb-1.5 flex items-center justify-between gap-2 text-[12.5px] font-medium text-[var(--ink-secondary)]">
           <ResourceCategoryToggle
-            label={`文件 (${files.length})`}
+            label={translate("文件 ({0})", { 0: files.length })}
             open={expandedCategories.files}
             onToggle={() => toggleCategory('files')}
           />
@@ -485,14 +480,12 @@ export function LocalFileTree({
             className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
           >
             <PlusIcon size={10} />
-            <span>添加</span>
+            <span>{translate("添加")}</span>
           </button>
         </div>
         <Collapse open={expandedCategories.files} durationMs={240}>
         {files.length === 0 ? (
-          <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
-            暂无文件
-          </div>
+          <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">{translate("暂无文件")}</div>
         ) : (
           <div className="space-y-0.5">
             {files.map((file) => {
@@ -533,8 +526,8 @@ export function LocalFileTree({
                     <button
                       type="button"
                       onClick={() => void openExternal(file)}
-                      aria-label={`外部打开文件 ${file}`}
-                      title="使用系统应用打开"
+                      aria-label={translate("外部打开文件 {0}", { 0: file })}
+                      title={translate("使用系统应用打开")}
                       className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                     >
                       <ExternalLinkIcon size={11} />
@@ -543,8 +536,8 @@ export function LocalFileTree({
                       <button
                         type="button"
                         onClick={() => onRemoveFile(file)}
-                        aria-label={`移除 ${file}`}
-                        title="移除文件"
+                        aria-label={translate("移除 {0}", { 0: file })}
+                        title={translate("移除文件")}
                         className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                       >
                         <CloseIcon size={10} />
@@ -565,9 +558,7 @@ export function LocalFileTree({
         className={`order-3 ${expandedCategories.directories ? 'mb-3' : ''}`}
       >
       {dirs.length === 0 ? (
-        <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">
-          暂无目录
-        </div>
+        <div className="rounded-lg border border-dashed border-[var(--border-hairline)] px-2.5 py-2 text-[12px] text-[var(--ink-secondary)]">{translate("暂无目录")}</div>
       ) : (
         <div className="space-y-1">
           {dirs.map((dir) => {
@@ -631,8 +622,8 @@ export function LocalFileTree({
                     <button
                       type="button"
                       onClick={() => void openExternal(dir)}
-                      aria-label={`外部打开目录 ${dir}`}
-                      title="在系统文件管理器中打开"
+                      aria-label={translate("外部打开目录 {0}", { 0: dir })}
+                      title={translate("在系统文件管理器中打开")}
                       className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                     >
                       <ExternalLinkIcon size={11} />
@@ -641,8 +632,8 @@ export function LocalFileTree({
                       <button
                         type="button"
                         onClick={() => onRemoveDir(dir)}
-                        aria-label={`移除 ${dir}`}
-                        title="移除目录"
+                        aria-label={translate("移除 {0}", { 0: dir })}
+                        title={translate("移除目录")}
                         className="inline-flex h-5 w-5 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                       >
                         <CloseIcon size={10} />

@@ -1,4 +1,8 @@
+import { i18n, translate } from './i18n'
+
 export const BROWSER_SESSION_PARTITION = 'persist:ggterm-browser'
+const PLACEHOLDER_TITLE_KEYS = ['网页', '新标签页'] as const
+const SUPPORTED_LANGUAGES = ['zh-CN', 'en-US'] as const
 
 export function normalizeBrowserUrl(raw: string): string | null {
   const trimmed = raw.trim()
@@ -18,10 +22,20 @@ export function normalizeBrowserUrl(raw: string): string | null {
 export function formatBrowserTabTitle(url: string): string {
   try {
     const parsed = new URL(url)
-    return parsed.host || '网页'
+    return parsed.host || translate("网页")
   } catch {
-    return '网页'
+    return translate("网页")
   }
+}
+
+export function isPlaceholderBrowserTitle(title: string | null | undefined): boolean {
+  const value = title?.trim()
+  if (!value) return true
+  return PLACEHOLDER_TITLE_KEYS.some((key) =>
+    SUPPORTED_LANGUAGES.some(
+      (language) => value === key || value === i18n.t(key, { lng: language })
+    )
+  )
 }
 
 export function isCertificateErrorMessage(message: string): boolean {

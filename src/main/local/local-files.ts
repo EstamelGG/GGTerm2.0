@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { promises as fs } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -26,32 +27,32 @@ function formatFileError(error: unknown): string {
   const code = (error as NodeJS.ErrnoException | null)?.code
   switch (code) {
     case 'ENOENT':
-      return '路径不存在'
+      return translate("路径不存在")
     case 'EACCES':
     case 'EPERM':
-      return '没有访问该路径的权限'
+      return translate("没有访问该路径的权限")
     case 'ENOTDIR':
-      return '目标不是目录'
+      return translate("目标不是目录")
     case 'ENOTEMPTY':
-      return '目录非空，请先清空或使用递归删除'
+      return translate("目录非空，请先清空或使用递归删除")
     case 'EEXIST':
-      return '目标路径已存在'
+      return translate("目标路径已存在")
     case 'EISDIR':
-      return '目标是目录，无法按文件处理'
+      return translate("目标是目录，无法按文件处理")
     case 'EBUSY':
-      return '目标正在使用中'
+      return translate("目标正在使用中")
     case 'EROFS':
-      return '目标文件系统为只读'
+      return translate("目标文件系统为只读")
     case 'EXDEV':
-      return '无法跨磁盘移动，请先复制再删除'
+      return translate("无法跨磁盘移动，请先复制再删除")
     case 'ENAMETOOLONG':
-      return '路径名称过长'
+      return translate("路径名称过长")
     case 'ENOSPC':
-      return '磁盘空间不足'
+      return translate("磁盘空间不足")
     case 'ELOOP':
-      return '符号链接层级过多'
+      return translate("符号链接层级过多")
     default:
-      return error instanceof Error && error.message ? error.message : '文件操作失败'
+      return error instanceof Error && error.message ? error.message : translate("文件操作失败")
   }
 }
 
@@ -66,7 +67,7 @@ export function expandHomePath(input: string): string {
 export function resolveLocalPath(rawPath: string, baseDir?: string): string {
   const cleaned = typeof rawPath === 'string' ? rawPath.trim() : ''
   if (!cleaned) {
-    throw Object.assign(new Error('路径不能为空'), { code: 'EINVAL' })
+    throw Object.assign(new Error(translate("路径不能为空")), { code: 'EINVAL' })
   }
 
   let target = expandHomePath(cleaned)
@@ -97,7 +98,7 @@ export async function listLocalDirectory(
     resolved = resolveLocalPath(rawPath, baseDir)
     const stats = await fs.stat(resolved)
     if (!stats.isDirectory()) {
-      return { ok: false, path: resolved, error: '目标不是目录' }
+      return { ok: false, path: resolved, error: translate("目标不是目录") }
     }
 
     const dirents = await fs.readdir(resolved, { withFileTypes: true })
@@ -146,7 +147,7 @@ export async function inspectLocalPaths(
     inputs.map(async (raw): Promise<InspectedLocalPathEntry> => {
       const input = typeof raw === 'string' ? raw.trim() : ''
       if (!input) {
-        return { input, path: '', kind: 'other', error: '路径为空' }
+        return { input, path: '', kind: 'other', error: translate("路径为空") }
       }
       let resolved = ''
       try {
@@ -201,7 +202,7 @@ export async function readLocalFile(
           kind: 'too-large',
           size: stats.size,
           modifiedAt: stats.mtimeMs,
-          error: `文件超过内置预览大小上限（${MAX_MEDIA_FILE_MEGABYTES} MB），请使用外部方式打开`
+          error: translate("文件超过内置预览大小上限（{0} MB），请使用外部方式打开", { 0: MAX_MEDIA_FILE_MEGABYTES })
         }
       }
 
@@ -224,7 +225,7 @@ export async function readLocalFile(
         kind: 'too-large',
         size: stats.size,
         modifiedAt: stats.mtimeMs,
-        error: '文件超过内置文本查看大小上限（4 MB），请使用外部方式打开'
+        error: translate("文件超过内置文本查看大小上限（4 MB），请使用外部方式打开")
       }
     }
 
@@ -269,12 +270,12 @@ export async function writeLocalFile(
   let resolved = ''
   try {
     if (typeof content !== 'string') {
-      return { ok: false, error: '写入内容格式无效' }
+      return { ok: false, error: translate("写入内容格式无效") }
     }
     resolved = resolveLocalPath(rawPath, baseDir)
     const stats = await fs.stat(resolved)
     if (stats.isDirectory()) {
-      return { ok: false, path: resolved, error: '目标是目录，无法写入' }
+      return { ok: false, path: resolved, error: translate("目标是目录，无法写入") }
     }
     return await writeResolvedFile(resolved, content)
   } catch (error) {
@@ -292,7 +293,7 @@ export async function openLocalPathExternal(
     await fs.access(resolved)
     const openError = await shell.openPath(resolved)
     if (openError) {
-      return { ok: false, path: resolved, error: `无法调用系统应用打开：${openError}` }
+      return { ok: false, path: resolved, error: translate("无法调用系统应用打开：{0}", { 0: openError }) }
     }
     return { ok: true, path: resolved }
   } catch (error) {
@@ -311,7 +312,7 @@ export async function revealLocalPath(
     if (stats.isDirectory()) {
       const openError = await shell.openPath(resolved)
       if (openError) {
-        return { ok: false, path: resolved, error: `无法调用系统文件管理器：${openError}` }
+        return { ok: false, path: resolved, error: translate("无法调用系统文件管理器：{0}", { 0: openError }) }
       }
       return { ok: true, path: resolved }
     }
@@ -355,7 +356,7 @@ export async function readLocalFileForAgent(
     resolved = resolveLocalPath(rawPath, options.baseDir)
     const stats = await fs.stat(resolved)
     if (stats.isDirectory()) {
-      return { ok: false, path: resolved, error: '目标是目录，无法按文件读取' }
+      return { ok: false, path: resolved, error: translate("目标是目录，无法按文件读取") }
     }
     const maxBytes = Math.max(
       1024,
@@ -366,7 +367,7 @@ export async function readLocalFileForAgent(
         ok: false,
         path: resolved,
         size: stats.size,
-        error: `文件大小 ${stats.size} 字节超过读取上限 ${maxBytes} 字节`
+        error: translate("文件大小 {0} 字节超过读取上限 {1} 字节", { 0: stats.size, 1: maxBytes })
       }
     }
     const buffer = await fs.readFile(resolved)
@@ -442,7 +443,7 @@ export async function writeLocalFileContent(
     const data = Buffer.from(content, options.encoding === 'base64' ? 'base64' : 'utf8')
     const existing = await fs.stat(resolved).catch(() => null)
     if (existing?.isDirectory()) {
-      return { ok: false, path: resolved, error: '目标是目录，无法写入' }
+      return { ok: false, path: resolved, error: translate("目标是目录，无法写入") }
     }
     return await writeResolvedFile(resolved, data)
   } catch (error) {
@@ -460,7 +461,7 @@ export async function createLocalDirectory(
     await fs.mkdir(resolved, { recursive: options.recursive ?? true })
     const stats = await fs.stat(resolved)
     if (!stats.isDirectory()) {
-      return { ok: false, path: resolved, error: '目标路径已存在且不是目录' }
+      return { ok: false, path: resolved, error: translate("目标路径已存在且不是目录") }
     }
     return { ok: true, path: resolved }
   } catch (error) {
@@ -476,7 +477,7 @@ export async function removeLocalPath(
   try {
     resolved = resolveLocalPath(rawPath, options.baseDir)
     if (path.parse(resolved).root === resolved) {
-      return { ok: false, path: resolved, error: '拒绝删除文件系统根目录' }
+      return { ok: false, path: resolved, error: translate("拒绝删除文件系统根目录") }
     }
     const stats = await fs.lstat(resolved)
     if (stats.isDirectory()) {
@@ -505,7 +506,7 @@ export async function renameLocalPath(
     resolved = resolveLocalPath(rawPath, options.baseDir)
     resolvedNew = resolveLocalPath(rawNewPath, options.baseDir)
     if (path.parse(resolved).root === resolved || path.parse(resolvedNew).root === resolvedNew) {
-      return { ok: false, fromPath: resolved, toPath: resolvedNew, error: '不能重命名文件系统根目录' }
+      return { ok: false, fromPath: resolved, toPath: resolvedNew, error: translate("不能重命名文件系统根目录") }
     }
     if (resolved === resolvedNew) {
       return { ok: true, fromPath: resolved, toPath: resolvedNew }
@@ -520,7 +521,7 @@ export async function renameLocalPath(
         ok: false,
         fromPath: resolved,
         toPath: resolvedNew,
-        error: `目标路径已存在：${resolvedNew}`
+        error: translate("目标路径已存在：{0}", { 0: resolvedNew })
       }
     }
     await fs.rename(resolved, resolvedNew)

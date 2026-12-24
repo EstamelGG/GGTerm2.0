@@ -3,6 +3,7 @@ import type { CallToolResult } from '@ai-sdk/mcp'
 import type { AgentToolExecutor } from '../agent/tool-runtime'
 import { truncateText } from '../agent/tool-runtime'
 import type { McpToolBinding } from './mcp-client-manager'
+import { translate } from '@shared/i18n'
 
 const MAX_MCP_RESULT_CHARS = 24_000
 
@@ -73,7 +74,11 @@ function formatMcpResult(result: CallToolResult): string {
     sections.push(JSON.stringify(result.structuredContent, null, 2))
   }
   if (sections.length === 0) {
-    sections.push(result.isError ? 'MCP 工具返回错误，但没有错误详情' : 'MCP 工具已返回空结果')
+    sections.push(
+      result.isError
+        ? translate("MCP 工具返回错误，但没有错误详情")
+        : translate("MCP 工具已返回空结果")
+    )
   }
   return truncateText(sections.join('\n\n'), MAX_MCP_RESULT_CHARS)
 }
@@ -108,9 +113,13 @@ export function createExternalMcpTools(
           toolName,
           toolCallId: options.toolCallId,
           abortSignal: options.abortSignal,
-          action: `调用外部 MCP ${binding.serverName}/${binding.name} ${argsPreview}`,
-          summary: `调用 MCP 工具 ${binding.name}`,
-          reason: `使用外部 MCP 服务「${binding.serverName}」提供的能力`,
+          action: translate("调用外部 MCP {0}/{1} {2}", {
+            0: binding.serverName,
+            1: binding.name,
+            2: argsPreview
+          }),
+          summary: translate("调用 MCP 工具 {0}", { 0: binding.name }),
+          reason: translate("使用外部 MCP 服务「{0}」提供的能力", { 0: binding.serverName }),
           category: binding.readOnly ? 'readonly' : 'mutation',
           hostAlias: `MCP · ${binding.serverName}`,
           audit: true,
@@ -127,8 +136,8 @@ export function createExternalMcpTools(
           },
           summarize: (value) =>
             value.ok
-              ? `已调用 MCP 工具 ${binding.name}`
-              : `MCP 工具 ${binding.name} 返回错误`
+              ? translate("已调用 MCP 工具 {0}", { 0: binding.name })
+              : translate("MCP 工具 {0} 返回错误", { 0: binding.name })
         })
       }
     })

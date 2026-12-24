@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import type { ProjectRecord, ResourceScope, ThreadRecord } from './types'
 
 export function uniqueStrings(values: readonly string[]): string[] {
@@ -158,7 +159,7 @@ export function getProjectScopeChanges(
 
   if (targetProjectId) {
     const target = byId.get(targetProjectId)
-    if (!target) throw new Error(`项目不存在：${targetProjectId}`)
+    if (!target) throw new Error(translate("项目不存在：{0}", { 0: targetProjectId }))
     // A simultaneous edit affects the destination only. Remove the original grants at the source.
     const additions = overrides ? moving.map((thread) => overrides.get(thread.id) ?? thread) : moving
     const next = mergeResourceScopes(target, additions)

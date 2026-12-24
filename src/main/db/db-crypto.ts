@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   createCipheriv,
   createDecipheriv,
@@ -39,7 +40,7 @@ function getSafeStorage(): SafeStorageLike | null {
 
 function normalizeKey(raw: Buffer): Buffer {
   if (raw.length !== KEY_LENGTH) {
-    throw new Error('数据库加密密钥格式无效')
+    throw new Error(translate("数据库加密密钥格式无效"))
   }
   return raw
 }
@@ -65,14 +66,14 @@ export function resolveDatabaseEncryptionKey(
     if (stored.startsWith('safe:')) {
       const safeStorage = getSafeStorage()
       if (!safeStorage || !safeStorage.isEncryptionAvailable()) {
-        throw new Error('系统安全存储不可用，无法解密本地数据库密钥')
+        throw new Error(translate("系统安全存储不可用，无法解密本地数据库密钥"))
       }
       const encrypted = Buffer.from(stored.slice('safe:'.length), 'base64')
       let decoded = ''
       try {
         decoded = safeStorage.decryptString(encrypted)
       } catch {
-        throw new Error('本地数据库密钥解密失败，可能是系统用户或设备已变更')
+        throw new Error(translate("本地数据库密钥解密失败，可能是系统用户或设备已变更"))
       }
       return normalizeKey(Buffer.from(decoded, 'base64'))
     }
@@ -82,7 +83,7 @@ export function resolveDatabaseEncryptionKey(
     if (stored && BASE64_PATTERN.test(stored)) {
       return normalizeKey(Buffer.from(stored, 'base64'))
     }
-    throw new Error('本地数据库密钥文件格式无效')
+    throw new Error(translate("本地数据库密钥文件格式无效"))
   }
 
   const key = randomBytes(KEY_LENGTH)
@@ -136,7 +137,7 @@ export class DbFieldCipher {
     try {
       return this.open(payload, context).toString('utf8')
     } catch {
-      throw new Error('数据库内容解密失败：密钥不匹配或数据已损坏')
+      throw new Error(translate("数据库内容解密失败：密钥不匹配或数据已损坏"))
     }
   }
 
@@ -151,7 +152,7 @@ export class DbFieldCipher {
     try {
       return this.open(buffer.subarray(BLOB_MAGIC.length), context)
     } catch {
-      throw new Error('数据库内容解密失败：密钥不匹配或数据已损坏')
+      throw new Error(translate("数据库内容解密失败：密钥不匹配或数据已损坏"))
     }
   }
 

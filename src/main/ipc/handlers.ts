@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { createHash, randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
 import { writeFile } from 'node:fs/promises'
@@ -100,6 +101,7 @@ import {
 } from '@shared/reasoning-effort'
 import { isUserStoppedAssistantMessage } from '@shared/streaming'
 import { getNextScheduledRunAt } from '@shared/scheduled-tasks'
+import type { AppUpdateCheckOptions } from '@shared/update'
 import type {
   AppSettings,
   AuditLogEntry,
@@ -130,6 +132,8 @@ import type {
 import type { AgentRuntime } from '../agent/runtime'
 import { aiDebugStore } from '../agent/ai-debug-store'
 import { ThreadTurns } from '../agent/thread-turns'
+import { installMacApplicationMenu } from '../application-menu'
+import { setLanguage } from '@shared/i18n'
 import {
   findFastPredictionModelPreset,
   predictNextUserMessage,
@@ -184,6 +188,13 @@ import {
 import { HostMetricsCollector } from '../ssh/host-metrics'
 import type { SshManager, SshSftpReadResult } from '../ssh/ssh-manager'
 import type { PortForwardManager } from '../ssh/port-forward-manager'
+import {
+  checkForAppUpdate,
+  downloadAppUpdate,
+  getAppUpdateState,
+  installAppUpdate,
+  subscribeAppUpdateState
+} from '../update/app-updater'
 import { IpcDeltaCoalescer } from './delta-coalescer'
 
 const MAX_URL_TITLE_BYTES = 65_536
@@ -378,6 +389,21 @@ export function registerIpcHandlers(
     win.webContents.send(channel, payload)
   }
 
+  subscribeAppUpdateState((state) => {
+    sendToWindow(IPC_CHANNELS.APP_UPDATE_STATE, state)
+  })
+
+  ipcMain.handle(IPC_CHANNELS.APP_UPDATE_GET_STATE, () => getAppUpdateState())
+  ipcMain.handle(
+    IPC_CHANNELS.APP_UPDATE_CHECK,
+    (_event, options?: AppUpdateCheckOptions) => {
+      const silent = Boolean(options && typeof options === 'object' && options.silent)
+      return checkForAppUpdate(silent ? { silent: true } : {})
+    }
+  )
+  ipcMain.handle(IPC_CHANNELS.APP_UPDATE_DOWNLOAD, () => downloadAppUpdate())
+  ipcMain.handle(IPC_CHANNELS.APP_UPDATE_INSTALL, () => installAppUpdate())
+
   const coalescer = new IpcDeltaCoalescer((chunks: StreamCoalescedChunk[]) => {
     const win = getWindow()
     if (!win || win.isDestroyed()) return
@@ -411,10 +437,10 @@ export function registerIpcHandlers(
     if (task.notification === 'never') return
     if (task.notification === 'important' && status === 'completed') return
     if (!Notification.isSupported()) return
-    const title = status === 'completed' ? '计划任务已完成' : '计划任务执行失败'
+    const title = status === 'completed' ? translate("计划任务已完成") : translate("计划任务执行失败")
     const body = status === 'completed'
       ? task.name
-      : `${task.name}${error ? `：${error}` : ''}`
+      : task.name + (error ? translate("：{0}", { 0: error }) : '')
     new Notification({ title: 'GGTerm2 · ' + title, body }).show()
   }
 
@@ -448,14 +474,14 @@ export function registerIpcHandlers(
   ): HostAssetsPickEncryptedResult => {
     const resolvedPath = resolve(filePath)
     if (extname(resolvedPath).toLowerCase() !== HOST_ASSETS_IMPORT_EXTENSION) {
-      return { ok: false, error: '仅支持 .ggterm 加密资产文件' }
+      return { ok: false, error: translate("仅支持 .ggterm 加密资产文件") }
     }
     try {
       if (!statSync(resolvedPath).isFile()) {
-        return { ok: false, error: '加密资产文件路径不是文件' }
+        return { ok: false, error: translate("加密资产文件路径不是文件") }
       }
     } catch {
-      return { ok: false, error: '无法读取加密资产文件' }
+      return { ok: false, error: translate("无法读取加密资产文件") }
     }
     allowedEncryptedHostAssetFiles.add(hostAssetsImportFileKey(resolvedPath))
     return { ok: true, filePath: resolvedPath }
@@ -770,7 +796,7 @@ export function registerIpcHandlers(
             return {
               ...part,
               status: 'rejected' as const,
-              resultSummary: '会话已中断，该审批已失效'
+              resultSummary: translate("会话已中断，该审批已失效")
             }
           }
           if (
@@ -805,7 +831,7 @@ export function registerIpcHandlers(
             return {
               ...part,
               status: 'failed' as const,
-              resultSummary: '会话已中断，命令可能未完成'
+              resultSummary: translate("会话已中断，命令可能未完成")
             }
           }
           return part
@@ -868,8 +894,8 @@ export function registerIpcHandlers(
           ...entry,
           status: wasPending ? 'rejected' : 'failed',
           outputPreview: wasPending
-            ? '会话已中断，该审批已失效'
-            : '会话已中断，命令可能未完成'
+            ? translate("会话已中断，该审批已失效")
+            : translate("会话已中断，命令可能未完成")
         }
         db.insertAuditLog(updated)
         return updated
@@ -980,7 +1006,7 @@ export function registerIpcHandlers(
           ok: false,
           entries: [],
           total: 0,
-          error: errorMessage(error) || '读取操作审计失败'
+          error: errorMessage(error) || translate("读取操作审计失败")
         }
       }
     }
@@ -990,11 +1016,11 @@ export function registerIpcHandlers(
     IPC_CHANNELS.AUDIT_LOG_OUTPUT_GET,
     (_event, entryId: string, maxChars?: number): AuditLogOutputResult => {
       if (typeof entryId !== 'string' || !entryId) {
-        return { ok: false, error: '无效的 Agent 命令记录 ID' }
+        return { ok: false, error: translate("无效的 Agent 命令记录 ID") }
       }
       const output = db.getAuditLogOutput(entryId)
       if (output === null) {
-        return { ok: false, error: '该 Agent 命令记录没有可读取的输出' }
+        return { ok: false, error: translate("该 Agent 命令记录没有可读取的输出") }
       }
       const sanitized = sanitizeTerminalOutput(output)
       if (typeof maxChars === 'number' && Number.isFinite(maxChars)) {
@@ -1052,7 +1078,7 @@ export function registerIpcHandlers(
       if (!apiKey) {
         return {
           ok: false,
-          error: '未读取到已保存的 API Key，请重新输入并保存'
+          error: translate("未读取到已保存的 API Key，请重新输入并保存")
         }
       }
       const validationError = getApiKeyValidationError(apiKey)
@@ -1100,6 +1126,17 @@ export function registerIpcHandlers(
         nativeTheme.themeSource = rest.theme
       }
       const saved = db.saveSettings(nextPatch)
+      if (rest.language) {
+        setLanguage(saved.language)
+      }
+      if (rest.language && process.platform === 'darwin') {
+        installMacApplicationMenu((action) => {
+          const window = getWindow()
+          if (window && !window.isDestroyed()) {
+            window.webContents.send(IPC_CHANNELS.APP_MENU_ACTION, action)
+          }
+        })
+      }
       if (rest.mcpClients !== undefined) {
         mcpClientManager.syncConfigs(saved.mcpClients)
       }
@@ -1268,9 +1305,9 @@ export function registerIpcHandlers(
     async (): Promise<HostAssetsPickEncryptedResult> => {
       const win = getWindow()
       const options: Electron.OpenDialogOptions = {
-        title: '选择加密资产文件',
+        title: translate("选择加密资产文件"),
         properties: ['openFile'],
-        filters: [{ name: 'GGTerm2 加密资产 (*.ggterm)', extensions: ['ggterm'] }]
+        filters: [{ name: translate("GGTerm2 加密资产 (*.ggterm)"), extensions: ['ggterm'] }]
       }
       const selected = win
         ? await dialog.showOpenDialog(win, options)
@@ -1285,7 +1322,7 @@ export function registerIpcHandlers(
     IPC_CHANNELS.HOST_ASSETS_ACCEPT_DROPPED,
     (_event, file: unknown): HostAssetsPickEncryptedResult => {
       if (typeof file !== 'string' || !file.trim()) {
-        return { ok: false, error: '无法读取拖入文件的本机路径，请改用“选择文件”' }
+        return { ok: false, error: translate("无法读取拖入文件的本机路径，请改用“选择文件”") }
       }
       return acceptEncryptedHostAssetFile(file)
     }
@@ -1299,11 +1336,11 @@ export function registerIpcHandlers(
     ): Promise<HostAssetsEncryptedImportResult> => {
       const filePath = typeof input?.filePath === 'string' ? input.filePath : ''
       const password = typeof input?.password === 'string' ? input.password : ''
-      if (!filePath.trim()) return { ok: false, error: '请先选择加密资产文件' }
-      if (!password) return { ok: false, error: '请输入文件密码' }
+      if (!filePath.trim()) return { ok: false, error: translate("请先选择加密资产文件") }
+      if (!password) return { ok: false, error: translate("请输入文件密码") }
       const resolvedPath = resolve(filePath)
       if (!allowedEncryptedHostAssetFiles.has(hostAssetsImportFileKey(resolvedPath))) {
-        return { ok: false, error: '请先通过文件选择器选择或拖入 .ggterm 加密资产文件' }
+        return { ok: false, error: translate("请先通过文件选择器选择或拖入 .ggterm 加密资产文件") }
       }
       try {
         const parsed = readEncryptedHostAssetsFile(resolvedPath, password)
@@ -1311,7 +1348,7 @@ export function registerIpcHandlers(
         sendDataChanged('all')
         return { ...result, warnings: [...parsed.warnings, ...result.warnings] }
       } catch (error) {
-        return { ok: false, error: errorMessage(error) || '导入加密资产文件失败' }
+        return { ok: false, error: errorMessage(error) || translate("导入加密资产文件失败") }
       }
     }
   )
@@ -1341,7 +1378,7 @@ export function registerIpcHandlers(
           ok: false,
           hostId: hostId || undefined,
           path: remotePath || undefined,
-          error: '主机和远程路径不能为空'
+          error: translate("主机和远程路径不能为空")
         }
       }
 
@@ -1352,7 +1389,7 @@ export function registerIpcHandlers(
           ok: false,
           hostId,
           path: remotePath,
-          error: `主机不存在：${hostId}`
+          error: translate("主机不存在：{0}", { 0: hostId })
         }
       }
 
@@ -1368,7 +1405,7 @@ export function registerIpcHandlers(
           hostId: host.id,
           hostAlias: host.alias,
           path: remotePath,
-          error: error instanceof Error ? error.message : '读取远程文件失败'
+          error: error instanceof Error ? error.message : translate("读取远程文件失败")
         }
       }
 
@@ -1387,7 +1424,7 @@ export function registerIpcHandlers(
         return {
           ...base,
           ok: false,
-          error: result.error ?? '读取远程文件失败'
+          error: result.error ?? translate("读取远程文件失败")
         }
       }
 
@@ -1503,7 +1540,7 @@ export function registerIpcHandlers(
         await clearBrowserCache()
         return { ok: true }
       } catch (error) {
-        return { ok: false, error: errorMessage(error) || '清除缓存失败' }
+        return { ok: false, error: errorMessage(error) || translate("清除缓存失败") }
       }
     }
   )
@@ -1514,7 +1551,7 @@ export function registerIpcHandlers(
       const allHosts = db.listHosts()
       const host = allHosts.find((item) => item.id === input.hostId)
       if (!host) {
-        return { ok: false, error: `主机不存在：${input.hostId}` }
+        return { ok: false, error: translate("主机不存在：{0}", { 0: input.hostId }) }
       }
       const attemptId = typeof input.attemptId === 'string' ? input.attemptId.trim() : ''
 
@@ -1575,7 +1612,7 @@ export function registerIpcHandlers(
     action: (session: ManagedShellSession) => ShellSessionOutput | Promise<ShellSessionOutput>
   ): Promise<ShellSessionResult> => {
     const session = getManagedShellSession(sessionId)
-    if (!session) return { ok: false, sessionId, error: 'Shell 会话不存在或已关闭' }
+    if (!session) return { ok: false, sessionId, error: translate("Shell 会话不存在或已关闭") }
     try {
       const result = await action(session)
       return { ok: true, sessionId: session.id, ...result }
@@ -1601,11 +1638,11 @@ export function registerIpcHandlers(
     IPC_CHANNELS.SHELL_LATENCY,
     async (_event, sessionId: string): Promise<ShellLatencyResult> => {
       const session = getManagedShellSession(sessionId)
-      if (!session) return { ok: false, error: 'Shell 会话不存在或已关闭' }
+      if (!session) return { ok: false, error: translate("Shell 会话不存在或已关闭") }
       if (!session.measureLatency) {
-        return { ok: false, error: '当前 Shell 会话不支持延时测量' }
+        return { ok: false, error: translate("当前 Shell 会话不支持延时测量") }
       }
-      if (session.isClosed()) return { ok: false, error: 'Shell 会话已断开' }
+      if (session.isClosed()) return { ok: false, error: translate("Shell 会话已断开") }
       try {
         return { ok: true, latencyMs: await session.measureLatency() }
       } catch (error) {
@@ -1620,7 +1657,7 @@ export function registerIpcHandlers(
       const closed =
         localShellManager.closeShellSession(sessionId) ||
         sshManager.closeShellSession(sessionId)
-      return closed ? { ok: true } : { ok: false, error: 'Shell 会话不存在或已关闭' }
+      return closed ? { ok: true } : { ok: false, error: translate("Shell 会话不存在或已关闭") }
     }
   )
 
@@ -1628,7 +1665,7 @@ export function registerIpcHandlers(
     IPC_CHANNELS.EXEC_SESSION_VIEW_GET,
     (_event, sessionId: string, after?: number): ExecSessionViewResult => {
       if (typeof sessionId !== 'string' || !sessionId.trim()) {
-        return { ok: false, error: '无效的 Shell 会话 ID' }
+        return { ok: false, error: translate("无效的 Shell 会话 ID") }
       }
       const view =
         localShellManager.getExecSessionView(sessionId, after) ??
@@ -1657,7 +1694,7 @@ export function registerIpcHandlers(
           transcript: stored.transcript
         }
       }
-      return { ok: false, sessionId, error: '终端会话已过期或不存在' }
+      return { ok: false, sessionId, error: translate("终端会话已过期或不存在") }
     }
   )
 
@@ -1720,19 +1757,19 @@ export function registerIpcHandlers(
     IPC_CHANNELS.BACKGROUND_TASKS_STOP,
     (_event, sessionId: string): { ok: boolean; error?: string } => {
       if (typeof sessionId !== 'string' || !sessionId.trim()) {
-        return { ok: false, error: '无效的后台任务会话 ID' }
+        return { ok: false, error: translate("无效的后台任务会话 ID") }
       }
       const session =
         localShellManager.getExecSession(sessionId) ??
         sshManager.getExecSession(sessionId)
       if (!session?.backgroundTask || !session.running) {
-        return { ok: false, error: '后台任务不存在或已经结束' }
+        return { ok: false, error: translate("后台任务不存在或已经结束") }
       }
       const closed =
         session.kind === 'local'
           ? localShellManager.closeExecSession(sessionId)
           : sshManager.closeExecSession(sessionId)
-      return closed ? { ok: true } : { ok: false, error: '停止后台任务失败' }
+      return closed ? { ok: true } : { ok: false, error: translate("停止后台任务失败") }
     }
   )
 
@@ -1741,7 +1778,7 @@ export function registerIpcHandlers(
     (_event, input: ShellResizeInput): { ok: boolean; error?: string } => {
       const session = getManagedShellSession(input.sessionId)
       if (!session) {
-        return { ok: false, error: 'Shell 会话不存在或已关闭' }
+        return { ok: false, error: translate("Shell 会话不存在或已关闭") }
       }
       session.resize(
         Math.max(20, Math.min(240, Math.round(input.cols))),
@@ -1807,7 +1844,7 @@ export function registerIpcHandlers(
     async (_event, input: HostAssetsExportInput): Promise<HostAssetsExportResult> => {
       const password = typeof input?.password === 'string' ? input.password : ''
       if (!password) {
-        return { ok: false, error: '请输入导出密码' }
+        return { ok: false, error: translate("请输入导出密码") }
       }
       const folders = db.listFolders()
       const hosts = db.listHosts()
@@ -1826,13 +1863,13 @@ export function registerIpcHandlers(
           password
         )
       } catch (error) {
-        return { ok: false, error: errorMessage(error) || '加密主机资产失败' }
+        return { ok: false, error: errorMessage(error) || translate("加密主机资产失败") }
       }
       const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19)
       const options: Electron.SaveDialogOptions = {
-        title: '导出加密主机资产',
+        title: translate("导出加密主机资产"),
         defaultPath: join(app.getPath('documents'), `GGTerm2-hosts-${stamp}.ggterm`),
-        filters: [{ name: 'GGTerm2 加密资产', extensions: ['ggterm'] }]
+        filters: [{ name: translate("GGTerm2 加密资产"), extensions: ['ggterm'] }]
       }
       const win = getWindow()
       const result = win
@@ -1853,7 +1890,7 @@ export function registerIpcHandlers(
       } catch (error) {
         return {
           ok: false,
-          error: `写入导出文件失败：${errorMessage(error)}`
+          error: translate("写入导出文件失败：{0}", { 0: errorMessage(error) })
         }
       }
     }
@@ -1870,7 +1907,7 @@ export function registerIpcHandlers(
     const allHosts = db.listHosts()
     const host = allHosts.find((item) => item.id === hostId)
     if (!host) {
-      return { ok: false, error: `主机不存在：${hostId}` }
+      return { ok: false, error: translate("主机不存在：{0}", { 0: hostId }) }
     }
     return metricsCollector.sampleHost(sshManager, host, { allHosts })
   })
@@ -1890,7 +1927,7 @@ export function registerIpcHandlers(
       const hostId = typeof input?.hostId === 'string' ? input.hostId.trim() : ''
       const host = allHosts.find((item) => item.id === hostId)
       if (!host) {
-        return { ok: false, error: hostId ? `主机不存在：${hostId}` : '请选择 SSH 主机' }
+        return { ok: false, error: hostId ? translate("主机不存在：{0}", { 0: hostId }) : translate("请选择 SSH 主机") }
       }
       return portForwardManager.create(host, input, allHosts)
     }
@@ -1904,22 +1941,22 @@ export function registerIpcHandlers(
       enabled: boolean
     ): Promise<PortForwardCreateResult> => {
       if (typeof forwardId !== 'string' || !forwardId.trim()) {
-        return { ok: false, error: '映射 ID 无效' }
+        return { ok: false, error: translate("映射 ID 无效") }
       }
       if (typeof enabled !== 'boolean') {
-        return { ok: false, error: '启用状态无效' }
+        return { ok: false, error: translate("启用状态无效") }
       }
       if (!enabled) {
         return portForwardManager.setEnabled(forwardId, false)
       }
       const forward = portForwardManager.get(forwardId)
       if (!forward) {
-        return { ok: false, error: '端口映射不存在' }
+        return { ok: false, error: translate("端口映射不存在") }
       }
       const allHosts = db.listHosts()
       const host = allHosts.find((item) => item.id === forward.hostId)
       if (!host) {
-        return { ok: false, error: `主机不存在：${forward.hostId}` }
+        return { ok: false, error: translate("主机不存在：{0}", { 0: forward.hostId }) }
       }
       return portForwardManager.setEnabled(forwardId, true, host, allHosts)
     }
@@ -1929,11 +1966,11 @@ export function registerIpcHandlers(
     IPC_CHANNELS.PORT_FORWARD_CLOSE,
     (_event, forwardId: string): PortForwardCloseResult => {
       if (typeof forwardId !== 'string' || !forwardId.trim()) {
-        return { ok: false, error: '映射 ID 无效' }
+        return { ok: false, error: translate("映射 ID 无效") }
       }
       return portForwardManager.close(forwardId)
         ? { ok: true }
-        : { ok: false, error: '端口映射不存在或已停止' }
+        : { ok: false, error: translate("端口映射不存在或已停止") }
     }
   )
 
@@ -2018,7 +2055,7 @@ export function registerIpcHandlers(
     const shouldRun = Boolean(apiKey && settings.apiBaseURL.trim())
     const createAssistantMessage = (
       streaming: boolean,
-      fallbackText = '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+      fallbackText = translate("当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。")
     ): ChatMessage => ({
       id: `msg-${randomUUID().slice(0, 8)}`,
       threadId: input.threadId,
@@ -2046,7 +2083,7 @@ export function registerIpcHandlers(
       if (!lastUserMessage || !isUserStoppedAssistantMessage(lastMessage)) {
         const assistantMessage = createAssistantMessage(
           false,
-          '无法继续：当前没有可恢复的已停止指令。'
+          translate("无法继续：当前没有可恢复的已停止指令。")
         )
         db.upsertMessage(assistantMessage)
         const fallbackUserMessage: ChatMessage = lastUserMessage ?? {
@@ -2100,8 +2137,8 @@ export function registerIpcHandlers(
 
   const runScheduledTask = (taskId: string): { ok: boolean; error?: string; threadId?: string } => {
     const task = db.getSettings().scheduledTasks.find((item) => item.id === taskId)
-    if (!task) return { ok: false, error: '计划任务不存在' }
-    if (!task.prompt.trim()) return { ok: false, error: '计划任务内容不能为空' }
+    if (!task) return { ok: false, error: translate("计划任务不存在") }
+    if (!task.prompt.trim()) return { ok: false, error: translate("计划任务内容不能为空") }
     const settings = db.getSettings()
     const now = Date.now()
     const existingThread = !task.newThreadEachRun && task.lastRunThreadId
@@ -2111,7 +2148,7 @@ export function registerIpcHandlers(
     const localFiles = task.runOnThisComputer ? task.localFiles : []
     const thread = existingThread
       ? db.updateThread(existingThread.id, {
-          title: `计划任务：${task.name}`,
+          title: translate("计划任务：{0}", { 0: task.name }),
           projectId: task.projectId,
           hostIds: task.hostIds,
           localDirs,
@@ -2122,7 +2159,7 @@ export function registerIpcHandlers(
       : createThreadRecord(
           `thread-${randomUUID().slice(0, 8)}`,
           {
-            title: `计划任务：${task.name}`,
+            title: translate("计划任务：{0}", { 0: task.name }),
             projectId: task.projectId,
             hostIds: task.hostIds,
             localDirs,
@@ -2159,10 +2196,10 @@ export function registerIpcHandlers(
       const latestTask = db.getSettings().scheduledTasks.find((item) => item.id === task.id)
       patchScheduledTask(task.id, {
         lastRunStatus: 'failed',
-        lastRunError: '当前未配置可用的模型接口',
+        lastRunError: translate("当前未配置可用的模型接口"),
         nextRunAt: getNextScheduledRunAt(task.schedule, now)
       })
-      if (latestTask) notifyScheduledTaskResult(latestTask, 'failed', '当前未配置可用的模型接口')
+      if (latestTask) notifyScheduledTaskResult(latestTask, 'failed', translate("当前未配置可用的模型接口"))
     }
     return { ok: true, threadId: thread.id }
   }
@@ -2248,10 +2285,10 @@ export function registerIpcHandlers(
     ): EditAndResendMessageResult => {
       const sourceThread = db.listThreads().find((thread) => thread.id === input.threadId)
       if (!sourceThread) {
-        throw new Error('会话不存在')
+        throw new Error(translate("会话不存在"))
       }
       if (turns.has(input.threadId)) {
-        throw new Error('当前任务仍在执行，请先停止后再编辑')
+        throw new Error(translate("当前任务仍在执行，请先停止后再编辑"))
       }
 
       const existingMessages = db.listMessagesByThread(input.threadId)
@@ -2262,20 +2299,20 @@ export function registerIpcHandlers(
         targetIndex === -1 ||
         existingMessages[targetIndex]?.role !== 'user'
       ) {
-        throw new Error('只能编辑用户消息')
+        throw new Error(translate("只能编辑用户消息"))
       }
       const lastUserIndex = existingMessages.reduce(
         (latest, message, index) => (message.role === 'user' ? index : latest),
         -1
       )
       if (targetIndex !== lastUserIndex) {
-        throw new Error('仅支持编辑最近一条用户消息')
+        throw new Error(translate("仅支持编辑最近一条用户消息"))
       }
 
       const now = Date.now()
       const imageParts = createUserImageParts(input.images)
       if (!input.content.trim() && imageParts.length === 0) {
-        throw new Error('消息内容不能为空')
+        throw new Error(translate("消息内容不能为空"))
       }
 
       const settings = db.getSettings()
@@ -2306,7 +2343,7 @@ export function registerIpcHandlers(
               {
                 id: `part-${randomUUID().slice(0, 8)}`,
                 type: 'text',
-                text: '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+                text: translate("当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。")
               }
             ],
         isStreaming: shouldRun,
@@ -2318,7 +2355,7 @@ export function registerIpcHandlers(
         assistantMessage
       ])
       if (!edited) {
-        throw new Error('无法更新上一条消息')
+        throw new Error(translate("无法更新上一条消息"))
       }
 
       const persistedUserMessage =
@@ -2341,7 +2378,7 @@ export function registerIpcHandlers(
 
   function startAgentRun(input: SendMessageInput, assistantMessage: ChatMessage) {
     const thread = db.listThreads().find((item) => item.id === input.threadId)
-    if (!thread) throw new Error('会话不存在')
+    if (!thread) throw new Error(translate("会话不存在"))
 
     const finishWithError = (message: string) => {
       const current = db
@@ -2350,7 +2387,7 @@ export function registerIpcHandlers(
       const errorPart: MessagePart = {
         id: `part-error-${randomUUID().slice(0, 8)}`,
         type: 'text',
-        text: `> Agent 执行失败：${message}`
+        text: translate("> Agent 执行失败：{0}", { 0: message })
       }
       const hasSameError = current.parts.some(
         (part) => part.type === 'text' && part.text === errorPart.text
@@ -2383,7 +2420,7 @@ export function registerIpcHandlers(
     const settings = db.getSettings()
     const apiKey = readStoredApiKey().trim()
     if (!apiKey || !settings.apiBaseURL.trim()) {
-      finishWithError('尚未配置模型接口地址或 API Key')
+      finishWithError(translate("尚未配置模型接口地址或 API Key"))
       return
     }
 
@@ -2392,7 +2429,7 @@ export function registerIpcHandlers(
       input.modelId || thread.modelId || settings.selectedModelId
     )
     if (!runtimeModel.modelId) {
-      finishWithError('当前没有可用模型，请先在「设置 → 模型与接口」中扫描并选择模型')
+      finishWithError(translate("当前没有可用模型，请先在「设置 → 模型与接口」中扫描并选择模型"))
       return
     }
 
@@ -2416,7 +2453,7 @@ export function registerIpcHandlers(
       input.resume &&
       (!resumeOriginalUser || !isUserStoppedAssistantMessage(resumeTargetAssistant))
     ) {
-      finishWithError('当前没有可继续的已停止指令')
+      finishWithError(translate("当前没有可继续的已停止指令"))
       return
     }
     const resumeOriginalContent = resumeOriginalUser
@@ -2479,7 +2516,7 @@ export function registerIpcHandlers(
         {
           id: `part-resume-${randomUUID().slice(0, 8)}`,
           type: 'text',
-          text: '[续跑请求] 用户主动停止了上一轮执行。请继续完成上一条用户指令，结合已有进度和工具结果继续推进，不要重复已完成的工作。'
+          text: translate("[续跑请求] 用户主动停止了上一轮执行。请继续完成上一条用户指令，结合已有进度和工具结果继续推进，不要重复已完成的工作。")
         }
       ]
     }
@@ -2604,7 +2641,7 @@ export function registerIpcHandlers(
         } catch (error) {
           failed = true
           coalescer.flush()
-          finishWithError(error instanceof Error ? error.message : '未知错误')
+          finishWithError(error instanceof Error ? error.message : translate("未知错误"))
         } finally {
           const next = turns.finish(input.threadId, failed)
           browserController.releaseAgentControlForThread(input.threadId)
@@ -2629,12 +2666,12 @@ export function registerIpcHandlers(
             status: cachedDecision,
             summary:
               cachedDecision === 'approved'
-                ? '已批准，正在后台执行'
-                : '已拒绝本次操作'
+                ? translate("已批准，正在后台执行")
+                : translate("已拒绝本次操作")
           }
         }
         // Settle any orphaned pending/approved approval persisted from an interrupted run so the UI never stays stuck.
-        const staleSummary = '原会话已中断，该审批已失效'
+        const staleSummary = translate("原会话已中断，该审批已失效")
         const targetMessage = db
           .listMessagesByThread(input.threadId)
           .find((msg) => msg.id === input.messageId)
@@ -2662,7 +2699,7 @@ export function registerIpcHandlers(
               const settled: MessagePart = {
                 ...part,
                 status: 'failed',
-                resultSummary: '原会话已中断，命令可能未完成'
+                resultSummary: translate("原会话已中断，命令可能未完成")
               }
               settledParts.push(settled)
               return settled
@@ -2719,7 +2756,7 @@ export function registerIpcHandlers(
       return {
         accepted: true,
         status: decision,
-        summary: decision === 'approved' ? '已批准，正在后台执行' : rejectionSummary(input.rejectionReason)
+        summary: decision === 'approved' ? translate("已批准，正在后台执行") : rejectionSummary(input.rejectionReason)
       }
     }
   )
@@ -2863,7 +2900,7 @@ export function registerIpcHandlers(
       }
       return {
         accepted: false,
-        error: result.error ?? '该密码请求已失效，请等待 Agent 重新发起。'
+        error: result.error ?? translate("该密码请求已失效，请等待 Agent 重新发起。")
       }
     }
   )
@@ -2893,7 +2930,7 @@ export function registerIpcHandlers(
     IPC_CHANNELS.THREAD_STOP_AGENT,
     (_event, input: AbortAgentInput): AgentAbortResult => {
       if (!turns.stop(input.threadId)) {
-        return { ok: false, error: '当前会话没有正在执行的任务' }
+        return { ok: false, error: translate("当前会话没有正在执行的任务") }
       }
       runtime.secretGate.clearThread(input.threadId)
       sshManager.closeShellSessionsForThread(input.threadId, {
@@ -2917,7 +2954,7 @@ export function registerIpcHandlers(
           buildSubAgentFallbackParentCtx
         )
         if (!result.ok) {
-          return { ok: false, error: result.error ?? '发送消息失败' }
+          return { ok: false, error: result.error ?? translate("发送消息失败") }
         }
         const run = subAgentManager.getRun(input.runId)
         return { ok: true, ...(run ? { run } : {}) }
@@ -3079,7 +3116,7 @@ export function registerIpcHandlers(
       try {
         if (input.subagentRunId) {
           const run = subAgentManager.getRun(input.subagentRunId)
-          if (!run) return { ok: false, error: '子代理不存在' }
+          if (!run) return { ok: false, error: translate("子代理不存在") }
           const rawMessages = run.messages ?? []
           const last = rawMessages[rawMessages.length - 1]
           if (!last || last.from !== 'subagent') return { ok: true }
@@ -3113,7 +3150,7 @@ export function registerIpcHandlers(
 
         if (input.threadId) {
           const thread = db.listThreads().find((item) => item.id === input.threadId)
-          if (!thread) return { ok: false, error: '会话不存在' }
+          if (!thread) return { ok: false, error: translate("会话不存在") }
           const rawMessages = db.listMessagesByThread(thread.id)
           const history = buildThreadPredictionHistory(rawMessages)
           const lastMessage = [...rawMessages]
@@ -3144,7 +3181,7 @@ export function registerIpcHandlers(
           const suggestion = await runComposerPrediction(
             key,
             history,
-            thread.title || '当前会话',
+            thread.title || translate("当前会话"),
             thread.modelId ?? '',
             `thread:${thread.id}`,
             input.requestId
@@ -3166,7 +3203,7 @@ export function registerIpcHandlers(
           }
           return suggestion ? { ok: true, suggestion } : { ok: true }
         }
-        return { ok: false, error: '缺少会话上下文' }
+        return { ok: false, error: translate("缺少会话上下文") }
       } catch (error) {
         return {
           ok: false,

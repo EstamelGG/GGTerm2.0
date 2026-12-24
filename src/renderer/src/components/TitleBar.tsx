@@ -1,6 +1,8 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { ExternalLink } from 'lucide-react'
 import { getBridge } from '../state/bridge'
+import { checkForAppUpdate } from '../state/app-update'
 import { appVersion, buildTime } from '../utils/app-metadata'
 import {
   BrandMarkIcon,
@@ -10,6 +12,7 @@ import {
   SidebarToggleIcon
 } from './Icons'
 import { Modal } from './Modal'
+import { UpdateControl } from './UpdateControl'
 
 type MenuKey = 'file' | 'edit' | 'view' | 'help'
 
@@ -138,53 +141,71 @@ export function TitleBar({
     return () => window.removeEventListener('ggterm:show-about', showAbout)
   }, [])
 
+  useEffect(() => {
+    const checkUpdates = () => {
+      setAboutOpen(true)
+      void checkForAppUpdate()
+    }
+    window.addEventListener('ggterm:check-updates', checkUpdates)
+    return () => window.removeEventListener('ggterm:check-updates', checkUpdates)
+  }, [])
+
   const menus: Array<{ key: MenuKey; label: string; items: MenuItemDef[] }> = [
     {
       key: 'file',
-      label: '文件',
+      label: translate("文件"),
       items: [
-        { label: '新建聊天', action: onNewChat },
-        { label: '新建项目', action: onNewProject },
-        { label: '设置', action: onOpenSettings },
-        { label: '退出', action: () => bridge.quitApp(), dividerBefore: true }
+        { label: translate("新建聊天"), action: onNewChat },
+        { label: translate("新建项目"), action: onNewProject },
+        { label: translate("设置"), action: onOpenSettings },
+        { label: translate("退出"), action: () => bridge.quitApp(), dividerBefore: true }
       ]
     },
     {
       key: 'edit',
-      label: '编辑',
+      label: translate("编辑"),
       items: [
-        { label: '撤销', action: () => bridge.editAction('undo') },
-        { label: '重做', action: () => bridge.editAction('redo') },
-        { label: '剪切', action: () => bridge.editAction('cut'), dividerBefore: true },
-        { label: '复制', action: () => bridge.editAction('copy') },
-        { label: '粘贴', action: () => bridge.editAction('paste') },
-        { label: '全选', action: () => bridge.editAction('select-all') }
+        { label: translate("撤销"), action: () => bridge.editAction('undo') },
+        { label: translate("重做"), action: () => bridge.editAction('redo') },
+        { label: translate("剪切"), action: () => bridge.editAction('cut'), dividerBefore: true },
+        { label: translate("复制"), action: () => bridge.editAction('copy') },
+        { label: translate("粘贴"), action: () => bridge.editAction('paste') },
+        { label: translate("全选"), action: () => bridge.editAction('select-all') }
       ]
     },
     {
       key: 'view',
-      label: '视图',
+      label: translate("视图"),
       items: [
         {
-          label: sidebarVisible ? '隐藏左侧边栏' : '显示左侧边栏',
+          label: sidebarVisible ? translate("隐藏左侧边栏") : translate("显示左侧边栏"),
           action: onToggleSidebar
         },
         {
-          label: drawerOpen ? '隐藏右侧面板' : '显示右侧面板',
+          label: drawerOpen ? translate("隐藏右侧面板") : translate("显示右侧面板"),
           action: onToggleDrawer
         },
         {
-          label: theme === 'light' ? '切换到深色模式' : '切换到浅色模式',
+          label: theme === 'light' ? translate("切换到深色模式") : translate("切换到浅色模式"),
           action: onToggleTheme,
           dividerBefore: true
         },
-        { label: '切换全屏', action: () => bridge.windowToggleFullscreen() }
+        { label: translate("切换全屏"), action: () => bridge.windowToggleFullscreen() }
       ]
     },
     {
       key: 'help',
-      label: '帮助',
-      items: [{ label: '关于 GGTerm2', action: () => setAboutOpen(true) }]
+      label: translate("帮助"),
+      items: [
+        { label: translate("关于 GGTerm2"), action: () => setAboutOpen(true) },
+        {
+          label: translate("检查更新…"),
+          action: () => {
+            setAboutOpen(true)
+            void checkForAppUpdate()
+          }
+        }
+      ]
     }
   ]
 
@@ -209,9 +230,9 @@ export function TitleBar({
               <button
                 type="button"
                 onClick={onToggleSidebar}
-                aria-label={sidebarVisible ? '收起侧边栏' : '展开侧边栏'}
+                aria-label={sidebarVisible ? translate("收起侧边栏") : translate("展开侧边栏")}
                 aria-pressed={sidebarVisible}
-                title={sidebarVisible ? '收起侧边栏 (⌘B)' : '展开侧边栏 (⌘B)'}
+                title={sidebarVisible ? translate("收起侧边栏 (⌘B)") : translate("展开侧边栏 (⌘B)")}
                 className={navButtonClass}
               >
                 <SidebarToggleIcon size={15} />
@@ -220,8 +241,8 @@ export function TitleBar({
                 type="button"
                 onClick={onGoBack}
                 disabled={!canGoBack}
-                aria-label="后退"
-                title="后退"
+                aria-label={translate("后退")}
+                title={translate("后退")}
                 className={navButtonClass}
               >
                 <ChevronLeftIcon size={14} />
@@ -230,8 +251,8 @@ export function TitleBar({
                 type="button"
                 onClick={onGoForward}
                 disabled={!canGoForward}
-                aria-label="前进"
-                title="前进"
+                aria-label={translate("前进")}
+                title={translate("前进")}
                 className={navButtonClass}
               >
                 <ChevronRightIcon size={14} />
@@ -241,7 +262,7 @@ export function TitleBar({
 
           {!isElectronDarwin && (
             <nav
-              aria-label="应用菜单"
+              aria-label={translate("应用菜单")}
               className={`flex items-center gap-0.5 ${settingsMode ? '' : 'ml-1.5'}`}
             >
               {menus.map((menu) => (
@@ -265,7 +286,7 @@ export function TitleBar({
                 {openMenu === menu.key && (
                   <div
                     role="menu"
-                    aria-label={`${menu.label}菜单`}
+                    aria-label={translate("{0}菜单", { 0: menu.label })}
                     className="absolute left-0 top-[calc(100%+4px)] flex w-52 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px]"
                     style={{ boxShadow: 'var(--shadow-popover)' }}
                   >
@@ -300,8 +321,8 @@ export function TitleBar({
             <button
               type="button"
               onClick={() => bridge.windowMinimize()}
-              aria-label="最小化"
-              title="最小化"
+              aria-label={translate("最小化")}
+              title={translate("最小化")}
               className="inline-flex h-full w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
               <MinimizeGlyph />
@@ -309,8 +330,8 @@ export function TitleBar({
             <button
               type="button"
               onClick={() => bridge.windowToggleMaximize()}
-              aria-label={isMaximized ? '向下还原' : '最大化'}
-              title={isMaximized ? '向下还原' : '最大化'}
+              aria-label={isMaximized ? translate("向下还原") : translate("最大化")}
+              title={isMaximized ? translate("向下还原") : translate("最大化")}
               className="inline-flex h-full w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
               {isMaximized ? <RestoreGlyph /> : <MaximizeGlyph />}
@@ -318,8 +339,8 @@ export function TitleBar({
             <button
               type="button"
               onClick={() => bridge.windowClose()}
-              aria-label="关闭"
-              title="关闭"
+              aria-label={translate("关闭")}
+              title={translate("关闭")}
               className="inline-flex h-full w-11 items-center justify-center text-[var(--ink-secondary)] transition-colors hover:bg-[#e81123] hover:text-white"
             >
               <CloseGlyph />
@@ -340,15 +361,13 @@ export function TitleBar({
                 <h2
                   id="about-title"
                   className="text-[16.5px] font-semibold text-[var(--ink-primary)]"
-                >
-                  关于 GGTerm2
-                </h2>
+                >{translate("关于 GGTerm2")}</h2>
               </div>
               <button
                 type="button"
                 onClick={() => setAboutOpen(false)}
-                aria-label="关闭"
-                title="关闭"
+                aria-label={translate("关闭")}
+                title={translate("关闭")}
                 className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
                 <CloseIcon size={14} />
@@ -356,15 +375,15 @@ export function TitleBar({
             </div>
             <div className="mt-4 divide-y divide-[var(--border-hairline)] overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] text-[12.5px]">
               <div className="flex items-center justify-between gap-4 px-3 py-2.5">
-                <span className="text-[var(--ink-secondary)]">版本</span>
+                <span className="text-[var(--ink-secondary)]">{translate("版本")}</span>
                 <span className="font-mono text-[var(--ink-primary)]">{appVersion}</span>
               </div>
               <div className="flex items-center justify-between gap-4 px-3 py-2.5">
-                <span className="text-[var(--ink-secondary)]">构建时间</span>
+                <span className="text-[var(--ink-secondary)]">{translate("构建时间")}</span>
                 <span className="font-mono text-[var(--ink-primary)]">{buildTime}</span>
               </div>
               <div className="flex flex-col gap-1.5 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between sm:gap-4">
-                <span className="shrink-0 text-[var(--ink-secondary)]">更新地址</span>
+                <span className="shrink-0 text-[var(--ink-secondary)]">{translate("更新地址")}</span>
                 <a
                   href="https://github.com/EstamelGG/GGTerm2.0"
                   target="_blank"
@@ -375,6 +394,9 @@ export function TitleBar({
                   <ExternalLink size={12} className="shrink-0" />
                 </a>
               </div>
+            </div>
+            <div className="mt-3 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]">
+              <UpdateControl variant="compact" />
             </div>
       </Modal>
     </>

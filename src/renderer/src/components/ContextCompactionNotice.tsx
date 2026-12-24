@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useId, useState } from 'react'
 import { ChevronRight } from 'lucide-react'
 import type { MessagePart } from '@shared/types'
@@ -25,10 +26,10 @@ export function ContextCompactionNotice({ part }: ContextCompactionNoticeProps) 
   const count = completed ? part.compactedMessageCount : undefined
   const hasDetails = Boolean(part.summary?.trim() || hasTokenDelta || count || part.error?.trim())
   const label = {
-    running: '正在压缩上下文 · 可能需要几分钟',
-    completed: part.manual ? '上下文已压缩' : '上下文已自动压缩',
-    failed: '上下文压缩失败',
-    stopped: '上下文压缩已停止'
+    running: translate("正在压缩上下文 · 可能需要几分钟"),
+    completed: part.manual ? translate("上下文已压缩") : translate("上下文已自动压缩"),
+    failed: translate("上下文压缩失败"),
+    stopped: translate("上下文压缩已停止")
   }[part.status]
 
   const header = (
@@ -97,7 +98,7 @@ export function ContextCompactionNotice({ part }: ContextCompactionNoticeProps) 
               {(hasTokenDelta || count) && (
                 <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
                   {count ? (
-                    <span>已合并 {count} 条较早消息</span>
+                    <span>{(translate("已合并") + " ")}{count}{(" " + translate("条较早消息"))}</span>
                   ) : null}
                   {hasTokenDelta ? (
                     <span className="tabular-nums">
@@ -112,9 +113,7 @@ export function ContextCompactionNotice({ part }: ContextCompactionNoticeProps) 
               ) : null}
               {part.summary?.trim() ? (
                 <div>
-                  <div className="mb-1 text-[11.5px] font-medium text-[var(--ink-secondary)]">
-                    压缩摘要
-                  </div>
+                  <div className="mb-1 text-[11.5px] font-medium text-[var(--ink-secondary)]">{translate("压缩摘要")}</div>
                   <p className="max-h-48 overflow-y-auto whitespace-pre-wrap break-words text-[var(--ink-primary)]">
                     {part.summary.trim()}
                   </p>

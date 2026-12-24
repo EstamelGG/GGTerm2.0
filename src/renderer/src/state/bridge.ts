@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { rejectionSummary } from '@shared/approval-policy'
 import { getApiKeyValidationError } from '@shared/api-key'
 import type {
@@ -70,6 +71,7 @@ import {
   normalizeHostNotes
 } from '@shared/host-utils'
 import { normalizeEntityNameKey } from '@shared/entity-names'
+import type { AppUpdateState } from '@shared/update'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
@@ -280,6 +282,26 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       return structuredClone(state)
     },
     onAppMenuAction: () => () => {},
+    getAppUpdateState: async (): Promise<AppUpdateState> => ({
+      status: 'unsupported',
+      currentVersion: '',
+      error: translate("浏览器预览模式不支持自动更新")
+    }),
+    onAppUpdateState: () => () => {},
+    checkForAppUpdate: async (): Promise<AppUpdateState> => ({
+      status: 'unsupported',
+      currentVersion: '',
+      error: translate("浏览器预览模式不支持自动更新")
+    }),
+    downloadAppUpdate: async (): Promise<AppUpdateState> => ({
+      status: 'unsupported',
+      currentVersion: '',
+      error: translate("浏览器预览模式不支持自动更新")
+    }),
+    installAppUpdate: async () => ({
+      ok: false,
+      error: translate("浏览器预览模式不支持自动更新")
+    }),
     getContextUsageProfile: async (): Promise<ContextUsageProfile> => ({
       systemPromptTokens: 0,
       toolDefinitionTokens: 0,
@@ -319,7 +341,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     getStoredApiKey: async () => {
       const apiKey = savedApiKey.trim()
-      if (!apiKey) return { ok: false, error: '尚未保存 API Key' }
+      if (!apiKey) return { ok: false, error: translate("尚未保存 API Key") }
       const validationError = getApiKeyValidationError(apiKey)
       if (validationError) return { ok: false, error: validationError }
       return { ok: true, apiKey }
@@ -336,19 +358,19 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     }),
     createSkill: async () => ({
       ok: false,
-      error: '浏览器预览模式无法写入本地技能目录，请使用桌面端'
+      error: translate("浏览器预览模式无法写入本地技能目录，请使用桌面端")
     }),
     updateSkill: async () => ({
       ok: false,
-      error: '浏览器预览模式无法写入本地技能目录，请使用桌面端'
+      error: translate("浏览器预览模式无法写入本地技能目录，请使用桌面端")
     }),
     readSkill: async () => ({
       ok: false,
-      error: '浏览器预览模式无法读取本地技能文件，请使用桌面端'
+      error: translate("浏览器预览模式无法读取本地技能文件，请使用桌面端")
     }),
     testMcpServer: async (_config: McpServerConfig) => ({
       ok: false,
-      error: '浏览器预览模式无法连接外部 MCP 服务，请使用桌面端'
+      error: translate("浏览器预览模式无法连接外部 MCP 服务，请使用桌面端")
     }),
     getMcpGatewayStatus: async () => ({
       running: false,
@@ -488,10 +510,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     pickLocalFiles: async () => [],
     createHost: async (input: CreateHostInput) => {
       const alias = input.alias.trim()
-      if (!alias) throw new Error('主机名称不能为空')
+      if (!alias) throw new Error(translate("主机名称不能为空"))
       const aliasKey = normalizeEntityNameKey(alias)
       if (state.hosts.some((host) => normalizeEntityNameKey(host.alias) === aliasKey)) {
-        throw new Error(`已存在同名主机「${alias}」`)
+        throw new Error(translate("已存在同名主机「{0}」", { 0: alias }))
       }
       const host = createHostRecord(`host-${Math.random().toString(36).slice(2, 10)}`, input)
       state = { ...state, hosts: [host, ...state.hosts] }
@@ -502,7 +524,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       const now = Date.now()
       if (patch.alias !== undefined) {
         const nextAlias = patch.alias.trim()
-        if (!nextAlias) throw new Error('主机名称不能为空')
+        if (!nextAlias) throw new Error(translate("主机名称不能为空"))
         const nextAliasKey = normalizeEntityNameKey(nextAlias)
         const existing = state.hosts.find((host) => host.id === hostId)
         if (
@@ -511,7 +533,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             (host) => host.id !== hostId && normalizeEntityNameKey(host.alias) === nextAliasKey
           )
         ) {
-          throw new Error(`已存在同名主机「${nextAlias}」`)
+          throw new Error(translate("已存在同名主机「{0}」", { 0: nextAlias }))
         }
       }
       if (patch.notes !== undefined) {
@@ -586,32 +608,32 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       _input: HostAssetsExportInput
     ): Promise<HostAssetsExportResult> => ({
       ok: false,
-      error: '浏览器预览模式不支持导出主机资产，请使用桌面端'
+      error: translate("浏览器预览模式不支持导出主机资产，请使用桌面端")
     }),
     pickEncryptedHostAssetsFile: async (): Promise<HostAssetsPickEncryptedResult> => ({
       ok: false,
-      error: '浏览器预览模式无法选择加密资产文件，请使用桌面端'
+      error: translate("浏览器预览模式无法选择加密资产文件，请使用桌面端")
     }),
     acceptDroppedEncryptedHostAssetsFile: async (): Promise<HostAssetsPickEncryptedResult> => ({
       ok: false,
-      error: '浏览器预览模式不支持拖放加密资产文件，请使用桌面端'
+      error: translate("浏览器预览模式不支持拖放加密资产文件，请使用桌面端")
     }),
     importEncryptedHostAssets: async (
       _input: HostAssetsEncryptedImportInput
     ): Promise<HostAssetsEncryptedImportResult> => ({
       ok: false,
-      error: '浏览器预览模式不支持从加密文件导入主机资产，请使用桌面端'
+      error: translate("浏览器预览模式不支持从加密文件导入主机资产，请使用桌面端")
     }),
     testHostConnection: async (input: TestHostConnectionInput): Promise<TestHostConnectionResult> =>
       runSimulatedConnectionTest(input),
     sampleHostMetrics: async () => ({
       ok: false,
-      error: '浏览器预览模式不支持 SSH 实时采样'
+      error: translate("浏览器预览模式不支持 SSH 实时采样")
     }),
     clearHostMetrics: async () => {},
     createFolder: async (input: CreateFolderInput) => {
       const name = input.name.trim()
-      if (!name) throw new Error('目录名称不能为空')
+      if (!name) throw new Error(translate("目录名称不能为空"))
       const nameKey = normalizeEntityNameKey(name)
       if (
         state.folders.some(
@@ -619,7 +641,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             folder.parentId === input.parentId && normalizeEntityNameKey(folder.name) === nameKey
         )
       ) {
-        throw new Error(`同一父目录下已存在同名目录「${name}」`)
+        throw new Error(translate("同一父目录下已存在同名目录「{0}」", { 0: name }))
       }
       const folder = createFolderRecord(`folder-${Math.random().toString(36).slice(2, 10)}`, input)
       state = { ...state, folders: [...state.folders, folder] }
@@ -692,7 +714,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       const forkedThread: ThreadRecord = {
         ...source,
         id: `thread-${Math.random().toString(36).slice(2, 10)}`,
-        title: `${source.title} (分支)`,
+        title: translate("{0} (分支)", { 0: source.title }),
         isPinned: false,
         isUnread: false,
         isArchived: false,
@@ -769,7 +791,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
             {
               id: partId,
               type: 'text',
-              text: '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+              text: translate("当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。")
             }
           ]
         }
@@ -784,7 +806,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       }
 
       const reply =
-        '当前为浏览器预览模式，未连接 Electron 主进程，无法运行 ToolLoopAgent 或执行 SSH 工具。请使用桌面端启动应用后发送消息。'
+        translate("当前为浏览器预览模式，未连接 Electron 主进程，无法运行 ToolLoopAgent 或执行 SSH 工具。请使用桌面端启动应用后发送消息。")
       state = {
         ...state,
         messagesByThread: {
@@ -829,26 +851,26 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     editAndResendMessage: async (input: EditAndResendMessageInput) => {
       const source = state.threads.find((thread) => thread.id === input.threadId)
-      if (!source) throw new Error('会话不存在')
+      if (!source) throw new Error(translate("会话不存在"))
 
       const sourceMessages = state.messagesByThread[input.threadId] ?? []
       const targetIndex = sourceMessages.findIndex((message) => message.id === input.messageId)
       if (targetIndex === -1 || sourceMessages[targetIndex]?.role !== 'user') {
-        throw new Error('只能编辑用户消息')
+        throw new Error(translate("只能编辑用户消息"))
       }
       const lastUserIndex = sourceMessages.reduce(
         (latest, message, index) => (message.role === 'user' ? index : latest),
         -1
       )
       if (targetIndex !== lastUserIndex) {
-        throw new Error('仅支持编辑最近一条用户消息')
+        throw new Error(translate("仅支持编辑最近一条用户消息"))
       }
 
       const imageInputs = (input.images ?? []).filter(
         (image) => image.data.trim().length > 0 && image.mediaType.startsWith('image/')
       )
       if (!input.content.trim() && imageInputs.length === 0) {
-        throw new Error('消息内容不能为空')
+        throw new Error(translate("消息内容不能为空"))
       }
 
       const now = Date.now()
@@ -900,7 +922,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
               {
                 id: partId,
                 type: 'text',
-                text: '当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。'
+                text: translate("当前尚未配置模型 API Key。请先在「设置 → 模型与接口」中填写接口地址与 API Key，再重新发送消息。")
               }
             ],
             isStreaming: false
@@ -916,7 +938,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
 
       if (hasModelConfig) {
         const reply =
-          '当前为浏览器预览模式，未连接 Electron 主进程，无法运行 ToolLoopAgent 或执行 SSH 工具。请使用桌面端启动应用后发送消息。'
+          translate("当前为浏览器预览模式，未连接 Electron 主进程，无法运行 ToolLoopAgent 或执行 SSH 工具。请使用桌面端启动应用后发送消息。")
         const chunks = reply.match(/.{1,12}/g) ?? [reply]
         chunks.forEach((delta, idx) => {
           setTimeout(() => {
@@ -964,19 +986,19 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     onTurnUpdate: () => () => {},
     stopAgent: async () => ({
       ok: false,
-      error: '当前处于浏览器预览模式，无法停止 Agent'
+      error: translate("当前处于浏览器预览模式，无法停止 Agent")
     }),
     updateScheduledTasks: async (tasks) => {
       state = { ...state, settings: { ...state.settings, scheduledTasks: tasks } }
       return structuredClone(state.settings)
     },
-    runScheduledTask: async () => ({ ok: false, error: '浏览器预览模式未启用计划任务执行' }),
+    runScheduledTask: async () => ({ ok: false, error: translate("浏览器预览模式未启用计划任务执行") }),
     decideApproval: async (input: ApprovalDecisionInput) => {
       const decisionStatus = input.decision === 'approve' ? 'approved' : 'rejected'
       const status = input.decision === 'approve' ? 'executed' : 'rejected'
       const summary =
         status === 'executed'
-          ? '浏览器预览模式下已记录批准（未执行真实 SSH）'
+          ? translate("浏览器预览模式下已记录批准（未执行真实 SSH）")
           : rejectionSummary(input.rejectionReason)
       const list = state.messagesByThread[input.threadId] ?? []
       let updatedPart: MessagePart | null = null
@@ -1049,7 +1071,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
           item.toolCallId === input.toolCallId
       )
       if (!message || !part || part.type !== 'user-choice-request') {
-        return { accepted: false, error: '该选择已失效。' }
+        return { accepted: false, error: translate("该选择已失效。") }
       }
       if (part.status !== 'pending') {
         if (part.status === 'answered' && part.answer) {
@@ -1063,28 +1085,28 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
               : {})
           }
         }
-        return { accepted: false, error: '该选择已失效。' }
+        return { accepted: false, error: translate("该选择已失效。") }
       }
 
       const selectedOptionId = input.selectedOptionId?.trim() ?? ''
       const customText = input.customText?.trim() ?? ''
       if (selectedOptionId && customText) {
-        return { accepted: false, error: '请选择一个选项，或输入其他答案，不要同时提交。' }
+        return { accepted: false, error: translate("请选择一个选项，或输入其他答案，不要同时提交。") }
       }
       let answer = ''
       let isCustom = false
       if (customText) {
         if (!part.allowOther) {
-          return { accepted: false, error: '当前问题不支持自由输入。' }
+          return { accepted: false, error: translate("当前问题不支持自由输入。") }
         }
         answer = customText
         isCustom = true
       } else if (selectedOptionId) {
         const option = part.options.find((item) => item.id === selectedOptionId)
-        if (!option) return { accepted: false, error: '所选选项不存在或已失效。' }
+        if (!option) return { accepted: false, error: translate("所选选项不存在或已失效。") }
         answer = option.label
       } else {
-        return { accepted: false, error: '请先选择一个选项或输入自定义答案。' }
+        return { accepted: false, error: translate("请先选择一个选项或输入自定义答案。") }
       }
 
       const updatedPart: MessagePart = {
@@ -1128,7 +1150,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       _input: SecretResponseInput
     ): Promise<SecretResponseResult> => ({
       accepted: false,
-      error: '浏览器预览模式不支持安全密码输入，请在桌面端使用。'
+      error: translate("浏览器预览模式不支持安全密码输入，请在桌面端使用。")
     }),
     updateApprovalPolicy: async () => ({ ok: true }),
     toggleSubAgentPause: async (runId: string) => {
@@ -1150,9 +1172,9 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     sendSubAgentMessage: async ({ runId, message }) => {
       const trimmed = message.trim()
-      if (!trimmed) return { ok: false, error: '消息不能为空' }
+      if (!trimmed) return { ok: false, error: translate("消息不能为空") }
       const target = state.subAgents.find((item) => item.id === runId)
-      if (!target) return { ok: false, error: '子代理不存在或已结束' }
+      if (!target) return { ok: false, error: translate("子代理不存在或已结束") }
       const updated: SubAgentRun = {
         ...target,
         messages: [
@@ -1221,7 +1243,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     getAuditLogOutput: async (entryId: string, maxChars?: number) => {
       const entry = state.auditLogs.find((item) => item.id === entryId)
-      if (!entry) return { ok: false, error: 'Agent 命令记录不存在' }
+      if (!entry) return { ok: false, error: translate("Agent 命令记录不存在") }
       const output = entry.output ?? entry.outputPreview ?? ''
       if (maxChars !== undefined && output.length > maxChars) {
         return { ok: true, output: output.slice(0, maxChars), truncated: true }
@@ -1255,7 +1277,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     registerBrowserView: async (_input: BrowserRegisterViewInput) => ({
       ok: false,
-      error: '浏览器预览模式不使用 Electron webview'
+      error: translate("浏览器预览模式不使用 Electron webview")
     }),
     unregisterBrowserView: (_tabId: string) => {},
     activateBrowserView: (_tabId: string) => {},
@@ -1266,7 +1288,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     allowBrowserCertificate: async () => false,
     clearBrowserCache: async (): Promise<BrowserClearCacheResult> => ({
       ok: false,
-      error: '浏览器预览模式不支持清除缓存，请在桌面端使用。'
+      error: translate("浏览器预览模式不支持清除缓存，请在桌面端使用。")
     }),
     listBrowserDownloads: async () => [],
     onBrowserDownloadUpdate: () => () => {},
@@ -1276,43 +1298,43 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       _input: SaveBrowserCredentialInput
     ): Promise<BrowserCredentialMutationResult> => ({
       ok: false,
-      error: '浏览器预览模式不支持保存网站账号，请在桌面端使用。'
+      error: translate("浏览器预览模式不支持保存网站账号，请在桌面端使用。")
     }),
     deleteBrowserCredential: async (
       _id: string
     ): Promise<BrowserCredentialDeleteResult> => ({
       ok: false,
-      error: '浏览器预览模式不支持删除网站账号，请在桌面端使用。'
+      error: translate("浏览器预览模式不支持删除网站账号，请在桌面端使用。")
     }),
     onDataChanged: (_listener: (scope: DataChangedScope) => void) => () => {},
     onThreadTitleUpdated: (_listener: (thread: ThreadRecord) => void) => () => {},
     onOpenLocalPathRequest: (_listener: (event: LocalOpenRequestEvent) => void) => () => {},
     startRemoteShell: async (_input: ShellRemoteStartInput) => ({
       ok: false,
-      error: '浏览器预览模式无法启动远程 Shell，请使用桌面端'
+      error: translate("浏览器预览模式无法启动远程 Shell，请使用桌面端")
     }),
     onShellRemoteProgress: () => () => {},
     startLocalShell: async (_input: ShellLocalStartInput) => ({
       ok: false,
-      error: '浏览器预览模式无法启动本地 Shell，请使用桌面端'
+      error: translate("浏览器预览模式无法启动本地 Shell，请使用桌面端")
     }),
     writeShellSession: async (input: ShellWriteInput) => ({
       ok: false,
       sessionId: input.sessionId,
-      error: '浏览器预览模式无法写入 Shell 会话'
+      error: translate("浏览器预览模式无法写入 Shell 会话")
     }),
     readShellSession: async (input: ShellSessionInput) => ({
       ok: false,
       sessionId: input.sessionId,
-      error: '浏览器预览模式无法读取 Shell 会话'
+      error: translate("浏览器预览模式无法读取 Shell 会话")
     }),
     measureShellLatency: async (_sessionId: string): Promise<ShellLatencyResult> => ({
       ok: false,
-      error: '浏览器预览模式不支持测量 Shell 延时'
+      error: translate("浏览器预览模式不支持测量 Shell 延时")
     }),
     closeShellSession: async (_sessionId: string) => ({
       ok: false,
-      error: '浏览器预览模式无法关闭 Shell 会话'
+      error: translate("浏览器预览模式无法关闭 Shell 会话")
     }),
     listPortForwards: async () => structuredClone(webPortForwards),
     createPortForward: async (
@@ -1321,7 +1343,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       const normalized = normalizePortForwardInput(input)
       if (!normalized.ok) return { ok: false, error: normalized.error }
       const host = state.hosts.find((item) => item.id === normalized.value.hostId)
-      if (!host) return { ok: false, error: '主机不存在' }
+      if (!host) return { ok: false, error: translate("主机不存在") }
       const value = normalized.value
       const duplicate = webPortForwards.find(
         (item) =>
@@ -1334,7 +1356,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       if (duplicate) {
         return {
           ok: false,
-          error: `监听端点 ${duplicate.bindAddress}:${duplicate.bindPort} 已有活动映射`
+          error: translate("监听端点 {0}:{1} 已有活动映射", { 0: duplicate.bindAddress, 1: duplicate.bindPort })
         }
       }
       const now = Date.now()
@@ -1360,7 +1382,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       enabled: boolean
     ): Promise<PortForwardCreateResult> => {
       const current = webPortForwards.find((item) => item.id === forwardId)
-      if (!current) return { ok: false, error: '端口映射不存在' }
+      if (!current) return { ok: false, error: translate("端口映射不存在") }
       if (!enabled) {
         const stopped: PortForwardRecord = {
           ...current,
@@ -1374,7 +1396,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         return { ok: true, forward: structuredClone(stopped) }
       }
       const host = state.hosts.find((item) => item.id === current.hostId)
-      if (!host) return { ok: false, error: `主机不存在：${current.hostId}` }
+      if (!host) return { ok: false, error: translate("主机不存在：{0}", { 0: current.hostId }) }
       const duplicate = webPortForwards.find(
         (item) =>
           item.id !== forwardId &&
@@ -1387,7 +1409,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       if (duplicate) {
         return {
           ok: false,
-          error: `监听端点 ${duplicate.bindAddress}:${duplicate.bindPort} 已有活动映射`
+          error: translate("监听端点 {0}:{1} 已有活动映射", { 0: duplicate.bindAddress, 1: duplicate.bindPort })
         }
       }
       const active: PortForwardRecord = {
@@ -1405,7 +1427,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     },
     closePortForward: async (forwardId: string): Promise<PortForwardCloseResult> => {
       if (!webPortForwards.some((item) => item.id === forwardId)) {
-        return { ok: false, error: '端口映射不存在或已停止' }
+        return { ok: false, error: translate("端口映射不存在或已停止") }
       }
       webPortForwards = webPortForwards.filter((item) => item.id !== forwardId)
       emitPortForwardUpdate({ type: 'remove', id: forwardId })
@@ -1418,18 +1440,18 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     getExecSessionView: async (sessionId: string) => ({
       ok: false,
       sessionId,
-      error: '浏览器预览模式无法查看真实 Shell 会话'
+      error: translate("浏览器预览模式无法查看真实 Shell 会话")
     }),
   listInteractiveSessions: async () => [],
     listBackgroundTasks: async (): Promise<BackgroundTaskSummary[]> => [],
     onBackgroundTasksUpdate: () => () => {},
     stopBackgroundTask: async () => ({
       ok: false,
-      error: '浏览器预览模式不支持后台任务'
+      error: translate("浏览器预览模式不支持后台任务")
     }),
     resizeShellSession: async (_input: ShellResizeInput) => ({
       ok: false,
-      error: '浏览器预览模式无法调整 Shell 会话尺寸'
+      error: translate("浏览器预览模式无法调整 Shell 会话尺寸")
     }),
     windowMinimize: () => {},
     windowToggleMaximize: () => {},
@@ -1450,41 +1472,41 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
     inspectLocalPaths: async () => ({
       ok: false,
       entries: [],
-      error: '浏览器预览模式无法读取本机拖放路径，请使用桌面端'
+      error: translate("浏览器预览模式无法读取本机拖放路径，请使用桌面端")
     }),
     listLocalDirectory: async (path, baseDir) =>
       (await listPickedDirectory(path, baseDir)) ?? {
         ok: false,
         path,
-        error: '浏览器预览仅支持访问已授权的本地目录，请在桌面端查看真实文件系统'
+        error: translate("浏览器预览仅支持访问已授权的本地目录，请在桌面端查看真实文件系统")
       },
     readLocalFile: async (path, baseDir) =>
       (await readPickedLocalFile(path, baseDir)) ?? {
         ok: false,
         path,
-        error: '浏览器预览仅支持访问已授权的本地文件，请在桌面端查看真实文件'
+        error: translate("浏览器预览仅支持访问已授权的本地文件，请在桌面端查看真实文件")
       },
     readRemoteFile: async (input: ReadRemoteFileInput) => ({
       ok: false,
       hostId: input.hostId,
       path: input.path,
-      error: '浏览器预览模式无法通过 SFTP 读取远程文件，请使用桌面端'
+      error: translate("浏览器预览模式无法通过 SFTP 读取远程文件，请使用桌面端")
     }),
     writeLocalFile: async (path, content, baseDir) =>
       (await writePickedLocalFile(path, content, baseDir)) ?? {
         ok: false,
         path,
-        error: '浏览器预览仅支持保存已授权的本地文件，请在桌面端编辑真实文件'
+        error: translate("浏览器预览仅支持保存已授权的本地文件，请在桌面端编辑真实文件")
       },
     openLocalPathExternal: async (path) => ({
       ok: false,
       path,
-      error: '浏览器预览模式无法调用系统程序打开文件'
+      error: translate("浏览器预览模式无法调用系统程序打开文件")
     }),
     revealLocalPath: async (path) => ({
       ok: false,
       path,
-      error: '浏览器预览模式无法打开文件管理器'
+      error: translate("浏览器预览模式无法打开文件管理器")
     }),
     getSessionTempDir: async (threadId) =>
       `/tmp/GGTerm2.0/resource-library/sessions/${threadId.replace(/[^A-Za-z0-9._-]/g, '_')}`,

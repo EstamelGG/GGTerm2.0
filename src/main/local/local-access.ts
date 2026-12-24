@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import fs from 'node:fs'
 import path from 'node:path'
 import { hasExplicitPathRoot } from '@shared/local-path'
@@ -122,7 +123,7 @@ export function resolveScopedLocalPath(
 ): string {
   const cleaned = rawPath.trim()
   if (!cleaned) {
-    throw new Error('路径不能为空')
+    throw new Error(translate("路径不能为空"))
   }
 
   const allowedDirs = scope.dirs
@@ -132,7 +133,7 @@ export function resolveScopedLocalPath(
 
   if (allowedDirs.length === 0 && allowedFiles.size === 0) {
     throw new Error(
-      '当前会话未授权访问任何本地目录或文件，请先调用 request_resource_authorization 申请访问权限'
+      translate("当前会话未授权访问任何本地目录或文件，请先调用 request_resource_authorization 申请访问权限")
     )
   }
 
@@ -142,20 +143,20 @@ export function resolveScopedLocalPath(
       const rawBase = options.baseDir.trim()
       const resolvedBase = resolveInputPath(rawBase)
       if (!fs.existsSync(resolvedBase)) {
-        throw new Error(`基目录不存在：${resolvedBase}`)
+        throw new Error(translate("基目录不存在：{0}", { 0: resolvedBase }))
       }
       if (!fs.statSync(resolvedBase).isDirectory()) {
-        throw new Error(`基路径不是目录：${resolvedBase}`)
+        throw new Error(translate("基路径不是目录：{0}", { 0: resolvedBase }))
       }
       const canonicalBase = canonicalExistingPath(resolvedBase)
       if (!allowedDirs.some((root) => isWithinRoot(root, canonicalBase))) {
-        throw new Error(`无权使用本地基目录：${resolvedBase}`)
+        throw new Error(translate("无权使用本地基目录：{0}", { 0: resolvedBase }))
       }
       baseDir = canonicalBase
     } else if (allowedDirs.length > 0) {
       baseDir = allowedDirs[0]
     } else {
-      throw new Error('相对路径需要当前会话已授权本地目录作为基路径')
+      throw new Error(translate("相对路径需要当前会话已授权本地目录作为基路径"))
     }
   }
 
@@ -166,25 +167,25 @@ export function resolveScopedLocalPath(
 
   if (!insideAllowedDir && !exactAllowedFile) {
     throw new Error(
-      `无权访问本地路径：${resolved}（仅允许当前会话已授权的目录和文件；如需访问请调用 request_resource_authorization）`
+      translate("无权访问本地路径：{0}（仅允许当前会话已授权的目录和文件；如需访问请调用 request_resource_authorization）", { 0: resolved })
     )
   }
 
   const kind = options.kind ?? 'any'
   if (kind === 'directory' && !insideAllowedDir) {
-    throw new Error(`只能访问当前会话已授权目录内的目录：${resolved}`)
+    throw new Error(translate("只能访问当前会话已授权目录内的目录：{0}", { 0: resolved }))
   }
 
   if (options.mustExist && !fs.existsSync(canonicalTarget)) {
-    throw new Error(`路径不存在：${resolved}`)
+    throw new Error(translate("路径不存在：{0}", { 0: resolved }))
   }
   if (fs.existsSync(canonicalTarget)) {
     const stat = fs.statSync(canonicalTarget)
     if (kind === 'directory' && !stat.isDirectory()) {
-      throw new Error(`目标不是目录：${resolved}`)
+      throw new Error(translate("目标不是目录：{0}", { 0: resolved }))
     }
     if (kind === 'file' && !stat.isFile()) {
-      throw new Error(`目标不是文件：${resolved}`)
+      throw new Error(translate("目标不是文件：{0}", { 0: resolved }))
     }
   }
 

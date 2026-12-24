@@ -1,9 +1,14 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import {
+import test, { after } from 'node:test'
+import { createModuleLoader } from './load-modules.mjs'
+
+const loader = await createModuleLoader()
+after(() => loader.close())
+
+const {
   groupThreadsByActivityDate,
   orderByConversation
-} from '../src/renderer/src/utils/activity-groups.ts'
+} = await loader.load('/src/renderer/src/utils/activity-groups.ts')
 
 const ids = (items) => items.map((item) => item.id)
 const message = (createdAt, role = 'user') => ({

@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import type {
   TestConnectionHopInput,
   TestConnectionStepResult,
@@ -35,8 +36,8 @@ export async function runSimulatedConnectionTest(
     error: string,
     latencyMs = 0
   ): TestHostConnectionResult => {
-    const isTimeout = error === '连接超时'
-    const isMissingCredential = error === '未填密码'
+    const isTimeout = error === '连接超时' || error === translate("连接超时")
+    const isMissingCredential = error === '未填密码' || error === translate("未填密码")
     const failure = createSshFailure({
       code: isTimeout ? 'timeout' : isMissingCredential ? 'auth_failed' : 'config_invalid',
       reason: error,
@@ -75,25 +76,25 @@ export async function runSimulatedConnectionTest(
 
   for (let i = 0; i < chain.length; i++) {
     const { role, hop } = chain[i]!
-    const endpoint = `${hop.hostname.trim() || '未填'}:${hop.port || 22}`
+    const endpoint = `${hop.hostname.trim() || translate("未填")}:${hop.port || 22}`
     if (delayBase > 0) {
       await new Promise((r) => setTimeout(r, delayBase + i * delayStep))
     }
 
     if (!hop.hostname.trim()) {
-      return fail(i, role, hop, endpoint, '地址为空')
+      return fail(i, role, hop, endpoint, translate("地址为空"))
     }
     if (!Number.isInteger(hop.port) || hop.port < 1 || hop.port > 65535) {
-      return fail(i, role, hop, endpoint, '端口无效')
+      return fail(i, role, hop, endpoint, translate("端口无效"))
     }
     if (!hop.username.trim()) {
-      return fail(i, role, hop, endpoint, '用户名为空')
+      return fail(i, role, hop, endpoint, translate("用户名为空"))
     }
     if (hop.hostname.trim() === '0.0.0.0' || hop.hostname.includes('timeout')) {
-      return fail(i, role, hop, endpoint, '连接超时', 1200)
+      return fail(i, role, hop, endpoint, translate("连接超时"), 1200)
     }
     if (hop.authMethod === 'password' && !hop.password) {
-      return fail(i, role, hop, endpoint, '未填密码', 42)
+      return fail(i, role, hop, endpoint, translate("未填密码"), 42)
     }
 
     const latencyMs = 11 + ((hop.hostname.length * 7 + hop.username.length * 3 + i * 13) % 26)
@@ -113,7 +114,7 @@ export async function runSimulatedConnectionTest(
     ok: true,
     totalMs,
     steps,
-    summary: `模拟连通 · ${totalMs}ms`,
+    summary: translate("模拟连通 · {0}ms", { 0: totalMs }),
     isSimulated: true
   }
 }

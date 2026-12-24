@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { ReadLocalFileResult, WriteLocalFileResult } from '@shared/ipc'
 import { formatByteSize } from '@shared/local-file-format'
@@ -110,13 +111,13 @@ export function FileEditorModal({
         initialLineEnding === 'crlf' ? normalized.replace(/\n/g, '\r\n') : normalized
       const result = await onSave(target.path, payload, target.baseDir)
       if (!result.ok) {
-        onNotify(result.error ?? '保存文件失败', 'error')
+        onNotify(result.error ?? translate("保存文件失败"), 'error')
         return
       }
       setSavedContent(content)
-      onNotify(`已保存 ${fileName}`, 'success')
+      onNotify(translate("已保存 {0}", { 0: fileName }), 'success')
     } catch (error) {
-      onNotify(error instanceof Error ? error.message : '保存文件失败', 'error')
+      onNotify(error instanceof Error ? error.message : translate("保存文件失败"), 'error')
     } finally {
       setSaving(false)
     }
@@ -154,7 +155,7 @@ export function FileEditorModal({
 
     const data = target.initial.data
     if (!data) {
-      setMediaError('没有可用的预览数据，请重新打开文件或使用外部应用查看。')
+      setMediaError(translate("没有可用的预览数据，请重新打开文件或使用外部应用查看。"))
       return
     }
 
@@ -166,7 +167,7 @@ export function FileEditorModal({
       objectUrl = URL.createObjectURL(blob)
       setMediaUrl(objectUrl)
     } catch (error) {
-      setMediaError(error instanceof Error ? error.message : '创建预览数据失败')
+      setMediaError(error instanceof Error ? error.message : translate("创建预览数据失败"))
     }
 
     return () => {
@@ -185,48 +186,48 @@ export function FileEditorModal({
   const unavailableTitle =
     isMedia && mediaError
       ? isImage
-        ? '图片预览失败'
-        : 'PDF 预览失败'
+        ? translate("图片预览失败")
+        : translate("PDF 预览失败")
       : target.initial.kind === 'binary'
         ? isRemote
-          ? '暂不支持预览该远程文件格式'
-          : '暂不支持该文件格式'
+          ? translate("暂不支持预览该远程文件格式")
+          : translate("暂不支持该文件格式")
         : target.initial.kind === 'too-large'
           ? isRemote
-            ? '远程文件超过内置预览大小上限'
-            : '文件超过内置预览大小上限'
+            ? translate("远程文件超过内置预览大小上限")
+            : translate("文件超过内置预览大小上限")
           : target.initial.kind === 'directory'
             ? isRemote
-              ? '目标是远程目录'
-              : '目标是目录'
-            : '无法打开文件'
+              ? translate("目标是远程目录")
+              : translate("目标是目录")
+            : translate("无法打开文件")
 
   const unavailableDescription =
     isMedia && mediaError
       ? isRemote
-        ? `${mediaError}，请检查该远程文件或改用其他方式查看。`
-        : `${mediaError} 可以使用系统默认应用打开。`
+        ? translate("{0}，请检查该远程文件或改用其他方式查看。", { 0: mediaError })
+        : translate("{0} 可以使用系统默认应用打开。", { 0: mediaError })
       : target.initial.kind === 'binary'
         ? isRemote
-          ? '该远程文件不是受支持的图片、PDF 或 UTF-8 / UTF-16 纯文本格式。'
-          : '该文件不是受支持的图片、PDF 或 UTF-8 / UTF-16 纯文本格式。可以使用系统默认应用打开。'
+          ? translate("该远程文件不是受支持的图片、PDF 或 UTF-8 / UTF-16 纯文本格式。")
+          : translate("该文件不是受支持的图片、PDF 或 UTF-8 / UTF-16 纯文本格式。可以使用系统默认应用打开。")
         : target.initial.kind === 'too-large'
           ? target.initial.error ??
             (isRemote
-              ? '远程文件超过内置预览大小上限。'
-              : '文件过大，请使用系统默认应用打开。')
+              ? translate("远程文件超过内置预览大小上限。")
+              : translate("文件过大，请使用系统默认应用打开。"))
           : target.initial.kind === 'directory'
             ? isRemote
-              ? '当前文件查看器仅支持打开远程文件，不支持浏览远程目录。'
-              : '目录不会载入文件查看器，请在系统文件管理器中查看。'
-            : target.initial.error ?? '读取文件失败'
+              ? translate("当前文件查看器仅支持打开远程文件，不支持浏览远程目录。")
+              : translate("目录不会载入文件查看器，请在系统文件管理器中查看。")
+            : target.initial.error ?? translate("读取文件失败")
 
   return (
     <>
       <Modal
         open
         onClose={requestClose}
-        ariaLabel={`${isRemote ? '远程' : '本地'}文件查看器：${fileName}`}
+        ariaLabel={translate("{0}文件查看器：{1}", { 0: isRemote ? translate("远程") : translate("本地"), 1: fileName })}
         overlayClassName="backdrop-blur-[2px]"
         className="@container flex h-[min(86vh,820px)] max-w-[1080px] flex-col overflow-hidden"
       >
@@ -264,7 +265,7 @@ export function FileEditorModal({
                             : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
                       }`}
                     >
-                      {saving ? '保存中…' : dirty ? '未保存' : '已保存'}
+                      {saving ? translate("保存中…") : dirty ? translate("未保存") : translate("已保存")}
                     </span>
                   ) : null}
                 </div>
@@ -297,22 +298,22 @@ export function FileEditorModal({
                     onClick={() => void onOpenExternal(target.path)}
                     title={
                       dirty
-                        ? '使用系统默认应用打开磁盘上的已保存版本'
-                        : '使用系统默认应用打开'
+                        ? translate("使用系统默认应用打开磁盘上的已保存版本")
+                        : translate("使用系统默认应用打开")
                     }
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                   >
                     <ExternalLinkIcon size={13} />
-                    <span className="hidden @[720px]:inline">外部打开</span>
+                    <span className="hidden @[720px]:inline">{translate("外部打开")}</span>
                   </button>
                   <button
                     type="button"
                     onClick={() => void onReveal(target.path)}
-                    title="在系统文件管理器中显示"
+                    title={translate("在系统文件管理器中显示")}
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                   >
                     <FolderOpenIcon size={13} />
-                    <span className="hidden @[820px]:inline">在文件夹中显示</span>
+                    <span className="hidden @[820px]:inline">{translate("在文件夹中显示")}</span>
                   </button>
                 </>
               )}
@@ -328,14 +329,14 @@ export function FileEditorModal({
                   ) : (
                     <SaveIcon size={13} />
                   )}
-                  <span>保存</span>
+                  <span>{translate("保存")}</span>
                 </button>
               )}
               <button
                 type="button"
                 onClick={requestClose}
-                aria-label="关闭文件查看器"
-                title="关闭"
+                aria-label={translate("关闭文件查看器")}
+                title={translate("关闭")}
                 className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
                 <CloseIcon size={14} />
@@ -380,15 +381,13 @@ export function FileEditorModal({
               {!pdfLoaded && (
                 <div className="pointer-events-none absolute inset-0 z-10 flex items-center justify-center bg-[var(--bg-subtle)]">
                   <span className="inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12.5px] text-[var(--ink-secondary)]">
-                    <RefreshIcon size={13} className="animate-spin" />
-                    正在加载 PDF…
-                  </span>
+                    <RefreshIcon size={13} className="animate-spin" />{translate("正在加载 PDF…")}</span>
                 </div>
               )}
               <iframe
                 key={mediaUrl ?? 'pdf-preview'}
                 src={mediaUrl ?? undefined}
-                title={`PDF 预览：${fileName}`}
+                title={translate("PDF 预览：{0}", { 0: fileName })}
                 onLoad={() => setPdfLoaded(true)}
                 className="relative z-0 h-full w-full border-0 bg-white"
               />
@@ -397,9 +396,7 @@ export function FileEditorModal({
             <div className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-[var(--bg-subtle)] p-5">
               {!imageLoaded && (
                 <span className="pointer-events-none absolute inline-flex items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12.5px] text-[var(--ink-secondary)]">
-                  <RefreshIcon size={13} className="animate-spin" />
-                  正在加载图片…
-                </span>
+                  <RefreshIcon size={13} className="animate-spin" />{translate("正在加载图片…")}</span>
               )}
               <img
                 key={mediaUrl ?? 'image-preview'}
@@ -414,7 +411,7 @@ export function FileEditorModal({
                   })
                 }}
                 onError={() =>
-                  setMediaError('图片无法解码，可能已损坏或并非该扩展名对应的图片格式。')
+                  setMediaError(translate("图片无法解码，可能已损坏或并非该扩展名对应的图片格式。"))
                 }
                 className={`max-h-full max-w-full select-none rounded-[2px] object-contain transition-opacity duration-150 ${
                   imageLoaded ? 'opacity-100' : 'opacity-0'
@@ -426,7 +423,7 @@ export function FileEditorModal({
             <div className="flex min-h-0 flex-1 flex-col items-center justify-center gap-3 px-8 text-center">
               <RefreshIcon size={22} className="animate-spin text-[var(--ink-secondary)]" />
               <p className="text-[13.5px] text-[var(--ink-secondary)]">
-                {isPdf ? '正在准备 PDF 预览…' : '正在准备图片预览…'}
+                {isPdf ? translate("正在准备 PDF 预览…") : translate("正在准备图片预览…")}
               </p>
             </div>
           ) : (
@@ -450,7 +447,7 @@ export function FileEditorModal({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
                   >
                     <ExternalLinkIcon size={13} />
-                    <span>使用外部方式打开</span>
+                    <span>{translate("使用外部方式打开")}</span>
                   </button>
                   <button
                     type="button"
@@ -458,7 +455,7 @@ export function FileEditorModal({
                     className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--bg-subtle)] px-3 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                   >
                     <FolderOpenIcon size={13} />
-                    <span>在文件夹中显示</span>
+                    <span>{translate("在文件夹中显示")}</span>
                   </button>
                 </div>
               )}
@@ -469,23 +466,22 @@ export function FileEditorModal({
             <span>
               {isRemote
                 ? isPdf
-                  ? 'SFTP 远程 PDF 预览 · 仅支持查看'
+                  ? translate("SFTP 远程 PDF 预览 · 仅支持查看")
                   : isImage
-                    ? 'SFTP 远程图片预览 · 仅支持查看'
-                    : 'SFTP 远程文件 · 只读查看'
+                    ? translate("SFTP 远程图片预览 · 仅支持查看")
+                    : translate("SFTP 远程文件 · 只读查看")
                 : editable
-                  ? 'Ctrl/⌘ + S 保存 · 关闭时会提示未保存修改'
+                  ? translate("Ctrl/⌘ + S 保存 · 关闭时会提示未保存修改")
                   : isPdf
-                    ? 'PDF 预览 · 可使用工具栏缩放、翻页与搜索'
+                    ? translate("PDF 预览 · 可使用工具栏缩放、翻页与搜索")
                     : isImage
-                      ? '图片预览 · 仅支持查看'
-                      : '支持图片、PDF 与纯文本 / 源码文件'}
+                      ? translate("图片预览 · 仅支持查看")
+                      : translate("支持图片、PDF 与纯文本 / 源码文件")}
             </span>
             {isText ? (
               <span className="font-mono tabular-nums">
-                {editable ? '' : '只读 · '}
-                {lineCount} 行 · UTF-8
-                {editable ? ` · ${initialLineEnding === 'crlf' ? 'CRLF' : 'LF'}` : ''}
+                {editable ? '' : (translate("只读 ·") + " ")}
+                {lineCount}{(" " + translate("行 · UTF-8"))}{editable ? ` · ${initialLineEnding === 'crlf' ? 'CRLF' : 'LF'}` : ''}
               </span>
             ) : isImage && imageSize ? (
               <span className="font-mono tabular-nums">
@@ -500,9 +496,9 @@ export function FileEditorModal({
 
       <ConfirmDialog
         open={discardConfirmOpen}
-        title="放弃未保存的更改？"
-        description={`${fileName} 还有未保存的修改，关闭后这些修改将丢失。`}
-        confirmLabel="放弃并关闭"
+        title={translate("放弃未保存的更改？")}
+        description={translate("{0} 还有未保存的修改，关闭后这些修改将丢失。", { 0: fileName })}
+        confirmLabel={translate("放弃并关闭")}
         tone="danger"
         onCancel={() => setDiscardConfirmOpen(false)}
         onConfirm={() => {

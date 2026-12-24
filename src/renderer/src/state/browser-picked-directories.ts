@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import type {
   ListLocalDirectoryResult,
   LocalFileEntry,
@@ -8,7 +9,9 @@ import { hasExplicitPathRoot } from '@shared/local-path'
 
 const MAX_DIRECTORY_ENTRIES = 500
 const MAX_EDITABLE_FILE_BYTES = 4 * 1024 * 1024
-const PREVIEW_WRITE_ERROR = '浏览器预览保存失败，请允许编辑该目录或在桌面端保存'
+function previewWriteError(): string {
+  return translate("浏览器预览保存失败，请允许编辑该目录或在桌面端保存")
+}
 
 interface BrowserFileWritable {
   write: (data: string | Blob | BufferSource) => Promise<void>
@@ -127,17 +130,17 @@ function describeFileError(error: unknown): string {
       : ''
   switch (errorName) {
     case 'NotFoundError':
-      return '文件或目录不存在'
+      return translate("文件或目录不存在")
     case 'NotAllowedError':
-      return '浏览器未授予该目录的访问权限'
+      return translate("浏览器未授予该目录的访问权限")
     case 'SecurityError':
-      return '浏览器安全策略不允许访问该目录'
+      return translate("浏览器安全策略不允许访问该目录")
     case 'TypeMismatchError':
-      return '目标类型与预期不符'
+      return translate("目标类型与预期不符")
     case 'NoModificationAllowedError':
-      return '该文件当前不可修改'
+      return translate("该文件当前不可修改")
     default:
-      return error instanceof Error && error.message ? error.message : '浏览器本地文件访问失败'
+      return error instanceof Error && error.message ? error.message : translate("浏览器本地文件访问失败")
   }
 }
 
@@ -180,7 +183,7 @@ export async function registerPickedDirectory(handle: BrowserDirectoryHandle): P
     }
   }
 
-  const baseName = handle.name || '本地目录'
+  const baseName = handle.name || translate("本地目录")
   let rootPath = baseName
   let suffix = 2
   while (pickedRoots.has(rootPath)) {
@@ -266,7 +269,7 @@ export async function readPickedLocalFile(
         kind: 'too-large',
         size: file.size,
         modifiedAt: file.lastModified,
-        error: '文件超过内置编辑器大小上限，请使用外部方式打开'
+        error: translate("文件超过内置编辑器大小上限，请使用外部方式打开")
       }
     }
 
@@ -302,10 +305,10 @@ export async function writePickedLocalFile(
   const target = resolvePickedTarget(rawPath, baseDir)
   if (!target) return null
   if (target.segments.length === 0) {
-    return { ok: false, path: target.path, error: '目标是目录，无法写入' }
+    return { ok: false, path: target.path, error: translate("目标是目录，无法写入") }
   }
   if (typeof content !== 'string') {
-    return { ok: false, path: target.path, error: '写入内容格式无效' }
+    return { ok: false, path: target.path, error: translate("写入内容格式无效") }
   }
 
   try {
@@ -315,7 +318,7 @@ export async function writePickedLocalFile(
       return {
         ok: false,
         path: target.path,
-        error: '当前浏览器不支持保存本地文件，请在桌面端编辑'
+        error: translate("当前浏览器不支持保存本地文件，请在桌面端编辑")
       }
     }
     const writable = await fileHandle.createWritable()
@@ -332,7 +335,7 @@ export async function writePickedLocalFile(
     return {
       ok: false,
       path: target.path,
-      error: `${PREVIEW_WRITE_ERROR}：${describeFileError(error)}`
+      error: translate("{0}：{1}", { 0: previewWriteError(), 1: describeFileError(error) })
     }
   }
 }

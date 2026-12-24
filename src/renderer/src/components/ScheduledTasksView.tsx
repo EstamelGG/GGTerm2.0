@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useMemo, useState } from 'react'
 import type {
   ApprovalPolicy,
@@ -68,27 +69,35 @@ type PendingConfirmation =
       scheduleLabel: string
     }
 
-const WEEKDAY_OPTIONS = [[1, '一'], [2, '二'], [3, '三'], [4, '四'], [5, '五'], [6, '六'], [7, '日']] as const
+function createWeekdayOptions() {
+  return [[1, translate("周一")], [2, translate("周二")], [3, translate("周三")], [4, translate("周四")], [5, translate("周五")], [6, translate("周六")], [7, translate("周日")]] as const
+}
 const TIMEZONE_OPTIONS = ['Asia/Shanghai', 'UTC', 'America/Los_Angeles', 'America/New_York', 'Europe/London', 'Asia/Tokyo']
-const SCHEDULE_OPTIONS: SelectOption[] = [
-  { value: 'interval', label: '每隔一段时间' },
-  { value: 'daily', label: '每天' },
-  { value: 'weekdays', label: '每个工作日' },
-  { value: 'weekly', label: '每周指定日期' },
-  { value: 'monthly', label: '每月指定日期' },
-  { value: 'once', label: '一次性' }
-]
-const NOTIFICATION_OPTIONS: SelectOption[] = [
-  { value: 'important', label: '重要更新' },
-  { value: 'always', label: '每次运行' },
-  { value: 'never', label: '不通知' }
-]
-const REASONING_OPTIONS: SelectOption[] = [
-  { value: 'low', label: '低' },
-  { value: 'medium', label: '中' },
-  { value: 'high', label: '高' },
-  { value: 'xhigh', label: '很高' }
-]
+function createScheduleOptions(): SelectOption[] {
+  return [
+    { value: 'interval', label: translate("每隔一段时间") },
+    { value: 'daily', label: translate("每天") },
+    { value: 'weekdays', label: translate("每个工作日") },
+    { value: 'weekly', label: translate("每周指定日期") },
+    { value: 'monthly', label: translate("每月指定日期") },
+    { value: 'once', label: translate("一次性") }
+  ]
+}
+function createNotificationOptions(): SelectOption[] {
+  return [
+    { value: 'important', label: translate("重要更新") },
+    { value: 'always', label: translate("每次运行") },
+    { value: 'never', label: translate("不通知") }
+  ]
+}
+function createReasoningOptions(): SelectOption[] {
+  return [
+    { value: 'low', label: translate("低") },
+    { value: 'medium', label: translate("中") },
+    { value: 'high', label: translate("高") },
+    { value: 'xhigh', label: translate("很高") }
+  ]
+}
 
 function toLocalInput(timestamp: number): string {
   const date = new Date(timestamp)
@@ -161,12 +170,12 @@ function scheduleFromDraft(draft: Draft): ScheduledTaskSchedule | null {
 }
 
 function scheduleLabel(schedule: ScheduledTaskSchedule): string {
-  if (schedule.kind === 'once') return '一次性'
-  if (schedule.kind === 'interval') return `每 ${schedule.everyMinutes} 分钟`
-  if (schedule.kind === 'daily') return `每天 ${schedule.time}`
-  if (schedule.kind === 'weekdays') return `工作日 ${schedule.time}`
-  if (schedule.kind === 'weekly') return `每周 ${schedule.weekdays.map((day) => WEEKDAY_OPTIONS.find(([value]) => value === day)?.[1]).join('、')} ${schedule.time}`
-  return `每月 ${schedule.dayOfMonth} 日 ${schedule.time}`
+  if (schedule.kind === 'once') return translate("一次性")
+  if (schedule.kind === 'interval') return translate("每 {0} 分钟", { 0: schedule.everyMinutes })
+  if (schedule.kind === 'daily') return translate("每天 {0}", { 0: schedule.time })
+  if (schedule.kind === 'weekdays') return translate("工作日 {0}", { 0: schedule.time })
+  if (schedule.kind === 'weekly') return translate("每周 {0} {1}", { 0: schedule.weekdays.map((day) => createWeekdayOptions().find(([value]) => value === day)?.[1]).join(translate("、")), 1: schedule.time })
+  return translate("每月 {0} 日 {1}", { 0: schedule.dayOfMonth, 1: schedule.time })
 }
 
 function Toggle({ checked, onChange, label }: { checked: boolean; onChange: () => void; label: string }) {
@@ -182,6 +191,10 @@ export function ScheduledTasksView({
   tasks = [], projects, hosts, models, defaultModelId, defaultReasoningEffort, defaultApprovalPolicy,
   onSave, onRun, onOpenThread, onOpenHostPicker
 }: ScheduledTasksViewProps) {
+  const weekdayOptions = createWeekdayOptions()
+  const scheduleOptions = createScheduleOptions()
+  const notificationOptions = createNotificationOptions()
+  const reasoningOptions = createReasoningOptions()
   const [draft, setDraft] = useState<Draft | null>(null)
   const [saving, setSaving] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
@@ -233,7 +246,7 @@ export function ScheduledTasksView({
     setPendingConfirm({
       kind: 'delete',
       taskId: draft.id,
-      taskName: draft.name.trim() || '该计划任务'
+      taskName: draft.name.trim() || translate("该计划任务")
     })
   }
   const requestToggleTask = (task: ScheduledTask) => {
@@ -266,49 +279,49 @@ export function ScheduledTasksView({
   const runTask = async (task: ScheduledTask) => {
     setRunError(null)
     const result = await onRun(task.id)
-    if (!result.ok) return setRunError(result.error ?? '启动计划任务失败')
+    if (!result.ok) return setRunError(result.error ?? translate("启动计划任务失败"))
     if (result.threadId) onOpenThread(result.threadId)
   }
 
   const activeCount = tasks.filter((task) => task.enabled).length
   const runningCount = tasks.filter((task) => task.lastRunStatus === 'running').length
   const summaryCards = [
-    { key: 'all' as const, label: '全部计划', value: tasks.length },
-    { key: 'enabled' as const, label: '已启用', value: activeCount },
-    { key: 'running' as const, label: '正在执行', value: runningCount }
+    { key: 'all' as const, label: translate("全部计划"), value: tasks.length },
+    { key: 'enabled' as const, label: translate("已启用"), value: activeCount },
+    { key: 'running' as const, label: translate("正在执行"), value: runningCount }
   ]
   const emptyMessage =
     filter === 'enabled'
-      ? '没有已启用的计划任务'
+      ? translate("没有已启用的计划任务")
       : filter === 'running'
-        ? '当前没有正在执行的任务'
-        : '还没有计划任务'
+        ? translate("当前没有正在执行的任务")
+        : translate("还没有计划任务")
   const confirmation = (() => {
     if (!pendingConfirm) return null
     if (pendingConfirm.kind === 'delete') {
       return {
-        title: '删除计划任务？',
-        description: `确定删除「${pendingConfirm.taskName}」吗？删除后无法恢复。`,
-        confirmLabel: '删除',
+        title: translate("删除计划任务？"),
+        description: translate("确定删除「{0}」吗？删除后无法恢复。", { 0: pendingConfirm.taskName }),
+        confirmLabel: translate("删除"),
         tone: 'danger' as const
       }
     }
     return {
-      title: pendingConfirm.currentlyEnabled ? '停用计划任务？' : '启用计划任务？',
+      title: pendingConfirm.currentlyEnabled ? translate("停用计划任务？") : translate("启用计划任务？"),
       description: pendingConfirm.currentlyEnabled
-        ? `确定停用「${pendingConfirm.taskName}」吗？停用后不会再按计划自动执行。`
-        : `确定启用「${pendingConfirm.taskName}」吗？启用后将按 ${pendingConfirm.scheduleLabel} 自动执行。`,
-      confirmLabel: pendingConfirm.currentlyEnabled ? '停用' : '启用',
+        ? translate("确定停用「{0}」吗？停用后不会再按计划自动执行。", { 0: pendingConfirm.taskName })
+        : translate("确定启用「{0}」吗？启用后将按 {1} 自动执行。", { 0: pendingConfirm.taskName, 1: pendingConfirm.scheduleLabel }),
+      confirmLabel: pendingConfirm.currentlyEnabled ? translate("停用") : translate("启用"),
       tone: 'primary' as const
     }
   })()
   const modelOptions: SelectOption[] = models.map((model) => ({ value: model.id, label: model.label, sublabel: model.providerName }))
   const timezoneOptions: SelectOption[] = Array.from(new Set([getLocalTimezone(), ...(draft ? [draft.timezone] : []), ...TIMEZONE_OPTIONS])).map((value) => ({ value, label: value }))
-  const projectOptions: SelectOption[] = [{ value: '', label: '不归入项目' }, ...projects.map((project) => ({ value: project.id, label: project.name }))]
+  const projectOptions: SelectOption[] = [{ value: '', label: translate("不归入项目") }, ...projects.map((project) => ({ value: project.id, label: project.name }))]
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5"><div className="mx-auto max-w-[820px] space-y-4">
-      <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-[20px] font-semibold text-[var(--ink-primary)]">计划任务</h2><p className="mt-1 text-[13px] text-[var(--ink-secondary)]">按指定时间自动创建会话并执行 Agent 任务</p></div><button type="button" onClick={() => { setRunError(null); setDraft(emptyDraft(defaultModelId, defaultReasoningEffort)) }} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"><PlusIcon size={13} /> 新建计划</button></div>
+      <div className="flex flex-wrap items-end justify-between gap-3"><div><h2 className="text-[20px] font-semibold text-[var(--ink-primary)]">{translate("计划任务")}</h2><p className="mt-1 text-[13px] text-[var(--ink-secondary)]">{translate("按指定时间自动创建会话并执行 Agent 任务")}</p></div><button type="button" onClick={() => { setRunError(null); setDraft(emptyDraft(defaultModelId, defaultReasoningEffort)) }} className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"><PlusIcon size={13} />{(" " + translate("新建计划"))}</button></div>
       <div className="grid grid-cols-3 gap-2">
         {summaryCards.map((card) => {
           const selected = filter === card.key
@@ -354,17 +367,15 @@ export function ScheduledTasksView({
                   id="scheduled-task-dialog-title"
                   className="truncate text-[17px] font-semibold text-[var(--ink-primary)]"
                 >
-                  {draft.id ? '编辑计划任务' : '新建计划任务'}
+                  {draft.id ? translate("编辑计划任务") : translate("新建计划任务")}
                 </h2>
-                <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">
-                  配置执行内容、触发周期与运行范围
-                </p>
+                <p className="mt-0.5 text-[12.5px] text-[var(--ink-secondary)]">{translate("配置执行内容、触发周期与运行范围")}</p>
               </div>
               <button
                 type="button"
                 onClick={() => setDraft(null)}
                 disabled={saving}
-                aria-label="关闭计划任务表单"
+                aria-label={translate("关闭计划任务表单")}
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
               >
                 <CloseIcon size={14} />
@@ -372,15 +383,15 @@ export function ScheduledTasksView({
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
               <div className="grid gap-3">
-          <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder="任务名称，例如：每日检查 WireGuard" className="h-9 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[13px]" />
-          <textarea value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} rows={8} placeholder="让 Agent 定期执行什么任务？" className="min-h-[190px] resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] leading-relaxed" />
+          <input value={draft.name} onChange={(e) => setDraft({ ...draft, name: e.target.value })} placeholder={translate("任务名称，例如：每日检查 WireGuard")} className="h-9 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[13px]" />
+          <textarea value={draft.prompt} onChange={(e) => setDraft({ ...draft, prompt: e.target.value })} rows={8} placeholder={translate("让 Agent 定期执行什么任务？")} className="min-h-[190px] resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] leading-relaxed" />
           <div className="grid gap-2.5 sm:grid-cols-3">
             <div className="flex flex-col gap-1">
-              <span className="text-[12px] text-[var(--ink-secondary)]">重复规则</span>
+              <span className="text-[12px] text-[var(--ink-secondary)]">{translate("重复规则")}</span>
               <Select
-                ariaLabel="重复规则"
+                ariaLabel={translate("重复规则")}
                 value={draft.scheduleKind}
-                options={SCHEDULE_OPTIONS}
+                options={scheduleOptions}
                 onChange={(value) =>
                   setDraft({ ...draft, scheduleKind: value as Draft['scheduleKind'] })
                 }
@@ -390,7 +401,7 @@ export function ScheduledTasksView({
             </div>
             {draft.scheduleKind === 'interval' && (
               <div className="flex flex-col gap-1">
-                <span className="text-[12px] text-[var(--ink-secondary)]">执行间隔</span>
+                <span className="text-[12px] text-[var(--ink-secondary)]">{translate("执行间隔")}</span>
                 <label className="flex h-8 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]">
                   <input
                     type="number"
@@ -398,9 +409,9 @@ export function ScheduledTasksView({
                     value={draft.intervalMinutes}
                     onChange={(e) => setDraft({ ...draft, intervalMinutes: e.target.value })}
                     className="min-w-0 flex-1 bg-transparent text-[var(--ink-primary)] outline-none"
-                    aria-label="间隔分钟数"
+                    aria-label={translate("间隔分钟数")}
                   />
-                  <span className="shrink-0 text-[12px] text-[var(--ink-secondary)]">分钟</span>
+                  <span className="shrink-0 text-[12px] text-[var(--ink-secondary)]">{translate("分钟")}</span>
                 </label>
               </div>
             )}
@@ -409,32 +420,32 @@ export function ScheduledTasksView({
               draft.scheduleKind === 'weekly' ||
               draft.scheduleKind === 'monthly') && (
               <div className="flex flex-col gap-1">
-                <span className="text-[12px] text-[var(--ink-secondary)]">执行时间</span>
+                <span className="text-[12px] text-[var(--ink-secondary)]">{translate("执行时间")}</span>
                 <input
                   type="time"
                   value={draft.dailyTime}
                   onChange={(e) => setDraft({ ...draft, dailyTime: e.target.value })}
                   className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]"
-                  aria-label="执行时间"
+                  aria-label={translate("执行时间")}
                 />
               </div>
             )}
             {draft.scheduleKind === 'once' && (
               <div className="flex flex-col gap-1">
-                <span className="text-[12px] text-[var(--ink-secondary)]">执行时间</span>
+                <span className="text-[12px] text-[var(--ink-secondary)]">{translate("执行时间")}</span>
                 <input
                   type="datetime-local"
                   value={draft.onceAt}
                   onChange={(e) => setDraft({ ...draft, onceAt: e.target.value })}
                   className="h-8 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]"
-                  aria-label="一次性执行时间"
+                  aria-label={translate("一次性执行时间")}
                 />
               </div>
             )}
             <div className="flex flex-col gap-1">
-              <span className="text-[12px] text-[var(--ink-secondary)]">归入项目</span>
+              <span className="text-[12px] text-[var(--ink-secondary)]">{translate("归入项目")}</span>
               <Select
-                ariaLabel="归入项目"
+                ariaLabel={translate("归入项目")}
                 value={draft.projectId}
                 options={projectOptions}
                 onChange={(value) => setDraft({ ...draft, projectId: value })}
@@ -443,16 +454,16 @@ export function ScheduledTasksView({
               />
             </div>
           </div>
-          {draft.scheduleKind === 'weekly' && <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-[12px] text-[var(--ink-secondary)]">重复于</span>{WEEKDAY_OPTIONS.map(([value, label]) => <button key={value} type="button" onClick={() => setDraft({ ...draft, weekdays: draft.weekdays.includes(value) ? draft.weekdays.filter((day) => day !== value) : [...draft.weekdays, value].sort() })} className={`h-7 min-w-7 rounded-md border px-2 text-[12px] transition-colors ${draft.weekdays.includes(value) ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]' : 'border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'}`}>周{label}</button>)}</div>}
-          {draft.scheduleKind === 'monthly' && <label className="flex h-8 max-w-[220px] items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]"><span className="text-[var(--ink-secondary)]">每月第</span><input type="number" min="1" max="31" value={draft.dayOfMonth} onChange={(e) => setDraft({ ...draft, dayOfMonth: e.target.value })} className="min-w-0 flex-1 bg-transparent outline-none" aria-label="每月第几日" /><span className="text-[var(--ink-secondary)]">日</span></label>}
-          <div><div className="mb-1.5 text-[12px] text-[var(--ink-secondary)]">执行主机</div><button type="button" onClick={() => onOpenHostPicker(draft.hostIds, (hostIds) => setDraft((current) => current ? { ...current, hostIds } : current))} className="flex h-9 w-full items-center justify-between rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-left text-[13px] text-[var(--ink-primary)] transition-colors hover:border-[var(--border-control)] hover:bg-[var(--bg-hover)]"><span>{draft.hostIds.length > 0 ? `已选择 ${draft.hostIds.length} 台主机` : '选择主机'}</span><span className="text-[12px] text-[var(--ink-secondary)]">打开选择器</span></button>{draft.hostIds.length > 0 && <div className="mt-1.5 flex flex-wrap gap-1.5">{draft.hostIds.map((hostId) => { const host = hosts.find((item) => item.id === hostId); return host ? <span key={host.id} className="rounded-md bg-[var(--bg-subtle)] px-2 py-1 text-[12px] text-[var(--ink-secondary)]">{host.alias}</span> : null })}</div>}</div>
-          <button type="button" onClick={() => setAdvancedOpen((open) => !open)} className="flex items-center gap-1 text-left text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]">高级设置 <span aria-hidden="true">{advancedOpen ? '⌃' : '⌄'}</span></button>
+          {draft.scheduleKind === 'weekly' && <div className="flex flex-wrap items-center gap-1.5"><span className="mr-1 text-[12px] text-[var(--ink-secondary)]">{translate("重复于")}</span>{weekdayOptions.map(([value, label]) => <button key={value} type="button" onClick={() => setDraft({ ...draft, weekdays: draft.weekdays.includes(value) ? draft.weekdays.filter((day) => day !== value) : [...draft.weekdays, value].sort() })} className={`h-7 min-w-7 rounded-md border px-2 text-[12px] transition-colors ${draft.weekdays.includes(value) ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]' : 'border-[var(--border-hairline)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'}`}>{label}</button>)}</div>}
+          {draft.scheduleKind === 'monthly' && <label className="flex h-8 max-w-[220px] items-center gap-2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px]"><span className="text-[var(--ink-secondary)]">{translate("每月第")}</span><input type="number" min="1" max="31" value={draft.dayOfMonth} onChange={(e) => setDraft({ ...draft, dayOfMonth: e.target.value })} className="min-w-0 flex-1 bg-transparent outline-none" aria-label={translate("每月第几日")} /><span className="text-[var(--ink-secondary)]">{translate("日")}</span></label>}
+          <div><div className="mb-1.5 text-[12px] text-[var(--ink-secondary)]">{translate("执行主机")}</div><button type="button" onClick={() => onOpenHostPicker(draft.hostIds, (hostIds) => setDraft((current) => current ? { ...current, hostIds } : current))} className="flex h-9 w-full items-center justify-between rounded-lg border border-dashed border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-left text-[13px] text-[var(--ink-primary)] transition-colors hover:border-[var(--border-control)] hover:bg-[var(--bg-hover)]"><span>{draft.hostIds.length > 0 ? translate("已选择 {0} 台主机", { 0: draft.hostIds.length }) : translate("选择主机")}</span><span className="text-[12px] text-[var(--ink-secondary)]">{translate("打开选择器")}</span></button>{draft.hostIds.length > 0 && <div className="mt-1.5 flex flex-wrap gap-1.5">{draft.hostIds.map((hostId) => { const host = hosts.find((item) => item.id === hostId); return host ? <span key={host.id} className="rounded-md bg-[var(--bg-subtle)] px-2 py-1 text-[12px] text-[var(--ink-secondary)]">{host.alias}</span> : null })}</div>}</div>
+          <button type="button" onClick={() => setAdvancedOpen((open) => !open)} className="flex items-center gap-1 text-left text-[13px] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]">{(translate("高级设置") + " ")}<span aria-hidden="true">{advancedOpen ? '⌃' : '⌄'}</span></button>
           {advancedOpen && (
             <div className="grid gap-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1">
-                <span className="text-[12px] text-[var(--ink-secondary)]">时区</span>
+                <span className="text-[12px] text-[var(--ink-secondary)]">{translate("时区")}</span>
                 <Select
-                  ariaLabel="时区"
+                  ariaLabel={translate("时区")}
                   value={draft.timezone}
                   options={timezoneOptions}
                   onChange={(value) => setDraft({ ...draft, timezone: value })}
@@ -461,11 +472,11 @@ export function ScheduledTasksView({
                 />
               </div>
               <div className="flex flex-col gap-1">
-                <span className="text-[12px] text-[var(--ink-secondary)]">通知方式</span>
+                <span className="text-[12px] text-[var(--ink-secondary)]">{translate("通知方式")}</span>
                 <Select
-                  ariaLabel="通知"
+                  ariaLabel={translate("通知")}
                   value={draft.notification}
-                  options={NOTIFICATION_OPTIONS}
+                  options={notificationOptions}
                   onChange={(value) =>
                     setDraft({ ...draft, notification: value as ScheduledTaskNotification })
                   }
@@ -474,9 +485,9 @@ export function ScheduledTasksView({
                 />
               </div>
               <div className="flex flex-col gap-1">
-                <span className="text-[12px] text-[var(--ink-secondary)]">模型</span>
+                <span className="text-[12px] text-[var(--ink-secondary)]">{translate("模型")}</span>
                 <Select
-                  ariaLabel="模型"
+                  ariaLabel={translate("模型")}
                   value={draft.modelId}
                   options={modelOptions}
                   onChange={(value) => setDraft({ ...draft, modelId: value })}
@@ -485,11 +496,11 @@ export function ScheduledTasksView({
                 />
               </div>
               <div className="flex flex-col gap-1">
-                <span className="text-[12px] text-[var(--ink-secondary)]">思维强度</span>
+                <span className="text-[12px] text-[var(--ink-secondary)]">{translate("思维强度")}</span>
                 <Select
-                  ariaLabel="思维强度"
+                  ariaLabel={translate("思维强度")}
                   value={draft.reasoningEffort}
-                  options={REASONING_OPTIONS}
+                  options={reasoningOptions}
                   onChange={(value) => setDraft({ ...draft, reasoningEffort: value })}
                   size="sm"
                   minMenuWidth={120}
@@ -500,14 +511,14 @@ export function ScheduledTasksView({
                 onChange={() =>
                   setDraft({ ...draft, runOnThisComputer: !draft.runOnThisComputer })
                 }
-                label="在此电脑上运行"
+                label={translate("在此电脑上运行")}
               />
               <Toggle
                 checked={draft.newThreadEachRun}
                 onChange={() =>
                   setDraft({ ...draft, newThreadEachRun: !draft.newThreadEachRun })
                 }
-                label="每次运行时都开启新聊天"
+                label={translate("每次运行时都开启新聊天")}
               />
             </div>
           )}
@@ -520,12 +531,10 @@ export function ScheduledTasksView({
                     type="button"
                     onClick={requestDeleteDraft}
                     disabled={saving}
-                    aria-label="删除计划任务"
+                    aria-label={translate("删除计划任务")}
                     className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--status-err-bg)] px-3.5 text-[13px] font-medium text-[var(--status-err-ink)] transition-opacity hover:opacity-90 disabled:opacity-40"
                   >
-                    <TrashIcon size={13} />
-                    删除计划
-                  </button>
+                    <TrashIcon size={13} />{translate("删除计划")}</button>
                 )}
               </div>
               <div className="flex items-center gap-2">
@@ -534,15 +543,13 @@ export function ScheduledTasksView({
                   onClick={() => setDraft(null)}
                   disabled={saving}
                   className="h-9 rounded-xl px-3.5 text-[14px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
-                >
-                  取消
-                </button>
+                >{translate("取消")}</button>
                 <button
                   type="submit"
                   disabled={saving || !draft.name.trim() || !draft.prompt.trim()}
                   className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
                 >
-                  {saving ? '保存中…' : '保存计划'}
+                  {saving ? translate("保存中…") : translate("保存计划")}
                 </button>
               </div>
             </div>
@@ -571,22 +578,20 @@ export function ScheduledTasksView({
                           : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
                       }`}
                     >
-                      {task.enabled ? '已启用' : '已停用'}
+                      {task.enabled ? translate("已启用") : translate("已停用")}
                     </span>
                     {task.lastRunThreadId && (
                       <button
                         type="button"
                         onClick={() => onOpenThread(task.lastRunThreadId!)}
-                        title="打开最近一次执行会话"
+                        title={translate("打开最近一次执行会话")}
                         className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-soft-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-80"
                       >
                         {task.lastRunStatus === 'completed' ? (
                           <CheckIcon size={10} />
                         ) : (
                           <ActivityRingIcon size={10} />
-                        )}
-                        查看最近一次执行
-                      </button>
+                        )}{translate("查看最近一次执行")}</button>
                     )}
                   </div>
                   <p className="mt-1 line-clamp-2 text-[13px] text-[var(--ink-secondary)]">
@@ -594,10 +599,9 @@ export function ScheduledTasksView({
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[var(--ink-secondary)]">
                     <span>{scheduleLabel(task.schedule)}</span>
-                    <span>
-                      下次执行：{formatScheduledRunAt(task.nextRunAt, task.schedule.timezone)}
+                    <span>{translate("下次执行：")}{formatScheduledRunAt(task.nextRunAt, task.schedule.timezone)}
                     </span>
-                    <span>{task.hostIds.length ? `主机 ${task.hostIds.length} 台` : '未绑定主机'}</span>
+                    <span>{task.hostIds.length ? translate("主机 {0} 台", { 0: task.hostIds.length }) : translate("未绑定主机")}</span>
                   </div>
                 </div>
                 <span
@@ -611,18 +615,18 @@ export function ScheduledTasksView({
                     className="inline-flex h-6 items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 text-[11.5px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                   >
                     <PlayIcon size={10} />
-                    <span>立即运行</span>
+                    <span>{translate("立即运行")}</span>
                   </button>
                   <button
                     type="button"
                     role="switch"
                     aria-checked={task.enabled}
-                    aria-label="启用计划任务"
-                    title={task.enabled ? '点击停用计划任务' : '点击启用计划任务'}
+                    aria-label={translate("启用计划任务")}
+                    title={task.enabled ? translate("点击停用计划任务") : translate("点击启用计划任务")}
                     onClick={() => requestToggleTask(task)}
                     className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
-                    <span>启用</span>
+                    <span>{translate("启用")}</span>
                     <span
                       className={`relative h-[18px] w-8 rounded-full transition-colors ${
                         task.enabled ? 'bg-[var(--accent)]' : 'bg-[var(--bg-subtle)]'
@@ -641,7 +645,7 @@ export function ScheduledTasksView({
                     className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <EditPencilIcon size={10} />
-                    <span>编辑</span>
+                    <span>{translate("编辑")}</span>
                   </button>
                 </div>
               </div>

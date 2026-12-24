@@ -29,7 +29,7 @@ import { RESOURCE_LINK_PROMPT_GUIDANCE } from '@shared/resource-links'
 import { summarizeTopologyForContext } from '@shared/topology'
 import { summarizeChartForContext } from '@shared/chart'
 import { computeCanonicalPrefixHash, estimateTextTokens } from '@shared/token-budget'
-import { USER_STOPPED_TEXT } from '@shared/streaming'
+import { getUserStoppedText } from '@shared/streaming'
 import type {
   ContextUsageProfile,
   ContextUsageQuery,
@@ -1431,7 +1431,7 @@ export class AgentRuntime {
       upsertPart({
         id: `part-stopped-${randomUUID().slice(0, 8)}`,
         type: 'text',
-        text: USER_STOPPED_TEXT
+        text: getUserStoppedText()
       })
     } else if (!hasFinalText && errorText === null) {
       params.onFailure?.()

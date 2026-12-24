@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { spawn, type ChildProcess } from 'node:child_process'
 import fs from 'node:fs'
@@ -57,10 +58,10 @@ function resolveWorkingDirectory(rawCwd?: string): string {
   const expanded = expandHomePath(candidate)
   const resolved = path.isAbsolute(expanded) ? path.normalize(expanded) : path.resolve(expanded)
   if (!fs.existsSync(resolved)) {
-    throw new Error(`工作目录不存在：${resolved}`)
+    throw new Error(translate("工作目录不存在：{0}", { 0: resolved }))
   }
   if (!fs.statSync(resolved).isDirectory()) {
-    throw new Error(`工作目录不是文件夹：${resolved}`)
+    throw new Error(translate("工作目录不是文件夹：{0}", { 0: resolved }))
   }
   return resolved
 }
@@ -128,7 +129,7 @@ export class LocalShellManager extends ShellSessionManager {
       return execStartFailure(errorMessage(error), started, tty)
     }
     if (options.abortSignal?.aborted) {
-      return execStartFailure('命令已中止', started, tty, undefined, 'terminated')
+      return execStartFailure(translate("命令已中止"), started, tty, undefined, 'terminated')
     }
 
     const candidates = resolveLocalShellCandidates(
@@ -137,7 +138,7 @@ export class LocalShellManager extends ShellSessionManager {
       command
     )
     if (candidates.length === 0) {
-      return execStartFailure('未找到可用的本地 Shell', started, tty)
+      return execStartFailure(translate("未找到可用的本地 Shell"), started, tty)
     }
     const id = `local-exec-${randomUUID().slice(0, 8)}`
     const now = Date.now()
@@ -172,7 +173,7 @@ export class LocalShellManager extends ShellSessionManager {
     }
     if (startError || (!ptyProcess && !childProcess)) {
       return execStartFailure(
-        errorMessage(startError ?? new Error('未找到可用的本地 Shell')),
+        errorMessage(startError ?? new Error(translate("未找到可用的本地 Shell"))),
         started,
         tty
       )
@@ -237,7 +238,7 @@ export class LocalShellManager extends ShellSessionManager {
       'interactive'
     )
     if (candidates.length === 0) {
-      throw new Error('未找到可用的本地 Shell')
+      throw new Error(translate("未找到可用的本地 Shell"))
     }
     let ptyProcess: pty.IPty | null = null
     let startError: unknown = null
@@ -251,7 +252,7 @@ export class LocalShellManager extends ShellSessionManager {
       }
     }
     if (!ptyProcess) {
-      throw startError instanceof Error ? startError : new Error('无法启动本地 Shell')
+      throw startError instanceof Error ? startError : new Error(translate("无法启动本地 Shell"))
     }
 
     const buffer = new ShellSessionBuffer(1_000_000, 0)
@@ -261,7 +262,7 @@ export class LocalShellManager extends ShellSessionManager {
     const input = new ShellInput((text) => ptyProcess.write(text), { tty: true })
     ptyProcess.onData((data) => buffer.append(data))
     ptyProcess.onExit(({ exitCode }) => {
-      buffer.append(`\r\n[本地 Shell 已退出，退出码 ${exitCode}]\r\n`)
+      buffer.append(translate("\r\n[本地 Shell 已退出，退出码 {0}]\r\n", { 0: exitCode }))
       input.close()
       buffer.markClosed()
     })
@@ -271,7 +272,7 @@ export class LocalShellManager extends ShellSessionManager {
       kind: 'local',
       hostId: '',
       hostAlias: '本机',
-      label: `本地 · ${cwd}`,
+      label: translate("本地 · {0}", { 0: cwd }),
       cwd,
       createdAt,
       writeInput: (data) => input.write(data),

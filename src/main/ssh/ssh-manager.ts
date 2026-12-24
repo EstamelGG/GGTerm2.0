@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { createHash, randomUUID } from 'node:crypto'
 import fs from 'node:fs'
 import { promises as fsp } from 'node:fs'
@@ -191,7 +192,7 @@ export function isRetryableSshConnectError(error: unknown): boolean {
 }
 
 function hopEndpoint(hop: TestConnectionHopInput): string {
-  return `${hop.hostname.trim() || '未填'}:${hop.port}`
+  return `${hop.hostname.trim() || translate("未填")}:${hop.port}`
 }
 
 function applySecretOverrideToHop(
@@ -219,7 +220,7 @@ function connectFailureForHop(params: {
 }): SshFailureDetail {
   return createSshFailure({
     ...(params.timeout
-      ? { code: 'timeout' as const, reason: '连接超时', retryable: true }
+      ? { code: 'timeout' as const, reason: translate("连接超时"), retryable: true }
       : { error: params.error }),
     stage: params.role === 'hop' ? 'hop_connect' : 'target_connect',
     endpoint: hopEndpoint(params.hop),
@@ -246,7 +247,7 @@ function forwardFailureForHop(params: {
 }): SshFailureDetail {
   return createSshFailure({
     ...(params.timeout
-      ? { code: 'timeout' as const, reason: '连接超时', retryable: true }
+      ? { code: 'timeout' as const, reason: translate("连接超时"), retryable: true }
       : { error: params.error }),
     stage: params.role === 'hop' ? 'hop_forward' : 'target_forward',
     hopCount: params.hopCount,
@@ -575,7 +576,7 @@ export class SshManager extends ShellSessionManager {
         } catch {
           // Ignore stream cleanup errors on timeout.
         }
-        finish({ ok: false, error: `指标采样超时（>${Math.round(timeoutMs / 1000)}s）` }, true)
+        finish({ ok: false, error: translate("指标采样超时（>{0}s）", { 0: Math.round(timeoutMs / 1000) }) }, true)
       }, timeoutMs)
 
       lease.targetClient.exec(command, {}, (error, stream) => {
@@ -613,7 +614,7 @@ export class SshManager extends ShellSessionManager {
       : command
 
     if (options.abortSignal?.aborted) {
-      return execStartFailure('命令已中止', started, tty, host, 'terminated')
+      return execStartFailure(translate("命令已中止"), started, tty, host, 'terminated')
     }
 
     const acquired = await this.acquirePooledChain(host, options, connectTimeout)
@@ -722,7 +723,7 @@ export class SshManager extends ShellSessionManager {
     const attempts = buildSshConnectAttemptTimeouts(totalTimeoutMs)
     let lastFailure = createSshFailure({
       code: 'timeout',
-      reason: '连接超时',
+      reason: translate("连接超时"),
       retryable: true,
       stage: 'target_connect',
       hostAlias: host.alias
@@ -740,7 +741,7 @@ export class SshManager extends ShellSessionManager {
         const message = formatSshFailure(result.failure)
         return {
           ok: false,
-          error: index > 0 ? `${message}（已重试 ${index} 次）` : message,
+          error: index > 0 ? translate("{0}（已重试 {1} 次）", { 0: message, 1: index }) : message,
           failure: result.failure
         }
       }
@@ -760,7 +761,7 @@ export class SshManager extends ShellSessionManager {
     if (opts.addressId && !getHostAddresses(host).some((item) => item.id === opts.addressId)) {
       const failure = createSshFailure({
         code: 'config_invalid',
-        reason: `地址不存在：${opts.addressId}`,
+        reason: translate("地址不存在：{0}", { 0: opts.addressId }),
         stage: 'config',
         retryable: false,
         hostAlias: host.alias
@@ -770,7 +771,7 @@ export class SshManager extends ShellSessionManager {
     if (opts.accountId && !getHostAccounts(host).some((item) => item.id === opts.accountId)) {
       const failure = createSshFailure({
         code: 'config_invalid',
-        reason: `账号不存在：${opts.accountId}`,
+        reason: translate("账号不存在：{0}", { 0: opts.accountId }),
         stage: 'config',
         retryable: false,
         hostAlias: host.alias
@@ -783,7 +784,7 @@ export class SshManager extends ShellSessionManager {
     ) {
       const failure = createSshFailure({
         code: 'config_invalid',
-        reason: `跳板链不存在：${opts.jumpChainId}`,
+        reason: translate("跳板链不存在：{0}", { 0: opts.jumpChainId }),
         stage: 'config',
         retryable: false,
         hostAlias: host.alias
@@ -805,7 +806,7 @@ export class SshManager extends ShellSessionManager {
     if (missingHopIds.length > 0) {
       const failure = createSshFailure({
         code: 'hop_missing',
-        reason: `跳板链所需的跳板主机不存在：${missingHopIds.join('、')}`,
+        reason: translate("跳板链所需的跳板主机不存在：{0}", { 0: missingHopIds.join(translate("、")) }),
         stage: 'config',
         retryable: false
       })
@@ -918,7 +919,7 @@ export class SshManager extends ShellSessionManager {
           hopIndex: index,
           hopCount,
           hostAlias: host.alias,
-          reason: built.error ?? '配置无效'
+          reason: built.error ?? translate("配置无效")
         })
         return { ok: false, error: formatSshFailure(failure), failure }
       }
@@ -946,7 +947,7 @@ export class SshManager extends ShellSessionManager {
       cleanup()
       const failure = createSshFailure({
         code: 'unknown',
-        reason: '未能建立目标主机连接',
+        reason: translate("未能建立目标主机连接"),
         stage: 'target_connect',
         retryable: false,
         hostAlias: host.alias
@@ -968,13 +969,13 @@ export class SshManager extends ShellSessionManager {
     sock?: Duplex
   ): { config?: ConnectConfig; error?: string } {
     if (!hop.hostname.trim()) {
-      return { error: '地址为空' }
+      return { error: translate("地址为空") }
     }
     if (!Number.isInteger(hop.port) || hop.port < 1 || hop.port > 65535) {
-      return { error: '端口无效' }
+      return { error: translate("端口无效") }
     }
     if (!hop.username.trim()) {
-      return { error: '用户名为空' }
+      return { error: translate("用户名为空") }
     }
 
     const config: ConnectConfig = {
@@ -991,7 +992,7 @@ export class SshManager extends ShellSessionManager {
       config.password = hop.password ?? ''
     } else if (hop.privateKey?.trim()) {
       const normalized = normalizePrivateKeyMaterial(hop.privateKey)
-      if (!normalized) return { error: '私钥为空' }
+      if (!normalized) return { error: translate("私钥为空") }
       config.privateKey = Buffer.from(normalized, 'utf8')
     } else if (hop.privateKeyPath?.trim()) {
       try {
@@ -1001,7 +1002,7 @@ export class SshManager extends ShellSessionManager {
           'utf8'
         )
       } catch {
-        return { error: '私钥读取失败' }
+        return { error: translate("私钥读取失败") }
       }
     } else if (hop.password) {
       config.password = hop.password
@@ -1013,11 +1014,11 @@ export class SshManager extends ShellSessionManager {
         : fs.existsSync(fallbackKey)
           ? fallbackKey
           : ''
-      if (!keyPath) return { error: '未指定私钥' }
+      if (!keyPath) return { error: translate("未指定私钥") }
       try {
         config.privateKey = fs.readFileSync(keyPath)
       } catch {
-        return { error: '私钥读取失败' }
+        return { error: translate("私钥读取失败") }
       }
     }
 
@@ -1037,7 +1038,7 @@ export class SshManager extends ShellSessionManager {
         if (settled) return
         settled = true
         client.end()
-        reject(new Error('连接超时'))
+        reject(new Error(translate("连接超时")))
       }, timeoutMs)
 
       if (config.tryKeyboard && keyboardPassword) {
@@ -1090,7 +1091,7 @@ export class SshManager extends ShellSessionManager {
       const timer = setTimeout(() => {
         if (settled) return
         settled = true
-        reject(new Error('连接超时'))
+        reject(new Error(translate("连接超时")))
       }, Math.max(1, timeoutMs))
       timer.unref?.()
       client.forwardOut('127.0.0.1', 0, dstHost, dstPort, (error, stream) => {
@@ -1143,13 +1144,13 @@ export class SshManager extends ShellSessionManager {
       sftp = await withTimeout(
         this.getSftp(acquired.lease.targetClient),
         15_000,
-        '打开 SFTP 会话超时'
+        translate("打开 SFTP 会话超时")
       )
       const operationTimeoutMs = Math.max(
         1_000,
         Math.min(600_000, Math.round(opts.operationTimeoutMs ?? 300_000))
       )
-      const value = await withTimeout(operation(sftp), operationTimeoutMs, 'SFTP 操作超时')
+      const value = await withTimeout(operation(sftp), operationTimeoutMs, translate("SFTP 操作超时"))
       return { ok: true, value }
     } catch (error) {
       failed = true
@@ -1250,7 +1251,7 @@ export class SshManager extends ShellSessionManager {
     opts: SshSftpOptions & { maxBytes?: number } = {}
   ): Promise<SshSftpReadResult> {
     const targetPath = remotePath.trim()
-    if (!targetPath) return { ok: false, path: targetPath, error: '远程路径不能为空' }
+    if (!targetPath) return { ok: false, path: targetPath, error: translate("远程路径不能为空") }
     const maxBytes = Math.max(
       1024,
       Math.min(MAX_SFTP_READ_BYTES, opts.maxBytes ?? 2 * 1024 * 1024)
@@ -1266,12 +1267,12 @@ export class SshManager extends ShellSessionManager {
         }
       )
       if (stats.isDirectory()) {
-        throw new SftpReadError('directory', '目标是目录，无法作为文件读取')
+        throw new SftpReadError('directory', translate("目标是目录，无法作为文件读取"))
       }
       if (stats.size > maxBytes) {
         throw new SftpReadError(
           'too-large',
-          `文件大小 ${stats.size} 字节超过读取上限 ${maxBytes} 字节，请使用 exec_command 读取片段或先下载`
+          translate("文件大小 {0} 字节超过读取上限 {1} 字节，请使用 exec_command 读取片段或先下载", { 0: stats.size, 1: maxBytes })
         )
       }
       const buffer = await new Promise<Buffer>((resolve, reject) => {
@@ -1313,7 +1314,7 @@ export class SshManager extends ShellSessionManager {
     opts: SshSftpOptions = {}
   ): Promise<SshSftpWriteResult> {
     const targetPath = remotePath.trim()
-    if (!targetPath) return { ok: false, path: targetPath, error: '远程路径不能为空' }
+    if (!targetPath) return { ok: false, path: targetPath, error: translate("远程路径不能为空") }
     const data = Buffer.from(content, encoding === 'base64' ? 'base64' : 'utf8')
     const result = await this.withSftp(host, opts, async (sftp) => {
       await new Promise<void>((resolve, reject) => {
@@ -1344,7 +1345,7 @@ export class SshManager extends ShellSessionManager {
     const resolvedLocal = expandHomePath(localPath.trim())
     const targetRemote = remotePath.trim()
     if (!resolvedLocal || !targetRemote) {
-      return { ok: false, localPath: resolvedLocal, remotePath: targetRemote, error: '路径不能为空' }
+      return { ok: false, localPath: resolvedLocal, remotePath: targetRemote, error: translate("路径不能为空") }
     }
     let size = 0
     try {
@@ -1354,7 +1355,7 @@ export class SshManager extends ShellSessionManager {
         ok: false,
         localPath: resolvedLocal,
         remotePath: targetRemote,
-        error: `本地文件不可用：${this.formatSshError(error)}`
+        error: translate("本地文件不可用：{0}", { 0: this.formatSshError(error) })
       }
     }
 
@@ -1379,7 +1380,7 @@ export class SshManager extends ShellSessionManager {
     const targetRemote = remotePath.trim()
     const resolvedLocal = path.resolve(expandHomePath(localPath.trim()))
     if (!targetRemote || !localPath.trim()) {
-      return { ok: false, localPath: resolvedLocal, remotePath: targetRemote, error: '路径不能为空' }
+      return { ok: false, localPath: resolvedLocal, remotePath: targetRemote, error: translate("路径不能为空") }
     }
 
     const result = await this.withSftp(host, opts, async (sftp) => {
@@ -1402,7 +1403,7 @@ export class SshManager extends ShellSessionManager {
     opts: SshSftpOptions = {}
   ): Promise<SshSftpWriteResult> {
     const targetPath = remotePath.trim()
-    if (!targetPath) return { ok: false, path: targetPath, error: '远程路径不能为空' }
+    if (!targetPath) return { ok: false, path: targetPath, error: translate("远程路径不能为空") }
 
     const result = await this.withSftp(host, opts, async (sftp) => {
       const create = (pathValue: string) =>
@@ -1453,7 +1454,7 @@ export class SshManager extends ShellSessionManager {
   ): Promise<SshSftpWriteResult> {
     const targetPath = remotePath.trim()
     if (!targetPath || targetPath === '/' || targetPath === '.') {
-      return { ok: false, path: targetPath, error: '拒绝删除空的根路径' }
+      return { ok: false, path: targetPath, error: translate("拒绝删除空的根路径") }
     }
     const result = await this.withSftp(host, opts, async (sftp) => {
       const removeOne = async (value: string): Promise<void> => {
@@ -1529,7 +1530,7 @@ export class SshManager extends ShellSessionManager {
         ok: false,
         fromPath: sourcePath,
         toPath: targetPath,
-        error: '远程源路径和目标路径不能为空或根路径'
+        error: translate("远程源路径和目标路径不能为空或根路径")
       }
     }
     if (sourcePath === targetPath) {
@@ -1581,7 +1582,7 @@ export class SshManager extends ShellSessionManager {
           })
         }),
         Math.max(1_000, Math.min(15_000, timeoutMs)),
-        '打开远程 Shell 超时'
+        translate("打开远程 Shell 超时")
       )
     } catch (error) {
       lease.invalidate()
@@ -1602,7 +1603,7 @@ export class SshManager extends ShellSessionManager {
     }
 
     const onClientError = (error: Error) => {
-      buffer.append(`\n[SSH 会话错误] ${error.message}\n`)
+      buffer.append(translate("\n[SSH 会话错误] {0}\n", { 0: error.message }))
       input.close()
       buffer.markClosed()
       cleanup(true)
@@ -1613,7 +1614,7 @@ export class SshManager extends ShellSessionManager {
     stream.setEncoding('utf8').on('data', (chunk: string) => buffer.append(chunk))
     stream.stderr?.setEncoding('utf8').on('data', (chunk: string) => buffer.append(chunk))
     stream.on('close', () => {
-      buffer.append('\n[远程 Shell 会话已关闭]\n')
+      buffer.append(translate("\n[远程 Shell 会话已关闭]\n"))
       input.close()
       buffer.markClosed()
       targetClient.removeListener('error', onClientError)
@@ -1622,7 +1623,7 @@ export class SshManager extends ShellSessionManager {
 
     const measureLatency = (): Promise<number> => {
       if (cleaned || buffer.isClosed()) {
-        return Promise.reject(new Error('Shell 会话已断开'))
+        return Promise.reject(new Error(translate("Shell 会话已断开")))
       }
       if (latencyProbe) return latencyProbe
       latencyProbe = new Promise<number>((resolve, reject) => {
@@ -1645,7 +1646,7 @@ export class SshManager extends ShellSessionManager {
           }
           resolve(Math.max(0, Math.round(performance.now() - startedAt)))
         }
-        timeout = setTimeout(() => settle(new Error('延时探测超时')), 4_000)
+        timeout = setTimeout(() => settle(new Error(translate("延时探测超时"))), 4_000)
         try {
           targetClient.exec('true', (error, channel) => {
             if (settled) {
@@ -1676,7 +1677,7 @@ export class SshManager extends ShellSessionManager {
       kind: 'remote',
       hostId: host.id,
       hostAlias: host.alias,
-      label: `${host.alias} · 交互 Shell`,
+      label: translate("{0} · 交互 Shell", { 0: host.alias }),
       createdAt,
       writeInput: (data) => input.write(data),
       readRaw: (waitMs, maxChars) => buffer.readRaw(waitMs, maxChars),
@@ -1773,8 +1774,8 @@ export class SshManager extends ShellSessionManager {
           totalMs,
           summary:
             index > 0
-              ? `连通 · ${totalMs}ms（第 ${index + 1} 次尝试）`
-              : `连通 · ${totalMs}ms`
+              ? translate("连通 · {0}ms（第 {1} 次尝试）", { 0: totalMs, 1: index + 1 })
+              : translate("连通 · {0}ms", { 0: totalMs })
         }
       }
       const lastStep = result.steps.at(-1)
@@ -1785,7 +1786,7 @@ export class SshManager extends ShellSessionManager {
         return {
           ...result,
           totalMs,
-          summary: index > 0 ? `${result.summary}（已重试 ${index} 次）` : result.summary
+          summary: index > 0 ? translate("{0}（已重试 {1} 次）", { 0: result.summary, 1: index }) : result.summary
         }
       }
     }
@@ -1793,7 +1794,7 @@ export class SshManager extends ShellSessionManager {
       ok: false,
       totalMs: Date.now() - startedAt,
       steps: [],
-      summary: '连接失败'
+      summary: translate("连接失败")
     }
   }
 
@@ -1928,7 +1929,7 @@ export class SshManager extends ShellSessionManager {
               hopIndex: i,
               hopCount,
               hostAlias: input.target.alias,
-              reason: built.error ?? '配置无效'
+              reason: built.error ?? translate("配置无效")
             })
           )
         }
@@ -1971,7 +1972,7 @@ export class SshManager extends ShellSessionManager {
         ok: true,
         totalMs,
         steps,
-        summary: `连通 · ${totalMs}ms`
+        summary: translate("连通 · {0}ms", { 0: totalMs })
       }
     } finally {
       for (let i = openedClients.length - 1; i >= 0; i -= 1) {

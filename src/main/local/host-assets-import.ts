@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { extname, resolve } from 'node:path'
@@ -92,27 +93,27 @@ function isValidTimestamp(value: unknown): value is number {
 
 function decodeBase64Field(value: unknown, maxLength: number): Buffer {
   if (typeof value !== 'string' || value.length === 0 || value.length > maxLength) {
-    throw new Error('加密资产文件内容格式无效')
+    throw new Error(translate("加密资产文件内容格式无效"))
   }
   if (!/^[A-Za-z0-9+/]+={0,2}$/.test(value) || value.length % 4 !== 0) {
-    throw new Error('加密资产文件内容格式无效')
+    throw new Error(translate("加密资产文件内容格式无效"))
   }
   return Buffer.from(value, 'base64')
 }
 
 export function parseEncryptedHostAssetsEnvelope(raw: unknown): EncryptedHostAssetsFile {
-  if (!isRecord(raw)) throw new Error('加密资产文件内容格式无效')
+  if (!isRecord(raw)) throw new Error(translate("加密资产文件内容格式无效"))
   if (raw.format !== HOST_ASSETS_EXPORT_FORMAT) {
-    throw new Error('不是 GGTerm2 导出的加密资产文件')
+    throw new Error(translate("不是 GGTerm2 导出的加密资产文件"))
   }
   if (raw.version !== HOST_ASSETS_EXPORT_VERSION) {
-    throw new Error(`不支持的加密资产文件版本：${String(raw.version)}`)
+    throw new Error(translate("不支持的加密资产文件版本：{0}", { 0: String(raw.version) }))
   }
   if (raw.algorithm !== 'aes-256-gcm') {
-    throw new Error('不支持的加密算法')
+    throw new Error(translate("不支持的加密算法"))
   }
   if (!isRecord(raw.kdf) || raw.kdf.name !== 'scrypt') {
-    throw new Error('不支持的加密算法')
+    throw new Error(translate("不支持的加密算法"))
   }
   const { N, r, p, salt } = raw.kdf
   if (
@@ -130,19 +131,19 @@ export function parseEncryptedHostAssetsEnvelope(raw: unknown): EncryptedHostAss
     p < 1 ||
     p > 16
   ) {
-    throw new Error('加密资产文件参数无效')
+    throw new Error(translate("加密资产文件参数无效"))
   }
   const saltBytes = decodeBase64Field(salt, 4096)
-  if (saltBytes.length < 8) throw new Error('加密资产文件内容格式无效')
+  if (saltBytes.length < 8) throw new Error(translate("加密资产文件内容格式无效"))
   const ivBytes = decodeBase64Field(raw.iv, 4096)
-  if (ivBytes.length !== 12) throw new Error('加密资产文件内容格式无效')
+  if (ivBytes.length !== 12) throw new Error(translate("加密资产文件内容格式无效"))
   const authTagBytes = decodeBase64Field(raw.authTag, 4096)
-  if (authTagBytes.length !== 16) throw new Error('加密资产文件内容格式无效')
+  if (authTagBytes.length !== 16) throw new Error(translate("加密资产文件内容格式无效"))
   const ciphertextBytes = decodeBase64Field(
     raw.ciphertext,
     Math.ceil((HOST_ASSETS_IMPORT_MAX_BYTES * 4) / 3) + 16
   )
-  if (ciphertextBytes.length === 0) throw new Error('加密资产文件内容格式无效')
+  if (ciphertextBytes.length === 0) throw new Error(translate("加密资产文件内容格式无效"))
   return raw as unknown as EncryptedHostAssetsFile
 }
 
@@ -176,7 +177,7 @@ function normalizeFolders(
     }
     let name = readTrimmedString(item.name)
     if (!name) {
-      name = '未命名目录'
+      name = translate("未命名目录")
       unnamed += 1
     }
     const rawParentId = item.parentId
@@ -248,18 +249,18 @@ function normalizeFolders(
     }
   }
 
-  if (skipped > 0) warnings.push(`有 ${skipped} 个目录条目格式无效或缺少 id，已跳过`)
-  if (duplicateIds > 0) warnings.push(`有 ${duplicateIds} 个目录 id 重复，已跳过后续条目`)
-  if (unnamed > 0) warnings.push(`有 ${unnamed} 个目录名称为空，已使用默认名称`)
+  if (skipped > 0) warnings.push(translate("有 {0} 个目录条目格式无效或缺少 id，已跳过", { 0: skipped }))
+  if (duplicateIds > 0) warnings.push(translate("有 {0} 个目录 id 重复，已跳过后续条目", { 0: duplicateIds }))
+  if (unnamed > 0) warnings.push(translate("有 {0} 个目录名称为空，已使用默认名称", { 0: unnamed }))
   if (invalidParent > 0) {
-    warnings.push(`有 ${invalidParent} 个目录引用的父目录无效或不存在，已调整为根目录`)
+    warnings.push(translate("有 {0} 个目录引用的父目录无效或不存在，已调整为根目录", { 0: invalidParent }))
   }
   if (selfParent > 0) {
-    warnings.push(`有 ${selfParent} 个目录将自身设为父目录，已调整为根目录`)
+    warnings.push(translate("有 {0} 个目录将自身设为父目录，已调整为根目录", { 0: selfParent }))
   }
-  if (cycles > 0) warnings.push(`检测到 ${cycles} 处目录父级循环，已断环并调整为根目录`)
+  if (cycles > 0) warnings.push(translate("检测到 {0} 处目录父级循环，已断环并调整为根目录", { 0: cycles }))
   if (timestampFallback > 0) {
-    warnings.push(`有 ${timestampFallback} 个目录的创建或更新时间无效，已使用当前时间`)
+    warnings.push(translate("有 {0} 个目录的创建或更新时间无效，已使用当前时间", { 0: timestampFallback }))
   }
   return ordered
 }
@@ -412,7 +413,7 @@ function normalizeJumpChains(
     let id = readId(item.id) ?? randomUUID()
     if (usedIds.has(id)) id = randomUUID()
     usedIds.add(id)
-    const name = readTrimmedString(item.name) || `跳板链 ${jumpChains.length + 1}`
+    const name = readTrimmedString(item.name) || translate("跳板链 {0}", { 0: jumpChains.length + 1 })
     jumpChains.push({
       id,
       name,
@@ -551,43 +552,43 @@ function normalizeHosts(
     })
   }
 
-  if (skipped > 0) warnings.push(`有 ${skipped} 台主机条目格式无效或缺少 id，已跳过`)
-  if (duplicateIds > 0) warnings.push(`有 ${duplicateIds} 台主机 id 重复，已跳过后续条目`)
+  if (skipped > 0) warnings.push(translate("有 {0} 台主机条目格式无效或缺少 id，已跳过", { 0: skipped }))
+  if (duplicateIds > 0) warnings.push(translate("有 {0} 台主机 id 重复，已跳过后续条目", { 0: duplicateIds }))
   if (missingHostname > 0) {
-    warnings.push(`有 ${missingHostname} 台主机缺少有效地址，已跳过`)
+    warnings.push(translate("有 {0} 台主机缺少有效地址，已跳过", { 0: missingHostname }))
   }
   if (aliasFallback > 0) {
-    warnings.push(`有 ${aliasFallback} 台主机名称为空，已使用主机地址作为名称`)
+    warnings.push(translate("有 {0} 台主机名称为空，已使用主机地址作为名称", { 0: aliasFallback }))
   }
-  if (portFallback > 0) warnings.push(`有 ${portFallback} 台主机的端口无效，已回退为 22`)
+  if (portFallback > 0) warnings.push(translate("有 {0} 台主机的端口无效，已回退为 22", { 0: portFallback }))
   if (usernameFallback > 0) {
-    warnings.push(`有 ${usernameFallback} 台主机的用户名为空，已回退为 root`)
+    warnings.push(translate("有 {0} 台主机的用户名为空，已回退为 root", { 0: usernameFallback }))
   }
   if (invalidFolderRef > 0) {
-    warnings.push(`有 ${invalidFolderRef} 台主机引用的目录不存在，已归入未分组`)
+    warnings.push(translate("有 {0} 台主机引用的目录不存在，已归入未分组", { 0: invalidFolderRef }))
   }
   if (invalidAuth > 0) {
-    warnings.push(`有 ${invalidAuth} 台主机的认证方式无效，已回退为 password`)
+    warnings.push(translate("有 {0} 台主机的认证方式无效，已回退为 password", { 0: invalidAuth }))
   }
   if (timestampFallback > 0) {
-    warnings.push(`有 ${timestampFallback} 台主机的创建或更新时间无效，已使用当前时间`)
+    warnings.push(translate("有 {0} 台主机的创建或更新时间无效，已使用当前时间", { 0: timestampFallback }))
   }
   if (truncatedNotes > 0) {
     warnings.push(
-      `有 ${truncatedNotes} 台主机的备注超过 ${HOST_NOTES_MAX_LENGTH} 字，已截断`
+      translate("有 {0} 台主机的备注超过 {1} 字，已截断", { 0: truncatedNotes, 1: HOST_NOTES_MAX_LENGTH })
     )
   }
   if (skippedAccounts > 0) {
-    warnings.push(`有 ${skippedAccounts} 个账号条目格式无效，已忽略`)
+    warnings.push(translate("有 {0} 个账号条目格式无效，已忽略", { 0: skippedAccounts }))
   }
   if (skippedAddresses > 0) {
-    warnings.push(`有 ${skippedAddresses} 个地址条目格式无效，已忽略`)
+    warnings.push(translate("有 {0} 个地址条目格式无效，已忽略", { 0: skippedAddresses }))
   }
   if (skippedChains > 0) {
-    warnings.push(`有 ${skippedChains} 条跳板链无效或缺少可用跳板主机，已忽略`)
+    warnings.push(translate("有 {0} 条跳板链无效或缺少可用跳板主机，已忽略", { 0: skippedChains }))
   }
   if (invalidHopRefs > 0) {
-    warnings.push(`有 ${invalidHopRefs} 个跳板引用无效、重复或指向主机自身，已忽略`)
+    warnings.push(translate("有 {0} 个跳板引用无效、重复或指向主机自身，已忽略", { 0: invalidHopRefs }))
   }
   return hosts
 }
@@ -623,7 +624,7 @@ function normalizeProjects(
     seenIds.add(id)
     let name = readTrimmedString(item.name)
     if (!name) {
-      name = '未命名项目'
+      name = translate("未命名项目")
       unnamed += 1
     }
     const projectHostIds: string[] = []
@@ -677,32 +678,32 @@ function normalizeProjects(
     })
   }
 
-  if (skipped > 0) warnings.push(`有 ${skipped} 个项目条目格式无效或缺少 id，已跳过`)
-  if (duplicateIds > 0) warnings.push(`有 ${duplicateIds} 个项目 id 重复，已跳过后续条目`)
-  if (unnamed > 0) warnings.push(`有 ${unnamed} 个项目名称为空，已使用默认名称`)
+  if (skipped > 0) warnings.push(translate("有 {0} 个项目条目格式无效或缺少 id，已跳过", { 0: skipped }))
+  if (duplicateIds > 0) warnings.push(translate("有 {0} 个项目 id 重复，已跳过后续条目", { 0: duplicateIds }))
+  if (unnamed > 0) warnings.push(translate("有 {0} 个项目名称为空，已使用默认名称", { 0: unnamed }))
   if (missingHostRefs > 0) {
-    warnings.push(`有 ${missingHostRefs} 个项目的关联主机不存在或重复，已忽略`)
+    warnings.push(translate("有 {0} 个项目的关联主机不存在或重复，已忽略", { 0: missingHostRefs }))
   }
   if (timestampFallback > 0) {
-    warnings.push(`有 ${timestampFallback} 个项目的创建或更新时间无效，已使用当前时间`)
+    warnings.push(translate("有 {0} 个项目的创建或更新时间无效，已使用当前时间", { 0: timestampFallback }))
   }
   return projects
 }
 
 export function parseHostAssetsExportPayload(raw: unknown): HostAssetsImportFileResult {
-  if (!isRecord(raw)) throw new Error('加密资产数据内容格式无效')
+  if (!isRecord(raw)) throw new Error(translate("加密资产数据内容格式无效"))
   if (typeof raw.formatVersion !== 'number' || !Number.isInteger(raw.formatVersion)) {
-    throw new Error('加密资产数据版本无效')
+    throw new Error(translate("加密资产数据版本无效"))
   }
   if (raw.formatVersion !== HOST_ASSETS_EXPORT_VERSION) {
-    throw new Error(`不支持的资产数据版本：${String(raw.formatVersion)}`)
+    throw new Error(translate("不支持的资产数据版本：{0}", { 0: String(raw.formatVersion) }))
   }
   if (
     !Array.isArray(raw.folders) ||
     !Array.isArray(raw.hosts) ||
     !Array.isArray(raw.projects)
   ) {
-    throw new Error('加密资产数据结构无效')
+    throw new Error(translate("加密资产数据结构无效"))
   }
   const warnings: string[] = []
   const now = Date.now()
@@ -729,40 +730,38 @@ export function readEncryptedHostAssetsFile(
   password: string,
   options: { maxBytes?: number } = {}
 ): HostAssetsImportFileResult {
-  if (!password) throw new Error('请输入文件密码')
+  if (!password) throw new Error(translate("请输入文件密码"))
   if (extname(filePath).toLowerCase() !== HOST_ASSETS_IMPORT_EXTENSION) {
-    throw new Error('仅支持导入 .ggterm 加密资产文件')
+    throw new Error(translate("仅支持导入 .ggterm 加密资产文件"))
   }
   const maxBytes = options.maxBytes ?? HOST_ASSETS_IMPORT_MAX_BYTES
   let stats: ReturnType<typeof statSync>
   try {
     stats = statSync(filePath)
   } catch {
-    throw new Error('无法读取加密资产文件')
+    throw new Error(translate("无法读取加密资产文件"))
   }
-  if (!stats.isFile()) throw new Error('加密资产文件路径不是文件')
-  if (stats.size > maxBytes) throw new Error('加密资产文件超过大小限制')
+  if (!stats.isFile()) throw new Error(translate("加密资产文件路径不是文件"))
+  if (stats.size > maxBytes) throw new Error(translate("加密资产文件超过大小限制"))
 
   let text: string
   try {
     text = readFileSync(filePath, 'utf8')
   } catch {
-    throw new Error('无法读取加密资产文件')
+    throw new Error(translate("无法读取加密资产文件"))
   }
   let raw: unknown
   try {
     raw = JSON.parse(text)
   } catch {
-    throw new Error('加密资产文件不是有效的 JSON')
+    throw new Error(translate("加密资产文件不是有效的 JSON"))
   }
   const envelope = parseEncryptedHostAssetsEnvelope(raw)
   let decrypted: unknown
   try {
     decrypted = decryptHostAssetsFile(envelope, password)
-  } catch (error) {
-    const message = error instanceof Error ? error.message : ''
-    if (message.startsWith('不支持')) throw error
-    throw new Error('密码错误或加密文件已损坏')
+  } catch {
+    throw new Error(translate("密码错误或加密文件已损坏"))
   }
   return parseHostAssetsExportPayload(decrypted)
 }

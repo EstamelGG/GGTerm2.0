@@ -16,6 +16,11 @@ export type {
 } from './browser-credentials'
 import type { SshFailureDetail } from './ssh-errors'
 import type {
+  AppUpdateCheckOptions,
+  AppUpdateInstallResult,
+  AppUpdateState
+} from './update'
+import type {
   AppSettings,
   ApprovalPolicy,
   AuditLogEntry,
@@ -61,6 +66,11 @@ import type {
 export const IPC_CHANNELS = {
   APP_BOOTSTRAP: 'ggterm:app:bootstrap',
   APP_MENU_ACTION: 'ggterm:app:menu-action',
+  APP_UPDATE_GET_STATE: 'ggterm:app-update:get-state',
+  APP_UPDATE_CHECK: 'ggterm:app-update:check',
+  APP_UPDATE_DOWNLOAD: 'ggterm:app-update:download',
+  APP_UPDATE_INSTALL: 'ggterm:app-update:install',
+  APP_UPDATE_STATE: 'ggterm:app-update:state',
   CONTEXT_USAGE_GET: 'ggterm:context:usage-get',
   SETTINGS_UPDATE: 'ggterm:settings:update',
   SETTINGS_GET_API_KEY: 'ggterm:settings:get-api-key',
@@ -751,6 +761,7 @@ export type AppMenuAction =
   | 'new-chat'
   | 'new-project'
   | 'open-settings'
+  | 'check-updates'
   | 'toggle-sidebar'
   | 'toggle-drawer'
   | 'toggle-theme'
@@ -785,6 +796,11 @@ export interface GetStoredApiKeyResult {
 export interface GGTermBridgeAPI {
   bootstrap: () => Promise<BootstrapPayload>
   onAppMenuAction: (listener: (action: AppMenuAction) => void) => () => void
+  getAppUpdateState: () => Promise<AppUpdateState>
+  onAppUpdateState: (listener: (state: AppUpdateState) => void) => () => void
+  checkForAppUpdate: (options?: AppUpdateCheckOptions) => Promise<AppUpdateState>
+  downloadAppUpdate: () => Promise<AppUpdateState>
+  installAppUpdate: () => Promise<AppUpdateInstallResult>
   getContextUsageProfile: (query: ContextUsageQuery) => Promise<ContextUsageProfile>
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) => Promise<AppSettings>
   getStoredApiKey: () => Promise<GetStoredApiKeyResult>

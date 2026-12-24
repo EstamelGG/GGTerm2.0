@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useRef, useState } from 'react'
 import { CircleAlert } from 'lucide-react'
 import type { SubAgentStep } from '@shared/types'
@@ -75,20 +76,20 @@ export function SubAgentStepTrace({
     status !== 'completed' || backgroundRunning || hasNonZeroExit
   const statusFailed = status === 'failed' || status === 'rejected'
   const statusLabel = waitingApproval
-    ? '等待审批'
+    ? translate("等待审批")
     : status === 'running'
-      ? '执行中'
+      ? translate("执行中")
       : status === 'rejected'
-        ? '已拒绝'
+        ? translate("已拒绝")
         : status === 'cancelled'
-          ? '已停止'
+          ? translate("已停止")
           : status === 'failed'
             ? typeof exitCode === 'number'
-              ? `失败 · exit ${exitCode}`
-              : '失败'
+              ? translate("失败 · exit {0}", { 0: exitCode })
+              : translate("失败")
             : backgroundRunning
-              ? '后台运行中'
-              : `已结束 · exit ${exitCode ?? '未知'}`
+              ? translate("后台运行中")
+              : translate("已结束 · exit {0}", { 0: exitCode ?? translate("未知") })
 
   useEffect(
     () => () => {
@@ -131,7 +132,7 @@ export function SubAgentStepTrace({
             <button
               type="button"
               onClick={() => onOpenAuditDrawer(part.hostId)}
-              title="查看 Agent 命令记录"
+              title={translate("查看 Agent 命令记录")}
               className="rounded transition-colors hover:text-[var(--ink-primary)]"
             >
               {statusLabel}
@@ -157,16 +158,14 @@ export function SubAgentStepTrace({
         </p>
       )}
 
-      <section aria-label="执行命令" className="group">
+      <section aria-label={translate("执行命令")} className="group">
         <div className="mb-1.5 flex h-5 items-center justify-between gap-2">
-          <span className="text-[10.5px] font-medium text-[var(--ink-secondary)]">
-            命令
-          </span>
+          <span className="text-[10.5px] font-medium text-[var(--ink-secondary)]">{translate("命令")}</span>
           <button
             type="button"
             onClick={() => handleCopy('command', part.command)}
-            aria-label={copiedField === 'command' ? '已复制命令' : '复制命令'}
-            title={copiedField === 'command' ? '已复制' : '复制命令'}
+            aria-label={copiedField === 'command' ? translate("已复制命令") : translate("复制命令")}
+            title={copiedField === 'command' ? translate("已复制") : translate("复制命令")}
             className={`inline-flex h-5 w-5 items-center justify-center rounded-md transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
               copiedField === 'command'
                 ? 'text-[var(--accent-link)] opacity-100'
@@ -191,17 +190,15 @@ export function SubAgentStepTrace({
       </section>
 
       {(displayOutput || status === 'running' || status === 'failed') && (
-        <section aria-label="执行输出" className="group">
+        <section aria-label={translate("执行输出")} className="group">
           <div className="mb-1.5 flex h-5 items-center justify-between gap-2">
-            <span className="text-[10.5px] font-medium text-[var(--ink-secondary)]">
-              输出
-            </span>
+            <span className="text-[10.5px] font-medium text-[var(--ink-secondary)]">{translate("输出")}</span>
             {displayOutput && (
               <button
                 type="button"
                 onClick={() => handleCopy('output', displayOutput.trimEnd())}
-                aria-label={copiedField === 'output' ? '已复制输出' : '复制输出'}
-                title={copiedField === 'output' ? '已复制' : '复制输出'}
+                aria-label={copiedField === 'output' ? translate("已复制输出") : translate("复制输出")}
+                title={copiedField === 'output' ? translate("已复制") : translate("复制输出")}
                 className={`inline-flex h-5 w-5 items-center justify-center rounded-md transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
                   copiedField === 'output'
                     ? 'text-[var(--accent-link)] opacity-100'
@@ -225,7 +222,7 @@ export function SubAgentStepTrace({
             </pre>
           ) : (
             <div className="rounded-[10px] bg-[var(--bg-elevated)] px-3 py-3 text-[11px] text-[var(--ink-secondary)]">
-              {status === 'running' ? '等待输出…' : '没有输出记录'}
+              {status === 'running' ? translate("等待输出…") : translate("没有输出记录")}
             </div>
           )}
         </section>
@@ -235,11 +232,11 @@ export function SubAgentStepTrace({
         <button
           type="button"
           onClick={() => onOpenExecSessionView(part.execSessionId!)}
-          title="查看运行中的终端"
+          title={translate("查看运行中的终端")}
           className="inline-flex items-center gap-1.5 rounded-md text-[11px] text-[var(--accent-link)] transition-colors hover:text-[var(--ink-primary)]"
         >
           <TerminalPromptIcon size={10} />
-          <span>查看终端</span>
+          <span>{translate("查看终端")}</span>
         </button>
       )}
     </div>

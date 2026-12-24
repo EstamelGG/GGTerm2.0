@@ -1,3 +1,5 @@
+import { getLanguage, translate } from '@shared/i18n'
+import { useI18n } from '../i18n'
 import {
   useCallback,
   useEffect,
@@ -41,7 +43,9 @@ import { getBridge } from '../state/bridge'
 import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import {
   ActivityRingIcon,
+  ArchiveIcon,
   ArchiveRestoreIcon,
+  AuditShieldIcon,
   CheckIcon,
   ChevronRightIcon,
   CloseIcon,
@@ -74,11 +78,12 @@ import { ScheduledTasksView } from './ScheduledTasksView'
 import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
 import { StatusIcon } from './StatusIcon'
 import {
-  AUDIT_GROUP_OPTIONS,
+  getAuditGroupOptions,
   groupAuditLogs,
   type AuditGroupMode
 } from '../utils/audit-groups'
 import { formatCommandDuration } from '../utils/format-duration'
+import { formatHostAlias } from '../utils/host-alias'
 import {
   buildHostDragIds,
   getMovableHostIds,
@@ -135,6 +140,7 @@ interface SecondaryViewsProps {
   onRetryBootstrap: () => void
   onSelectHost: (hostId: string) => void
   onViewHostMetrics: (hosts: HostRecord[]) => void
+  onViewHostAudit: (host: HostRecord) => void
   onConnectHost: (host: HostRecord) => void
   onCreateHostSession: (hosts: HostRecord[]) => Promise<void> | void
   onOpenCreateHost: () => void
@@ -162,12 +168,12 @@ function buildDeleteFolderDescription(
 ): string {
   const scope =
     descendantFolderCount > 0
-      ? `目录「${folder.name}」及其中的 ${descendantFolderCount} 个子目录`
-      : `目录「${folder.name}」`
+      ? translate("目录「{0}」及其中的 {1} 个子目录", { 0: folder.name, 1: descendantFolderCount })
+      : translate("目录「{0}」", { 0: folder.name })
   if (hostCount > 0) {
-    return `${scope}将被永久删除，无法恢复；其中的 ${hostCount} 台主机将移至未分组，不会被删除。`
+    return translate("{0}将被永久删除，无法恢复；其中的 {1} 台主机将移至未分组，不会被删除。", { 0: scope, 1: hostCount })
   }
-  return `${scope}将被永久删除，无法恢复。`
+  return translate("{0}将被永久删除，无法恢复。", { 0: scope })
 }
 
 interface AuditOutputLoadState {
@@ -214,8 +220,8 @@ function CopyTextButton({
     <button
       type="button"
       onClick={handleCopy}
-      aria-label={copied ? '已复制' : label}
-      title={copied ? '已复制' : label}
+      aria-label={copied ? translate("已复制") : label}
+      title={copied ? translate("已复制") : label}
       className={`inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${className}`}
     >
       {copied ? (
@@ -262,7 +268,7 @@ function AuditLogOutputView({ entry }: { entry: AuditLogEntry }) {
     const promise = getBridge()
       .getAuditLogOutput(entry.id)
       .then((result) => {
-        if (!result.ok) throw new Error(result.error ?? '无法读取命令输出')
+        if (!result.ok) throw new Error(result.error ?? translate("无法读取命令输出"))
         const content = result.output ?? ''
         setOutputState({ key: outputKey, status: 'ready', content })
         return content
@@ -271,7 +277,7 @@ function AuditLogOutputView({ entry }: { entry: AuditLogEntry }) {
         setOutputState({
           key: outputKey,
           status: 'error',
-          error: error instanceof Error ? error.message : '无法读取命令输出'
+          error: error instanceof Error ? error.message : translate("无法读取命令输出")
         })
         throw error
       })
@@ -298,7 +304,7 @@ function AuditLogOutputView({ entry }: { entry: AuditLogEntry }) {
     setCopyFailed(false)
     try {
       const content = await loadOutput()
-      if (!navigator.clipboard) throw new Error('剪贴板不可用')
+      if (!navigator.clipboard) throw new Error(translate("剪贴板不可用"))
       await navigator.clipboard.writeText(content)
       setCopied(true)
       if (copyFeedbackTimerRef.current !== null) {
@@ -335,11 +341,10 @@ function AuditLogOutputView({ entry }: { entry: AuditLogEntry }) {
           className="-ml-2 inline-flex h-7 min-w-0 items-center gap-2 rounded-lg px-2 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
         >
           <TerminalPromptIcon size={11} className="shrink-0" />
-          <span className="font-medium">输出</span>
+          <span className="font-medium">{translate("输出")}</span>
           {entry.outputSize !== undefined && entry.outputSize > 0 && (
             <span className="truncate tabular-nums opacity-65">
-              · {entry.outputSize.toLocaleString('zh-CN')} 字符
-            </span>
+              · {entry.outputSize.toLocaleString(getLanguage())}{(" " + translate("字符"))}</span>
           )}
           <ChevronRightIcon
             size={10}
@@ -352,17 +357,17 @@ function AuditLogOutputView({ entry }: { entry: AuditLogEntry }) {
           disabled={copying}
           aria-label={
             copied
-              ? '已复制命令输出'
+              ? translate("已复制命令输出")
               : copyFailed
-                ? '复制命令输出失败'
-                : '复制命令输出'
+                ? translate("复制命令输出失败")
+                : translate("复制命令输出")
           }
           title={
             copied
-              ? '已复制命令输出'
+              ? translate("已复制命令输出")
               : copyFailed
-                ? '复制命令输出失败'
-                : '复制命令输出'
+                ? translate("复制命令输出失败")
+                : translate("复制命令输出")
           }
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] opacity-60 transition-[color,background-color,opacity] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] hover:opacity-100 disabled:opacity-40"
         >
@@ -382,18 +387,17 @@ function AuditLogOutputView({ entry }: { entry: AuditLogEntry }) {
           {!currentState || currentState.status === 'loading' ? (
             <div className="inline-flex items-center gap-2 px-3.5 py-3 text-[12px] text-[var(--ink-secondary)]">
               <ActivityRingIcon size={9} />
-              <span>正在加载命令输出…</span>
+              <span>{translate("正在加载命令输出…")}</span>
             </div>
           ) : currentState.status === 'error' ? (
-            <div className="px-3.5 py-3 text-[12px] text-[var(--status-err-ink)]">
-              读取输出失败：{currentState.error}
+            <div className="px-3.5 py-3 text-[12px] text-[var(--status-err-ink)]">{translate("读取输出失败：")}{currentState.error}
             </div>
           ) : displayedOutput.trim().length > 0 ? (
             <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words px-3.5 py-3 font-mono text-[12px] leading-[1.7] text-[var(--ink-primary)]">
               {displayedOutput}
             </pre>
           ) : (
-            <div className="px-3.5 py-3 text-[12px] text-[var(--ink-secondary)]">无输出</div>
+            <div className="px-3.5 py-3 text-[12px] text-[var(--ink-secondary)]">{translate("无输出")}</div>
           )}
         </div>
       )}
@@ -479,7 +483,7 @@ function AuditLogEntryRow({
         </code>
         <CopyTextButton
           text={entry.command}
-          label="复制命令"
+          label={translate("复制命令")}
           className="-my-0.5 opacity-55 transition-[color,background-color,opacity] group-hover/audit:opacity-100 focus-visible:opacity-100"
         />
       </div>
@@ -500,17 +504,13 @@ function AuditLogEntryRow({
               disabled={deciding}
               onClick={() => void decide('approve')}
               className="inline-flex h-7 items-center whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-            >
-              批准
-            </button>
+            >{translate("批准")}</button>
             <button
               type="button"
               disabled={deciding}
               onClick={() => setRejecting(true)}
               className="inline-flex h-7 items-center whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-            >
-              拒绝
-            </button>
+            >{translate("拒绝")}</button>
           </div>
         )}
       </Collapse>
@@ -546,6 +546,7 @@ export function SecondaryViews({
   onRetryBootstrap,
   onSelectHost,
   onViewHostMetrics,
+  onViewHostAudit,
   onConnectHost,
   onCreateHostSession,
   onOpenCreateHost,
@@ -562,6 +563,7 @@ export function SecondaryViews({
   onOpenScheduledHostPicker,
   onOpenThread
 }: SecondaryViewsProps) {
+  const { language } = useI18n()
   const [expandedAssetFolders, setExpandedAssetFolders] = useState<Record<string, boolean>>({
     'folder-prod': true,
     'folder-prod-east': true,
@@ -682,7 +684,7 @@ export function SecondaryViews({
           })
           .then((result) => {
             if (cancelled || seq !== auditRequestSeqRef.current) return
-            if (!result.ok) throw new Error(result.error || '读取操作审计失败')
+            if (!result.ok) throw new Error(result.error || translate("读取操作审计失败"))
             auditLoadedOffsetRef.current = result.entries.length
             setAuditEntries(result.entries)
             setAuditTotal(result.total)
@@ -690,7 +692,7 @@ export function SecondaryViews({
           })
           .catch((error) => {
             if (cancelled || seq !== auditRequestSeqRef.current) return
-            setAuditLoadError(error instanceof Error ? error.message : '读取操作审计失败')
+            setAuditLoadError(error instanceof Error ? error.message : translate("读取操作审计失败"))
           })
           .finally(() => {
             if (!cancelled && seq === auditRequestSeqRef.current) setAuditLoading(false)
@@ -748,7 +750,7 @@ export function SecondaryViews({
         ...(normalizedAuditQuery ? { query: normalizedAuditQuery } : {})
       })
       if (seq !== auditRequestSeqRef.current) return
-      if (!result.ok) throw new Error(result.error || '读取操作审计失败')
+      if (!result.ok) throw new Error(result.error || translate("读取操作审计失败"))
       auditLoadedOffsetRef.current += result.entries.length
       setAuditEntries((current) => {
         const existingIds = new Set(current.map((entry) => entry.id))
@@ -759,7 +761,7 @@ export function SecondaryViews({
       setAuditHasMore(auditLoadedOffsetRef.current < result.total)
     } catch (error) {
       if (seq === auditRequestSeqRef.current) {
-        setAuditLoadError(error instanceof Error ? error.message : '读取操作审计失败')
+        setAuditLoadError(error instanceof Error ? error.message : translate("读取操作审计失败"))
       }
     } finally {
       if (seq === auditRequestSeqRef.current) setAuditLoadingMore(false)
@@ -775,7 +777,7 @@ export function SecondaryViews({
 
   const auditGroups = useMemo(
     () => groupAuditLogs(auditEntries, auditGroupMode, threads, projects),
-    [auditEntries, auditGroupMode, threads, projects]
+    [auditEntries, auditGroupMode, threads, projects, language]
   )
   const auditHostsById = useMemo(
     () => new Map(hosts.map((host) => [host.id, host])),
@@ -795,7 +797,7 @@ export function SecondaryViews({
 
   const resolveAuditHostIdentity = (entry: AuditLogEntry) => {
     const host = entry.hostId ? auditHostsById.get(entry.hostId) : undefined
-    if (!host) return entry.hostAlias || '未知主机'
+    if (!host) return formatHostAlias(entry.hostAlias, translate("未知主机"))
     const address = getDefaultHostAddress(host)
     const account = getDefaultHostAccount(host)
     return `${account.username}@${formatHostAddress(address.hostname, address.port)}`
@@ -807,7 +809,7 @@ export function SecondaryViews({
     return (
       <button
         type="button"
-        aria-label={`显示更多，还剩 ${remaining} 条`}
+        aria-label={translate("显示更多，还剩 {0} 条", { 0: remaining })}
         onClick={() =>
           setAuditVisibleCounts((prev) => ({
             ...prev,
@@ -816,9 +818,8 @@ export function SecondaryViews({
         }
         className="flex h-10 w-full items-center justify-center gap-1.5 bg-[var(--bg-subtle)] px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
       >
-        <span>显示更多</span>
-        <span className="font-mono text-[11.5px] tabular-nums opacity-70">
-          剩余 {remaining}
+        <span>{translate("显示更多")}</span>
+        <span className="font-mono text-[11.5px] tabular-nums opacity-70">{(translate("剩余") + " ")}{remaining}
         </span>
       </button>
     )
@@ -1088,7 +1089,7 @@ export function SecondaryViews({
   const handleTestHostDefault = async (host: HostRecord) => {
     setHostTestStatus((prev) => ({
       ...prev,
-      [host.id]: { status: 'testing', label: '测试中' }
+      [host.id]: { status: 'testing', label: translate("测试中") }
     }))
     const target = resolveHostConnectionTarget(host)
     const hostById = new Map(hosts.map((item) => [item.id, item]))
@@ -1105,10 +1106,10 @@ export function SecondaryViews({
     const label = res.ok
       ? `${res.totalMs}ms`
       : failureStage === 'hop_connect' || failureStage === 'hop_forward'
-        ? `跳板失败：${failed?.error ?? res.failure?.reason ?? '失败'}`
+        ? translate("跳板失败：{0}", { 0: failed?.error ?? res.failure?.reason ?? translate("失败") })
         : failureStage === 'target_connect' || failureStage === 'target_forward'
-          ? `目标失败：${failed?.error ?? res.failure?.reason ?? '失败'}`
-          : (failed?.error ?? res.failure?.reason ?? '失败')
+          ? translate("目标失败：{0}", { 0: failed?.error ?? res.failure?.reason ?? translate("失败") })
+          : (failed?.error ?? res.failure?.reason ?? translate("失败"))
     setHostTestStatus((prev) => ({
       ...prev,
       [host.id]: {
@@ -1170,7 +1171,7 @@ export function SecondaryViews({
       }
     } catch (error) {
       setHostMoveError(
-        `移动主机失败：${error instanceof Error && error.message ? error.message : '未知错误'}`
+        translate("移动主机失败：{0}", { 0: error instanceof Error && error.message ? error.message : translate("未知错误") })
       )
     } finally {
       hostMoveInFlightRef.current = false
@@ -1283,19 +1284,19 @@ export function SecondaryViews({
           }`}
         >
           <FolderOpenIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span className="flex-1">移动到目录</span>
+          <span className="flex-1">{translate("移动到目录")}</span>
           <ChevronRightIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
         </button>
         {hostSubmenu === 'move' && (
           <div
             role="menu"
-            aria-label="移动到目录"
+            aria-label={translate("移动到目录")}
             className={`absolute top-0 z-20 flex max-h-60 w-56 flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] ${
               hostContextMenu?.openLeft ? 'right-full mr-1' : 'left-full ml-1'
             }`}
             style={{ boxShadow: 'var(--shadow-popover)' }}
           >
-            {renderTarget(null, '未分组（根）')}
+            {renderTarget(null, translate("未分组（根）"))}
             {folders.map((folder) =>
               renderTarget(
                 folder.id,
@@ -1321,13 +1322,13 @@ export function SecondaryViews({
         }`}
       >
         <CopyIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-        <span className="flex-1">复制</span>
+        <span className="flex-1">{translate("复制")}</span>
         <ChevronRightIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
       </button>
       {hostSubmenu === 'copy' && (
         <div
           role="menu"
-          aria-label="复制"
+          aria-label={translate("复制")}
           className={`absolute top-0 z-20 flex w-56 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] ${
             hostContextMenu?.openLeft ? 'right-full mr-1' : 'left-full ml-1'
           }`}
@@ -1344,7 +1345,7 @@ export function SecondaryViews({
               className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
               <CopyIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
-              <span className="min-w-0 flex-1">复制地址信息</span>
+              <span className="min-w-0 flex-1">{translate("复制地址信息")}</span>
             </button>
           )}
           <button
@@ -1357,7 +1358,7 @@ export function SecondaryViews({
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
           >
             <PlusIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
-            <span className="min-w-0 flex-1">复制为新资产</span>
+            <span className="min-w-0 flex-1">{translate("复制为新资产")}</span>
           </button>
           <button
             type="button"
@@ -1369,7 +1370,7 @@ export function SecondaryViews({
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
           >
             <CopyIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
-            <span className="min-w-0 flex-1">复制到剪贴板</span>
+            <span className="min-w-0 flex-1">{translate("复制到剪贴板")}</span>
           </button>
           <button
             type="button"
@@ -1381,7 +1382,7 @@ export function SecondaryViews({
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
           >
             <KeyIcon size={11} className="shrink-0 text-[var(--status-warn-ink)]" />
-            <span className="min-w-0 flex-1">复制到剪贴板（含密码）</span>
+            <span className="min-w-0 flex-1">{translate("复制到剪贴板（含密码）")}</span>
           </button>
         </div>
       )}
@@ -1401,7 +1402,7 @@ export function SecondaryViews({
         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
       >
         <TerminalPromptIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-        <span>打开终端</span>
+        <span>{translate("打开终端")}</span>
       </button>
       <button
         type="button"
@@ -1414,7 +1415,7 @@ export function SecondaryViews({
         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
       >
         <ComposeIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-        <span>创建会话</span>
+        <span>{translate("创建会话")}</span>
       </button>
       <button
         type="button"
@@ -1427,7 +1428,20 @@ export function SecondaryViews({
         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
       >
         <EyeIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-        <span>查看性能卡片</span>
+        <span>{translate("查看性能卡片")}</span>
+      </button>
+      <button
+        type="button"
+        role="menuitem"
+        onMouseEnter={() => setHostSubmenu(null)}
+        onClick={() => {
+          closeHostMenus()
+          onViewHostAudit(host)
+        }}
+        className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+      >
+        <AuditShieldIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
+        <span>{translate("查看操作审计")}</span>
       </button>
       <button
         type="button"
@@ -1440,7 +1454,7 @@ export function SecondaryViews({
         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
       >
         <MetricsPulseIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-        <span>测试连接</span>
+        <span>{translate("测试连接")}</span>
       </button>
       {renderHostCopyMenuItems(host)}
       <div role="separator" className="my-1 border-t border-[var(--border-hairline)]" />
@@ -1455,7 +1469,7 @@ export function SecondaryViews({
         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
       >
         <EditPencilIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-        <span>编辑</span>
+        <span>{translate("编辑")}</span>
       </button>
       {renderHostMoveMenuItems([host])}
       <button
@@ -1473,7 +1487,7 @@ export function SecondaryViews({
         ) : (
           <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
         )}
-        <span>{host.isPinned ? '取消置顶' : '置顶'}</span>
+        <span>{host.isPinned ? translate("取消置顶") : translate("置顶")}</span>
       </button>
       <div role="separator" className="my-1 border-t border-[var(--border-hairline)]" />
       <button
@@ -1487,7 +1501,7 @@ export function SecondaryViews({
         className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
       >
         <TrashIcon size={12} className="shrink-0" />
-        <span>删除</span>
+        <span>{translate("删除")}</span>
       </button>
     </>
   )
@@ -1496,9 +1510,7 @@ export function SecondaryViews({
     const allPinned = targets.every((host) => host.isPinned)
     return (
       <>
-        <div className="px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink-secondary)]">
-          已选择 {targets.length} 台主机
-        </div>
+        <div className="px-2.5 py-1.5 text-[12px] font-medium text-[var(--ink-secondary)]">{(translate("已选择") + " ")}{targets.length}{(" " + translate("台主机"))}</div>
         <button
           type="button"
           role="menuitem"
@@ -1510,7 +1522,7 @@ export function SecondaryViews({
           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
         >
           <ComposeIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>创建会话</span>
+          <span>{translate("创建会话")}</span>
         </button>
         <button
           type="button"
@@ -1523,7 +1535,7 @@ export function SecondaryViews({
           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
         >
           <EyeIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>查看性能卡片</span>
+          <span>{translate("查看性能卡片")}</span>
         </button>
         <button
           type="button"
@@ -1536,7 +1548,7 @@ export function SecondaryViews({
           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
         >
           <MetricsPulseIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>测试所选连接</span>
+          <span>{translate("测试所选连接")}</span>
         </button>
         <button
           type="button"
@@ -1558,7 +1570,7 @@ export function SecondaryViews({
           ) : (
             <PinIcon size={13} className="shrink-0 text-[var(--ink-secondary)]" />
           )}
-          <span>{allPinned ? '取消置顶所选主机' : '置顶所选主机'}</span>
+          <span>{allPinned ? translate("取消置顶所选主机") : translate("置顶所选主机")}</span>
         </button>
         {renderHostMoveMenuItems(targets)}
         <div role="separator" className="my-1 border-t border-[var(--border-hairline)]" />
@@ -1573,7 +1585,7 @@ export function SecondaryViews({
           className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
         >
           <TrashIcon size={12} className="shrink-0" />
-          <span>永久删除 {targets.length} 台主机</span>
+          <span>{(translate("永久删除") + " ")}{targets.length}{(" " + translate("台主机"))}</span>
         </button>
       </>
     )
@@ -1612,7 +1624,7 @@ export function SecondaryViews({
     const targetParent = creatingFolderParent
     const trimmedName = newFolderName.trim()
     if (!trimmedName) {
-      triggerFolderNameInvalid('请输入目录名称')
+      triggerFolderNameInvalid(translate("请输入目录名称"))
       return
     }
     const duplicate = folders.some(
@@ -1621,7 +1633,7 @@ export function SecondaryViews({
         normalizeEntityNameKey(folder.name) === normalizeEntityNameKey(trimmedName)
     )
     if (duplicate) {
-      triggerFolderNameInvalid(`同一父目录下已存在同名目录「${trimmedName}」`)
+      triggerFolderNameInvalid(translate("同一父目录下已存在同名目录「{0}」", { 0: trimmedName }))
       return
     }
     try {
@@ -1631,7 +1643,7 @@ export function SecondaryViews({
       })
     } catch (error) {
       triggerFolderNameInvalid(
-        error instanceof Error && error.message ? error.message : '创建目录失败'
+        error instanceof Error && error.message ? error.message : translate("创建目录失败")
       )
       return
     }
@@ -1650,9 +1662,9 @@ export function SecondaryViews({
   }
 
   const pageTitles: Record<Exclude<PrimaryNavKey, 'chat'>, string> = {
-    tasks: '计划任务',
-    hosts: '主机资产',
-    audit: '操作审计'
+    tasks: translate("计划任务"),
+    hosts: translate("主机资产"),
+    audit: translate("操作审计")
   }
 
   const isDragOverDropTarget = (folderId: string | null) =>
@@ -1783,8 +1795,8 @@ export function SecondaryViews({
               )}
               {activeAgentCount > 0 && (
                 <span
-                  title={`${activeAgentCount} 个活跃 Agent 会话`}
-                  aria-label={`${activeAgentCount} 个活跃 Agent 会话`}
+                  title={translate("{0} 个活跃 Agent 会话", { 0: activeAgentCount })}
+                  aria-label={translate("{0} 个活跃 Agent 会话", { 0: activeAgentCount })}
                   className={`inline-flex shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 py-0.5 text-[10.5px] font-medium tabular-nums ${
                     isSelected
                       ? 'bg-[var(--bg-elevated)] text-[var(--accent-soft-ink)]'
@@ -1837,11 +1849,11 @@ export function SecondaryViews({
             }}
             aria-label={
               copiedHostAddressId === host.id
-                ? '已复制地址'
-                : `复制 ${host.alias} 的地址 ${addr}`
+                ? translate("已复制地址")
+                : translate("复制 {0} 的地址 {1}", { 0: host.alias, 1: addr })
             }
             title={
-              copiedHostAddressId === host.id ? '已复制' : `点击复制地址：${addr}`
+              copiedHostAddressId === host.id ? translate("已复制") : translate("点击复制地址：{0}", { 0: addr })
             }
             className="group/address hidden w-[208px] shrink-0 items-center justify-end gap-1 whitespace-nowrap rounded-md px-1.5 py-1 font-mono text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] @[640px]:flex"
           >
@@ -1873,18 +1885,18 @@ export function SecondaryViews({
             <button
               type="button"
               onClick={() => onConnectHost(host)}
-              title="打开远程 Shell"
+              title={translate("打开远程 Shell")}
               className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--accent)] hover:bg-[var(--accent-soft-bg)] hover:text-[var(--accent-soft-ink)]"
             >
               <TerminalPromptIcon size={11} />
-              <span>终端</span>
+              <span>{translate("终端")}</span>
             </button>
             <button
               type="button"
               aria-expanded={isMenuOpen}
               aria-haspopup="menu"
-              aria-label={`主机 ${host.alias} 更多操作`}
-              title="更多"
+              aria-label={translate("主机 {0} 更多操作", { 0: host.alias })}
+              title={translate("更多")}
               onClick={(event) => {
                 const rect = event.currentTarget.getBoundingClientRect()
                 if (hostContextMenu?.host.id === host.id) {
@@ -1936,9 +1948,7 @@ export function SecondaryViews({
 
     if (parentId !== null && childFolders.length === 0 && directHosts.length === 0) {
       return (
-        <div className="flex h-9 items-center px-2 text-[13px] text-[var(--ink-secondary)]">
-          空目录
-        </div>
+        <div className="flex h-9 items-center px-2 text-[13px] text-[var(--ink-secondary)]">{translate("空目录")}</div>
       )
     }
 
@@ -2017,18 +2027,15 @@ export function SecondaryViews({
                   {isFolderRoot ? (
                     <span className="ml-0.5 inline-flex shrink-0 items-center gap-1.5">
                       <span className="inline-flex h-5 items-center rounded-full bg-[var(--bg-subtle)] px-2 font-mono text-[11.5px] font-normal tabular-nums text-[var(--ink-secondary)]">
-                        {folderHosts.length} 台
-                      </span>
+                        {folderHosts.length}{(" " + translate("台"))}</span>
                       {subFolderCount > 0 && (
                         <span className="inline-flex h-5 items-center rounded-full bg-[var(--bg-subtle)] px-2 font-mono text-[11.5px] font-normal tabular-nums text-[var(--ink-secondary)]">
-                          {subFolderCount} 目录
-                        </span>
+                          {subFolderCount}{(" " + translate("目录"))}</span>
                       )}
                     </span>
                   ) : (
                     <span className="ml-0.5 shrink-0 whitespace-nowrap font-mono text-[12px] font-normal tabular-nums text-[var(--ink-secondary)]">
-                      {folderHosts.length} 台
-                      {subFolderCount > 0 ? ` · ${subFolderCount} 目录` : ''}
+                      {folderHosts.length}{(" " + translate("台"))}{subFolderCount > 0 ? (" " + translate("· {0} 目录", { 0: subFolderCount })) : ''}
                     </span>
                   )}
                 </button>
@@ -2042,8 +2049,8 @@ export function SecondaryViews({
                       setFolderNameInvalid(false)
                       setFolderNameError(null)
                     }}
-                    aria-label={`在 ${folder.name} 下新建子目录`}
-                    title="新目录"
+                    aria-label={translate("在 {0} 下新建子目录", { 0: folder.name })}
+                    title={translate("新目录")}
                     className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <PlusIcon size={12} />
@@ -2051,8 +2058,8 @@ export function SecondaryViews({
                   <button
                     type="button"
                     onClick={() => setConfirmDeleteFolder(folder)}
-                    aria-label={`删除目录 ${folder.name}`}
-                    title="删除"
+                    aria-label={translate("删除目录 {0}", { 0: folder.name })}
+                    title={translate("删除")}
                     className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <TrashIcon size={12} />
@@ -2094,18 +2101,30 @@ export function SecondaryViews({
               />
             )}
             <div
-              className={`flex h-9 items-center justify-between gap-2 border-b border-[var(--border-hairline)] px-4 text-[12px] font-medium text-[var(--ink-secondary)] ${
-                isDragOverDropTarget(null) ? 'bg-transparent' : 'bg-[var(--bg-subtle)]'
+              className={`group relative mx-1.5 flex h-11 items-center rounded-xl px-2 transition-colors ${
+                isDragOverDropTarget(null) ? '' : 'hover:bg-[var(--bg-hover)]'
               }`}
             >
-              <span className="inline-flex min-w-0 items-center gap-2">
-                <span>未分组</span>
-                <span className="font-mono text-[11.5px] tabular-nums opacity-80">
-                  {directHosts.length} 台
+              <div className="flex h-full min-w-0 flex-1 items-center gap-2 pr-2">
+                <span aria-hidden="true" className="h-3 w-3 shrink-0" />
+                <span className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                  <ArchiveIcon size={15} />
                 </span>
-              </span>
-              <span className="hidden truncate text-[11px] font-normal opacity-70 @[460px]:inline">
-                {isDragOverDropTarget(null) ? '释放以移至未分组' : '拖放主机至此可移出目录'}
+                <span className="min-w-0 truncate whitespace-nowrap text-[14.5px] font-semibold text-[var(--ink-primary)]">
+                  {translate("未分组")}
+                </span>
+                <span className="ml-0.5 inline-flex h-5 shrink-0 items-center rounded-full bg-[var(--bg-subtle)] px-2 font-mono text-[11.5px] font-normal tabular-nums text-[var(--ink-secondary)]">
+                  {directHosts.length}{(" " + translate("台"))}
+                </span>
+              </div>
+              <span
+                className={`hidden min-w-0 max-w-[42%] truncate text-right text-[11px] font-normal transition-opacity @[480px]:inline-block ${
+                  isDragOverDropTarget(null)
+                    ? 'text-[var(--accent-soft-ink)] opacity-100'
+                    : 'text-[var(--ink-secondary)] opacity-0 group-hover:opacity-70'
+                }`}
+              >
+                {isDragOverDropTarget(null) ? translate("释放以移至未分组") : translate("拖放主机至此可移出目录")}
               </span>
             </div>
             {directHosts.length > 0 && (
@@ -2141,8 +2160,7 @@ export function SecondaryViews({
           </h1>
           {activeNav === 'hosts' && (
             <span className="hidden whitespace-nowrap font-mono text-[13px] tabular-nums text-[var(--ink-secondary)] @[420px]:inline">
-              {hosts.length} 台
-            </span>
+              {hosts.length}{(" " + translate("台"))}</span>
           )}
         </div>
 
@@ -2151,28 +2169,28 @@ export function SecondaryViews({
             <>
               <button
                 type="button"
-                aria-label="导入资产"
-                title="从加密文件导入主机资产"
+                aria-label={translate("导入资产")}
+                title={translate("从加密文件导入主机资产")}
                 onClick={() => setHostAssetsImportOpen(true)}
                 className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] @[460px]:px-2.5"
               >
                 <ArchiveRestoreIcon size={12} />
-                <span className="hidden @[600px]:inline">导入资产</span>
+                <span className="hidden @[600px]:inline">{translate("导入资产")}</span>
               </button>
               <button
                 type="button"
-                aria-label="导出主机资产"
-                title="导出加密主机资产"
+                aria-label={translate("导出主机资产")}
+                title={translate("导出加密主机资产")}
                 onClick={() => setHostAssetsExportOpen(true)}
                 className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] @[460px]:px-2.5"
               >
                 <Download size={12} />
-                <span className="hidden @[520px]:inline">导出</span>
+                <span className="hidden @[520px]:inline">{translate("导出")}</span>
               </button>
               <button
                 type="button"
-                aria-label="新目录"
-                title="新目录"
+                aria-label={translate("新目录")}
+                title={translate("新目录")}
                 onClick={() => {
                   setCreatingFolderParent(null)
                   setNewFolderName('')
@@ -2182,7 +2200,7 @@ export function SecondaryViews({
                 className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] @[460px]:px-2.5"
               >
                 <FolderIcon size={12} />
-                <span className="hidden @[460px]:inline">新目录</span>
+                <span className="hidden @[460px]:inline">{translate("新目录")}</span>
               </button>
               <button
                 type="button"
@@ -2190,7 +2208,7 @@ export function SecondaryViews({
                 className="inline-flex h-7 items-center gap-1 whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-2 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] @[460px]:px-2.5"
               >
                 <PlusIcon size={12} />
-                <span>新主机</span>
+                <span>{translate("新主机")}</span>
               </button>
               {drawerCollapsed && (
                 <DrawerExpandButton
@@ -2212,7 +2230,7 @@ export function SecondaryViews({
             className="flex items-center gap-2 text-[14px] text-[var(--ink-secondary)]"
           >
             <ActivityRingIcon size={14} />
-            <span>加载中...</span>
+            <span>{translate("加载中...")}</span>
           </div>
         </div>
       )}
@@ -2224,15 +2242,13 @@ export function SecondaryViews({
             className="rounded-xl border border-[var(--border-hairline)] p-4"
             style={{ backgroundColor: 'var(--status-err-bg)', color: 'var(--status-err-ink)' }}
           >
-            <p className="text-[14.5px] font-medium">读取数据失败</p>
-            <p className="mt-1 text-[13.5px]">{loadError ?? '未知错误'}</p>
+            <p className="text-[14.5px] font-medium">{translate("读取数据失败")}</p>
+            <p className="mt-1 text-[13.5px]">{loadError ?? translate("未知错误")}</p>
             <button
               type="button"
               onClick={onRetryBootstrap}
               className="mt-2.5 rounded-md bg-[var(--btn-solid-bg)] px-3 py-1 text-[13px] font-medium text-[var(--btn-solid-ink)]"
-            >
-              重试
-            </button>
+            >{translate("重试")}</button>
           </div>
         </div>
       )}
@@ -2242,9 +2258,7 @@ export function SecondaryViews({
           <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border-panel)] px-4 py-2">
             <div className="flex min-w-0 items-center gap-2">
               <div className="relative">
-                <label htmlFor="assets-host-search" className="sr-only">
-                  搜索主机或目录
-                </label>
+                <label htmlFor="assets-host-search" className="sr-only">{translate("搜索主机或目录")}</label>
                 <SearchIcon
                   size={13}
                   className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
@@ -2254,7 +2268,7 @@ export function SecondaryViews({
                   type="search"
                   value={hostQuery}
                   onChange={(e) => setHostQuery(e.target.value)}
-                  placeholder="搜索主机或目录"
+                  placeholder={translate("搜索主机或目录")}
                   className="h-8 w-60 max-w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-3 text-[13px] text-[var(--ink-primary)] transition-colors placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft-bg)]"
                 />
               </div>
@@ -2265,7 +2279,7 @@ export function SecondaryViews({
                   onClick={handleToggleAllAssetFolders}
                   className="h-7 whitespace-nowrap rounded-md px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
-                  {anyAssetFolderExpanded ? '全部折叠' : '全部展开'}
+                  {anyAssetFolderExpanded ? translate("全部折叠") : translate("全部展开")}
                 </button>
               )}
             </div>
@@ -2284,7 +2298,7 @@ export function SecondaryViews({
               <button
                 type="button"
                 onClick={() => setHostMoveError(null)}
-                aria-label="关闭移动主机错误提示"
+                aria-label={translate("关闭移动主机错误提示")}
                 className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <CloseIcon size={11} />
@@ -2304,9 +2318,7 @@ export function SecondaryViews({
                   className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2"
                 >
                   <FolderIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <label htmlFor="new-folder-name" className="sr-only">
-                    目录名
-                  </label>
+                  <label htmlFor="new-folder-name" className="sr-only">{translate("目录名")}</label>
                   <div className="relative flex min-w-[160px] flex-1 items-center">
                     <input
                       ref={folderInputRef}
@@ -2323,8 +2335,8 @@ export function SecondaryViews({
                       }}
                       placeholder={
                         creatingFolderParent
-                          ? `${buildFolderPath(folders, creatingFolderParent, '')} / 目录名`
-                          : '目录名'
+                          ? translate("{0} / 目录名", { 0: buildFolderPath(folders, creatingFolderParent, '') })
+                          : translate("目录名")
                       }
                       className={`h-8 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-2.5 pr-6 text-[13.5px] text-[var(--ink-primary)] transition-colors ${
                         folderNameInvalid ? 'field-invalid' : ''
@@ -2346,15 +2358,11 @@ export function SecondaryViews({
                         setCreatingFolderParent(undefined)
                       }}
                       className="h-8 whitespace-nowrap rounded-md px-2.5 text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
-                    >
-                      取消
-                    </button>
+                    >{translate("取消")}</button>
                     <button
                       type="submit"
                       className="h-8 whitespace-nowrap rounded-md bg-[var(--btn-solid-bg)] px-3 text-[13px] font-medium text-[var(--btn-solid-ink)]"
-                    >
-                      创建
-                    </button>
+                    >{translate("创建")}</button>
                   </div>
                   {folderNameError && (
                     <div
@@ -2369,7 +2377,7 @@ export function SecondaryViews({
 
               {!hasAnyAssetMatch ? (
                 <div className="rounded-xl border border-[var(--border-hairline)] p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                  {searchFilter ? '无匹配结果' : '暂无主机'}
+                  {searchFilter ? translate("无匹配结果") : translate("暂无主机")}
                 </div>
               ) : (
                 <div className="overflow-visible rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] select-none">
@@ -2405,15 +2413,13 @@ export function SecondaryViews({
         >
           <div className="mx-auto max-w-[780px] space-y-3">
             <div className="flex flex-wrap items-center gap-2.5">
-              <label htmlFor="full-audit-search" className="sr-only">
-                搜索主机、摘要、命令行或输出
-              </label>
+              <label htmlFor="full-audit-search" className="sr-only">{translate("搜索主机、摘要、命令行或输出")}</label>
               <input
                 id="full-audit-search"
                 type="search"
                 value={auditQuery}
                 onChange={(e) => setAuditQuery(e.target.value)}
-                placeholder="搜索主机、命令或输出"
+                placeholder={translate("搜索主机、命令或输出")}
                 className="h-8 min-w-[180px] flex-1 max-w-xs rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
               />
               {auditLoading && (
@@ -2422,22 +2428,20 @@ export function SecondaryViews({
                   className="inline-flex shrink-0 items-center gap-1.5 text-[12px] text-[var(--ink-secondary)]"
                 >
                   <ActivityRingIcon size={9} />
-                  <span>{normalizedAuditQuery ? '正在搜索…' : '正在加载…'}</span>
+                  <span>{normalizedAuditQuery ? translate("正在搜索…") : translate("正在加载…")}</span>
                 </span>
               )}
               {!auditLoading && auditTotal > 0 && (
-                <span className="shrink-0 text-[12px] tabular-nums text-[var(--ink-secondary)]">
-                  已加载 {auditEntries.length} / 共 {auditTotal} 条
-                </span>
+                <span className="shrink-0 text-[12px] tabular-nums text-[var(--ink-secondary)]">{(translate("已加载") + " ")}{auditEntries.length}{(" " + translate("/ 共") + " ")}{auditTotal}{(" " + translate("条"))}</span>
               )}
               <div className="ml-auto flex shrink-0 items-center gap-2">
-                <span className="text-[12px] text-[var(--ink-secondary)]">分组</span>
+                <span className="text-[12px] text-[var(--ink-secondary)]">{translate("分组")}</span>
                 <div
                   role="group"
-                  aria-label="审计分组方式"
+                  aria-label={translate("审计分组方式")}
                   className="inline-flex items-center gap-0.5 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-0.5"
                 >
-                  {AUDIT_GROUP_OPTIONS.map((option) => {
+                  {getAuditGroupOptions().map((option) => {
                     const active = auditGroupMode === option.value
                     return (
                       <button
@@ -2461,29 +2465,27 @@ export function SecondaryViews({
 
             {auditLoadError && (
               <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--status-err-dot)]/25 bg-[var(--status-err-bg)] px-3.5 py-2.5 text-[12.5px] text-[var(--status-err-ink)]">
-                <span>读取审计记录失败：{auditLoadError}</span>
+                <span>{translate("读取审计记录失败：")}{auditLoadError}</span>
                 <button
                   type="button"
                   onClick={() => setAuditReloadNonce((value) => value + 1)}
                   className="shrink-0 rounded-md px-2 py-1 font-medium transition-colors hover:bg-[var(--status-err-bg-hover)]"
-                >
-                  重试
-                </button>
+                >{translate("重试")}</button>
               </div>
             )}
 
             {auditLoading && auditEntries.length === 0 ? (
               <div className="flex items-center justify-center gap-2 rounded-xl border border-[var(--border-hairline)] px-4 py-10 text-[13.5px] text-[var(--ink-secondary)]">
                 <ActivityRingIcon size={12} />
-                <span>{normalizedAuditQuery ? '正在搜索审计记录…' : '正在加载操作审计…'}</span>
+                <span>{normalizedAuditQuery ? translate("正在搜索审计记录…") : translate("正在加载操作审计…")}</span>
               </div>
             ) : auditGroups.length === 0 ? (
               <div className="rounded-xl border border-[var(--border-hairline)] px-4 py-10 text-center text-[13.5px] text-[var(--ink-secondary)]">
                 {auditLoadError
-                  ? '暂时无法读取操作审计记录'
+                  ? translate("暂时无法读取操作审计记录")
                   : normalizedAuditQuery
-                    ? '未找到匹配的审计记录'
-                    : '暂无操作审计记录'}
+                    ? translate("未找到匹配的审计记录")
+                    : translate("暂无操作审计记录")}
               </div>
             ) : auditGroupMode === 'none' ? (
               (() => {
@@ -2526,8 +2528,8 @@ export function SecondaryViews({
                       : undefined
                   const groupFolderPath = groupHost
                     ? groupHost.folderId
-                      ? buildFolderPath(folders, groupHost.folderId, '') || '未分组'
-                      : '未分组'
+                      ? buildFolderPath(folders, groupHost.folderId, '') || translate("未分组")
+                      : translate("未分组")
                     : null
                   const groupAddress = groupHost ? getDefaultHostAddress(groupHost) : null
                   const groupEndpoint = groupAddress
@@ -2565,7 +2567,7 @@ export function SecondaryViews({
                           </span>
                           {groupFolderPath && (
                             <span
-                              title={`所属分组：${groupFolderPath}`}
+                              title={translate("所属分组：{0}", { 0: groupFolderPath })}
                               className="inline-flex min-w-0 max-w-[190px] shrink-0 items-center gap-1 rounded-md bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--ink-secondary)] ring-1 ring-[var(--border-hairline)]"
                             >
                               <FolderIcon size={9} className="shrink-0" />
@@ -2582,8 +2584,7 @@ export function SecondaryViews({
                           )}
                         </span>
                         <span className="shrink-0 text-[12px] tabular-nums text-[var(--ink-secondary)]">
-                          {group.entries.length} 条
-                        </span>
+                          {group.entries.length}{(" " + translate("条"))}</span>
                       </button>
                       <Collapse open={isExpanded}>
                         <div className="divide-y divide-[var(--border-hairline)]">
@@ -2597,10 +2598,10 @@ export function SecondaryViews({
                             const contextLabel =
                               auditGroupMode === 'host'
                                 ? thread
-                                  ? `${project?.name ?? '临时对话'} / ${
-                                      thread.title || '未命名会话'
+                                  ? `${project?.name ?? translate("临时对话")} / ${
+                                      thread.title || translate("未命名会话")
                                     }`
-                                  : '未关联会话'
+                                  : translate("未关联会话")
                                 : null
                             return (
                               <AuditLogEntryRow
@@ -2631,8 +2632,8 @@ export function SecondaryViews({
                   {auditLoadingMore && <ActivityRingIcon size={9} />}
                   <span>
                     {auditLoadingMore
-                      ? '正在加载…'
-                      : `加载更多（已加载 ${auditEntries.length} / 共 ${auditTotal} 条）`}
+                      ? translate("正在加载…")
+                      : translate("加载更多（已加载 {0} / 共 {1} 条）", { 0: auditEntries.length, 1: auditTotal })}
                   </span>
                 </button>
               </div>
@@ -2648,8 +2649,8 @@ export function SecondaryViews({
             role="menu"
             aria-label={
               hostContextMenu.hosts.length > 1
-                ? `已选择 ${hostContextMenu.hosts.length} 台主机的操作`
-                : `${hostContextMenu.host.alias} 操作`
+                ? translate("已选择 {0} 台主机的操作", { 0: hostContextMenu.hosts.length })
+                : translate("{0} 操作", { 0: hostContextMenu.host.alias })
             }
             data-host-context-menu="true"
             onMouseDown={(event) => event.stopPropagation()}
@@ -2677,21 +2678,21 @@ export function SecondaryViews({
         title={
           confirmDeleteHosts
             ? confirmDeleteHosts.length === 1
-              ? `删除主机「${confirmDeleteHosts[0]!.alias}」？`
-              : `永久删除 ${confirmDeleteHosts.length} 台主机？`
+              ? translate("删除主机「{0}」？", { 0: confirmDeleteHosts[0]!.alias })
+              : translate("永久删除 {0} 台主机？", { 0: confirmDeleteHosts.length })
             : ''
         }
         description={
           confirmDeleteHosts
             ? confirmDeleteHosts.length === 1
-              ? `主机资产「${confirmDeleteHosts[0]!.alias}」（${confirmDeleteHosts[0]!.username}@${confirmDeleteHosts[0]!.hostname}:${confirmDeleteHosts[0]!.port}）将被永久删除，无法恢复。`
-              : `已选择的 ${confirmDeleteHosts.length} 台主机及其配置将被永久删除，无法恢复。`
+              ? translate("主机资产「{0}」（{1}@{2}:{3}）将被永久删除，无法恢复。", { 0: confirmDeleteHosts[0]!.alias, 1: confirmDeleteHosts[0]!.username, 2: confirmDeleteHosts[0]!.hostname, 3: confirmDeleteHosts[0]!.port })
+              : translate("已选择的 {0} 台主机及其配置将被永久删除，无法恢复。", { 0: confirmDeleteHosts.length })
             : ''
         }
         confirmLabel={
           confirmDeleteHosts && confirmDeleteHosts.length > 1
-            ? `删除 ${confirmDeleteHosts.length} 台主机`
-            : '删除主机'
+            ? translate("删除 {0} 台主机", { 0: confirmDeleteHosts.length })
+            : translate("删除主机")
         }
         tone="danger"
         onCancel={() => setConfirmDeleteHosts(null)}
@@ -2720,7 +2721,7 @@ export function SecondaryViews({
 
       <ConfirmDialog
         open={Boolean(confirmDeleteFolder)}
-        title={confirmDeleteFolder ? `删除目录「${confirmDeleteFolder.name}」？` : ''}
+        title={confirmDeleteFolder ? translate("删除目录「{0}」？", { 0: confirmDeleteFolder.name }) : ''}
         description={
           confirmDeleteFolder && pendingFolderDeleteImpact
             ? buildDeleteFolderDescription(
@@ -2730,7 +2731,7 @@ export function SecondaryViews({
               )
             : ''
         }
-        confirmLabel="删除目录"
+        confirmLabel={translate("删除目录")}
         tone="danger"
         onCancel={() => setConfirmDeleteFolder(null)}
         onConfirm={() => {

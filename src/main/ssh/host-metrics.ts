@@ -1,3 +1,4 @@
+import { getLanguage, translate } from '@shared/i18n'
 import type {
   HostGpuDevice,
   HostGpuProcess,
@@ -353,9 +354,9 @@ export function formatHostUptime(totalSeconds: number): string {
   const days = Math.floor(secs / 86400)
   const hours = Math.floor((secs % 86400) / 3600)
   const minutes = Math.floor((secs % 3600) / 60)
-  if (days > 0) return `${days}天 ${hours}小时`
-  if (hours > 0) return `${hours}小时 ${minutes}分`
-  return `${Math.max(1, minutes)}分钟`
+  if (days > 0) return translate("{0}天 {1}小时", { 0: days, 1: hours })
+  if (hours > 0) return translate("{0}小时 {1}分", { 0: hours, 1: minutes })
+  return translate("{0}分钟", { 0: Math.max(1, minutes) })
 }
 
 function parseUptime(text: string | undefined, nowMs: number): string | undefined {
@@ -685,7 +686,7 @@ function roundRate(value: number): number {
 }
 
 function formatSampleClock(nowMs: number): string {
-  return new Date(nowMs).toLocaleTimeString('zh-CN', {
+  return new Date(nowMs).toLocaleTimeString(getLanguage(), {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',

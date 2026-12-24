@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { randomUUID } from 'node:crypto'
 import {
   normalizeBrowserCredentialOrigin,
@@ -95,7 +96,7 @@ export class BrowserCredentialStore {
           )
         : -1
     if (conflictIndex >= 0) {
-      return { ok: false, error: '该网站已保存此账号' }
+      return { ok: false, error: translate("该网站已保存此账号") }
     }
     const now = this.now()
     if (existingIndex >= 0) {
@@ -127,11 +128,11 @@ export class BrowserCredentialStore {
 
   delete(rawId: unknown): BrowserCredentialDeleteResult {
     const id = typeof rawId === 'string' ? rawId.trim() : ''
-    if (!id) return { ok: false, error: '账号 ID 无效' }
+    if (!id) return { ok: false, error: translate("账号 ID 无效") }
     const credentials = this.load()
     const next = credentials.filter((credential) => credential.id !== id)
     if (next.length === credentials.length) {
-      return { ok: false, error: '账号不存在或已删除' }
+      return { ok: false, error: translate("账号不存在或已删除") }
     }
     this.persist(next)
     return { ok: true, deleted: true }

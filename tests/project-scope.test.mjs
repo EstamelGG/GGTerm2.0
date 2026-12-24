@@ -1,13 +1,14 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { loadModules } from './load-modules.mjs'
-import {
-  buildFolderPath,
-  getAncestorFolderIds,
-  getDescendantFolderIds
-} from '../src/shared/host-utils.ts'
 
-test('folder paths and descendants handle missing parents, unordered rows and cycles', () => {
+test('folder paths and descendants handle missing parents, unordered rows and cycles', async t => {
+  const load = await loadModules(t)
+  const {
+    buildFolderPath,
+    getAncestorFolderIds,
+    getDescendantFolderIds
+  } = await load('/src/shared/host-utils.ts')
   const folders = [
     { id: 'b', parentId: 'a', name: 'B' },
     { id: 'a', parentId: null, name: 'A' },

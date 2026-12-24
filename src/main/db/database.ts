@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
@@ -36,6 +37,7 @@ import type {
 } from '@shared/ipc'
 import type { ExecState } from '../shell/types'
 import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
+import { normalizeLanguage } from '@shared/i18n'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { makeUniqueEntityName, normalizeEntityNameKey } from '@shared/entity-names'
 import {
@@ -566,7 +568,7 @@ export class GGTermDatabase {
               .prepare(
                 `SELECT
                    ${col(columns, 'id', 'NULL')} AS id,
-                   ${col(columns, 'name', "'未分组'")} AS name,
+                   ${col(columns, 'name', translate("'未分组'"))} AS name,
                    ${col(columns, 'parent_id', 'NULL')} AS parent_id,
                    ${col(columns, 'created_at', '0')} AS created_at,
                    ${col(columns, 'updated_at', '0')} AS updated_at
@@ -581,7 +583,7 @@ export class GGTermDatabase {
         .prepare(
           `SELECT
              ${col(hostColumns, 'id', 'NULL')} AS id,
-             ${col(hostColumns, 'alias', "'未命名主机'")} AS alias,
+             ${col(hostColumns, 'alias', translate("'未命名主机'"))} AS alias,
              ${col(hostColumns, 'hostname', "''")} AS hostname,
              ${col(hostColumns, 'port', '22')} AS port,
              ${col(hostColumns, 'username', "'root'")} AS username,
@@ -606,7 +608,7 @@ export class GGTermDatabase {
               .prepare(
                 `SELECT
                    ${col(columns, 'id', 'NULL')} AS id,
-                   ${col(columns, 'name', "'未命名项目'")} AS name,
+                   ${col(columns, 'name', translate("'未命名项目'"))} AS name,
                    ${col(columns, 'prompt', "''")} AS prompt,
                    ${col(columns, 'custom_commands_json', "'[]'")} AS custom_commands_json,
                    ${col(columns, 'local_dirs_json', "'[]'")} AS local_dirs_json,
@@ -641,7 +643,7 @@ export class GGTermDatabase {
             this.encString(
               'host_folders',
               'name',
-              legacyText('host_folders', 'name', row.name ?? '未分组')
+              legacyText('host_folders', 'name', row.name ?? translate("未分组"))
             ),
             row.parent_id ? String(row.parent_id) : null,
             numberOr(row.created_at, Date.now()),
@@ -669,7 +671,7 @@ export class GGTermDatabase {
             this.encString(
               'hosts',
               'alias',
-              legacyText('hosts', 'alias', row.alias ?? '未命名主机')
+              legacyText('hosts', 'alias', row.alias ?? translate("未命名主机"))
             ),
             this.encString(
               'hosts',
@@ -723,7 +725,7 @@ export class GGTermDatabase {
             this.encString(
               'projects',
               'name',
-              legacyText('projects', 'name', row.name ?? '未命名项目')
+              legacyText('projects', 'name', row.name ?? translate("未命名项目"))
             ),
             this.encString(
               'projects',
@@ -805,7 +807,7 @@ export class GGTermDatabase {
     } catch (error) {
       return {
         ...empty,
-        reason: error instanceof Error ? error.message : '资产迁移失败'
+        reason: error instanceof Error ? error.message : translate("资产迁移失败")
       }
     } finally {
       try {
@@ -850,7 +852,7 @@ export class GGTermDatabase {
         const baseName =
           typeof folder.name === 'string' && folder.name.trim()
             ? folder.name.trim()
-            : '未命名目录'
+            : translate("未命名目录")
         const folderName = makeUniqueEntityName(baseName, (key) => siblings.has(key))
         if (folderName !== baseName) renamedFolders += 1
         const createdAt =
@@ -1031,7 +1033,7 @@ export class GGTermDatabase {
           const chainName =
             typeof chain.name === 'string' && chain.name.trim()
               ? chain.name.trim()
-              : `跳板链 ${jumpChains.length + 1}`
+              : translate("跳板链 {0}", { 0: jumpChains.length + 1 })
           jumpChains.push({
             id: randomUUID(),
             name: chainName,
@@ -1126,7 +1128,7 @@ export class GGTermDatabase {
           name:
             typeof project.name === 'string' && project.name.trim()
               ? project.name.trim()
-              : '未命名项目',
+              : translate("未命名项目"),
           ...(prompt !== undefined ? { prompt } : {}),
           ...(customCommands ? { customCommands } : {}),
           localDirs: Array.isArray(project.localDirs)
@@ -1151,11 +1153,11 @@ export class GGTermDatabase {
 
       const warnings: string[] = []
       const renamedParts: string[] = []
-      if (renamedHosts > 0) renamedParts.push(`${renamedHosts} 台主机`)
-      if (renamedFolders > 0) renamedParts.push(`${renamedFolders} 个目录`)
+      if (renamedHosts > 0) renamedParts.push(translate("{0} 台主机", { 0: renamedHosts }))
+      if (renamedFolders > 0) renamedParts.push(translate("{0} 个目录", { 0: renamedFolders }))
       if (renamedParts.length > 0) {
         warnings.push(
-          `导入时发现重名，已自动为 ${renamedParts.join('、')}追加编号（如 (1)、(2)）`
+          translate("导入时发现重名，已自动为 {0}追加编号（如 (1)、(2)）", { 0: renamedParts.join(translate("、")) })
         )
       }
       return {
@@ -1517,13 +1519,13 @@ export class GGTermDatabase {
 
   insertFolder(folder: HostFolder): HostFolder {
     const name = folder.name.trim()
-    if (!name) throw new Error('目录名称不能为空')
+    if (!name) throw new Error(translate("目录名称不能为空"))
     const nameKey = normalizeEntityNameKey(name)
     const duplicate = this.listFolders().some(
       (existing) =>
         existing.parentId === folder.parentId && normalizeEntityNameKey(existing.name) === nameKey
     )
-    if (duplicate) throw new Error(`同一父目录下已存在同名目录「${name}」`)
+    if (duplicate) throw new Error(translate("同一父目录下已存在同名目录「{0}」", { 0: name }))
     const normalized = { ...folder, name }
     this.db
       .prepare(
@@ -1558,7 +1560,7 @@ export class GGTermDatabase {
           folder.parentId === nextParentId &&
           normalizeEntityNameKey(folder.name) === nextNameKey
       )
-      if (duplicate) throw new Error(`同一父目录下已存在同名目录「${nextName}」`)
+      if (duplicate) throw new Error(translate("同一父目录下已存在同名目录「{0}」", { 0: nextName }))
     }
     const updatedAt = Date.now()
     this.db
@@ -1630,12 +1632,12 @@ export class GGTermDatabase {
     const notesError = getHostNotesValidationError(notes)
     if (notesError) throw new Error(notesError)
     const alias = host.alias.trim()
-    if (!alias) throw new Error('主机名称不能为空')
+    if (!alias) throw new Error(translate("主机名称不能为空"))
     const aliasKey = normalizeEntityNameKey(alias)
     const duplicate = this.listHosts().some(
       (existing) => normalizeEntityNameKey(existing.alias) === aliasKey
     )
-    if (duplicate) throw new Error(`已存在同名主机「${alias}」`)
+    if (duplicate) throw new Error(translate("已存在同名主机「{0}」", { 0: alias }))
     const defaultConnectionMode = normalizeHostDefaultConnectionMode(host.defaultConnectionMode)
     const normalized = { ...host, alias }
     if (defaultConnectionMode) normalized.defaultConnectionMode = defaultConnectionMode
@@ -1676,7 +1678,7 @@ export class GGTermDatabase {
     if (!existing) return null
     const now = Date.now()
     const nextAlias = patch.alias !== undefined ? patch.alias.trim() : existing.alias
-    if (!nextAlias) throw new Error('主机名称不能为空')
+    if (!nextAlias) throw new Error(translate("主机名称不能为空"))
     if (
       patch.alias !== undefined &&
       normalizeEntityNameKey(nextAlias) !== normalizeEntityNameKey(existing.alias)
@@ -1685,7 +1687,7 @@ export class GGTermDatabase {
       const duplicate = allHosts.some(
         (host) => host.id !== hostId && normalizeEntityNameKey(host.alias) === nextAliasKey
       )
-      if (duplicate) throw new Error(`已存在同名主机「${nextAlias}」`)
+      if (duplicate) throw new Error(translate("已存在同名主机「{0}」", { 0: nextAlias }))
     }
     const nextAccounts = patch.accounts !== undefined ? patch.accounts : existing.accounts
     const nextAddresses = patch.addresses !== undefined ? patch.addresses : existing.addresses
@@ -2350,7 +2352,7 @@ export class GGTermDatabase {
     const forkedThread: ThreadRecord = {
       ...source,
       id: `thread-${randomUUID().slice(0, 8)}`,
-      title: `${source.title} (分支)`,
+      title: translate("{0} (分支)", { 0: source.title }),
       isPinned: false,
       isUnread: false,
       isArchived: false,
@@ -3127,6 +3129,7 @@ export class GGTermDatabase {
       ...DEFAULT_APP_SETTINGS,
       ...stored
     }
+    merged.language = normalizeLanguage(merged.language)
     const mergedRecord = merged as unknown as Record<string, unknown>
     delete mergedRecord.customBackground
     delete mergedRecord.customForeground

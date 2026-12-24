@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 const SLASH_COMMAND_TOKENS = new Set([
   'host',
   'ssh',
@@ -60,7 +61,7 @@ export function looksLikeDirectoryPath(input: string): boolean {
 
 export function getPathDisplayName(input: string): string {
   const trimmed = input.trim()
-  if (!trimmed) return '未命名文件'
+  if (!trimmed) return translate("未命名文件")
   const withoutTrailingSeparators = trimmed.replace(/[\\/]+$/, '')
   const value = withoutTrailingSeparators || trimmed
   const separatorIndex = Math.max(value.lastIndexOf('/'), value.lastIndexOf('\\'))

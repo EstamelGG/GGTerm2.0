@@ -3,6 +3,7 @@ import { DEFAULT_COMMAND_BLACKLIST } from './command-blacklist'
 import type { AppSettings, BootstrapPayload } from './types'
 
 export const DEFAULT_APP_SETTINGS: AppSettings = {
+  language: 'zh-CN',
   theme: 'system',
   themePreset: 'default',
   accentColor: 'blue',

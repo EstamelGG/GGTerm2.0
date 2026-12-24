@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { CircleAlert, CircleDot, CircleEllipsis } from 'lucide-react'
 import type { AuditLogEntry } from '@shared/types'
 import { ActivityRingIcon } from './Icons'
@@ -22,35 +23,35 @@ export interface AuditStatusMeta {
 
 export function getAuditStatusMeta(entry: AuditLogEntry): AuditStatusMeta {
   if (entry.status === 'pending') {
-    return { kind: 'pending', label: '待确认', color: 'var(--status-warn-text)' }
+    return { kind: 'pending', label: translate("待确认"), color: 'var(--status-warn-text)' }
   }
   if (entry.status === 'running') {
     return entry.sessionId
-      ? { kind: 'background', label: '已转后台', color: 'var(--accent-link)' }
-      : { kind: 'running', label: '执行中', color: 'var(--accent-link)' }
+      ? { kind: 'background', label: translate("已转后台"), color: 'var(--accent-link)' }
+      : { kind: 'running', label: translate("执行中"), color: 'var(--accent-link)' }
   }
   if (entry.status === 'rejected') {
-    return { kind: 'error', label: '已拒绝', color: 'var(--status-err-ink)' }
+    return { kind: 'error', label: translate("已拒绝"), color: 'var(--status-err-ink)' }
   }
   if (entry.status === 'cancelled') {
-    return { kind: 'cancelled', label: '已停止', color: 'var(--ink-secondary)' }
+    return { kind: 'cancelled', label: translate("已停止"), color: 'var(--ink-secondary)' }
   }
   if (entry.status === 'failed') {
-    return { kind: 'error', label: '失败', color: 'var(--status-err-ink)' }
+    return { kind: 'error', label: translate("失败"), color: 'var(--status-err-ink)' }
   }
   if (entry.status === 'completed') {
     if (typeof entry.exitCode === 'number' && entry.exitCode !== 0) {
       return {
         kind: 'exited',
-        label: `已结束 · exit ${entry.exitCode}`,
+        label: translate("已结束 · exit {0}", { 0: entry.exitCode }),
         color: 'var(--status-warn-text)'
       }
     }
     return entry.category === 'mutation'
-      ? { kind: 'success', label: '已完成', color: 'var(--status-ok-ink)' }
-      : { kind: 'readonly', label: '只读', color: 'var(--ink-secondary)' }
+      ? { kind: 'success', label: translate("已完成"), color: 'var(--status-ok-ink)' }
+      : { kind: 'readonly', label: translate("只读"), color: 'var(--ink-secondary)' }
   }
-  return { kind: 'interrupted', label: '已中断', color: 'var(--ink-secondary)' }
+  return { kind: 'interrupted', label: translate("已中断"), color: 'var(--ink-secondary)' }
 }
 
 export function AuditStatusIcon({

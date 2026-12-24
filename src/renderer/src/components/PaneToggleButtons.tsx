@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { DrawerToggleIcon, SidebarToggleIcon } from './Icons'
 
 interface SidebarExpandButtonProps {
@@ -7,13 +8,13 @@ interface SidebarExpandButtonProps {
 
 export function SidebarExpandButton({
   onClick,
-  title = '展开侧边栏 (⌘B)'
+  title = translate("展开侧边栏 (⌘B)")
 }: SidebarExpandButtonProps) {
   return (
     <button
       type="button"
       onClick={onClick}
-      aria-label="展开左侧边栏"
+      aria-label={translate("展开左侧边栏")}
       title={title}
       className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
     >
@@ -40,12 +41,12 @@ export function DrawerExpandButton({
   const showActivityDot =
     hasUnseenDrawerTab || hasActiveLocalShell || hasActiveBackgroundTasks
   const label = hasUnseenDrawerTab
-    ? '展开右侧面板（有新的标签页）'
+    ? translate("展开右侧面板（有新的标签页）")
     : hasActiveLocalShell
-      ? '展开右侧面板（有活跃的本地终端）'
+      ? translate("展开右侧面板（有活跃的本地终端）")
       : hasActiveBackgroundTasks
-        ? '展开右侧面板（有后台任务运行中）'
-      : '展开右侧面板'
+        ? translate("展开右侧面板（有后台任务运行中）")
+      : translate("展开右侧面板")
   return (
     <button
       type="button"
@@ -57,7 +58,7 @@ export function DrawerExpandButton({
       <DrawerToggleIcon size={15} />
       {hasPendingApproval && (
         <span
-          aria-label="有待确认步骤"
+          aria-label={translate("有待确认步骤")}
           className="absolute right-1 top-1 h-[6px] w-[6px] rounded-full bg-[var(--accent)]"
         />
       )}

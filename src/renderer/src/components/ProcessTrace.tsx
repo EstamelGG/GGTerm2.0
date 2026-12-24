@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { CircleAlert } from 'lucide-react'
 import type { MessagePart } from '@shared/types'
@@ -226,33 +227,36 @@ export function getProcessCategoryLabel(
 ): string {
   switch (category) {
     case 'read':
-      return running ? '正在读取文件' : `已读取 ${count} 个文件`
+      return running ? translate("正在读取文件") : translate("已读取 {0} 个文件", { 0: count })
     case 'search':
-      return running ? '正在搜索文件' : `已搜索 ${count} 次文件`
+      return running ? translate("正在搜索文件") : translate("已搜索 {0} 次文件", { 0: count })
     case 'write':
-      return running ? '正在修改文件' : `已修改 ${count} 个文件`
+      return running ? translate("正在修改文件") : translate("已修改 {0} 个文件", { 0: count })
     case 'command':
-      return `${running ? '正在执行' : '执行了'} ${count} 条命令`
+      return translate("{0} {1} 条命令", {
+        0: running ? translate("正在执行") : translate("执行了"),
+        1: count
+      })
     case 'background':
-      return running ? '正在处理后台任务' : `已处理 ${count} 个后台任务`
+      return running ? translate("正在处理后台任务") : translate("已处理 {0} 个后台任务", { 0: count })
     case 'browser':
-      return running ? '正在操作浏览器' : `已操作浏览器 ${count} 次`
+      return running ? translate("正在操作浏览器") : translate("已操作浏览器 {0} 次", { 0: count })
     case 'mcp':
-      return running ? '正在调用 MCP 工具' : `调用了 ${count} 次 MCP 工具`
+      return running ? translate("正在调用 MCP 工具") : translate("调用了 {0} 次 MCP 工具", { 0: count })
     case 'host':
-      return running ? '正在处理主机配置' : `执行了 ${count} 次主机配置操作`
+      return running ? translate("正在处理主机配置") : translate("执行了 {0} 次主机配置操作", { 0: count })
     case 'workspace':
-      return running ? '正在处理工作区操作' : `执行了 ${count} 次工作区操作`
+      return running ? translate("正在处理工作区操作") : translate("执行了 {0} 次工作区操作", { 0: count })
     case 'automation':
-      return running ? '正在处理计划任务' : `执行了 ${count} 次计划任务操作`
+      return running ? translate("正在处理计划任务") : translate("执行了 {0} 次计划任务操作", { 0: count })
     case 'skill':
-      return running ? '正在处理技能操作' : `执行了 ${count} 次技能操作`
+      return running ? translate("正在处理技能操作") : translate("执行了 {0} 次技能操作", { 0: count })
     case 'network':
-      return running ? '正在处理端口转发' : `执行了 ${count} 次端口转发操作`
+      return running ? translate("正在处理端口转发") : translate("执行了 {0} 次端口转发操作", { 0: count })
     case 'permission':
-      return running ? '正在处理授权操作' : `执行了 ${count} 次授权操作`
+      return running ? translate("正在处理授权操作") : translate("执行了 {0} 次授权操作", { 0: count })
     case 'other':
-      return running ? '正在处理任务' : `已执行 ${count} 次其他操作`
+      return running ? translate("正在处理任务") : translate("已执行 {0} 次其他操作", { 0: count })
   }
 }
 
@@ -292,17 +296,17 @@ function getStatusVerb(
   if (status === 'running') {
     switch (category) {
       case 'read':
-        return '正在读取'
+        return translate("正在读取")
       case 'search':
-        return '正在搜索'
+        return translate("正在搜索")
       case 'write':
-        return '正在修改'
+        return translate("正在修改")
       case 'browser':
-        return '正在操作浏览器'
+        return translate("正在操作浏览器")
       case 'background':
-        return '正在处理后台任务'
+        return translate("正在处理后台任务")
       case 'mcp':
-        return externalMcp ? '正在调用' : '正在执行'
+        return externalMcp ? translate("正在调用") : translate("正在执行")
       case 'host':
       case 'workspace':
       case 'automation':
@@ -310,25 +314,25 @@ function getStatusVerb(
       case 'network':
       case 'permission':
       case 'other':
-        return '正在执行'
+        return translate("正在执行")
       default:
-        return '正在执行命令'
+        return translate("正在执行命令")
     }
   }
   if (status === 'failed') {
     switch (category) {
       case 'read':
-        return '读取失败'
+        return translate("读取失败")
       case 'search':
-        return '搜索失败'
+        return translate("搜索失败")
       case 'write':
-        return '修改失败'
+        return translate("修改失败")
       case 'browser':
-        return '浏览器操作失败'
+        return translate("浏览器操作失败")
       case 'background':
-        return '后台任务操作失败'
+        return translate("后台任务操作失败")
       case 'mcp':
-        return externalMcp ? '调用失败' : '执行失败'
+        return externalMcp ? translate("调用失败") : translate("执行失败")
       case 'host':
       case 'workspace':
       case 'automation':
@@ -336,25 +340,25 @@ function getStatusVerb(
       case 'network':
       case 'permission':
       case 'other':
-        return '执行失败'
+        return translate("执行失败")
       default:
-        return '命令执行失败'
+        return translate("命令执行失败")
     }
   }
   if (status === 'rejected') {
     switch (category) {
       case 'read':
-        return '已拒绝读取'
+        return translate("已拒绝读取")
       case 'search':
-        return '已拒绝搜索'
+        return translate("已拒绝搜索")
       case 'write':
-        return '已拒绝修改'
+        return translate("已拒绝修改")
       case 'browser':
-        return '已拒绝浏览器操作'
+        return translate("已拒绝浏览器操作")
       case 'background':
-        return '已拒绝后台任务操作'
+        return translate("已拒绝后台任务操作")
       case 'mcp':
-        return externalMcp ? '已拒绝调用' : '已拒绝'
+        return externalMcp ? translate("已拒绝调用") : translate("已拒绝")
       case 'host':
       case 'workspace':
       case 'automation':
@@ -362,27 +366,27 @@ function getStatusVerb(
       case 'network':
       case 'permission':
       case 'other':
-        return '已拒绝'
+        return translate("已拒绝")
       default:
-        return '已拒绝命令'
+        return translate("已拒绝命令")
     }
   }
   if (status === 'cancelled') {
-    return category === 'command' ? '已停止命令' : '已停止'
+    return category === 'command' ? translate("已停止命令") : translate("已停止")
   }
   switch (category) {
     case 'read':
-      return '已读取'
+      return translate("已读取")
     case 'search':
-      return '已搜索'
+      return translate("已搜索")
     case 'write':
-      return '已修改'
+      return translate("已修改")
     case 'browser':
-      return '已操作浏览器'
+      return translate("已操作浏览器")
     case 'background':
-      return '已处理后台任务'
+      return translate("已处理后台任务")
     case 'mcp':
-      return externalMcp ? '已调用' : '已执行'
+      return externalMcp ? translate("已调用") : translate("已执行")
     case 'host':
     case 'workspace':
     case 'automation':
@@ -390,9 +394,9 @@ function getStatusVerb(
     case 'network':
     case 'permission':
     case 'other':
-      return '已执行'
+      return translate("已执行")
     default:
-      return '已运行命令'
+      return translate("已运行命令")
   }
 }
 
@@ -407,7 +411,7 @@ function formatElapsedDuration(milliseconds: number): string {
 }
 
 function getSectionLabel(toolName?: string, category?: ProcessCategory): string {
-  if (category === 'background') return '后台任务'
+  if (category === 'background') return translate("后台任务")
   if (!toolName) return 'Shell'
   if (toolName.startsWith('browser_')) return 'Browser'
   if (toolName.startsWith('sftp_')) return 'SFTP'
@@ -415,12 +419,12 @@ function getSectionLabel(toolName?: string, category?: ProcessCategory): string 
   if (toolName.startsWith('mcp_') || exactCategory === 'mcp') {
     return 'MCP'
   }
-  if (exactCategory === 'host') return '主机配置'
-  if (exactCategory === 'workspace') return '工作区'
-  if (exactCategory === 'automation') return '计划任务'
-  if (exactCategory === 'skill') return '技能'
-  if (exactCategory === 'network') return '端口转发'
-  if (exactCategory === 'permission') return '授权'
+  if (exactCategory === 'host') return translate("主机配置")
+  if (exactCategory === 'workspace') return translate("工作区")
+  if (exactCategory === 'automation') return translate("计划任务")
+  if (exactCategory === 'skill') return translate("技能")
+  if (exactCategory === 'network') return translate("端口转发")
+  if (exactCategory === 'permission') return translate("授权")
   if (
     toolName === 'exec_command' ||
     toolName === 'write_stdin' ||
@@ -430,7 +434,7 @@ function getSectionLabel(toolName?: string, category?: ProcessCategory): string 
     return 'Shell'
   }
   if (toolName.startsWith('local_') && !toolName.includes('shell') && toolName !== 'local_exec') {
-    return '本地文件'
+    return translate("本地文件")
   }
   if (toolName.startsWith('ssh_') || toolName.startsWith('local_')) return 'Shell'
   return 'Tool'
@@ -503,29 +507,29 @@ function ProcessEntryRow({
   const statusText =
     status === 'completed'
       ? isBackgroundSession
-        ? '后台运行中'
+        ? translate("后台运行中")
         : hasNonZeroExit
-          ? `已结束 · exit ${exitCode}`
-          : '成功'
+          ? translate("已结束 · exit {0}", { 0: exitCode })
+          : translate("成功")
       : status === 'cancelled'
-        ? '已停止'
+        ? translate("已停止")
       : status === 'rejected'
-        ? '已拒绝'
+        ? translate("已拒绝")
         : status === 'running'
-          ? '运行中'
+          ? translate("运行中")
           : typeof exitCode === 'number'
-            ? `失败 · exit ${exitCode}`
-            : '失败'
+            ? translate("失败 · exit {0}", { 0: exitCode })
+            : translate("失败")
   const displayVerb =
     isBackgroundSession
-      ? '命令已转后台'
+      ? translate("命令已转后台")
       : hasNonZeroExit
-        ? '命令已结束'
+        ? translate("命令已结束")
         : statusVerb
   const startedAt = part.startedAt
   const elapsedLabel =
     status === 'running' && startedAt
-      ? `，已用时 ${formatElapsedDuration(now - startedAt)}`
+      ? translate("，已用时 {0}", { 0: formatElapsedDuration(now - startedAt) })
       : ''
   const sectionLabel = getSectionLabel(part.toolName, category)
   const hostAlias =
@@ -814,8 +818,8 @@ function ProcessEntryRow({
               <button
                 type="button"
                 onClick={() => handleCopyField('command', part.command)}
-                aria-label={copiedField === 'command' ? '已复制命令' : '复制命令'}
-                title={copiedField === 'command' ? '已复制' : '复制命令'}
+                aria-label={copiedField === 'command' ? translate("已复制命令") : translate("复制命令")}
+                title={copiedField === 'command' ? translate("已复制") : translate("复制命令")}
                 className={`absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] transition-opacity hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
                   copiedField === 'command'
                     ? 'text-[var(--accent-link)] opacity-100'
@@ -865,8 +869,8 @@ function ProcessEntryRow({
                 <button
                   type="button"
                   onClick={() => handleCopyField('output', displayOutput.trimEnd())}
-                  aria-label={copiedField === 'output' ? '已复制输出' : '复制输出'}
-                  title={copiedField === 'output' ? '已复制' : '复制输出'}
+                  aria-label={copiedField === 'output' ? translate("已复制输出") : translate("复制输出")}
+                  title={copiedField === 'output' ? translate("已复制") : translate("复制输出")}
                   className={`absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] transition-opacity hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
                     copiedField === 'output'
                       ? 'text-[var(--accent-link)] opacity-100'
@@ -904,9 +908,7 @@ function ProcessEntryRow({
                 )}
               </div>
             ) : status === 'running' ? (
-              <div className="mx-3 mb-2 rounded-lg border border-[color-mix(in_srgb,var(--ink-secondary)_22%,transparent)] bg-[var(--bg-canvas)] px-3 py-2 text-[12.5px] text-[var(--ink-secondary)]">
-                命令正在执行中…
-              </div>
+              <div className="mx-3 mb-2 rounded-lg border border-[color-mix(in_srgb,var(--ink-secondary)_22%,transparent)] bg-[var(--bg-canvas)] px-3 py-2 text-[12.5px] text-[var(--ink-secondary)]">{translate("命令正在执行中…")}</div>
             ) : null}
 
             <div className="flex justify-end px-3 pb-2.5 pt-1">
@@ -920,7 +922,7 @@ function ProcessEntryRow({
                   <button
                     type="button"
                     onClick={() => onOpenAuditDrawer(part.hostId || undefined)}
-                    title="查看 Agent 命令记录"
+                    title={translate("查看 Agent 命令记录")}
                     className="inline-flex items-center gap-1 rounded-md px-1 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     {status === 'completed' ? (
@@ -943,11 +945,11 @@ function ProcessEntryRow({
                   <button
                     type="button"
                     onClick={() => onOpenExecSessionView(part.execSessionId!)}
-                    title="查看运行中的终端"
+                    title={translate("查看运行中的终端")}
                     className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[12px] text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
                   >
                     <TerminalPromptIcon size={10} />
-                    <span>查看终端</span>
+                    <span>{translate("查看终端")}</span>
                   </button>
                 )}
               </div>

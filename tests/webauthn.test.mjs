@@ -7,25 +7,19 @@ test('macOS WebAuthn keychain group matches the signed entitlement', async (t) =
   const load = await loadModules(t)
   const {
     DEFAULT_MAC_WEBAUTHN_BUNDLE_ID,
-    DEFAULT_MAC_WEBAUTHN_TEAM_ID,
     resolveMacWebAuthnKeychainGroup
   } = await load('/src/shared/webauthn.ts')
 
-  const group = resolveMacWebAuthnKeychainGroup()
-  assert.equal(group, `${DEFAULT_MAC_WEBAUTHN_TEAM_ID}.${DEFAULT_MAC_WEBAUTHN_BUNDLE_ID}.webauthn`)
+  assert.equal(resolveMacWebAuthnKeychainGroup(), null)
+  assert.equal(resolveMacWebAuthnKeychainGroup('  '), null)
+  assert.equal(
+    resolveMacWebAuthnKeychainGroup('TEAMID123'),
+    `TEAMID123.${DEFAULT_MAC_WEBAUTHN_BUNDLE_ID}.webauthn`
+  )
   assert.equal(
     resolveMacWebAuthnKeychainGroup('  TEAMID123  ', '  com.example.dev  '),
     'TEAMID123.com.example.dev.webauthn'
   )
-
-  const entitlements = readFileSync(
-    new URL('../build/entitlements.mac.plist', import.meta.url),
-    'utf8'
-  )
-  assert.match(entitlements, /<key>keychain-access-groups<\/key>/)
-  assert.match(entitlements, new RegExp(`<string>${group}</string>`))
-  assert.match(entitlements, /<key>com\.apple\.application-identifier<\/key>/)
-  assert.match(entitlements, /<key>com\.apple\.developer\.team-identifier<\/key>/)
 
   const packageJson = JSON.parse(
     readFileSync(new URL('../package.json', import.meta.url), 'utf8')

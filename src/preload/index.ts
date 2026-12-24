@@ -60,6 +60,11 @@ import type {
   ScheduledTask,
   ThemeMode
 } from '@shared/types'
+import type {
+  AppUpdateCheckOptions,
+  AppUpdateInstallResult,
+  AppUpdateState
+} from '@shared/update'
 
 function subscribe<T>(channel: string, listener: (payload: T) => void): () => void {
   const handler = (_event: Electron.IpcRendererEvent, payload: T) => {
@@ -72,6 +77,15 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 const bridge: GGTermBridgeAPI = {
   bootstrap: () => ipcRenderer.invoke(IPC_CHANNELS.APP_BOOTSTRAP),
   onAppMenuAction: (listener) => subscribe(IPC_CHANNELS.APP_MENU_ACTION, listener),
+  getAppUpdateState: (): Promise<AppUpdateState> =>
+    ipcRenderer.invoke(IPC_CHANNELS.APP_UPDATE_GET_STATE),
+  onAppUpdateState: (listener) => subscribe(IPC_CHANNELS.APP_UPDATE_STATE, listener),
+  checkForAppUpdate: (options?: AppUpdateCheckOptions): Promise<AppUpdateState> =>
+    ipcRenderer.invoke(IPC_CHANNELS.APP_UPDATE_CHECK, options),
+  downloadAppUpdate: (): Promise<AppUpdateState> =>
+    ipcRenderer.invoke(IPC_CHANNELS.APP_UPDATE_DOWNLOAD),
+  installAppUpdate: (): Promise<AppUpdateInstallResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.APP_UPDATE_INSTALL),
   getContextUsageProfile: (query) =>
     ipcRenderer.invoke(IPC_CHANNELS.CONTEXT_USAGE_GET, query),
   updateSettings: (patch: Partial<AppSettings> & { apiKey?: string }) =>

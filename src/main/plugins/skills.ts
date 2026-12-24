@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { createHash } from 'node:crypto'
 import { promises as fs } from 'node:fs'
 import { execFile } from 'node:child_process'
@@ -386,8 +387,8 @@ async function resolveReferenceSkill(
 function getBaseRootDefinitions(settings: AppSettings): SkillRootDefinition[] {
   const home = os.homedir()
   return [
-    { path: getBuiltinSkillsRoot(), label: SOURCE_LABELS.builtin, source: 'builtin' },
-    { path: getManagedSkillsRoot(), label: SOURCE_LABELS.ggterm, source: 'ggterm' },
+    { path: getBuiltinSkillsRoot(), label: translate(SOURCE_LABELS.builtin), source: 'builtin' },
+    { path: getManagedSkillsRoot(), label: translate(SOURCE_LABELS.ggterm), source: 'ggterm' },
     { path: path.join(home, '.codex', 'skills'), label: 'Codex', source: 'codex' },
     { path: path.join(home, '.claude', 'skills'), label: 'Claude', source: 'claude' },
     { path: path.join(home, '.agents', 'skills'), label: 'Agents', source: 'agents' },
@@ -399,7 +400,7 @@ function getBaseRootDefinitions(settings: AppSettings): SkillRootDefinition[] {
     },
     ...(settings.skillDirectories ?? []).map((directory) => ({
       path: path.resolve(directory),
-      label: SOURCE_LABELS.custom,
+      label: translate(SOURCE_LABELS.custom),
       source: 'custom' as const
     }))
   ]
@@ -467,7 +468,7 @@ async function resolveSkillCatalog(
     if (!skill) {
       const importedRoot: SkillRootDefinition = {
         path: inspected.dir,
-        label: SOURCE_LABELS.imported,
+        label: translate(SOURCE_LABELS.imported),
         source: 'imported'
       }
       skill = { ...inspected, root: importedRoot }
@@ -528,7 +529,7 @@ export async function scanSkills(settings: AppSettings): Promise<SkillScanResult
       ok: false,
       skills: [],
       roots: [],
-      error: error instanceof Error ? error.message : '扫描技能目录失败'
+      error: error instanceof Error ? error.message : translate("扫描技能目录失败")
     }
   }
 }
@@ -575,11 +576,11 @@ export async function seedBuiltinSkills(store: {
 }
 
 export function formatEnabledSkillLines(skills: readonly SkillDescriptor[]): string[] {
-  if (skills.length === 0) return ['- 已启用技能：无']
+  if (skills.length === 0) return [translate("- 已启用技能：无")]
   return [
-    '- 已启用技能（按 description 判断是否匹配；匹配后调用 skill_read，并传入方括号中的 skillId 加载完整 SKILL.md；需要技能内 references/scripts/assets 时再传 file 相对路径）：',
+    translate("- 已启用技能（按 description 判断是否匹配；匹配后调用 skill_read，并传入方括号中的 skillId 加载完整 SKILL.md；需要技能内 references/scripts/assets 时再传 file 相对路径）："),
     ...skills.slice(0, 40).map((skill) => {
-      const description = normalizeDescription(skill.description) || '（无描述）'
+      const description = normalizeDescription(skill.description) || translate("（无描述）")
       return `  - [${skill.id}] ${skill.name}: ${description}`
     })
   ]
@@ -591,21 +592,21 @@ function validateManagedSkillInput(input: SkillCreateInput):
   const name = normalizeDescription(input.name)
   const description = normalizeDescription(input.description)
   const content = input.content.replace(/\r\n?/g, '\n').trim()
-  if (!name) return { ok: false, error: '请填写技能名称' }
+  if (!name) return { ok: false, error: translate("请填写技能名称") }
   if (name.length > MAX_SKILL_NAME_CHARS) {
-    return { ok: false, error: `技能名称不能超过 ${MAX_SKILL_NAME_CHARS} 个字符` }
+    return { ok: false, error: translate("技能名称不能超过 {0} 个字符", { 0: MAX_SKILL_NAME_CHARS }) }
   }
   if (description.length > MAX_SKILL_DESCRIPTION_CHARS) {
     return {
       ok: false,
-      error: `技能描述不能超过 ${MAX_SKILL_DESCRIPTION_CHARS} 个字符`
+      error: translate("技能描述不能超过 {0} 个字符", { 0: MAX_SKILL_DESCRIPTION_CHARS })
     }
   }
-  if (!content) return { ok: false, error: '请填写 SKILL.md 内容' }
+  if (!content) return { ok: false, error: translate("请填写 SKILL.md 内容") }
   if (content.length > MAX_SKILL_CONTENT_CHARS) {
     return {
       ok: false,
-      error: `SKILL.md 内容不能超过 ${MAX_SKILL_CONTENT_CHARS} 个字符`
+      error: translate("SKILL.md 内容不能超过 {0} 个字符", { 0: MAX_SKILL_CONTENT_CHARS })
     }
   }
   return { ok: true, name, description, content }
@@ -649,7 +650,7 @@ async function createUniqueManagedSkillDir(name: string): Promise<string> {
       return candidate
     }
   }
-  throw new Error('无法创建不重复的技能目录')
+  throw new Error(translate("无法创建不重复的技能目录"))
 }
 
 async function resolveManagedSkillDir(
@@ -667,11 +668,11 @@ async function resolveManagedSkillDir(
       createFileIdentity(rootStats, realRoot) !==
       createFileIdentity(parentStats, path.dirname(realDir))
     ) {
-      return { ok: false, error: '技能目录必须位于应用技能目录内部' }
+      return { ok: false, error: translate("技能目录必须位于应用技能目录内部") }
     }
     return { ok: true, dir: realDir }
   } catch {
-    return { ok: false, error: '技能不存在或目录已被移除' }
+    return { ok: false, error: translate("技能不存在或目录已被移除") }
   }
 }
 
@@ -683,7 +684,7 @@ export async function readManagedSkill(rawPath: string): Promise<SkillEditResult
     const raw = await fs.readFile(filePath, 'utf8')
     const document = parseSkillDocument(raw)
     if (!document) {
-      return { ok: false, error: 'SKILL.md 的 YAML frontmatter 格式无效' }
+      return { ok: false, error: translate("SKILL.md 的 YAML frontmatter 格式无效") }
     }
     return {
       ok: true,
@@ -697,7 +698,7 @@ export async function readManagedSkill(rawPath: string): Promise<SkillEditResult
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : '读取技能文件失败'
+      error: error instanceof Error ? error.message : translate("读取技能文件失败")
     }
   }
 }
@@ -723,7 +724,7 @@ export async function createManagedSkill(
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : '创建技能失败'
+      error: error instanceof Error ? error.message : translate("创建技能失败")
     }
   }
 }
@@ -751,7 +752,7 @@ export async function updateManagedSkill(
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : '保存技能失败'
+      error: error instanceof Error ? error.message : translate("保存技能失败")
     }
   }
 }
@@ -761,13 +762,13 @@ function normalizeRepositoryUrl(raw: string): string {
   try {
     url = new URL(raw.trim())
   } catch {
-    throw new Error('仓库地址无效')
+    throw new Error(translate("仓库地址无效"))
   }
   if (url.protocol !== 'https:') {
-    throw new Error('仅支持 HTTPS Git 仓库地址')
+    throw new Error(translate("仅支持 HTTPS Git 仓库地址"))
   }
   if (url.username || url.password) {
-    throw new Error('仓库地址不能包含账号或令牌')
+    throw new Error(translate("仓库地址不能包含账号或令牌"))
   }
   return url.toString()
 }
@@ -776,7 +777,7 @@ function normalizeRepositoryRef(raw?: string): string | undefined {
   const ref = raw?.trim()
   if (!ref) return undefined
   if (ref.startsWith('-') || !/^[A-Za-z0-9._/-]+$/.test(ref)) {
-    throw new Error('分支或标签名称不合法')
+    throw new Error(translate("分支或标签名称不合法"))
   }
   return ref
 }
@@ -785,7 +786,7 @@ function normalizeRepositorySubpath(raw?: string): string {
   const value = raw?.trim().replace(/\\/g, '/').replace(/^\/+|\/+$/g, '') ?? ''
   if (!value || value === '.') return ''
   if (value.split('/').some((segment) => segment === '..')) {
-    throw new Error('技能目录必须位于仓库内部')
+    throw new Error(translate("技能目录必须位于仓库内部"))
   }
   return value
 }
@@ -810,7 +811,7 @@ async function cloneRepository(
     })
   } catch (error) {
     await fs.rm(tempRoot, { recursive: true, force: true })
-    if (abortSignal?.aborted) throw new Error('导入已中止')
+    if (abortSignal?.aborted) throw new Error(translate("导入已中止"))
     const message = errorMessage(error)
     const detail = message
       .split(/\r?\n/)
@@ -819,7 +820,7 @@ async function cloneRepository(
       .slice(-2)
       .join(' ')
       .slice(0, 320)
-    throw new Error(detail ? `克隆仓库失败：${detail}` : '克隆仓库失败，请检查地址或网络')
+    throw new Error(detail ? translate("克隆仓库失败：{0}", { 0: detail }) : translate("克隆仓库失败，请检查地址或网络"))
   }
   return {
     dir,
@@ -847,10 +848,10 @@ async function copySkillDirectory(sourceDir: string, destinationDir: string): Pr
       fileCount += 1
       totalBytes += stats.size
       if (fileCount > MAX_IMPORTED_SKILL_FILES) {
-        throw new Error(`技能文件数量超过上限（${MAX_IMPORTED_SKILL_FILES}）`)
+        throw new Error(translate("技能文件数量超过上限（{0}）", { 0: MAX_IMPORTED_SKILL_FILES }))
       }
       if (totalBytes > MAX_IMPORTED_SKILL_BYTES) {
-        throw new Error('技能目录总大小超过 10MB 上限')
+        throw new Error(translate("技能目录总大小超过 10MB 上限"))
       }
       await fs.copyFile(sourcePath, destinationPath)
       await fs.chmod(destinationPath, stats.mode & 0o777)
@@ -881,16 +882,16 @@ export async function installSkillFromRepository(input: {
       if (requestedPath) {
         const target = path.resolve(repoRoot, requestedPath)
         if (!isPathInside(repoRoot, target)) {
-          return { ok: false, error: '技能目录必须位于仓库内部' }
+          return { ok: false, error: translate("技能目录必须位于仓库内部") }
         }
         try {
           const realTarget = await fs.realpath(target)
           if (!isPathInside(repoRoot, realTarget)) {
-            return { ok: false, error: '技能目录必须位于仓库内部' }
+            return { ok: false, error: translate("技能目录必须位于仓库内部") }
           }
           const inspected = await resolveSkillFromDirectory(realTarget)
           if (!inspected) {
-            return { ok: false, error: '指定目录中未找到有效的 SKILL.md' }
+            return { ok: false, error: translate("指定目录中未找到有效的 SKILL.md") }
           }
           candidates.push({
             dir: inspected.dir,
@@ -898,7 +899,7 @@ export async function installSkillFromRepository(input: {
             parsed: inspected.parsed
           })
         } catch {
-          return { ok: false, error: '指定的技能目录不存在或缺少 SKILL.md' }
+          return { ok: false, error: translate("指定的技能目录不存在或缺少 SKILL.md") }
         }
       } else {
         const rootFilePath = path.join(repoRoot, 'SKILL.md')
@@ -917,7 +918,7 @@ export async function installSkillFromRepository(input: {
       }
 
       if (candidates.length === 0) {
-        return { ok: false, error: '仓库中未找到包含 SKILL.md 的技能' }
+        return { ok: false, error: translate("仓库中未找到包含 SKILL.md 的技能") }
       }
       if (candidates.length > 1) {
         return {
@@ -939,7 +940,7 @@ export async function installSkillFromRepository(input: {
         await fs.rm(destination, { recursive: true, force: true })
         return {
           ok: false,
-          error: error instanceof Error ? error.message : '复制技能文件失败'
+          error: error instanceof Error ? error.message : translate("复制技能文件失败")
         }
       }
       return {
@@ -955,7 +956,7 @@ export async function installSkillFromRepository(input: {
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : '导入技能失败'
+      error: error instanceof Error ? error.message : translate("导入技能失败")
     }
   }
 }
@@ -966,7 +967,7 @@ export async function readSkillContent(
   relativeFile?: string
 ): Promise<SkillReadResult> {
   const query = identifier.trim()
-  if (!query) return { ok: false, error: '请指定 skillId 或技能名称' }
+  if (!query) return { ok: false, error: translate("请指定 skillId 或技能名称") }
 
   const skills = await getEnabledSkills(settings)
   const byId = skills.find((skill) => skill.id === query)
@@ -974,12 +975,12 @@ export async function readSkillContent(
     ? [byId]
     : skills.filter((skill) => skill.name.toLowerCase() === query.toLowerCase())
   if (matches.length === 0) {
-    return { ok: false, error: `未找到已启用技能：${query}` }
+    return { ok: false, error: translate("未找到已启用技能：{0}", { 0: query }) }
   }
   if (matches.length > 1) {
     return {
       ok: false,
-      error: `存在多个同名技能「${query}」，请改用 skillId`
+      error: translate("存在多个同名技能「{0}」，请改用 skillId", { 0: query })
     }
   }
 
@@ -992,20 +993,20 @@ export async function readSkillContent(
       ? path.resolve(realSkillDir, requestedFile)
       : await fs.realpath(skill.filePath)
     if (!isPathInside(realSkillDir, candidate)) {
-      return { ok: false, error: '文件路径必须位于技能目录内部' }
+      return { ok: false, error: translate("文件路径必须位于技能目录内部") }
     }
     const realCandidate = await fs.realpath(candidate)
     if (!isPathInside(realSkillDir, realCandidate)) {
-      return { ok: false, error: '文件路径必须位于技能目录内部' }
+      return { ok: false, error: translate("文件路径必须位于技能目录内部") }
     }
     const stats = await fs.stat(realCandidate)
     if (!stats.isFile()) {
-      return { ok: false, error: '目标不是可读取的文件' }
+      return { ok: false, error: translate("目标不是可读取的文件") }
     }
     const raw = await fs.readFile(realCandidate, 'utf8')
     const content =
       raw.length > MAX_SKILL_READ_CHARS
-        ? `${raw.slice(0, MAX_SKILL_READ_CHARS)}\n\n...[内容过长，已截断，共 ${raw.length} 字符]`
+        ? translate("{0}\n\n...[内容过长，已截断，共 {1} 字符]", { 0: raw.slice(0, MAX_SKILL_READ_CHARS), 1: raw.length })
         : raw
     return {
       ok: true,
@@ -1018,7 +1019,7 @@ export async function readSkillContent(
   } catch (error) {
     return {
       ok: false,
-      error: error instanceof Error ? error.message : '读取技能文件失败'
+      error: error instanceof Error ? error.message : translate("读取技能文件失败")
     }
   }
 }

@@ -1,3 +1,4 @@
+import { getLanguage, translate } from '@shared/i18n'
 import type { ReactNode } from 'react'
 import { ActivityRingIcon, ChevronRightIcon } from './Icons'
 
@@ -15,7 +16,7 @@ function formatTaskStartedAt(timestamp: number, now = Date.now()): string {
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return '--'
   const current = new Date(now)
-  const time = date.toLocaleTimeString('zh-CN', {
+  const time = date.toLocaleTimeString(getLanguage(), {
     hour: '2-digit',
     minute: '2-digit',
     hourCycle: 'h23'
@@ -97,7 +98,7 @@ export function TaskCollectionView({
   title,
   description,
   activeCount,
-  activeLabel = '运行中',
+  activeLabel = translate("运行中"),
   notice,
   emptyState,
   children
@@ -267,12 +268,11 @@ export function TaskCard({
                   dateTime={validStartedAt ? startedDate.toISOString() : undefined}
                   title={
                     validStartedAt
-                      ? `发起时间：${startedDate.toLocaleString('zh-CN', { hour12: false })}`
+                      ? translate("发起时间：{0}", { 0: startedDate.toLocaleString(getLanguage(), { hour12: false }) })
                       : undefined
                   }
                   className="whitespace-nowrap font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]"
-                >
-                  发起 {formatTaskStartedAt(startedAt)}
+                >{(translate("发起") + " ")}{formatTaskStartedAt(startedAt)}
                 </time>
               </span>
             </span>

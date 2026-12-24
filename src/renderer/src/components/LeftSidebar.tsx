@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   Suspense,
   lazy,
@@ -110,10 +111,15 @@ interface LeftSidebarProps {
   onOpenSettings: () => void
 }
 
-const THEME_MODE_LABELS: Record<ThemeMode, string> = {
-  light: '浅色',
-  dark: '深色',
-  system: '自动'
+function getThemeModeLabel(theme: ThemeMode): string {
+  switch (theme) {
+    case 'light':
+      return translate("浅色")
+    case 'dark':
+      return translate("深色")
+    case 'system':
+      return translate("自动")
+  }
 }
 
 const NEXT_THEME_MODE: Record<ThemeMode, ThemeMode> = {
@@ -122,24 +128,26 @@ const NEXT_THEME_MODE: Record<ThemeMode, ThemeMode> = {
   system: 'light'
 }
 
-const PRIMARY_NAV: Array<{
+function createPrimaryNav(): Array<{
   key: PrimaryNavKey
   label: string
   Icon: typeof ComposeIcon
-}> = [
-  { key: 'chat', label: '新聊天', Icon: ComposeIcon },
-  { key: 'hosts', label: '主机资产', Icon: HostNodeIcon },
-  { key: 'tasks', label: '计划任务', Icon: ClockTaskIcon },
-  { key: 'audit', label: '操作审计', Icon: AuditShieldIcon }
-]
+}> {
+  return [
+    { key: 'chat', label: translate("新聊天"), Icon: ComposeIcon },
+    { key: 'hosts', label: translate("主机资产"), Icon: HostNodeIcon },
+    { key: 'tasks', label: translate("计划任务"), Icon: ClockTaskIcon },
+    { key: 'audit', label: translate("操作审计"), Icon: AuditShieldIcon }
+  ]
+}
 
 function formatThreadRelativeTime(timestamp: number | undefined, now = Date.now()): string {
-  if (timestamp === undefined) return '暂无消息'
+  if (timestamp === undefined) return translate("暂无消息")
   const elapsed = Math.max(0, now - timestamp)
-  if (elapsed < 60_000) return '刚刚'
-  if (elapsed < 3_600_000) return `${Math.floor(elapsed / 60_000)}分钟前`
-  if (elapsed < 86_400_000) return `${Math.floor(elapsed / 3_600_000)}小时前`
-  if (elapsed < 7 * 86_400_000) return `${Math.floor(elapsed / 86_400_000)}天前`
+  if (elapsed < 60_000) return translate("刚刚")
+  if (elapsed < 3_600_000) return translate("{0}分钟前", { 0: Math.floor(elapsed / 60_000) })
+  if (elapsed < 86_400_000) return translate("{0}小时前", { 0: Math.floor(elapsed / 3_600_000) })
+  if (elapsed < 7 * 86_400_000) return translate("{0}天前", { 0: Math.floor(elapsed / 86_400_000) })
   return formatActivityDateLabel(timestamp, now)
 }
 
@@ -969,12 +977,10 @@ export function LeftSidebar({
 
   const renderPendingTag = () => (
     <span
-      aria-label="需要处理"
-      title="有待确认步骤"
+      aria-label={translate("需要处理")}
+      title={translate("有待确认步骤")}
       className="inline-flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[11px] font-medium leading-none text-[var(--accent-soft-ink)]"
-    >
-      需要处理
-    </span>
+    >{translate("需要处理")}</span>
   )
 
   const renderStatusIndicator = (hasPending: boolean, isRunning: boolean, isUnread = false) => {
@@ -984,7 +990,7 @@ export function LeftSidebar({
     if (isRunning) {
       return (
         <span
-          title="后台任务运行中"
+          title={translate("后台任务运行中")}
           className="inline-flex h-4 w-4 shrink-0 items-center justify-center text-[var(--ink-secondary)]"
         >
           <ActivityRingIcon size={12} />
@@ -994,8 +1000,8 @@ export function LeftSidebar({
     if (isUnread) {
       return (
         <span
-          aria-label="未读"
-          title="未读"
+          aria-label={translate("未读")}
+          title={translate("未读")}
           className="h-[7px] w-[7px] shrink-0 rounded-full bg-[var(--accent)]"
         />
       )
@@ -1023,7 +1029,7 @@ export function LeftSidebar({
           <input
             ref={renameInputRef}
             type="text"
-            aria-label="重命名会话"
+            aria-label={translate("重命名会话")}
             value={renameDraft}
             onChange={(e) => setRenameDraft(e.target.value)}
             onBlur={commitInlineRename}
@@ -1135,11 +1141,9 @@ export function LeftSidebar({
             />
             {backgroundTaskCount > 0 && (
               <span
-                title={`${backgroundTaskCount} 个后台任务运行中`}
+                title={translate("{0} 个后台任务运行中", { 0: backgroundTaskCount })}
                 className="relative z-[1] ml-1.5 inline-flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--accent-soft-ink)]"
-              >
-                后台任务
-              </span>
+              >{translate("后台任务")}</span>
             )}
           </button>
 
@@ -1158,8 +1162,8 @@ export function LeftSidebar({
           {isTemporaryThread && (
             <span
               role="img"
-              aria-label="临时对话"
-              title="临时对话"
+              aria-label={translate("临时对话")}
+              title={translate("临时对话")}
               className="sidebar-row-status pointer-events-none absolute right-2 top-1/2 flex -translate-y-1/2 items-center text-[var(--ink-secondary)] opacity-70"
             >
               <MessageSquareDashed size={13} strokeWidth={1.7} />
@@ -1176,8 +1180,8 @@ export function LeftSidebar({
                 const rowEl = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-flip-id]')
                 triggerThreadPinFlip(thread, rowEl)
               }}
-              aria-label={thread.isPinned ? `取消置顶 ${thread.title}` : `置顶 ${thread.title}`}
-              title={thread.isPinned ? '取消置顶' : '置顶'}
+              aria-label={thread.isPinned ? translate("取消置顶 {0}", { 0: thread.title }) : translate("置顶 {0}", { 0: thread.title })}
+              title={thread.isPinned ? translate("取消置顶") : translate("置顶")}
               className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)] ${
                 thread.isPinned ? 'text-[var(--ink-primary)]' : 'text-[var(--ink-secondary)]'
               }`}
@@ -1193,8 +1197,8 @@ export function LeftSidebar({
                 const rowEl = (e.currentTarget as HTMLElement).closest<HTMLElement>('[data-flip-id]')
                 triggerThreadArchive(thread, rowEl)
               }}
-              aria-label={thread.isArchived ? `取消归档 ${thread.title}` : `归档 ${thread.title}`}
-              title={thread.isArchived ? '取消归档' : '归档'}
+              aria-label={thread.isArchived ? translate("取消归档 {0}", { 0: thread.title }) : translate("归档 {0}", { 0: thread.title })}
+              title={thread.isArchived ? translate("取消归档") : translate("归档")}
               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
               {thread.isArchived ? <ArchiveRestoreIcon size={14} /> : <ArchiveIcon size={14} />}
@@ -1240,8 +1244,8 @@ export function LeftSidebar({
     const projectEmptyLabel =
       remainingProjectActiveThreads.length > 0 &&
       remainingProjectActiveThreads.every((thread) => thread.isPinned)
-        ? '会话均已置顶'
-        : '暂无会话'
+        ? translate("会话均已置顶")
+        : translate("暂无会话")
 
     return (
       <Collapse
@@ -1404,8 +1408,8 @@ export function LeftSidebar({
                   openProjectMenuAt(project, anchorRight - 176, anchorBottom + 4, false, rowEl)
                 }
               }}
-              aria-label={`项目 ${project.name} 更多操作`}
-              title="更多"
+              aria-label={translate("项目 {0} 更多操作", { 0: project.name })}
+              title={translate("更多")}
               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
               <MoreHorizontalIcon size={14} />
@@ -1419,8 +1423,8 @@ export function LeftSidebar({
                 setExpandedProjectIds((prev) => ({ ...prev, [project.id]: true }))
                 onNewProjectThread(project.id)
               }}
-              aria-label={`在项目 ${project.name} 中新建对话`}
-              title="新建项目对话"
+              aria-label={translate("在项目 {0} 中新建对话", { 0: project.name })}
+              title={translate("新建项目对话")}
               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
             >
               <ComposeIcon size={14} />
@@ -1445,7 +1449,7 @@ export function LeftSidebar({
                       : 'bg-[var(--sidebar-selected-bg)] font-medium ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
                   }`}
                 >
-                  <span className="truncate">新对话</span>
+                  <span className="truncate">{translate("新对话")}</span>
                 </div>
               )}
               {projectThreads.map((thread) =>
@@ -1485,8 +1489,8 @@ export function LeftSidebar({
     confirmMoveThreads && movingThreadCount > 1
       ? confirmMoveThreads.threads
           .slice(0, 3)
-          .map((thread) => thread.title || '未命名会话')
-          .join('、')
+          .map((thread) => thread.title || translate("未命名会话"))
+          .join(translate("、"))
       : ''
   const archiveProjectChatCount = confirmArchiveProjects
     ? confirmArchiveProjects.reduce(
@@ -1527,14 +1531,14 @@ export function LeftSidebar({
       ? projects.find((project) => project.id === hoveredCardThread.projectId) ?? null
       : null
   const hoveredCardProjectLabel = hoveredCardThread?.projectId
-    ? hoveredCardProject?.name ?? '未知项目'
-    : '临时对话'
+    ? hoveredCardProject?.name ?? translate("未知项目")
+    : translate("临时对话")
   const hoveredCardHasProject = Boolean(hoveredCardThread?.projectId)
 
   return (
     <aside
       ref={sidebarRef}
-      aria-label="主导航侧边栏"
+      aria-label={translate("主导航侧边栏")}
       className={`flex h-full w-full flex-col bg-transparent select-none ${
         integratedTitleBar ? '' : 'border-r border-[var(--border-panel)]'
       }`}
@@ -1569,8 +1573,8 @@ export function LeftSidebar({
             type="button"
             onClick={onToggleActivityView}
             aria-pressed={activityView}
-            aria-label={activityView ? '退出活动视图' : '活动视图'}
-            title={activityView ? '退出活动视图 (Ctrl+Alt+U)' : '活动视图 (Ctrl+Alt+U)'}
+            aria-label={activityView ? translate("退出活动视图") : translate("活动视图")}
+            title={activityView ? translate("退出活动视图 (Ctrl+Alt+U)") : translate("活动视图 (Ctrl+Alt+U)")}
             className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
               activityView
                 ? 'bg-[var(--sidebar-selected-bg)] text-[var(--ink-primary)]'
@@ -1588,8 +1592,8 @@ export function LeftSidebar({
               })
             }}
             aria-pressed={searchOpen}
-            aria-label="搜索项目和对话"
-            title="搜索"
+            aria-label={translate("搜索项目和对话")}
+            title={translate("搜索")}
             className={`inline-flex h-6 w-6 items-center justify-center rounded-md transition-colors ${
               searchOpen
                 ? 'bg-[var(--sidebar-selected-bg)] text-[var(--ink-primary)]'
@@ -1603,27 +1607,25 @@ export function LeftSidebar({
 
       {searchOpen && (
         <div className="px-2.5 pb-1.5">
-          <label htmlFor="sidebar-search" className="sr-only">
-            搜索项目或对话
-          </label>
+          <label htmlFor="sidebar-search" className="sr-only">{translate("搜索项目或对话")}</label>
           <input
             id="sidebar-search"
             ref={searchRef}
             type="search"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="搜索"
+            placeholder={translate("搜索")}
             className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
           />
         </div>
       )}
 
       <nav
-        aria-label="主要功能"
+        aria-label={translate("主要功能")}
         data-scrolled={listScrolled ? 'true' : undefined}
         className="sidebar-nav-divider shrink-0 space-y-0.5 px-2 pb-2"
       >
-        {PRIMARY_NAV.map(({ key, label, Icon }) => {
+        {createPrimaryNav().map(({ key, label, Icon }) => {
           const isActive =
             key === 'chat'
               ? activeNav === 'chat' && activeProjectId === null && activeThreadId === null
@@ -1664,13 +1666,11 @@ export function LeftSidebar({
         className="min-h-0 flex-1 overflow-x-hidden overflow-y-auto pb-2 pl-2 pr-0.5 pt-2 [scrollbar-gutter:stable]"
       >
         {activityView ? (
-          <section data-flip-id="sec:activity" aria-label="活动视图">
+          <section data-flip-id="sec:activity" aria-label={translate("活动视图")}>
             <div className="space-y-3">
               {pinnedThreads.length > 0 && (
                 <div data-flip-id="sec:activity-priority">
-                  <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">
-                    优先事项
-                  </div>
+                  <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">{translate("优先事项")}</div>
                   <div className="space-y-0.5 pt-0.5">
                     {pinnedThreads.map((thread) =>
                       renderThreadRow(thread, 'activity-priority')
@@ -1699,14 +1699,14 @@ export function LeftSidebar({
               durationMs={emptyStateDuration}
             >
               <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
-                {normalizedQuery ? '未找到匹配的会话' : '暂无活跃会话'}
+                {normalizedQuery ? translate("未找到匹配的会话") : translate("暂无活跃会话")}
               </p>
             </Collapse>
           </section>
         ) : (
           <>
             {hasPinnedItems && (
-              <section data-flip-id="sec:pinned" aria-label="置顶" className="mb-2.5">
+              <section data-flip-id="sec:pinned" aria-label={translate("置顶")} className="mb-2.5">
                 <button
                   type="button"
                   onClick={() => setPinnedOpen((prev) => !prev)}
@@ -1714,7 +1714,7 @@ export function LeftSidebar({
                   className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                 >
                   <span className="inline-flex items-center gap-1.5">
-                    <span>置顶</span>
+                    <span>{translate("置顶")}</span>
                     <ChevronRightIcon
                       size={12}
                       className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
@@ -1743,7 +1743,7 @@ export function LeftSidebar({
               </section>
             )}
 
-            <section data-flip-id="sec:projects" aria-label="项目列表">
+            <section data-flip-id="sec:projects" aria-label={translate("项目列表")}>
               <div className="flex h-8 items-center justify-between">
                 <button
                   type="button"
@@ -1751,7 +1751,7 @@ export function LeftSidebar({
                   aria-expanded={projectsExpanded}
                   className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                 >
-                  <span>项目</span>
+                  <span>{translate("项目")}</span>
                   <ChevronRightIcon
                     size={12}
                     className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
@@ -1766,8 +1766,8 @@ export function LeftSidebar({
                 <button
                   type="button"
                   onClick={onOpenCreateProject}
-                  aria-label="新建项目"
-                  title="新建项目"
+                  aria-label={translate("新建项目")}
+                  title={translate("新建项目")}
                   className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
                 >
                   <PlusIcon size={13} />
@@ -1783,7 +1783,7 @@ export function LeftSidebar({
                 <div className="space-y-0.5 pt-0.5">
                   {unpinnedProjects.length === 0 ? (
                     <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
-                      {pinnedProjects.length > 0 ? '项目均已置顶' : '暂无项目'}
+                      {pinnedProjects.length > 0 ? translate("项目均已置顶") : translate("暂无项目")}
                     </p>
                   ) : (
                     unpinnedProjects.map((project) => renderProjectDirectory(project))
@@ -1792,7 +1792,7 @@ export function LeftSidebar({
               </Collapse>
             </section>
 
-            <section data-flip-id="sec:recent" aria-label="最近对话" className="mt-3">
+            <section data-flip-id="sec:recent" aria-label={translate("最近对话")} className="mt-3">
               <button
                 type="button"
                 onClick={() => setRecentOpen((prev) => !prev)}
@@ -1800,7 +1800,7 @@ export function LeftSidebar({
                 className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <span>最近</span>
+                  <span>{translate("最近")}</span>
                   <ChevronRightIcon
                     size={12}
                     className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
@@ -1829,9 +1829,7 @@ export function LeftSidebar({
                     lightweight
                     durationMs={emptyStateDuration}
                   >
-                    <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
-                      暂无活跃会话
-                    </p>
+                    <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">{translate("暂无活跃会话")}</p>
                   </Collapse>
                 </div>
               </Collapse>
@@ -1841,7 +1839,7 @@ export function LeftSidebar({
 
         {!activityView &&
           (filteredArchivedProjects.length > 0 || filteredArchivedThreads.length > 0) && (
-            <section data-flip-id="sec:archived" aria-label="已归档" className="mt-3">
+            <section data-flip-id="sec:archived" aria-label={translate("已归档")} className="mt-3">
               <button
                 type="button"
                 onClick={() => setArchivedOpen((prev) => !prev)}
@@ -1849,7 +1847,7 @@ export function LeftSidebar({
                 className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
               >
                 <span className="inline-flex items-center gap-1.5">
-                  <span>已归档</span>
+                  <span>{translate("已归档")}</span>
                   <span className="font-mono text-[12.5px] tabular-nums opacity-75">
                     {filteredArchivedProjects.length + filteredArchivedThreads.length}
                   </span>
@@ -1883,18 +1881,18 @@ export function LeftSidebar({
         <button
           type="button"
           onClick={onOpenSettings}
-          aria-label="设置"
+          aria-label={translate("设置")}
           className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
         >
           <SettingsGearIcon size={15} className="shrink-0" />
-          <span className="truncate">设置</span>
+          <span className="truncate">{translate("设置")}</span>
         </button>
 
         <button
           type="button"
           onClick={() => onChangeTheme(NEXT_THEME_MODE[theme])}
-          aria-label={`视觉模式：${THEME_MODE_LABELS[theme]}，点击切换到${THEME_MODE_LABELS[NEXT_THEME_MODE[theme]]}`}
-          title={`视觉模式：${THEME_MODE_LABELS[theme]}（点击切换到${THEME_MODE_LABELS[NEXT_THEME_MODE[theme]]}）`}
+          aria-label={translate("视觉模式：{0}，点击切换到{1}", { 0: getThemeModeLabel(theme), 1: getThemeModeLabel(NEXT_THEME_MODE[theme]) })}
+          title={translate("视觉模式：{0}（点击切换到{1}）", { 0: getThemeModeLabel(theme), 1: getThemeModeLabel(NEXT_THEME_MODE[theme]) })}
           className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
         >
           {theme === 'system' ? (
@@ -1904,7 +1902,7 @@ export function LeftSidebar({
           ) : (
             <SunIcon size={14} className="shrink-0" />
           )}
-          <span className="truncate">{THEME_MODE_LABELS[theme]}</span>
+          <span className="truncate">{getThemeModeLabel(theme)}</span>
         </button>
       </div>
 
@@ -1975,18 +1973,18 @@ export function LeftSidebar({
         title={
           confirmDeleteThreads
             ? singleDeletingThread
-              ? '永久删除会话？'
-              : `永久删除 ${confirmDeleteThreads.length} 个会话？`
+              ? translate("永久删除会话？")
+              : translate("永久删除 {0} 个会话？", { 0: confirmDeleteThreads.length })
             : ''
         }
         description={
           confirmDeleteThreads
             ? singleDeletingThread
-              ? `会话「${singleDeletingThread.title || '未命名会话'}」及其消息记录将被永久删除，无法恢复。`
-              : `已选择的 ${confirmDeleteThreads.length} 个会话及其消息记录将被永久删除，无法恢复。`
+              ? translate("会话「{0}」及其消息记录将被永久删除，无法恢复。", { 0: singleDeletingThread.title || translate("未命名会话") })
+              : translate("已选择的 {0} 个会话及其消息记录将被永久删除，无法恢复。", { 0: confirmDeleteThreads.length })
             : ''
         }
-        confirmLabel="永久删除"
+        confirmLabel={translate("永久删除")}
         tone="danger"
         onCancel={() => setConfirmDeleteThreads(null)}
         onConfirm={() => {
@@ -2017,23 +2015,23 @@ export function LeftSidebar({
           confirmArchiveProjects
             ? singleArchiveProject
               ? archiveProjectChatCount > 0
-                ? `归档 ${archiveProjectChatCount} 个聊天？`
-                : '归档项目？'
-              : `归档 ${confirmArchiveProjects.length} 个项目？`
+                ? translate("归档 {0} 个聊天？", { 0: archiveProjectChatCount })
+                : translate("归档项目？")
+              : translate("归档 {0} 个项目？", { 0: confirmArchiveProjects.length })
             : ''
         }
         description={
           confirmArchiveProjects
             ? singleArchiveProject
               ? archiveProjectChatCount > 0
-                ? `这会将 ${singleArchiveProject.name} 中的聊天归档。之后你可以在已归档中找到它们`
-                : `这会将 ${singleArchiveProject.name} 归档。之后你可以在已归档中找到它`
+                ? translate("这会将 {0} 中的聊天归档。之后你可以在已归档中找到它们", { 0: singleArchiveProject.name })
+                : translate("这会将 {0} 归档。之后你可以在已归档中找到它", { 0: singleArchiveProject.name })
               : archiveProjectChatCount > 0
-                ? `这会将所选 ${confirmArchiveProjects.length} 个项目及其中 ${archiveProjectChatCount} 个聊天一并归档。之后你可以在已归档中找到它们`
-                : `这会将所选 ${confirmArchiveProjects.length} 个项目归档。之后你可以在已归档中找到它们`
+                ? translate("这会将所选 {0} 个项目及其中 {1} 个聊天一并归档。之后你可以在已归档中找到它们", { 0: confirmArchiveProjects.length, 1: archiveProjectChatCount })
+                : translate("这会将所选 {0} 个项目归档。之后你可以在已归档中找到它们", { 0: confirmArchiveProjects.length })
             : ''
         }
-        confirmLabel={archiveProjectChatCount > 0 ? '全部归档' : '归档'}
+        confirmLabel={archiveProjectChatCount > 0 ? translate("全部归档") : translate("归档")}
         tone="danger"
         onCancel={() => setConfirmArchiveProjects(null)}
         onConfirm={() => {
@@ -2049,21 +2047,21 @@ export function LeftSidebar({
         title={
           confirmDeleteProjects
             ? singleDeleteProject
-              ? '删除项目？'
-              : `永久删除 ${confirmDeleteProjects.length} 个项目？`
+              ? translate("删除项目？")
+              : translate("永久删除 {0} 个项目？", { 0: confirmDeleteProjects.length })
             : ''
         }
         description={
           confirmDeleteProjects
             ? singleDeleteProject
-              ? `项目「${singleDeleteProject.name}」及其配置将被永久删除，无法恢复。`
-              : `所选 ${confirmDeleteProjects.length} 个项目及其配置将被永久删除，无法恢复。`
+              ? translate("项目「{0}」及其配置将被永久删除，无法恢复。", { 0: singleDeleteProject.name })
+              : translate("所选 {0} 个项目及其配置将被永久删除，无法恢复。", { 0: confirmDeleteProjects.length })
             : ''
         }
         confirmLabel={
           confirmDeleteProjects && confirmDeleteProjects.length > 1
-            ? `删除 ${confirmDeleteProjects.length} 个项目`
-            : '删除项目'
+            ? translate("删除 {0} 个项目", { 0: confirmDeleteProjects.length })
+            : translate("删除项目")
         }
         tone="danger"
         onCancel={() => setConfirmDeleteProjects(null)}
@@ -2083,8 +2081,8 @@ export function LeftSidebar({
         title={
           confirmMoveThreads
             ? singleMovingThread
-              ? '是否将会话：'
-              : `移动 ${movingThreadCount} 个会话？`
+              ? translate("是否将会话：")
+              : translate("移动 {0} 个会话？", { 0: movingThreadCount })
             : ''
         }
         description={
@@ -2092,39 +2090,37 @@ export function LeftSidebar({
             singleMovingThread ? (
               <div className="space-y-2.5">
                 <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("「")}</span>
                   <span className="font-medium">{singleMovingThread.title}</span>
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("」")}</span>
                 </div>
                 <div className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-[var(--ink-secondary)]">
                   <FolderMoveIcon size={14} className="shrink-0 text-[var(--accent)]" />
-                  <span>移至项目：</span>
+                  <span>{translate("移至项目：")}</span>
                 </div>
                 <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("「")}</span>
                   <span className="font-medium">{confirmMoveThreads.project.name}</span>
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("」")}</span>
                 </div>
               </div>
             ) : (
               <div className="space-y-2.5">
                 <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
-                  <div className="font-medium text-[var(--ink-primary)]">
-                    共 {movingThreadCount} 个会话
-                  </div>
+                  <div className="font-medium text-[var(--ink-primary)]">{(translate("共") + " ")}{movingThreadCount}{(" " + translate("个会话"))}</div>
                   <div className="mt-1 break-words text-[12.5px] text-[var(--ink-secondary)]">
                     {movingThreadPreview}
-                    {movingThreadCount > 3 ? ` 等 ${movingThreadCount} 个会话` : ''}
+                    {movingThreadCount > 3 ? (" " + translate("等 {0} 个会话", { 0: movingThreadCount })) : ''}
                   </div>
                 </div>
                 <div className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-[var(--ink-secondary)]">
                   <FolderMoveIcon size={14} className="shrink-0 text-[var(--accent)]" />
-                  <span>移至项目：</span>
+                  <span>{translate("移至项目：")}</span>
                 </div>
                 <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">「</span>
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("「")}</span>
                   <span className="font-medium">{confirmMoveThreads.project.name}</span>
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">」</span>
+                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("」")}</span>
                 </div>
               </div>
             )
@@ -2132,7 +2128,7 @@ export function LeftSidebar({
             ''
           )
         }
-        confirmLabel={movingThreadCount > 1 ? `移动 ${movingThreadCount} 个会话` : '移动'}
+        confirmLabel={movingThreadCount > 1 ? translate("移动 {0} 个会话", { 0: movingThreadCount }) : translate("移动")}
         tone="primary"
         onCancel={() => setConfirmMoveThreads(null)}
         onConfirm={() => {
@@ -2174,8 +2170,8 @@ export function LeftSidebar({
             role="menu"
             aria-label={
               projectMenuIsMulti
-                ? `已选择 ${projectMenuTargets.length} 个项目的操作`
-                : `${projectMenu.project.name} 项目操作`
+                ? translate("已选择 {0} 个项目的操作", { 0: projectMenuTargets.length })
+                : translate("{0} 项目操作", { 0: projectMenu.project.name })
             }
             data-project-context-menu="true"
             onMouseDown={(event) => event.stopPropagation()}
@@ -2189,9 +2185,7 @@ export function LeftSidebar({
             }}
           >
             {projectMenuIsMulti && (
-              <div className="px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-secondary)]">
-                已选择 {projectMenuTargets.length} 个项目
-              </div>
+              <div className="px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-secondary)]">{(translate("已选择") + " ")}{projectMenuTargets.length}{(" " + translate("个项目"))}</div>
             )}
             {!projectMenuIsMulti && (
               <button
@@ -2208,7 +2202,7 @@ export function LeftSidebar({
                 <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center">
                   <EditPencilIcon size={13} className="text-[var(--ink-secondary)]" />
                 </span>
-                <span>编辑</span>
+                <span>{translate("编辑")}</span>
               </button>
             )}
             {projectMenuCanPin && (
@@ -2231,11 +2225,11 @@ export function LeftSidebar({
                 <span>
                   {projectMenuIsMulti
                     ? projectMenuAllPinned
-                      ? '取消置顶所选项目'
-                      : '置顶所选项目'
+                      ? translate("取消置顶所选项目")
+                      : translate("置顶所选项目")
                     : projectMenu.project.isPinned
-                      ? '取消置顶'
-                      : '置顶'}
+                      ? translate("取消置顶")
+                      : translate("置顶")}
                 </span>
               </button>
             )}
@@ -2259,11 +2253,11 @@ export function LeftSidebar({
               <span>
                 {projectMenuIsMulti
                   ? projectMenuAllArchived
-                    ? '取消归档所选项目'
-                    : '归档所选项目'
+                    ? translate("取消归档所选项目")
+                    : translate("归档所选项目")
                   : projectMenu.project.isArchived
-                    ? '取消归档'
-                    : '归档'}
+                    ? translate("取消归档")
+                    : translate("归档")}
               </span>
             </button>
             {projectMenuCanDelete && (
@@ -2283,8 +2277,8 @@ export function LeftSidebar({
                   </span>
                   <span>
                     {projectMenuIsMulti
-                      ? `永久删除 ${projectMenuTargets.length} 个项目`
-                      : '删除项目'}
+                      ? translate("永久删除 {0} 个项目", { 0: projectMenuTargets.length })
+                      : translate("删除项目")}
                   </span>
                 </button>
               </>
@@ -2301,7 +2295,7 @@ export function LeftSidebar({
         createPortal(
           <div
             role="tooltip"
-            aria-label={`${hoveredCardThread.title || '未命名会话'} 会话信息`}
+            aria-label={translate("{0} 会话信息", { 0: hoveredCardThread.title || translate("未命名会话") })}
             onMouseEnter={cancelHoverCardDismiss}
             onMouseLeave={scheduleHoverCardClose}
             className="thread-info-card-enter fixed w-[296px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3.5 py-3 text-[var(--ink-primary)] select-none"
@@ -2314,7 +2308,7 @@ export function LeftSidebar({
           >
             <div className="flex items-start justify-between gap-3">
               <HoverScrollText
-                text={hoveredCardThread.title || '未命名会话'}
+                text={hoveredCardThread.title || translate("未命名会话")}
                 autoScroll
                 className="min-w-0 flex-1 text-[15px] font-semibold leading-[21px] tracking-[-0.01em]"
               />
@@ -2378,7 +2372,7 @@ export function LeftSidebar({
           return createPortal(
             <div
               role="tooltip"
-              aria-label={`${project.name} 项目信息`}
+              aria-label={translate("{0} 项目信息", { 0: project.name })}
               onMouseEnter={cancelHoverCardDismiss}
               onMouseLeave={scheduleHoverCardClose}
               className="thread-info-card-enter fixed w-[296px] overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)] select-none"
@@ -2402,12 +2396,12 @@ export function LeftSidebar({
               </div>
               <div className="flex items-center gap-2 px-3.5 pb-3 text-[14px] leading-[20px] text-[var(--ink-primary)]">
                 <MessageSquareDashed size={17} strokeWidth={1.55} className="shrink-0 text-[var(--ink-secondary)]" />
-                <span>{projectThreads.length} 次聊天 · {activeThreadCount} 个活跃聊天</span>
+                <span>{projectThreads.length}{(" " + translate("次聊天 ·") + " ")}{activeThreadCount}{(" " + translate("个活跃聊天"))}</span>
               </div>
               <div className="border-t border-[var(--border-hairline)]" />
               <div className="max-h-40 overflow-y-auto px-3.5 py-2">
                 {resources.length === 0 ? (
-                  <div className="py-1 text-[13px] text-[var(--ink-secondary)]">暂无资源范围</div>
+                  <div className="py-1 text-[13px] text-[var(--ink-secondary)]">{translate("暂无资源范围")}</div>
                 ) : (
                   resources.map((resource) => (
                     <div key={`${resource.kind}:${resource.path}`} className="flex min-w-0 items-center gap-2 py-1 text-[13.5px] leading-[20px] text-[var(--ink-secondary)]">

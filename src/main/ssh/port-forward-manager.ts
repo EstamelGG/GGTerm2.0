@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { randomUUID } from 'node:crypto'
 import net, { type Server, type Socket } from 'node:net'
 import type { Client, ClientChannel } from 'ssh2'
@@ -59,21 +60,21 @@ function formatPortForwardError(
   const raw = errorMessage(error)
   const lower = raw.toLowerCase()
   if (lower.includes('eaddrinuse') || lower.includes('address already in use')) {
-    return '监听端口已被占用'
+    return translate("监听端口已被占用")
   }
   if (lower.includes('eacces') || lower.includes('permission denied')) {
-    return '无权限监听该端口'
+    return translate("无权限监听该端口")
   }
   if (lower.includes('administratively prohibited')) {
-    return '主机拒绝端口转发，请检查 sshd 的 AllowTcpForwarding 配置'
+    return translate("主机拒绝端口转发，请检查 sshd 的 AllowTcpForwarding 配置")
   }
   if (lower.includes('cannot listen to port')) {
-    return '远端主机无法监听该端口'
+    return translate("远端主机无法监听该端口")
   }
   if (lower.includes('enotfound')) {
-    return '地址解析失败'
+    return translate("地址解析失败")
   }
-  return raw || (direction === 'local' ? '创建本地端口转发失败' : '创建远程端口转发失败')
+  return raw || (direction === 'local' ? translate("创建本地端口转发失败") : translate("创建远程端口转发失败"))
 }
 
 export class PortForwardManager {
@@ -150,7 +151,7 @@ export class PortForwardManager {
     if (duplicate) {
       return {
         ok: false,
-        error: `监听端点 ${duplicate.bindAddress}:${duplicate.bindPort} 已有活动映射`
+        error: translate("监听端点 {0}:{1} 已有活动映射", { 0: duplicate.bindAddress, 1: duplicate.bindPort })
       }
     }
 
@@ -192,7 +193,7 @@ export class PortForwardManager {
     allHosts?: HostRecord[]
   ): Promise<PortForwardCreateResult> {
     const managed = this.forwards.get(forwardId)
-    if (!managed) return { ok: false, error: '端口映射不存在' }
+    if (!managed) return { ok: false, error: translate("端口映射不存在") }
 
     if (!enabled) {
       this.stopRule(managed)
@@ -209,7 +210,7 @@ export class PortForwardManager {
     if (duplicate) {
       return {
         ok: false,
-        error: `监听端点 ${duplicate.bindAddress}:${duplicate.bindPort} 已有活动映射`
+        error: translate("监听端点 {0}:{1} 已有活动映射", { 0: duplicate.bindAddress, 1: duplicate.bindPort })
       }
     }
 
@@ -263,12 +264,12 @@ export class PortForwardManager {
 
     if (!isCurrent()) {
       if (opened.ok) opened.close()
-      return { ok: false, error: '映射已取消' }
+      return { ok: false, error: translate("映射已取消") }
     }
     if (!opened.ok) {
       const message = opened.failure
         ? opened.error
-        : `无法连接 SSH 主机 ${managed.host.alias}：${opened.error}`
+        : translate("无法连接 SSH 主机 {0}：{1}", { 0: managed.host.alias, 1: opened.error })
       if (removeOnFailure) {
         this.forwards.delete(managed.record.id)
         this.emit({ type: 'remove', id: managed.record.id })
@@ -359,7 +360,7 @@ export class PortForwardManager {
       if (run.cancelled || !isCurrent() || managed.run !== run) {
         run.cancelled = true
         cleanupResources()
-        return { ok: false, error: '映射已取消' }
+        return { ok: false, error: translate("映射已取消") }
       }
       run.cancelled = true
       managed.run = null
@@ -387,7 +388,7 @@ export class PortForwardManager {
       failRuntime(formatPortForwardError(error, value.direction))
     })
     client.on('close', () => {
-      if (!run.cancelled) failRuntime('SSH 连接已断开')
+      if (!run.cancelled) failRuntime(translate("SSH 连接已断开"))
     })
 
     if (value.direction === 'local') {
@@ -480,7 +481,7 @@ export class PortForwardManager {
       }
       if (!isRunActive()) {
         cleanupResources()
-        return { ok: false, error: '映射已取消' }
+        return { ok: false, error: translate("映射已取消") }
       }
       const address = server.address()
       if (address && typeof address === 'object') boundPort = address.port
@@ -561,7 +562,7 @@ export class PortForwardManager {
 
     if (!isRunActive()) {
       cleanupResources()
-      return { ok: false, error: '映射已取消' }
+      return { ok: false, error: translate("映射已取消") }
     }
 
     managed.record = {

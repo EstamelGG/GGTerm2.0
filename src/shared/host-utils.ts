@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import type {
   HostAccount,
   HostAddress,
@@ -17,7 +18,7 @@ export function normalizeHostNotes(value: string | null | undefined): string {
 
 export function getHostNotesValidationError(value: string | null | undefined): string | null {
   return normalizeHostNotes(value).length > HOST_NOTES_MAX_LENGTH
-    ? `备注最多 ${HOST_NOTES_MAX_LENGTH} 字`
+    ? translate("备注最多 {0} 字", { 0: HOST_NOTES_MAX_LENGTH })
     : null
 }
 
@@ -44,7 +45,7 @@ export function getHostAddresses(host: HostRecord): HostAddress[] {
   return [
     {
       id: `${host.id}-addr-default`,
-      label: '默认',
+      label: translate("默认"),
       hostname: host.hostname,
       port: host.port || 22,
       isDefault: true
@@ -287,7 +288,7 @@ export function getAncestorFolderIds(folders: FolderLookup, folderId?: string | 
 export function buildFolderPath(
   folders: FolderLookup,
   folderId: string | null | undefined,
-  fallback = '未分组'
+  fallback = translate("未分组")
 ): string {
   const chain = folderChain(folders, folderId)
   return chain.length ? chain.map((folder) => folder.name).join(' / ') : fallback

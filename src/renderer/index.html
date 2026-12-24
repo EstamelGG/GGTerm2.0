@@ -16,6 +16,9 @@
         var theme = params.get('initialTheme') || (cached && cached.theme) || 'system'
         if (theme !== 'light' && theme !== 'dark' && theme !== 'system') theme = 'system'
         var preset = params.get('themePreset') || (cached && cached.themePreset) || 'default'
+        var language = params.get('language') || (cached && cached.language) || 'zh-CN'
+        if (language !== 'zh-CN' && language !== 'en-US') language = 'zh-CN'
+        root.lang = language
         var resolved =
           params.get('resolvedTheme') ||
           (theme === 'system'
@@ -29,7 +32,8 @@
         root.style.colorScheme = resolved
         window.__GGTERM_INITIAL_APPEARANCE__ = {
           theme: theme,
-          themePreset: preset
+          themePreset: preset,
+          language: language
         }
       })()
     </script>

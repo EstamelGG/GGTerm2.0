@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import type { ReactNode } from 'react'
 import { CloseIcon } from './Icons'
 import { Modal } from './Modal'
@@ -18,7 +19,7 @@ export function ConfirmDialog({
   title,
   description,
   confirmLabel,
-  cancelLabel = '取消',
+  cancelLabel = translate("取消"),
   tone = 'primary',
   onCancel,
   onConfirm
@@ -41,7 +42,7 @@ export function ConfirmDialog({
         <button
           type="button"
           onClick={onCancel}
-          aria-label="关闭"
+          aria-label={translate("关闭")}
           className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
         >
           <CloseIcon size={14} />

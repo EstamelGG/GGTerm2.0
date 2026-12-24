@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import type { MessagePart } from '@shared/types'
 import {
@@ -9,13 +10,17 @@ import {
 
 export type SecretRequestPart = Extract<MessagePart, { type: 'secret-request' }>
 
-const PURPOSE_LABELS: Record<NonNullable<SecretRequestPart['purpose']>, string> = {
-  ssh_password: 'SSH 登录密码',
-  generic: '密码'
+function getPurposeLabel(purpose: NonNullable<SecretRequestPart['purpose']>): string {
+  switch (purpose) {
+    case 'ssh_password':
+      return translate("SSH 登录密码")
+    case 'generic':
+      return translate("密码")
+  }
 }
 
 function purposeLabel(part: SecretRequestPart): string {
-  return PURPOSE_LABELS[part.purpose ?? 'ssh_password']
+  return getPurposeLabel(part.purpose ?? 'ssh_password')
 }
 
 export function SecretRequestCard({ part }: { part: SecretRequestPart }) {
@@ -47,7 +52,7 @@ export function SecretRequestCard({ part }: { part: SecretRequestPart }) {
         <div className="min-w-0 flex-1">
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
-              {part.title?.trim() || '安全密码输入'}
+              {part.title?.trim() || translate("安全密码输入")}
             </span>
           </div>
           <div className="mt-0.5 text-[13px] font-medium leading-snug text-[var(--ink-primary)]">
@@ -56,10 +61,10 @@ export function SecretRequestCard({ part }: { part: SecretRequestPart }) {
           {!provided && (
             <div className="mt-1.5 text-[11.5px] leading-snug text-[var(--ink-secondary)]">
               {pending
-                ? '等待在下方输入面板中输入。'
+                ? translate("等待在下方输入面板中输入。")
                 : part.status === 'expired'
-                  ? '请求已过期，请让 Agent 重新发起。'
-                  : '已取消，未提供密码。'}
+                  ? translate("请求已过期，请让 Agent 重新发起。")
+                  : translate("已取消，未提供密码。")}
             </div>
           )}
         </div>
@@ -103,7 +108,7 @@ export function SecretPromptPanel({ part, onSubmit, onCancel }: SecretPromptPane
       setBusy('cancel')
       setError(null)
       Promise.resolve(onCancel())
-        .catch(() => setError('取消失败，请重试。'))
+        .catch(() => setError(translate("取消失败，请重试。")))
         .finally(() => setBusy(null))
     }
     window.addEventListener('keydown', onKeyDown)
@@ -116,7 +121,7 @@ export function SecretPromptPanel({ part, onSubmit, onCancel }: SecretPromptPane
     event.preventDefault()
     if (busy) return
     if (value.length === 0) {
-      setError('请输入密码。')
+      setError(translate("请输入密码。"))
       inputRef.current?.focus()
       return
     }
@@ -125,7 +130,7 @@ export function SecretPromptPanel({ part, onSubmit, onCancel }: SecretPromptPane
     try {
       const result = await onSubmit(value)
       if (!result.accepted) {
-        setError(result.error?.trim() || '提交失败，请重试。')
+        setError(result.error?.trim() || translate("提交失败，请重试。"))
         setBusy(null)
         return
       }
@@ -133,7 +138,7 @@ export function SecretPromptPanel({ part, onSubmit, onCancel }: SecretPromptPane
       setShowValue(false)
       setBusy(null)
     } catch {
-      setError('提交失败，请重试。')
+      setError(translate("提交失败，请重试。"))
       setBusy(null)
     }
   }
@@ -148,7 +153,7 @@ export function SecretPromptPanel({ part, onSubmit, onCancel }: SecretPromptPane
       setShowValue(false)
       setBusy(null)
     } catch {
-      setError('取消失败，请重试。')
+      setError(translate("取消失败，请重试。"))
       setBusy(null)
     }
   }
@@ -171,14 +176,14 @@ export function SecretPromptPanel({ part, onSubmit, onCancel }: SecretPromptPane
                 id={titleId}
                 className="min-w-0 truncate text-[13px] font-medium leading-snug text-[var(--ink-primary)]"
               >
-                {part.title?.trim() || `输入${label}`}
+                {part.title?.trim() || translate("输入{0}", { 0: label })}
               </h2>
               <button
                 type="button"
                 disabled={Boolean(busy)}
                 onClick={() => void handleCancel()}
-                aria-label="取消密码输入"
-                title="取消"
+                aria-label={translate("取消密码输入")}
+                title={translate("取消")}
                 className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
               >
                 <CloseIcon size={12} />
@@ -214,7 +219,7 @@ export function SecretPromptPanel({ part, onSubmit, onCancel }: SecretPromptPane
               spellCheck={false}
               data-lpignore="true"
               data-1p-ignore="true"
-              placeholder={`请输入${label}`}
+              placeholder={translate("请输入{0}", { 0: label })}
               className="h-9 w-full rounded-xl border border-[var(--border-control)] bg-[var(--bg-canvas)] pl-3 pr-16 text-[13.5px] text-[var(--ink-primary)] outline-none transition-colors placeholder:text-[var(--ink-secondary)]/65 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60"
             />
             <button
@@ -223,7 +228,7 @@ export function SecretPromptPanel({ part, onSubmit, onCancel }: SecretPromptPane
               onClick={() => setShowValue((current) => !current)}
               className="absolute right-2 top-1/2 h-7 -translate-y-1/2 rounded-lg px-2 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
             >
-              {showValue ? '隐藏' : '显示'}
+              {showValue ? translate("隐藏") : translate("显示")}
             </button>
           </div>
 
@@ -242,16 +247,14 @@ export function SecretPromptPanel({ part, onSubmit, onCancel }: SecretPromptPane
               disabled={Boolean(busy)}
               onClick={() => void handleCancel()}
               className="inline-flex h-8 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-            >
-              取消
-            </button>
+            >{translate("取消")}</button>
             <button
               type="submit"
               disabled={Boolean(busy) || value.length === 0}
               className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {busy === 'submit' && <ActivityRingIcon size={12} />}
-              <span>提供密码</span>
+              <span>{translate("提供密码")}</span>
             </button>
           </div>
         </form>

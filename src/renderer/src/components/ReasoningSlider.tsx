@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   useLayoutEffect,
   useRef,
@@ -244,7 +245,7 @@ export function ReasoningSlider({
       ref={rootRef}
       role="slider"
       tabIndex={0}
-      aria-label="思维强度"
+      aria-label={translate("思维强度")}
       aria-orientation="horizontal"
       aria-valuemin={0}
       aria-valuemax={Math.max(0, count - 1)}

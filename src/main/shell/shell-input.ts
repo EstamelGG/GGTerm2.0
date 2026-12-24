@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { once } from 'node:events'
 import type { Writable } from 'node:stream'
 import { setTimeout as delay } from 'node:timers/promises'
@@ -94,17 +95,17 @@ export class ShellInput {
     const { signal } = this.closed
     signal.throwIfAborted()
     if (!text) return
-    if (/[\ud800-\udfff]/u.test(text)) throw new Error('输入包含不完整的 Unicode 字符')
+    if (/[\ud800-\udfff]/u.test(text)) throw new Error(translate("输入包含不完整的 Unicode 字符"))
 
     if (mode === 'code') {
-      if (tty || !python) throw new Error('代码模式需要独立的 python3 -i 会话，请设置 tty: false')
-      if (this.promptTail !== '>>> ') throw new Error('Python 尚未返回主提示符，请先轮询或用 raw 完成交互输入')
+      if (tty || !python) throw new Error(translate("代码模式需要独立的 python3 -i 会话，请设置 tty: false"))
+      if (this.promptTail !== '>>> ') throw new Error(translate("Python 尚未返回主提示符，请先轮询或用 raw 完成交互输入"))
       // A single ASCII line survives arbitrary pipe/SSH packet boundaries and source quotes.
       text = pythonSubmission(text)
     } else if (mode === 'paste') {
-      if (!tty || !this.bracketed) throw new Error('当前终端未启用括号粘贴模式，请使用 raw 或 Python 代码模式')
+      if (!tty || !this.bracketed) throw new Error(translate("当前终端未启用括号粘贴模式，请使用 raw 或 Python 代码模式"))
       if (/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]/.test(text)) {
-        throw new Error('粘贴内容包含终端控制字符')
+        throw new Error(translate("粘贴内容包含终端控制字符"))
       }
       text = START + text.replace(/\r\n?/g, '\n') + END
     } else if (!tty && text === '\x03' && interrupt) {
@@ -123,7 +124,7 @@ export class ShellInput {
       if (typeof this.target === 'function') {
         this.target(chunk)
       } else {
-        if (!this.target.writable) throw new Error('输入流已关闭')
+        if (!this.target.writable) throw new Error(translate("输入流已关闭"))
         if (!this.target.write(chunk)) blocked = this.target
       }
       // Log the reviewed input before yielding to output, never the wire format.

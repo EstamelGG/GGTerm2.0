@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { DrawerTab } from '@shared/types'
@@ -102,7 +103,7 @@ export function DrawerTabContextMenu({
     <div
       ref={menuRef}
       role="menu"
-      aria-label={`${state.tab.title} 标签页操作`}
+      aria-label={translate("{0} 标签页操作", { 0: state.tab.title })}
       onMouseDown={(event) => event.stopPropagation()}
       onContextMenu={(event) => event.preventDefault()}
       style={{
@@ -125,7 +126,7 @@ export function DrawerTabContextMenu({
         >
           <span className="inline-flex items-center gap-2.5">
             <CopyIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
-            <span>复制标签页</span>
+            <span>{translate("复制标签页")}</span>
           </span>
         </button>
       )}
@@ -141,7 +142,7 @@ export function DrawerTabContextMenu({
       >
         <span className="inline-flex items-center gap-2.5">
           <CloseIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>关闭</span>
+          <span>{translate("关闭")}</span>
         </span>
         <span className="font-mono text-[12px] text-[var(--ink-secondary)]">W</span>
       </button>
@@ -158,7 +159,7 @@ export function DrawerTabContextMenu({
       >
         <span className="inline-flex items-center gap-2.5">
           <CloseIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>关闭其他标签页</span>
+          <span>{translate("关闭其他标签页")}</span>
         </span>
         <span className="font-mono text-[12px] text-[var(--ink-secondary)]">O</span>
       </button>
@@ -175,7 +176,7 @@ export function DrawerTabContextMenu({
       >
         <span className="inline-flex items-center gap-2.5">
           <CloseIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>关闭右侧标签页</span>
+          <span>{translate("关闭右侧标签页")}</span>
         </span>
       </button>
 
@@ -190,7 +191,7 @@ export function DrawerTabContextMenu({
       >
         <span className="inline-flex items-center gap-2.5">
           <CloseIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
-          <span>关闭所有标签页</span>
+          <span>{translate("关闭所有标签页")}</span>
         </span>
       </button>
     </div>,

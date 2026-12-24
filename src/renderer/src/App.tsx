@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   Suspense,
   lazy,
@@ -106,6 +107,7 @@ import { useDrawerTabs } from './hooks/useDrawerTabs'
 import { useHostMetricsSampler } from './hooks/useHostMetricsSampler'
 import { useNavigationHistory } from './hooks/useNavigationHistory'
 import { getBridge } from './state/bridge'
+import { setLanguage } from '@shared/i18n'
 import {
   hasActiveLocalShellSession,
   subscribeShellSessions
@@ -197,7 +199,7 @@ export function App() {
     const initial = (
       window as Window & {
         __GGTERM_INITIAL_APPEARANCE__?: Partial<
-          Pick<AppSettings, 'theme' | 'themePreset'>
+          Pick<AppSettings, 'theme' | 'themePreset' | 'language'>
         >
       }
     ).__GGTERM_INITIAL_APPEARANCE__
@@ -207,6 +209,9 @@ export function App() {
       }
       if (initial.themePreset) {
         base.themePreset = initial.themePreset
+      }
+      if (initial.language) {
+        base.language = initial.language
       }
     }
     return base
@@ -590,6 +595,7 @@ export function App() {
     duplicateTab: handleDuplicateDrawerTab,
     updateTabUrl: updateDrawerTabUrl,
     updateTabFavicon: updateDrawerTabFavicon,
+    updateTabTitle: updateDrawerTabTitle,
     migrateSessionDrawer,
     resetSessionDrawer
   } = useDrawerTabs({ activeNav, sessionKey })
@@ -627,7 +633,7 @@ export function App() {
       openDrawerTab('terminal', {
         terminalMode: 'readonly',
         execSessionId: sessionId,
-        title: '终端会话',
+        title: translate("终端会话"),
         requestId: createTerminalRequestId()
       })
     },
@@ -724,15 +730,15 @@ export function App() {
       .find((host): host is HostRecord => Boolean(host))
     if (firstHost) {
       return hostIds.length > 1
-        ? `${firstHost.alias} 等 ${hostIds.length} 台主机操作`
-        : `${firstHost.alias} 操作会话`
+        ? translate("{0} 等 {1} 台主机操作", { 0: firstHost.alias, 1: hostIds.length })
+        : translate("{0} 操作会话", { 0: firstHost.alias })
     }
     const firstDir = selectedLocalDirsRef.current[0]
     if (firstDir) {
       const name = firstDir.split(/[\\/]/).filter(Boolean).pop() || firstDir
-      return `${name} 操作会话`
+      return translate("{0} 操作会话", { 0: name })
     }
-    return '未命名操作会话'
+    return translate("未命名操作会话")
   }, [])
 
   const createThreadFromDraft = useCallback(
@@ -845,11 +851,12 @@ export function App() {
         ...data.settings,
         scheduledTasks: data.settings.scheduledTasks ?? []
       }
+      setLanguage(nextSettings.language)
       setSettings(nextSettings)
       setApprovalPolicy(nextSettings.defaultApprovalPolicy)
       setLoadState('ready')
     } catch (err) {
-      setLoadError(err instanceof Error ? err.message : '初始化工作区失败')
+      setLoadError(err instanceof Error ? err.message : translate("初始化工作区失败"))
       setLoadState('error')
     }
   }, [bridge])
@@ -932,6 +939,7 @@ export function App() {
     root.dataset.fontFamily = settings.fontFamily
     root.dataset.reduceMotion = String(settings.reduceMotion)
     root.dataset.rgbEffects = String(settings.rgbEffects)
+    root.lang = settings.language
     if (customAccent) {
       root.style.setProperty('--custom-accent', customAccent)
       root.style.setProperty('--custom-accent-ink', getReadableInk(customAccent))
@@ -953,7 +961,8 @@ export function App() {
         'ggterm:appearance-cache',
         JSON.stringify({
           theme: settings.theme,
-          themePreset: settings.themePreset
+          themePreset: settings.themePreset,
+          language: settings.language
         })
       )
     } catch {
@@ -969,6 +978,7 @@ export function App() {
     settings.fontSize,
     settings.reduceMotion,
     settings.rgbEffects,
+    settings.language,
     bridge
   ])
 
@@ -1364,6 +1374,7 @@ export function App() {
 
   const handleSaveSettings = async (patch: Partial<AppSettings> & { apiKey?: string }) => {
     const updated = await bridge.updateSettings(patch)
+    setLanguage(updated.language)
     setSettings(updated)
     setApprovalPolicy(updated.defaultApprovalPolicy)
 
@@ -1663,7 +1674,7 @@ export function App() {
     setDraftLeaveDialogOpen(false)
     try {
       await createThreadFromDraft({
-        title: '未命名操作会话',
+        title: translate("未命名操作会话"),
         navigateToThread: false
       })
     } catch {
@@ -1826,7 +1837,7 @@ export function App() {
     try {
       const result = await bridge.moveHostsToFolder({ hostIds, folderId })
       if (!result) {
-        return { ok: false, error: '移动主机失败：目标目录不存在或已被删除。' }
+        return { ok: false, error: translate("移动主机失败：目标目录不存在或已被删除。") }
       }
       if (result.hosts.length > 0) {
         const updatedHosts = new Map(result.hosts.map((host) => [host.id, host]))
@@ -1854,7 +1865,7 @@ export function App() {
     } catch (error) {
       return {
         ok: false,
-        error: `移动主机失败：${error instanceof Error && error.message ? error.message : '未知错误'}`
+        error: translate("移动主机失败：{0}", { 0: error instanceof Error && error.message ? error.message : translate("未知错误") })
       }
     }
   }
@@ -1890,7 +1901,7 @@ export function App() {
         const updatedProject = await bridge.updateProject(projectId, {
           hostIds: nextProjectHostIds
         })
-        if (!updatedProject) throw new Error('添加项目主机资源失败')
+        if (!updatedProject) throw new Error(translate("添加项目主机资源失败"))
         setProjects((prev) =>
           prev.map((item) => (item.id === projectId ? updatedProject : item))
         )
@@ -1969,6 +1980,13 @@ export function App() {
     openTabInStack('asset', 'metrics', { hostId: primaryHost.id }, { revealDrawer: true })
   }
 
+  const handleViewAssetHostAudit = (host: HostRecord) => {
+    if (!host) return
+    setSelectedAssetHostId(host.id)
+    setAuditRecordsRequestNonce((value) => value + 1)
+    openTabInStack('asset', 'audit', { hostId: host.id }, { revealDrawer: true })
+  }
+
   const handleConnectAssetHost = (host: HostRecord) => {
     setSelectedAssetHostId(host.id)
     void touchHosts([host.id])
@@ -1996,8 +2014,8 @@ export function App() {
         hostIds,
         title:
           validHosts.length > 1
-            ? `${primaryHost.alias} 等 ${validHosts.length} 台主机 会话`
-            : `${primaryHost.alias} 会话`,
+            ? translate("{0} 等 {1} 台主机 会话", { 0: primaryHost.alias, 1: validHosts.length })
+            : translate("{0} 会话", { 0: primaryHost.alias }),
         modelId: selectedModelId,
         reasoningEffort: selectedReasoningEffort
       })
@@ -2160,14 +2178,14 @@ export function App() {
     const lines: string[] = []
     if (target) lines.push(`# ${target.title}`, '')
     for (const msg of msgs) {
-      const roleLabel = msg.role === 'user' ? '用户' : '助手'
+      const roleLabel = msg.role === 'user' ? translate("用户") : translate("助手")
       const body = msg.parts
         .map((p) => {
           if (p.type === 'text') return p.text
           if (p.type === 'approval-request') return `$ ${p.command}`
           if (p.type === 'user-choice-request') {
             if (p.status === 'answered' && p.answer) {
-              return `${p.question}\n→ ${p.isCustom ? `${p.otherLabel || '其他'}：` : ''}${p.answer}`
+              return `${p.question}\n→ ${p.isCustom ? translate("{0}：", { 0: p.otherLabel || translate("其他") }) : ''}${p.answer}`
             }
             return p.question
           }
@@ -2354,7 +2372,7 @@ export function App() {
               selectedLocalDirs,
               activeProject?.customCommands ?? []
             )
-          : '图片分析'
+          : translate("图片分析")
         const created = await bridge.createThread({
           projectId: activeProjectId,
           localDirs: selectedLocalDirs,
@@ -2503,7 +2521,7 @@ export function App() {
     payload: UserChoiceResponsePayload
   ): Promise<UserChoiceResponseResult> => {
     if (!activeThreadId) {
-      return { accepted: false, error: '当前没有活动会话。' }
+      return { accepted: false, error: translate("当前没有活动会话。") }
     }
     return bridge.respondUserChoice({
       threadId: activeThreadId,
@@ -2519,7 +2537,7 @@ export function App() {
     payload: SecretResponsePayload
   ): Promise<SecretResponseResult> => {
     if (!activeThreadId) {
-      return { accepted: false, error: '当前没有活动会话。' }
+      return { accepted: false, error: translate("当前没有活动会话。") }
     }
     return bridge.respondSecret({
       threadId: activeThreadId,
@@ -2546,10 +2564,10 @@ export function App() {
               ...item,
               timestamp: nowTime,
               status: decision === 'approve' ? 'completed' : 'rejected',
-              summary: decision === 'approve' ? item.command : `已拒绝: ${item.command}`,
+              summary: decision === 'approve' ? item.command : translate("已拒绝: {0}", { 0: item.command }),
               outputPreview:
                 decision === 'approve'
-                  ? '已批准并在后台完成执行。'
+                  ? translate("已批准并在后台完成执行。")
                   : rejectionSummary(rejectionReason)
             }
           : item
@@ -2741,6 +2759,9 @@ export function App() {
         break
       case 'about':
         window.dispatchEvent(new Event('ggterm:show-about'))
+        break
+      case 'check-updates':
+        window.dispatchEvent(new Event('ggterm:check-updates'))
         break
     }
   }
@@ -2943,7 +2964,7 @@ export function App() {
                   ? { hostId: selectedAssetHost?.id ?? null }
                   : { threadId: activeThreadId }
               }
-              auditRecordsRequestNonce={isHostsView ? 0 : auditRecordsRequestNonce}
+              auditRecordsRequestNonce={auditRecordsRequestNonce}
               resourceAuthorizations={isHostsView ? [] : scopedResourceAuthorizations}
               auditFocusRequest={isHostsView ? null : auditFocusRequest}
               onAuditFocusRequestHandled={(nonce) =>
@@ -2961,6 +2982,7 @@ export function App() {
               onOpenToolInTab={openDrawerTab}
               onUpdateTabUrl={handleUpdateTabUrl}
               onUpdateTabFavicon={updateDrawerTabFavicon}
+              onUpdateTabTitle={updateDrawerTabTitle}
               onToggleFullscreen={() => {
                 if (layout.compact) setDrawerOpen(false)
                 triggerDrawerSnapAnimation()
@@ -3119,6 +3141,7 @@ export function App() {
               onRetryBootstrap={() => void loadWorkspace()}
               onSelectHost={handleSelectAssetHost}
               onViewHostMetrics={handleViewAssetHostMetrics}
+              onViewHostAudit={handleViewAssetHostAudit}
               onConnectHost={handleConnectAssetHost}
               onCreateHostSession={handleCreateHostSession}
               onOpenCreateHost={handleOpenCreateHost}

@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useI18n } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { buildFolderPath } from '@shared/host-utils'
 import type { HostFolder, HostRecord } from '@shared/types'
@@ -25,6 +27,7 @@ export function RemoteShellQuickConnect({
   preferredHostIds = [],
   onConnect
 }: RemoteShellQuickConnectProps) {
+  const { language } = useI18n()
   const [query, setQuery] = useState('')
   const [activeIndex, setActiveIndex] = useState(0)
   const [hostPickerOpen, setHostPickerOpen] = useState(false)
@@ -40,10 +43,10 @@ export function RemoteShellQuickConnect({
       new Map(
         hosts.map((host) => [
           host.id,
-          buildFolderPath(folders, host.folderId, '未分组')
+          buildFolderPath(folders, host.folderId, translate("未分组"))
         ])
       ),
-    [hosts, folders]
+    [hosts, folders, language]
   )
 
   const preferredOrder = useMemo(
@@ -103,10 +106,8 @@ export function RemoteShellQuickConnect({
             <TerminalPromptIcon size={17} />
           </span>
           <div className="min-w-0">
-            <h2 className="text-[14px] font-semibold text-[var(--term-ink)]">快速连接</h2>
-            <p className="mt-0.5 text-[12px] text-[var(--term-muted)]">
-              搜索主机别名、IP 或分组，回车打开独立终端标签页
-            </p>
+            <h2 className="text-[14px] font-semibold text-[var(--term-ink)]">{translate("快速连接")}</h2>
+            <p className="mt-0.5 text-[12px] text-[var(--term-muted)]">{translate("搜索主机别名、IP 或分组，回车打开独立终端标签页")}</p>
           </div>
         </div>
 
@@ -145,8 +146,8 @@ export function RemoteShellQuickConnect({
                 }
               }
             }}
-            placeholder="搜索主机、IP 或分组"
-            aria-label="搜索主机并快速连接"
+            placeholder={translate("搜索主机、IP 或分组")}
+            aria-label={translate("搜索主机并快速连接")}
             className="h-9 w-full rounded-xl border border-[var(--term-border)] bg-[var(--term-input-bg)] pl-9 pr-9 text-[13px] text-[var(--term-ink)] outline-none placeholder:text-[var(--term-muted)] focus:border-[var(--accent)]"
           />
           {query && (
@@ -156,7 +157,7 @@ export function RemoteShellQuickConnect({
                 setQuery('')
                 inputRef.current?.focus()
               }}
-              aria-label="清空搜索"
+              aria-label={translate("清空搜索")}
               className="absolute right-2.5 top-1/2 inline-flex h-5 w-5 -translate-y-1/2 items-center justify-center rounded text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
             >
               <CloseIcon size={10} />
@@ -166,26 +167,22 @@ export function RemoteShellQuickConnect({
 
         <div className="mt-3 flex min-h-0 flex-1 flex-col">
           <div className="mb-1.5 flex items-center justify-between px-1 text-[11.5px] text-[var(--term-muted)]">
-            <span>{normalizedQuery ? '匹配主机' : '全部主机 · 置顶与最近使用'}</span>
+            <span>{normalizedQuery ? translate("匹配主机") : translate("全部主机 · 置顶与最近使用")}</span>
             <span className="font-mono tabular-nums">
               {normalizedQuery ? filteredHosts.length : hosts.length}
             </span>
           </div>
 
           {hosts.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--term-border)] px-4 py-10 text-[12.5px] text-[var(--term-muted)]">
-              暂无主机
-            </div>
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--term-border)] px-4 py-10 text-[12.5px] text-[var(--term-muted)]">{translate("暂无主机")}</div>
           ) : visibleHosts.length === 0 ? (
-            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--term-border)] px-4 py-10 text-[12.5px] text-[var(--term-muted)]">
-              没有匹配的主机
-            </div>
+            <div className="flex flex-1 items-center justify-center rounded-xl border border-dashed border-[var(--term-border)] px-4 py-10 text-[12.5px] text-[var(--term-muted)]">{translate("没有匹配的主机")}</div>
           ) : (
             <div className="min-h-0 flex-1 space-y-0.5 overflow-y-auto pr-0.5">
               {visibleHosts.map((host, index) => {
                 const active = index === activeIndex
                 const preferred = preferredOrder.has(host.id)
-                const folderPath = folderPathById.get(host.id) ?? '未分组'
+                const folderPath = folderPathById.get(host.id) ?? translate("未分组")
                 return (
                   <button
                     key={host.id}
@@ -214,9 +211,7 @@ export function RemoteShellQuickConnect({
                           />
                         )}
                         {preferred && (
-                          <span className="shrink-0 rounded bg-[var(--accent-soft-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-soft-ink)]">
-                            本会话
-                          </span>
+                          <span className="shrink-0 rounded bg-[var(--accent-soft-bg)] px-1.5 py-0.5 text-[10px] font-medium text-[var(--accent-soft-ink)]">{translate("本会话")}</span>
                         )}
                       </span>
                       <span className="mt-0.5 flex min-w-0 items-center gap-2 text-[11.5px] text-[var(--term-muted)]">
@@ -238,24 +233,21 @@ export function RemoteShellQuickConnect({
               type="button"
               onClick={() => setHostPickerOpen(true)}
               className="mt-2 h-8 shrink-0 rounded-lg text-[12px] text-[var(--term-muted)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--term-ink)]"
-            >
-              查看全部主机（{filteredHosts.length}）
+            >{translate("查看全部主机（{0}）", { 0: filteredHosts.length })}
             </button>
           )}
         </div>
 
-        <div className="mt-2 shrink-0 px-1 text-center text-[11px] text-[var(--term-muted)]">
-          ↑↓ 选择 · Enter 连接 · 每个主机使用独立标签页
-        </div>
+        <div className="mt-2 shrink-0 px-1 text-center text-[11px] text-[var(--term-muted)]">{translate("↑↓ 选择 · Enter 连接 · 每个主机使用独立标签页")}</div>
       </div>
       <HostPickerModal
         open={hostPickerOpen}
         hosts={hosts}
         folders={folders}
         initialSelectedHostIds={[]}
-        title="选择要连接的主机"
+        title={translate("选择要连接的主机")}
         selectionMode="single"
-        confirmLabel="连接"
+        confirmLabel={translate("连接")}
         onClose={() => setHostPickerOpen(false)}
         onConfirm={(hostIds) => {
           const host = hosts.find((item) => item.id === hostIds[0])

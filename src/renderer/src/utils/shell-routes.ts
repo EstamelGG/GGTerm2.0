@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   getDefaultHostAddress,
   getHostAddresses,
@@ -42,11 +43,11 @@ export function buildShellRouteOptions(
       id: routeId,
       kind: 'direct' as const,
       targetId: addr.id,
-      label: `直连 · ${addr.label || addr.hostname}`,
-      routeName: '直连',
+      label: translate("直连 · {0}", { 0: addr.label || addr.hostname }),
+      routeName: translate("直连"),
       addressLabel: addr.label || addr.hostname,
       detail: `${addr.hostname}:${addr.port}`,
-      sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${addr.hostname}:${addr.port}`,
+      sublabel: `${routeId === defaultRouteId ? (translate("默认 ·") + " ") : ''}${addr.hostname}:${addr.port}`,
       address: addr,
       hopHostIds: [],
       hostname: addr.hostname,
@@ -62,11 +63,11 @@ export function buildShellRouteOptions(
       id: routeId,
       kind: 'jump' as const,
       targetId: chain.id,
-      label: `${chain.name} (${hops || '直连'} → ${targetAddr.label || targetAddr.hostname})`,
-      routeName: chain.name.trim() || '跳板',
+      label: `${chain.name} (${hops || translate("直连")} → ${targetAddr.label || targetAddr.hostname})`,
+      routeName: chain.name.trim() || translate("跳板"),
       addressLabel: targetAddr.label || targetAddr.hostname,
       detail: routeDetail,
-      sublabel: `${routeId === defaultRouteId ? '默认 · ' : ''}${routeDetail}`,
+      sublabel: `${routeId === defaultRouteId ? (translate("默认 ·") + " ") : ''}${routeDetail}`,
       address: targetAddr,
       hopHostIds: chain.hopHostIds,
       hostname: targetAddr.hostname,
@@ -84,6 +85,8 @@ export function describeShellRouteDetail(
   if (route.kind === 'direct') return `→ ${target}`
   const aliasById = new Map(allHosts.map((host) => [host.id, host.alias]))
   const hops = route.hopHostIds.map((id) => aliasById.get(id) ?? id)
-  const via = hops.length > 0 ? `${route.routeName}（${hops.join(' → ')}）` : route.routeName
+  const via = hops.length > 0
+    ? translate("{0}（{1}）", { 0: route.routeName, 1: hops.join(' → ') })
+    : route.routeName
   return `${via} → ${target}`
 }

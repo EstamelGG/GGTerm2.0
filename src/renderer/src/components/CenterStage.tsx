@@ -1,3 +1,5 @@
+import { getLanguage, translate } from '@shared/i18n'
+import { useI18n } from '../i18n'
 import {
   useCallback,
   useEffect,
@@ -130,6 +132,7 @@ import {
 import { buildConversationTurns } from '../utils/conversation-turns'
 import { continueOrderedList } from '../utils/composer-list-continuation'
 import { createComposerPredictionRequestId } from '../utils/composer-prediction'
+import { formatHostAlias } from '../utils/host-alias'
 
 interface CenterStageProps {
   activeProject: ProjectRecord | null
@@ -288,7 +291,7 @@ function renderHighlightedUserMessage(
       start: parsed.commandSpan.start,
       end: parsed.commandSpan.end,
       kind: 'command',
-      title: parsed.slashCommand.title
+      title: translate(parsed.slashCommand.title)
     })
   }
   for (const mention of parsed.mentions) {
@@ -348,7 +351,7 @@ function renderHighlightedUserMessage(
     } else {
       const title =
         span.mention.kind === 'adhoc-host'
-          ? `未保存主机：${span.mention.hostname}${span.mention.port ? `:${span.mention.port}` : ''}`
+          ? translate("未保存主机：{0}{1}", { 0: span.mention.hostname, 1: span.mention.port ? `:${span.mention.port}` : '' })
           : span.mention.path
       nodes.push(
         <span
@@ -400,22 +403,22 @@ function formatMessageTimestamp(timestamp: number): string {
     date.getFullYear() === now.getFullYear() &&
     date.getMonth() === now.getMonth() &&
     date.getDate() === now.getDate()
-  const time = date.toLocaleTimeString('zh-CN', {
+  const time = date.toLocaleTimeString(getLanguage(), {
     hour: 'numeric',
     minute: '2-digit',
     hourCycle: 'h23'
   })
   if (sameDay) return time
   if (date.getFullYear() === now.getFullYear()) {
-    return `${date.getMonth() + 1}月${date.getDate()}日 ${time}`
+    return translate("{0}月{1}日 {2}", { 0: date.getMonth() + 1, 1: date.getDate(), 2: time })
   }
-  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${time}`
+  return translate("{0}年{1}月{2}日 {3}", { 0: date.getFullYear(), 1: date.getMonth() + 1, 2: date.getDate(), 3: time })
 }
 
 function formatMessageFullTimestamp(timestamp: number): string {
   const date = new Date(timestamp)
   if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleString('zh-CN', { hour12: false })
+  return date.toLocaleString(getLanguage(), { hour12: false })
 }
 
 export function CenterStage({
@@ -482,6 +485,7 @@ export function CenterStage({
   onPredictComposer,
   onCancelComposerPrediction
 }: CenterStageProps) {
+  const { language } = useI18n()
   const [policyPopoverOpen, setPolicyPopoverOpen] = useState(false)
   const [modelPopoverOpen, setModelPopoverOpen] = useState(false)
   const [modelPickerView, setModelPickerView] = useState<'effort' | 'models'>('effort')
@@ -676,7 +680,7 @@ export function CenterStage({
       slashTrigger !== null
         ? filterSlashCommands(slashTrigger.query, activeProject?.customCommands)
         : [],
-    [slashTrigger, activeProject?.customCommands]
+    [slashTrigger, activeProject?.customCommands, language]
   )
   const slashGroups = useMemo(() => {
     let optionIndex = 0
@@ -687,7 +691,7 @@ export function CenterStage({
         optionIndex: optionIndex++
       }))
     }))
-  }, [slashMatches])
+  }, [slashMatches, language])
   const mentionMatches = useMemo(
     () =>
       mentionTrigger !== null
@@ -700,7 +704,15 @@ export function CenterStage({
             folders
           )
         : [],
-    [mentionTrigger, hosts, selectedLocalDirs, selectedLocalFiles, selectedHostIds, folders]
+    [
+      mentionTrigger,
+      hosts,
+      selectedLocalDirs,
+      selectedLocalFiles,
+      selectedHostIds,
+      folders,
+      language
+    ]
   )
 
   const slashMenuOpen = slashTrigger !== null && !slashDismissed && slashMatches.length > 0
@@ -992,15 +1004,15 @@ export function CenterStage({
         } else if (part.type === 'execution-badge') {
           const statusLabel =
             part.status === 'completed'
-              ? '成功'
+              ? translate("成功")
               : part.status === 'running'
-                ? '运行中'
-                : '失败'
+                ? translate("运行中")
+                : translate("失败")
           const toolLabel = part.toolName ? `/${part.toolName}` : ''
           const section = [
-            `工具执行记录${toolLabel}：${part.hostAlias} · ${part.command} → ${statusLabel}`,
+            translate("工具执行记录{0}：{1} · {2} → {3}", { 0: toolLabel, 1: part.hostAlias, 2: part.command, 3: statusLabel }),
             part.resultSummary?.trim()
-              ? `执行结果：${part.resultSummary.trim().slice(0, 1200)}`
+              ? translate("执行结果：{0}", { 0: part.resultSummary.trim().slice(0, 1200) })
               : ''
           ]
             .filter(Boolean)
@@ -1011,32 +1023,32 @@ export function CenterStage({
           if (part.status === 'approved') {
             if (part.resultSummary?.trim()) {
               buckets.tools += estimateTextTokens(
-                `已批准操作记录：${part.hostAlias} · ${part.command} → ${part.resultSummary.trim()}`
+                translate("已批准操作记录：{0} · {1} → {2}", { 0: part.hostAlias, 1: part.command, 2: part.resultSummary.trim() })
               )
             }
             continue
           }
           const statusLabel =
             part.status === 'executed'
-              ? '已执行'
+              ? translate("已执行")
               : part.status === 'rejected'
-                ? '已拒绝'
-                : '失败'
+                ? translate("已拒绝")
+                : translate("失败")
           buckets.tools += estimateTextTokens(
             [
-              `操作记录（${statusLabel}）：${part.hostAlias} · ${part.command}`,
-              part.reason?.trim() ? `原因：${part.reason.trim()}` : '',
-              part.resultSummary?.trim() ? `结果：${part.resultSummary.trim()}` : ''
+              translate("操作记录（{0}）：{1} · {2}", { 0: statusLabel, 1: part.hostAlias, 2: part.command }),
+              part.reason?.trim() ? translate("原因：{0}", { 0: part.reason.trim() }) : '',
+              part.resultSummary?.trim() ? translate("结果：{0}", { 0: part.resultSummary.trim() }) : ''
             ]
               .filter(Boolean)
               .join('\n')
           )
         } else if (part.type === 'user-choice-request') {
           const section = [
-            `[用户选择：${part.status}] ${part.question}`,
+            translate("[用户选择：{0}] {1}", { 0: part.status, 1: part.question }),
             ...part.options.map((option) => `- ${option.label}`),
             part.status === 'answered' && part.answer
-              ? `回答：${part.isCustom ? `${part.otherLabel || '其他'}：` : ''}${part.answer}`
+              ? translate("回答：{0}{1}", { 0: part.isCustom ? translate("{0}：", { 0: part.otherLabel || translate("其他") }) : '', 1: part.answer })
               : ''
           ]
             .filter(Boolean)
@@ -1049,50 +1061,50 @@ export function CenterStage({
               .join(' ')
           )
         } else if (part.type === 'subagent-summary') {
-          buckets.subagents += estimateTextTokens(`[子任务摘要] ${part.label}`)
+          buckets.subagents += estimateTextTokens(translate("[子任务摘要] {0}", { 0: part.label }))
         }
       }
     }
     const categories = [
       {
         key: 'system',
-        label: '系统提示',
+        label: translate("系统提示"),
         tokens: buckets.system,
         color: 'var(--context-system)'
       },
       {
         key: 'toolDefinitions',
-        label: '工具定义',
+        label: translate("工具定义"),
         tokens: buckets.toolDefinitions,
         color: 'var(--context-tool-definition)'
       },
       {
         key: 'historySummary',
-        label: '历史摘要',
+        label: translate("历史摘要"),
         tokens: buckets.historySummary,
         color: 'var(--context-summary)'
       },
       {
         key: 'conversation',
-        label: '对话内容',
+        label: translate("对话内容"),
         tokens: buckets.conversation,
         color: 'var(--context-conversation)'
       },
       {
         key: 'tools',
-        label: '工具调用',
+        label: translate("工具调用"),
         tokens: buckets.tools,
         color: 'var(--context-tool-call)'
       },
       {
         key: 'subagents',
-        label: '子任务摘要',
+        label: translate("子任务摘要"),
         tokens: buckets.subagents,
         color: 'var(--context-subagent)'
       },
       {
         key: 'draft',
-        label: '输入草稿',
+        label: translate("输入草稿"),
         tokens: buckets.draft,
         color: 'var(--context-draft)'
       }
@@ -1110,7 +1122,8 @@ export function CenterStage({
     contextUsageProfile,
     currentModel,
     messages,
-    pendingImages.length
+    pendingImages.length,
+    language
   ])
 
   const contextUsageTone =
@@ -1342,7 +1355,7 @@ export function CenterStage({
     if (imageFiles.length === 0) return
     const available = Math.max(0, MAX_IMAGE_ATTACHMENTS - pendingImages.length)
     if (available === 0) {
-      setImageError(`最多添加 ${MAX_IMAGE_ATTACHMENTS} 张图片`)
+      setImageError(translate("最多添加 {0} 张图片", { 0: MAX_IMAGE_ATTACHMENTS }))
       return
     }
     const selected = imageFiles.slice(0, available)
@@ -1358,11 +1371,11 @@ export function CenterStage({
     }
     setImageError(
       imageFiles.length > available
-        ? `最多添加 ${MAX_IMAGE_ATTACHMENTS} 张图片`
+        ? translate("最多添加 {0} 张图片", { 0: MAX_IMAGE_ATTACHMENTS })
         : firstError
           ? firstError.reason instanceof Error
             ? firstError.reason.message
-            : '图片添加失败'
+            : translate("图片添加失败")
           : null
     )
   }
@@ -1382,14 +1395,14 @@ export function CenterStage({
       inputPaths.push(path)
     }
     if (inputPaths.length === 0) {
-      setImageError('无法读取拖入文件的本机路径，请使用桌面端')
+      setImageError(translate("无法读取拖入文件的本机路径，请使用桌面端"))
       return
     }
 
     try {
       const inspected = await bridge.inspectLocalPaths(inputPaths)
       if (!inspected.ok) {
-        setImageError(inspected.error ?? '无法识别拖入的本机文件或目录')
+        setImageError(inspected.error ?? translate("无法识别拖入的本机文件或目录"))
         return
       }
       const dirs: string[] = []
@@ -1409,7 +1422,7 @@ export function CenterStage({
       }
       const uniqueMentions = Array.from(new Set(mentionPaths))
       if (uniqueMentions.length === 0) {
-        setImageError('仅支持添加本机文件或目录')
+        setImageError(translate("仅支持添加本机文件或目录"))
         return
       }
       setImageError(null)
@@ -1420,7 +1433,7 @@ export function CenterStage({
       }
     } catch (error) {
       setImageError(
-        error instanceof Error ? error.message : '读取拖入资源失败'
+        error instanceof Error ? error.message : translate("读取拖入资源失败")
       )
     }
   }
@@ -1657,7 +1670,7 @@ export function CenterStage({
     ? activeThread.title
     : activeProject
       ? activeProject.name
-      : '临时对话'
+      : translate("临时对话")
   const messageListResetKey =
     activeThread?.id ?? (activeProject?.id ? `draft:${activeProject.id}` : 'draft:temp')
   const renderUserContent = (text: string, userImages: ImageAttachmentInput[] = []) => (
@@ -1666,14 +1679,14 @@ export function CenterStage({
         <div className="flex w-full max-w-[82%] flex-nowrap items-center justify-end gap-2 overflow-x-auto pb-0.5">
           {userImages.map((image, index) => {
             const src = `data:${image.mediaType};base64,${image.data}`
-            const alt = image.name ?? '图片附件'
+            const alt = image.name ?? translate("图片附件")
             return (
               <button
                 key={index}
                 type="button"
                 onClick={() => setImagePreview({ src, alt })}
-                title="点击查看大图"
-                aria-label={`查看大图：${alt}`}
+                title={translate("点击查看大图")}
+                aria-label={translate("查看大图：{0}", { 0: alt })}
                 className="shrink-0 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
               >
                 <img
@@ -1718,7 +1731,7 @@ export function CenterStage({
   const initialNotice = initialChange && (
     <div className="w-full py-4"><ModelChangeNotice change={initialChange} /></div>
   )
-  const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages])
+  const conversationTurns = useMemo(() => buildConversationTurns(messages), [messages, language])
 
   const canOfferSaveAsProject = !activeProject
 
@@ -1746,9 +1759,7 @@ export function CenterStage({
               type="button"
               onClick={onOpenSaveAsProject}
               className="inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-2.5 text-[13px] font-medium leading-none text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              存为项目
-            </button>
+            >{translate("存为项目")}</button>
           )}
         </div>
 
@@ -1795,13 +1806,11 @@ export function CenterStage({
               <BrandMarkIcon size={40} />
             </div>
             <h1 className="mt-3 text-[24px] font-semibold tracking-tight text-[var(--ink-primary)] @[440px]:text-[28px]">
-              {activeProject ? activeProject.name : '发生什么事了'}
+              {activeProject ? activeProject.name : translate("发生什么事了")}
             </h1>
 
             <div className="mt-8 w-full max-w-[640px] text-left">
-              <div className="mb-2 px-1 text-[12px] font-medium text-[var(--ink-secondary)]">
-                常用操作
-              </div>
+              <div className="mb-2 px-1 text-[12px] font-medium text-[var(--ink-secondary)]">{translate("常用操作")}</div>
               <div className="grid gap-2 @[520px]:grid-cols-2">
                 {HOME_COMMANDS.map((cmd) => {
                   const Icon = getCommandIcon(cmd.id)
@@ -1820,10 +1829,10 @@ export function CenterStage({
                           <span className="font-mono text-[12.5px] text-[var(--accent-link)]">
                             /{cmd.command}
                           </span>
-                          <span>{cmd.title}</span>
+                          <span>{translate(cmd.title)}</span>
                         </span>
                         <span className="mt-0.5 block text-[12px] leading-snug text-[var(--ink-secondary)]">
-                          {cmd.description}
+                          {translate(cmd.description)}
                         </span>
                       </span>
                     </button>
@@ -1864,8 +1873,8 @@ export function CenterStage({
                         <button
                           type="button"
                           onClick={context.scrollToBottom}
-                          aria-label={context.isAtBottom ? '继续跟随' : '回到底部'}
-                          title={context.isAtBottom ? '继续跟随' : '回到底部'}
+                          aria-label={context.isAtBottom ? translate("继续跟随") : translate("回到底部")}
+                          title={context.isAtBottom ? translate("继续跟随") : translate("回到底部")}
                           className="scroll-bottom-button-enter pointer-events-auto inline-flex h-8 w-8 items-center justify-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
                           style={{ boxShadow: 'var(--shadow-composer)' }}
                         >
@@ -1905,14 +1914,14 @@ export function CenterStage({
                               onClick={() => handleStartEditMessage(msg)}
                               disabled={!canEditLastUserMessage || isEditingThisMessage}
                               aria-label={
-                                isEditingThisMessage ? '正在编辑上一条消息' : '编辑上一条消息'
+                                isEditingThisMessage ? translate("正在编辑上一条消息") : translate("编辑上一条消息")
                               }
                               title={
                                 isEditingThisMessage
-                                  ? '正在编辑'
+                                  ? translate("正在编辑")
                                   : canEditLastUserMessage
-                                    ? '编辑并重新发送'
-                                    : '当前不可编辑'
+                                    ? translate("编辑并重新发送")
+                                    : translate("当前不可编辑")
                               }
                               className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
                                 isEditingThisMessage
@@ -1929,8 +1938,8 @@ export function CenterStage({
                             <button
                               type="button"
                               onClick={() => handleCopyCommand(msg.id, text)}
-                              aria-label={isCopied ? '已复制消息' : '复制消息'}
-                              title={isCopied ? '已复制' : '复制'}
+                              aria-label={isCopied ? translate("已复制消息") : translate("复制消息")}
+                              title={isCopied ? translate("已复制") : translate("复制")}
                               className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
                                 isCopied
                                   ? 'text-[var(--accent-link)] opacity-100'
@@ -1941,7 +1950,7 @@ export function CenterStage({
                             </button>
                           )}
                           <span
-                            title={`发送时间：${formatMessageFullTimestamp(msg.createdAt)}`}
+                            title={translate("发送时间：{0}", { 0: formatMessageFullTimestamp(msg.createdAt) })}
                             className="text-[11px] leading-none tabular-nums text-[var(--ink-secondary)] opacity-65"
                           >
                             {formatMessageTimestamp(msg.createdAt)}
@@ -1976,7 +1985,7 @@ export function CenterStage({
                     renderSteering={(part) => (
                       <div key={part.id} className="flex flex-col items-end gap-1.5">
                         {renderUserContent(part.text, part.images)}
-                        <span className="text-[11px] text-[var(--ink-secondary)]">已引导当前任务</span>
+                        <span className="text-[11px] text-[var(--ink-secondary)]">{translate("已引导当前任务")}</span>
                       </div>
                     )}
                     renderSubAgents={(part) => {
@@ -2012,8 +2021,8 @@ export function CenterStage({
                                     </span>
                                   ) : null}
                                   {' · '}
-                                  <span className="font-mono text-[12.5px]">{run.hostAlias}</span>{' '}
-                                  ({SUB_AGENT_STATUS_LABELS[run.status]})
+                                  <span className="font-mono text-[12.5px]">{formatHostAlias(run.hostAlias)}</span>{' '}
+                                  ({translate(SUB_AGENT_STATUS_LABELS[run.status])})
                                 </span>
                               </button>
                             ))
@@ -2042,8 +2051,8 @@ export function CenterStage({
                         <button
                           type="button"
                           onClick={() => handleCopyCommand(msg.id, assistantText)}
-                          aria-label={isAssistantCopied ? '已复制回复' : '复制回复'}
-                          title={isAssistantCopied ? '已复制' : '复制回复'}
+                          aria-label={isAssistantCopied ? translate("已复制回复") : translate("复制回复")}
+                          title={isAssistantCopied ? translate("已复制") : translate("复制回复")}
                           className={`inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-[11px] leading-none transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
                             isAssistantCopied
                               ? 'text-[var(--accent-link)] opacity-100'
@@ -2051,12 +2060,12 @@ export function CenterStage({
                           }`}
                         >
                           {isAssistantCopied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-                          <span>{isAssistantCopied ? '已复制' : '复制'}</span>
+                          <span>{isAssistantCopied ? translate("已复制") : translate("复制")}</span>
                         </button>
                       )}
                       {assistantCompletedAt !== null && (
                         <span
-                          title={`回复完成时间：${formatMessageFullTimestamp(assistantCompletedAt)}`}
+                          title={translate("回复完成时间：{0}", { 0: formatMessageFullTimestamp(assistantCompletedAt) })}
                           className="text-[11px] leading-none tabular-nums text-[var(--ink-secondary)] opacity-65"
                         >
                           {formatMessageTimestamp(assistantCompletedAt)}
@@ -2090,7 +2099,7 @@ export function CenterStage({
                 pendingSecretRequest.part.toolCallId,
                 { value }
               )
-            : Promise.resolve({ accepted: false, error: '该密码请求已失效。' })
+            : Promise.resolve({ accepted: false, error: translate("该密码请求已失效。") })
         }
         onCancel={() =>
           pendingSecretRequest
@@ -2107,9 +2116,9 @@ export function CenterStage({
       <div className="shrink-0 px-3 pb-3 pt-1.5 @[480px]:px-6 @[480px]:pb-4" ref={composerAreaRef}>
         <div className="relative mx-auto max-w-[700px]">
           {pendingMessages.length > 0 && (
-            <div aria-label="待处理消息" aria-live="polite" className="mb-2 max-h-32 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
+            <div aria-label={translate("待处理消息")} aria-live="polite" className="mb-2 max-h-32 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
               {pendingMessages.map(item => {
-                const modeLabel = { steer: '等待引导', queue: '已排队', paused: '已暂停' }[item.mode]
+                const modeLabel = { steer: translate("等待引导"), queue: translate("已排队"), paused: translate("已暂停") }[item.mode]
                 if (editingPendingId === item.id) {
                   return (
                     <div key={item.id} className="flex items-center gap-1.5 px-2 py-1 text-[13px]">
@@ -2117,7 +2126,7 @@ export function CenterStage({
                       <textarea
                         ref={pendingEditInputRef}
                         rows={1}
-                        aria-label="编辑待处理消息"
+                        aria-label={translate("编辑待处理消息")}
                         value={pendingEditDraft}
                         onChange={(event) => setPendingEditDraft(event.target.value)}
                         onKeyDown={(event) => {
@@ -2137,16 +2146,12 @@ export function CenterStage({
                         onClick={() => savePendingEdit(item.id)}
                         disabled={!pendingEditDraft.trim()}
                         className="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--accent-link)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                      >
-                        保存
-                      </button>
+                      >{translate("保存")}</button>
                       <button
                         type="button"
                         onClick={cancelPendingEdit}
                         className="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)]"
-                      >
-                        取消
-                      </button>
+                      >{translate("取消")}</button>
                     </div>
                   )
                 }
@@ -2156,39 +2161,38 @@ export function CenterStage({
                     <span className="min-w-0 flex-1 truncate" title={item.content}>{item.content}</span>
                     {item.imageCount > 0 && (
                       <span className="shrink-0 text-[11.5px] text-[var(--ink-secondary)]">
-                        {item.imageCount} 张图片
-                      </span>
+                        {item.imageCount}{(" " + translate("张图片"))}</span>
                     )}
                     <div className="flex shrink-0 items-center gap-0.5">
                       <button
                         type="button"
-                        aria-label="编辑待处理消息"
-                        title="编辑"
+                        aria-label={translate("编辑待处理消息")}
+                        title={translate("编辑")}
                         onClick={() => startPendingEdit(item)}
                         className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                       >
                         <EditPencilIcon size={11} />
-                        <span>编辑</span>
+                        <span>{translate("编辑")}</span>
                       </button>
                       <button
                         type="button"
-                        aria-label="立即发送待处理消息"
-                        title="立即发送"
+                        aria-label={translate("立即发送待处理消息")}
+                        title={translate("立即发送")}
                         onClick={() => onPendingAction(item.id, 'send-now')}
                         className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--accent-link)] transition-colors hover:bg-[var(--bg-hover)]"
                       >
                         <PlayIcon size={11} />
-                        <span>立即发送</span>
+                        <span>{translate("立即发送")}</span>
                       </button>
                       <button
                         type="button"
-                        aria-label="删除待处理消息"
-                        title="删除"
+                        aria-label={translate("删除待处理消息")}
+                        title={translate("删除")}
                         onClick={() => onPendingAction(item.id, 'remove')}
                         className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-err-ink)]"
                       >
                         <CloseIcon size={12} />
-                        <span>删除</span>
+                        <span>{translate("删除")}</span>
                       </button>
                     </div>
                   </div>
@@ -2199,7 +2203,7 @@ export function CenterStage({
           {plusMenuOpen && (
             <div
               role="menu"
-              aria-label="添加上下文与模式"
+              aria-label={translate("添加上下文与模式")}
               className="absolute bottom-[calc(100%+8px)] left-0 z-40 flex w-56 flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5"
               style={{ boxShadow: 'var(--shadow-popover)' }}
             >
@@ -2210,7 +2214,7 @@ export function CenterStage({
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <FolderIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                <span className="font-medium text-[var(--ink-primary)]">文件夹</span>
+                <span className="font-medium text-[var(--ink-primary)]">{translate("文件夹")}</span>
               </button>
 
               <button
@@ -2220,7 +2224,7 @@ export function CenterStage({
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <FileTextIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                <span className="font-medium text-[var(--ink-primary)]">本地文件</span>
+                <span className="font-medium text-[var(--ink-primary)]">{translate("本地文件")}</span>
               </button>
 
               <button
@@ -2235,7 +2239,7 @@ export function CenterStage({
                 className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <HostNodeIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                <span className="font-medium text-[var(--ink-primary)]">远程主机</span>
+                <span className="font-medium text-[var(--ink-primary)]">{translate("远程主机")}</span>
               </button>
 
               <div className="my-1 border-t border-[var(--border-hairline)]" />
@@ -2252,7 +2256,7 @@ export function CenterStage({
               >
                 <span className="flex items-center gap-2.5">
                   <LightbulbPlanIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <span className="font-medium text-[var(--ink-primary)]">计划模式</span>
+                  <span className="font-medium text-[var(--ink-primary)]">{translate("计划模式")}</span>
                 </span>
                 {planMode && (
                   <CheckIcon size={14} className="shrink-0 text-[var(--accent-link)]" />
@@ -2271,7 +2275,7 @@ export function CenterStage({
               >
                 <span className="flex items-center gap-2.5">
                   <TargetGoalIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <span className="font-medium text-[var(--ink-primary)]">后台目标</span>
+                  <span className="font-medium text-[var(--ink-primary)]">{translate("后台目标")}</span>
                 </span>
                 {goalMode && (
                   <CheckIcon size={14} className="shrink-0 text-[var(--accent-link)]" />
@@ -2283,21 +2287,21 @@ export function CenterStage({
           {slashMenuOpen && (
             <div
               role="listbox"
-              aria-label="斜杠指令"
+              aria-label={translate("斜杠指令")}
               onMouseDown={(e) => e.preventDefault()}
               className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
               style={{ boxShadow: 'var(--shadow-popover)' }}
             >
               <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
-                <span>Agent 指令</span>
-                <span className="font-mono">↑↓ 选择 · Enter / Tab 插入 · Esc 关闭</span>
+                <span>{translate("Agent 指令")}</span>
+                <span className="font-mono">{translate("↑↓ 选择 · Enter / Tab 插入 · Esc 关闭")}</span>
               </div>
               <div ref={slashListRef} className="max-h-[320px] overflow-y-auto p-1">
                 {slashGroups.map((group, groupIndex) => (
                   <div
                     key={group.id}
                     role="group"
-                    aria-label={group.label}
+                    aria-label={translate(group.label)}
                     className={
                       groupIndex > 0
                         ? 'mt-1 border-t border-[var(--border-hairline)]/70 pt-1'
@@ -2305,7 +2309,7 @@ export function CenterStage({
                     }
                   >
                     <div className="px-2 pb-0.5 pt-1 text-[10.5px] font-semibold tracking-wide text-[var(--ink-secondary)]/80">
-                      {group.label}
+                      {translate(group.label)}
                     </div>
                     {group.items.map(({ command: def, optionIndex }) => {
                       const Icon = getCommandIcon(def.id)
@@ -2331,11 +2335,11 @@ export function CenterStage({
                           </span>
                           {def.source !== 'project' && (
                             <span className="shrink-0 text-[13px] font-medium text-[var(--ink-primary)]">
-                              {def.title}
+                              {translate(def.title)}
                             </span>
                           )}
                           <span className="min-w-0 flex-1 truncate text-right text-[11.5px] text-[var(--ink-secondary)]">
-                            {def.description}
+                            {translate(def.description)}
                           </span>
                         </button>
                       )
@@ -2349,14 +2353,14 @@ export function CenterStage({
           {mentionMenuOpen && (
             <div
               role="listbox"
-              aria-label="@ 引用主机、目录或文件"
+              aria-label={translate("@ 引用主机、目录或文件")}
               onMouseDown={(e) => e.preventDefault()}
               className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
               style={{ boxShadow: 'var(--shadow-popover)' }}
             >
               <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
-                <span>@ 引用主机、目录与文件</span>
-                <span className="font-mono">↑↓ 选择 · Enter / Tab 插入 · Esc 关闭</span>
+                <span>{translate("@ 引用主机、目录与文件")}</span>
+                <span className="font-mono">{translate("↑↓ 选择 · Enter / Tab 插入 · Esc 关闭")}</span>
               </div>
               <div ref={mentionListRef} className="max-h-[280px] overflow-y-auto p-1">
                 {mentionMatches.map((item, idx) => {
@@ -2421,9 +2425,7 @@ export function CenterStage({
                                 @{item.label}
                               </span>
                               {item.isSelected && (
-                                <span className="shrink-0 rounded bg-[var(--accent-soft-bg)] px-1.5 py-px text-[10px] font-medium leading-none text-[var(--accent-soft-ink)]">
-                                  当前会话
-                                </span>
+                                <span className="shrink-0 rounded bg-[var(--accent-soft-bg)] px-1.5 py-px text-[10px] font-medium leading-none text-[var(--accent-soft-ink)]">{translate("当前会话")}</span>
                               )}
                             </span>
                             <span className="mt-px flex min-w-0 items-center gap-2 text-[11px] leading-[14px] text-[var(--ink-secondary)]">
@@ -2510,24 +2512,20 @@ export function CenterStage({
             }}
           >
             {isFileDragActive && (
-              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft-bg)]/90 px-4 text-center text-[12.5px] font-medium text-[var(--accent-soft-ink)]">
-                释放以添加本机文件或目录
-              </div>
+              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft-bg)]/90 px-4 text-center text-[12.5px] font-medium text-[var(--accent-soft-ink)]">{translate("释放以添加本机文件或目录")}</div>
             )}
             {isEditingHistory && editingMessage && (
               <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-subtle)] px-2 py-1.5 text-[12px] text-[var(--ink-secondary)]">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <EditPencilIcon size={12} className="shrink-0 text-[var(--accent-link)]" />
-                  <span className="shrink-0 font-medium text-[var(--ink-primary)]">
-                    编辑上一条消息
-                  </span>
-                  <span className="truncate">发送后替换上一轮提问与回复，旧内容不会进入上下文</span>
+                  <span className="shrink-0 font-medium text-[var(--ink-primary)]">{translate("编辑上一条消息")}</span>
+                  <span className="truncate">{translate("发送后替换上一轮提问与回复，旧内容不会进入上下文")}</span>
                 </span>
                 <button
                   type="button"
                   onClick={handleCancelEditMessage}
-                  aria-label="取消编辑"
-                  title="取消编辑"
+                  aria-label={translate("取消编辑")}
+                  title={translate("取消编辑")}
                   className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <CloseIcon size={9} />
@@ -2539,11 +2537,11 @@ export function CenterStage({
                 {planMode && (
                   <span className="inline-flex h-5 items-center gap-1 rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[12px] font-medium text-[var(--accent-soft-ink)]">
                     <LightbulbPlanIcon size={11} />
-                    <span>计划模式</span>
+                    <span>{translate("计划模式")}</span>
                     <button
                       type="button"
                       onClick={() => setPlanMode(false)}
-                      aria-label="关闭计划模式"
+                      aria-label={translate("关闭计划模式")}
                       className="inline-flex h-3.5 w-3.5 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
                     >
                       <CloseIcon size={8} />
@@ -2553,11 +2551,11 @@ export function CenterStage({
                 {goalMode && (
                   <span className="inline-flex h-5 items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 text-[12px] font-medium text-[var(--ink-primary)]">
                     <TargetGoalIcon size={11} />
-                    <span>后台目标</span>
+                    <span>{translate("后台目标")}</span>
                     <button
                       type="button"
                       onClick={() => setGoalMode(false)}
-                      aria-label="关闭后台目标"
+                      aria-label={translate("关闭后台目标")}
                       className="inline-flex h-3.5 w-3.5 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
                     >
                       <CloseIcon size={8} />
@@ -2576,15 +2574,15 @@ export function CenterStage({
                   >
                     <img
                       src={`data:${image.mediaType};base64,${image.data}`}
-                      alt={image.name ?? '待发送图片'}
-                      title={image.name ?? '待发送图片'}
+                      alt={image.name ?? translate("待发送图片")}
+                      title={image.name ?? translate("待发送图片")}
                       className="h-full w-full object-cover"
                     />
                     <button
                       type="button"
                       onClick={() => removePendingImage(index)}
-                      aria-label="移除图片"
-                      title="移除图片"
+                      aria-label={translate("移除图片")}
+                      title={translate("移除图片")}
                       className="absolute right-1 top-1 inline-flex h-4 w-4 items-center justify-center rounded-full bg-black/60 text-white opacity-70 transition-opacity hover:opacity-100"
                     >
                       <CloseIcon size={8} />
@@ -2597,9 +2595,7 @@ export function CenterStage({
               <div className="mb-2 text-[12px] text-[var(--status-err-ink)]">{imageError}</div>
             )}
 
-            <label htmlFor="composer-input" className="sr-only">
-              输入运维或部署指令
-            </label>
+            <label htmlFor="composer-input" className="sr-only">{translate("输入运维或部署指令")}</label>
             <div className="relative">
               <div
                 ref={backdropRef}
@@ -2617,9 +2613,7 @@ export function CenterStage({
                   <span className="min-w-0 flex-1 truncate text-[var(--ink-secondary)] opacity-55">
                     {visiblePrediction}
                   </span>
-                  <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--ink-secondary)]">
-                    Tab 填入
-                  </span>
+                  <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--ink-secondary)]">{translate("Tab 填入")}</span>
                 </div>
               )}
               <textarea
@@ -2758,10 +2752,10 @@ export function CenterStage({
                   visiblePrediction
                     ? ''
                     : isEditingHistory
-                      ? '修改消息后重新发送'
+                      ? translate("修改消息后重新发送")
                       : isAgentRunning
-                        ? '发送以引导当前任务，或按 Alt/⌥ + Enter 排队'
-                        : '输入任务，/ 选择指令，@ 引用主机、目录或文件'
+                        ? translate("发送以引导当前任务，或按 Alt/⌥ + Enter 排队")
+                        : translate("输入任务，/ 选择指令，@ 引用主机、目录或文件")
                 }
                 className="composer-textarea-overlay relative z-10 block max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[14px] leading-relaxed focus:outline-none"
               />
@@ -2777,8 +2771,8 @@ export function CenterStage({
                     setModelPopoverOpen(false)
                   }}
                   aria-expanded={plusMenuOpen}
-                  aria-label="添加文件夹、本地文件、远程主机或切换计划模式"
-                  title="添加"
+                  aria-label={translate("添加文件夹、本地文件、远程主机或切换计划模式")}
+                  title={translate("添加")}
                   className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
                     plusMenuOpen
                       ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
@@ -2799,8 +2793,8 @@ export function CenterStage({
                 <button
                   type="button"
                   onClick={() => imageInputRef.current?.click()}
-                  aria-label="上传图片"
-                  title="上传图片（也支持直接粘贴）"
+                  aria-label={translate("上传图片")}
+                  title={translate("上传图片（也支持直接粘贴）")}
                   className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <PaperclipIcon size={15} />
@@ -2815,8 +2809,8 @@ export function CenterStage({
                       setPlusMenuOpen(false)
                     }}
                     aria-expanded={policyPopoverOpen}
-                    aria-label={`审批策略：${currentPolicy.label}`}
-                    title={`审批策略：${currentPolicy.label}`}
+                    aria-label={translate("审批策略：{0}", { 0: translate(currentPolicy.label) })}
+                    title={translate("审批策略：{0}", { 0: translate(currentPolicy.label) })}
                     className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[13px] font-medium transition-colors ${
                       policyPopoverOpen
                         ? 'bg-[var(--bg-active)]'
@@ -2830,7 +2824,7 @@ export function CenterStage({
                     }}
                   >
                     <PolicyOctagonIcon size={14} className="shrink-0 @[440px]:hidden" />
-                    <span className="hidden @[440px]:inline">{currentPolicy.label}</span>
+                    <span className="hidden @[440px]:inline">{translate(currentPolicy.label)}</span>
                     <ChevronDownIcon size={11} className="hidden shrink-0 @[440px]:inline" />
                   </button>
 
@@ -2857,10 +2851,10 @@ export function CenterStage({
                           }`}
                         >
                           <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
-                            {opt.label}
+                            {translate(opt.label)}
                           </div>
                           <div className="mt-0.5 text-[12px] leading-snug text-[var(--ink-secondary)]">
-                            {opt.hint}
+                            {translate(opt.hint)}
                           </div>
                         </button>
                       ))}
@@ -2874,12 +2868,12 @@ export function CenterStage({
                   <span
                     role="meter"
                     tabIndex={0}
-                    aria-label={`上下文占用 ${contextUsage.percent}%：${visibleContextCategories
+                    aria-label={translate("上下文占用 {0}%：{1}", { 0: contextUsage.percent, 1: visibleContextCategories
                       .map(
                         (item) =>
                           `${item.label} ${formatContextShare(item.tokens, contextUsage.used)}`
                       )
-                      .join('，')}`}
+                      .join(translate("，")) })}
                     aria-valuemin={0}
                     aria-valuemax={100}
                     aria-valuenow={contextUsage.percent}
@@ -2925,14 +2919,12 @@ export function CenterStage({
                       style={{ boxShadow: 'var(--shadow-popover)' }}
                     >
                       <span className="flex items-center justify-between gap-3">
-                        <span className="text-[var(--ink-secondary)]">上下文窗口</span>
-                        <span className="text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-                          约 {formatCompactTokenCount(contextUsage.used)} /{' '}
+                        <span className="text-[var(--ink-secondary)]">{translate("上下文窗口")}</span>
+                        <span className="text-[10.5px] tabular-nums text-[var(--ink-secondary)]">{(translate("约") + " ")}{formatCompactTokenCount(contextUsage.used)} /{' '}
                           {formatCompactTokenCount(contextUsage.windowSize)}
                         </span>
                       </span>
-                      <span className="mt-0.5 block text-[15px] font-semibold leading-5">
-                        已用{' '}
+                      <span className="mt-0.5 block text-[15px] font-semibold leading-5">{translate("已用")}{' '}
                         <span
                           className={
                             contextUsageTone === 'normal' ? undefined : 'font-medium'
@@ -2986,8 +2978,8 @@ export function CenterStage({
                 {showPredictionLoading && (
                   <span
                     role="status"
-                    aria-label="正在预测下一句"
-                    title="正在预测下一句"
+                    aria-label={translate("正在预测下一句")}
+                    title={translate("正在预测下一句")}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center text-[var(--ink-secondary)]"
                   >
                     <ActivityRingIcon size={12} />
@@ -3004,12 +2996,12 @@ export function CenterStage({
                       setPlusMenuOpen(false)
                     }}
                     aria-expanded={modelPopoverOpen}
-                    aria-label={`当前模型：${currentModel?.label ?? '模型'}${currentModel?.providerName ? `（${currentModel.providerName}）` : ''}，思维强度：${selectedEffortLabel}`}
-                    title={`模型：${currentModel?.label ?? '模型'}${currentModel?.providerName ? ` · ${currentModel.providerName}` : ''} · 思维强度：${selectedEffortLabel}`}
+                    aria-label={translate("当前模型：{0}{1}，思维强度：{2}", { 0: currentModel?.label ?? translate("模型"), 1: currentModel?.providerName ? translate("（{0}）", { 0: currentModel.providerName }) : '', 2: selectedEffortLabel })}
+                    title={translate("模型：{0}{1} · 思维强度：{2}", { 0: currentModel?.label ?? translate("模型"), 1: currentModel?.providerName ? ` · ${currentModel.providerName}` : '', 2: selectedEffortLabel })}
                     className="model-capsule inline-flex h-7 min-w-0 max-w-[260px] shrink items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12.5px] font-medium @[480px]:px-3 @[480px]:text-[13px]"
                   >
                     <span className="min-w-0 truncate">
-                      {currentModel?.label ?? '模型'}
+                      {currentModel?.label ?? translate("模型")}
                     </span>
                     {currentModel?.providerName && (
                       <span className="hidden min-w-0 truncate font-normal opacity-85 @[560px]:inline">
@@ -3034,7 +3026,7 @@ export function CenterStage({
                     <div
                       ref={modelPopoverRef}
                       role="dialog"
-                      aria-label="模型与思维强度"
+                      aria-label={translate("模型与思维强度")}
                       className="absolute bottom-9 right-0 z-30 w-64 max-w-[calc(100vw-32px)] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5"
                       style={{ boxShadow: 'var(--shadow-popover)' }}
                     >
@@ -3044,21 +3036,19 @@ export function CenterStage({
                             <button
                               type="button"
                               onClick={() => setModelPickerView('effort')}
-                              aria-label="返回思维强度"
-                              title="返回"
+                              aria-label={translate("返回思维强度")}
+                              title={translate("返回")}
                               className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                             >
                               <ChevronLeftIcon size={12} />
                             </button>
-                            <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">
-                              选择模型
-                            </span>
+                            <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">{translate("选择模型")}</span>
                             <span className="h-6 w-6" aria-hidden="true" />
                           </div>
 
                           <div
                             role="menu"
-                            aria-label="可用模型"
+                            aria-label={translate("可用模型")}
                             className="mt-1.5 max-h-60 space-y-0.5 overflow-y-auto pr-0.5"
                           >
                             {models.map((model) => {
@@ -3110,19 +3100,17 @@ export function CenterStage({
                             })}
                             {models.length === 0 && (
                               <div className="rounded-xl bg-[var(--bg-subtle)] px-3 py-3 text-center text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-                                {'暂无可用模型，'}
+                                {translate("暂无可用模型，")}
                                 <button
                                   type="button"
                                   onClick={() => {
                                     setModelPopoverOpen(false)
                                     onOpenSettings()
                                   }}
-                                  aria-label="前往设置扫描接口模型"
+                                  aria-label={translate("前往设置扫描接口模型")}
                                   className="inline rounded-sm font-medium text-[var(--accent-link)] underline-offset-2 transition-colors hover:text-[var(--accent)] hover:underline focus-visible:outline-none focus-visible:underline"
-                                >
-                                  请先在设置中扫描接口模型
-                                </button>
-                                {'。'}
+                                >{translate("请先在设置中扫描接口模型")}</button>
+                                {translate("。")}
                               </div>
                             )}
                           </div>
@@ -3132,8 +3120,8 @@ export function CenterStage({
                           <button
                             type="button"
                             onClick={() => setModelPickerView('models')}
-                            title="切换模型"
-                            aria-label={`当前模型：${currentModel?.label ?? '未选择模型'}，思维强度：${popoverEffortLabel}，点击切换模型`}
+                            title={translate("切换模型")}
+                            aria-label={translate("当前模型：{0}，思维强度：{1}，点击切换模型", { 0: currentModel?.label ?? translate("未选择模型"), 1: popoverEffortLabel })}
                             className="mx-auto flex w-fit max-w-full flex-col items-center justify-center rounded-lg px-2 py-1 text-center transition-colors hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)]"
                           >
                             <span className="inline-flex h-[22px] items-center justify-center overflow-hidden">
@@ -3157,7 +3145,7 @@ export function CenterStage({
                                     : 'min-w-0 truncate'
                                 }
                               >
-                                {currentModel?.label ?? '未选择模型'}
+                                {currentModel?.label ?? translate("未选择模型")}
                               </span>
                               {currentModel?.providerName && (
                                 <span className="min-w-0 truncate opacity-80">
@@ -3187,18 +3175,16 @@ export function CenterStage({
                                   setModelPreviewIndex(null)
                                   onChangeReasoningEffort('default')
                                 }}
-                                aria-label="恢复默认思维强度"
+                                aria-label={translate("恢复默认思维强度")}
                                 aria-pressed={!popoverHasExplicitEffort}
-                                title="恢复默认（由服务端决定）"
+                                title={translate("恢复默认（由服务端决定）")}
                                 className="reasoning-default-button"
                               >
                                 <RotateCcw size={14} strokeWidth={1.9} aria-hidden="true" />
                               </button>
                             </div>
                           ) : (
-                            <div className="mt-2 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                              当前模型未提供思维强度可选项，将使用服务端默认值。
-                            </div>
+                            <div className="mt-2 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("当前模型未提供思维强度可选项，将使用服务端默认值。")}</div>
                           )}
                         </>
                       )}
@@ -3209,13 +3195,13 @@ export function CenterStage({
                 {isAgentRunning && canSend && (
                   <button
                     type="button"
-                    aria-label="排队发送"
-                    title="当前任务完成后发送 (Alt/⌥ + Enter)"
+                    aria-label={translate("排队发送")}
+                    title={translate("当前任务完成后发送 (Alt/⌥ + Enter)")}
                     onClick={() => handleSubmitMessage('queue')}
                     className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
                   >
                     <ListPlus size={16} />
-                    <span className="hidden @[480px]:inline">排队</span>
+                    <span className="hidden @[480px]:inline">{translate("排队")}</span>
                   </button>
                 )}
                 {isAgentRunning && (
@@ -3223,8 +3209,8 @@ export function CenterStage({
                     type="button"
                     onClick={() => void handleStopExecution()}
                     disabled={stopping}
-                    aria-label="停止执行"
-                    title="停止执行"
+                    aria-label={translate("停止执行")}
+                    title={translate("停止执行")}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-70"
                   >
                     {stopping ? (
@@ -3241,8 +3227,8 @@ export function CenterStage({
                   <button
                     type="button"
                     onClick={handleResumeExecution}
-                    aria-label="继续上一条指令"
-                    title="继续上一条指令"
+                    aria-label={translate("继续上一条指令")}
+                    title={translate("继续上一条指令")}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)]"
                   >
                     <PlayIcon size={14} />
@@ -3252,8 +3238,8 @@ export function CenterStage({
                     type="button"
                     onClick={() => handleSubmitMessage()}
                     disabled={!canSend}
-                    aria-label={isAgentRunning ? '引导当前任务' : isEditingHistory ? '编辑并重新发送' : '发送消息'}
-                    title={`${isAgentRunning ? '引导当前任务' : isEditingHistory ? '编辑并重新发送' : '发送'} (${sendShortcut === 'mod-enter' ? 'Ctrl/⌘ + Enter' : 'Enter'})`}
+                    aria-label={isAgentRunning ? translate("引导当前任务") : isEditingHistory ? translate("编辑并重新发送") : translate("发送消息")}
+                    title={`${isAgentRunning ? translate("引导当前任务") : isEditingHistory ? translate("编辑并重新发送") : translate("发送")} (${sendShortcut === 'mod-enter' ? 'Ctrl/⌘ + Enter' : 'Enter'})`}
                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-full bg-[var(--accent)] text-[var(--accent-ink)] transition-colors hover:bg-[var(--accent-hover)] disabled:bg-[var(--bg-hover)] disabled:text-[var(--ink-secondary)]"
                   >
                     <ArrowUpIcon size={14} />

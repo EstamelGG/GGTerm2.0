@@ -1,8 +1,10 @@
+import { translate } from '@shared/i18n'
 import { useMemo, useState } from 'react'
 import type { BackgroundTaskSummary } from '@shared/types'
 import { useNow } from '../hooks/useNow'
 import { getBridge } from '../state/bridge'
 import { formatCommandDuration } from '../utils/format-duration'
+import { formatHostAlias } from '../utils/host-alias'
 import {
   ActivityRingIcon,
   AlertCircleIcon,
@@ -34,38 +36,38 @@ export function getBackgroundTaskStatus(task: BackgroundTaskSummary): {
   switch (task.state) {
     case 'running':
       return {
-        label: '运行中',
+        label: translate("运行中"),
         dotClass: 'bg-[var(--status-ok-dot)]',
         tone: 'running'
       }
     case 'terminated':
       return {
-        label: '已终止',
+        label: translate("已终止"),
         dotClass: 'bg-[var(--term-muted)]',
         tone: 'neutral'
       }
     case 'failed':
     case 'start_failed':
       return {
-        label: '执行失败',
+        label: translate("执行失败"),
         dotClass: 'bg-[var(--status-err-dot)]',
         tone: 'error'
       }
     case 'exited':
       return task.exitCode && task.exitCode !== 0
         ? {
-            label: `已结束 · exit ${task.exitCode}`,
+            label: translate("已结束 · exit {0}", { 0: task.exitCode }),
             dotClass: 'bg-[var(--status-err-dot)]',
             tone: 'error'
           }
         : {
-            label: '已结束',
+            label: translate("已结束"),
             dotClass: 'bg-[var(--status-ok-dot)]',
             tone: 'success'
           }
     default:
       return {
-        label: '已结束',
+        label: translate("已结束"),
         dotClass: 'bg-[var(--term-muted)]',
         tone: 'neutral'
       }
@@ -95,7 +97,7 @@ export function BackgroundTaskDetail({
   const status = getBackgroundTaskStatus(task)
   const label = task.label?.trim()
   const title = label || task.command
-  const subtitle = label ? task.command : task.hostAlias
+  const subtitle = label ? task.command : formatHostAlias(task.hostAlias)
   return (
     <div className="@container flex h-full min-h-0 w-full min-w-0 flex-col px-3 py-3 @[560px]:px-4 @[560px]:py-4">
       <TaskDetailHeader
@@ -151,9 +153,9 @@ export function BackgroundTasksPanel({
     setStoppingIds((prev) => new Set(prev).add(task.sessionId))
     try {
       const result = await getBridge().stopBackgroundTask(task.sessionId)
-      if (!result.ok) setActionError(result.error || '停止后台任务失败')
+      if (!result.ok) setActionError(result.error || translate("停止后台任务失败"))
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : '停止后台任务失败')
+      setActionError(error instanceof Error ? error.message : translate("停止后台任务失败"))
     } finally {
       setStoppingIds((prev) => {
         if (!prev.has(task.sessionId)) return prev
@@ -177,14 +179,17 @@ export function BackgroundTasksPanel({
       <TaskCard
         key={task.sessionId}
         onOpen={() => onOpenTask(task.sessionId)}
-        openLabel={`查看后台任务详情：${title}`}
+        openLabel={translate("查看后台任务详情：{0}", { 0: title })}
         icon={
           <span className="text-[var(--accent)]">
             <BackgroundTasksIcon size={16} />
           </span>
         }
         title={title}
-        subtitle={task.hostAlias || (task.kind === 'local' ? '本机' : '远程主机')}
+        subtitle={formatHostAlias(
+          task.hostAlias,
+          task.kind === 'local' ? translate("本机") : translate("远程主机")
+        )}
         status={
           <TaskStatusChip
             tone={status.tone}
@@ -204,7 +209,7 @@ export function BackgroundTasksPanel({
               </span>
             </span>
             <span aria-hidden="true">·</span>
-            <span>{task.kind === 'local' ? '本地' : '远程'}</span>
+            <span>{task.kind === 'local' ? translate("本地") : translate("远程")}</span>
           </>
         }
         footerRight={
@@ -219,7 +224,7 @@ export function BackgroundTasksPanel({
                 className="h-1.5 w-1.5 rounded-[1px] bg-current"
                 aria-hidden="true"
               />
-              <span>{stopping ? '终止中' : '终止'}</span>
+              <span>{stopping ? translate("终止中") : translate("终止")}</span>
             </button>
           ) : undefined
         }
@@ -238,8 +243,8 @@ export function BackgroundTasksPanel({
 
   return (
     <TaskCollectionView
-      title="后台任务"
-      description="查看当前会话中所有正在执行和历史后台任务"
+      title={translate("后台任务")}
+      description={translate("查看当前会话中所有正在执行和历史后台任务")}
       activeCount={runningTasks.length}
       notice={
         actionError ? (
@@ -255,19 +260,19 @@ export function BackgroundTasksPanel({
         tasks.length === 0 ? (
           <TaskCollectionEmptyState
             icon={<BackgroundTasksIcon size={19} />}
-            title="暂无后台任务"
-            description="Agent 启动临时 Web 服务、监听进程或常驻命令后，会集中显示在这里。"
+            title={translate("暂无后台任务")}
+            description={translate("Agent 启动临时 Web 服务、监听进程或常驻命令后，会集中显示在这里。")}
           />
         ) : undefined
       }
     >
       {runningTasks.length > 0 && (
-        <TaskCollectionSection title="当前运行" count={runningTasks.length}>
+        <TaskCollectionSection title={translate("当前运行")} count={runningTasks.length}>
           {runningTasks.map(renderTaskCard)}
         </TaskCollectionSection>
       )}
       {historyTasks.length > 0 && (
-        <TaskCollectionSection title="历史运行" count={historyTasks.length}>
+        <TaskCollectionSection title={translate("历史运行")} count={historyTasks.length}>
           {historyTasks.map(renderTaskCard)}
         </TaskCollectionSection>
       )}

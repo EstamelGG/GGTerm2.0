@@ -1,6 +1,8 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import type {
   AccentColor,
+  AppLanguage,
   AppSettings,
   ApprovalPolicy,
   AutoArchiveDays,
@@ -78,6 +80,7 @@ import {
 } from './Icons'
 import { Select, type SelectOption } from './Select'
 import { ExtensionsSettings } from './ExtensionsSettings'
+import { UpdateControl } from './UpdateControl'
 import {
   BrowserGeneralSettings,
   BrowserPasswordManagerSettings
@@ -85,6 +88,7 @@ import {
 import { StatusIcon } from './StatusIcon'
 import { normalizeHexColor } from '../utils/color'
 import { appVersion, buildTime } from '../utils/app-metadata'
+import { useI18n } from '../i18n'
 
 export interface SettingsJumpTarget {
   section: SettingsSection
@@ -145,16 +149,17 @@ interface NavItem {
   settingNames: string[]
 }
 
-const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
+function createNavGroups(): Array<{ label: string; items: NavItem[] }> {
+  return [
   {
-    label: '应用',
+    label: translate("应用"),
     items: [
       {
         id: 'appearance',
-        label: '外观',
+        label: translate("外观"),
         icon: SunIcon,
         keywords:
-          '主题 外观 浅色 深色 自动 跟随系统 强调色 颜色 字号 字体 动画 视觉风格 RGB 主题色 光效 界面与动效 theme appearance accent font',
+          translate("主题 外观 浅色 深色 自动 跟随系统 强调色 颜色 字号 字体 动画 视觉风格 RGB 主题色 光效 界面与动效 theme appearance accent font"),
         settingNames: [
           '颜色模式',
           '主题',
@@ -169,146 +174,166 @@ const NAV_GROUPS: Array<{ label: string; items: NavItem[] }> = [
       },
       {
         id: 'editor',
-        label: '编辑器',
+        label: translate("编辑器"),
         icon: ComposeIcon,
         keywords:
-          '编辑器 发送 enter 快捷键 换行 拼写 上下文 发送消息 输入辅助 editor shortcut spell context',
+          translate("编辑器 发送 enter 快捷键 换行 拼写 上下文 发送消息 输入辅助 editor shortcut spell context"),
         settingNames: ['发送方式', '拼写检查', '显示上下文使用情况']
       },
       {
         id: 'approval',
-        label: '审批策略',
+        label: translate("审批策略"),
         icon: PolicyOctagonIcon,
-        keywords: '审批 策略 严格 自动 宽松 确认 权限 approval policy',
+        keywords: translate("审批 策略 严格 自动 宽松 确认 权限 approval policy"),
         settingNames: ['默认策略', '严格模式', '自动模式', '宽松模式']
       },
       {
         id: 'models',
-        label: '模型与接口',
+        label: translate("模型与接口"),
         icon: ModelChipIcon,
         keywords:
-          '模型 接口 token api key 密钥 地址 思维强度 推理 上下文 接口连接 模型配置 deepseek openai model api reasoning',
+          translate("模型 接口 token api key 密钥 地址 思维强度 推理 上下文 接口连接 模型配置 deepseek openai model api reasoning"),
         settingNames: ['接口地址', 'API Key', '默认模型', '默认思维强度', '上下文窗口']
       },
       {
         id: 'extensions',
-        label: 'MCP和Skills',
+        label: translate("MCP和Skills"),
         icon: PluginGridIcon,
         keywords:
-          '插件 技能 mcp model context protocol skills 目录 外部 工具 扩展 server 引用',
+          translate("插件 技能 mcp model context protocol skills 目录 外部 工具 扩展 server 引用"),
         settingNames: ['对外 MCP 服务', '外部 MCP 服务', '技能']
       }
     ]
   },
   {
-    label: '浏览器',
+    label: translate("浏览器"),
     items: [
       {
         id: 'browser-general',
-        label: '常规',
+        label: translate("常规"),
         icon: GlobeIcon,
-        keywords: '浏览器 常规 清除 访问记录 浏览历史 缓存 数据 browser history cache clear',
+        keywords: translate("浏览器 常规 清除 访问记录 浏览历史 缓存 数据 browser history cache clear"),
         settingNames: ['清除访问记录', '清除缓存']
       },
       {
         id: 'browser-passwords',
-        label: '密码管理器',
+        label: translate("密码管理器"),
         icon: KeyIcon,
         keywords:
-          '浏览器 密码 管理器 密码管理器 保存 网站 账号 明文 显示 自动填充 权限 password manager credentials',
+          translate("浏览器 密码 管理器 密码管理器 保存 网站 账号 明文 显示 自动填充 权限 password manager credentials"),
         settingNames: ['已保存密码', '添加网站']
       }
     ]
   },
   {
-    label: '系统',
+    label: translate("系统"),
     items: [
       {
         id: 'general',
-        label: '常规',
+        label: translate("常规"),
         icon: SettingsGearIcon,
-        keywords: '常规 通用 归档 自动归档 不活跃 会话 archive general',
-        settingNames: ['自动归档']
+        keywords: translate("常规 通用 语言 界面语言 归档 自动归档 不活跃 会话 language archive general"),
+        settingNames: ['界面语言', '自动归档']
       },
       {
         id: 'about',
-        label: '关于',
+        label: translate("关于"),
         icon: InfoIcon,
-        keywords: '关于 版本 信息 应用 应用信息 about version',
-        settingNames: ['版本', '更新地址']
+        keywords: translate("关于 版本 信息 应用 应用信息 更新 检查更新 about version update"),
+        settingNames: ['版本', '更新地址', '应用更新', '检查更新']
       }
     ]
   }
-]
+  ]
+}
 
-const THEME_CHOICES: Array<{
+function createThemeChoices(): Array<{
   value: ThemeMode
   label: string
   description: string
-}> = [
-  { value: 'light', label: '浅色', description: '明亮清爽的界面' },
-  { value: 'dark', label: '深色', description: '适合低光环境' },
-  { value: 'system', label: '自动', description: '跟随系统外观' }
-]
+}> {
+  return [
+    { value: 'light', label: translate("浅色"), description: translate("明亮清爽的界面") },
+    { value: 'dark', label: translate("深色"), description: translate("适合低光环境") },
+    { value: 'system', label: translate("自动"), description: translate("跟随系统外观") }
+  ]
+}
 
-const THEME_PRESETS: Array<{
+function createThemePresets(): Array<{
   value: ThemePreset
   label: string
-}> = [
-  { value: 'default', label: '默认' },
-  { value: 'graphite', label: '石墨' },
-  { value: 'warm', label: '暖纸' },
-  { value: 'ocean', label: '海盐' }
-]
+}> {
+  return [
+    { value: 'default', label: translate("默认") },
+    { value: 'graphite', label: translate("石墨") },
+    { value: 'warm', label: translate("暖纸") },
+    { value: 'ocean', label: translate("海盐") }
+  ]
+}
 
-const ACCENT_CHOICES: Array<{
+function createAccentChoices(): Array<{
   value: Exclude<AccentColor, 'custom'>
   label: string
   swatch: string
-}> = [
-  { value: 'blue', label: '经典蓝', swatch: '#2563eb' },
-  { value: 'violet', label: '暮光紫', swatch: '#7c3aed' },
-  { value: 'emerald', label: '森林绿', swatch: '#047857' },
-  { value: 'amber', label: '琥珀橙', swatch: '#c2410c' },
-  { value: 'rose', label: '玫瑰红', swatch: '#be123c' }
-]
+}> {
+  return [
+    { value: 'blue', label: translate("经典蓝"), swatch: '#2563eb' },
+    { value: 'violet', label: translate("暮光紫"), swatch: '#7c3aed' },
+    { value: 'emerald', label: translate("森林绿"), swatch: '#047857' },
+    { value: 'amber', label: translate("琥珀橙"), swatch: '#c2410c' },
+    { value: 'rose', label: translate("玫瑰红"), swatch: '#be123c' }
+  ]
+}
 
 const DEFAULT_CUSTOM_ACCENT = '#2563eb'
 
-const FONT_SIZE_CHOICES: Array<{
+function createFontSizeChoices(): Array<{
   value: FontSizeScale
   label: string
   description: string
-}> = [
-  { value: 'small', label: '小', description: '更紧凑，显示更多内容' },
-  { value: 'standard', label: '标准', description: '默认大小，原来的紧凑规格' },
-  { value: 'large', label: '大', description: '更容易阅读' }
-]
+}> {
+  return [
+    { value: 'small', label: translate("小"), description: translate("更紧凑，显示更多内容") },
+    { value: 'standard', label: translate("标准"), description: translate("默认大小，原来的紧凑规格") },
+    { value: 'large', label: translate("大"), description: translate("更容易阅读") }
+  ]
+}
 
-const FONT_FAMILY_CHOICES: Array<{
+function createFontFamilyChoices(): Array<{
   value: FontFamily
   label: string
-}> = [
-  { value: 'system', label: '系统' },
-  { value: 'humanist', label: '无衬线' },
-  { value: 'serif', label: '衬线' },
-  { value: 'mono', label: '等宽' }
-]
+}> {
+  return [
+    { value: 'system', label: translate("系统") },
+    { value: 'humanist', label: translate("无衬线") },
+    { value: 'serif', label: translate("衬线") },
+    { value: 'mono', label: translate("等宽") }
+  ]
+}
 
-const SEND_SHORTCUT_CHOICES: Array<{
+function createSendShortcutChoices(): Array<{
   value: SendShortcut
   label: string
   description: string
-}> = [
-  { value: 'enter', label: 'Enter 发送', description: 'Shift + Enter 换行' },
-  { value: 'mod-enter', label: 'Ctrl / ⌘ + Enter 发送', description: 'Enter 换行' }
-]
+}> {
+  return [
+    { value: 'enter', label: translate("Enter 发送"), description: translate("Shift + Enter 换行") },
+    { value: 'mod-enter', label: translate("Ctrl / ⌘ + Enter 发送"), description: translate("Enter 换行") }
+  ]
+}
 
-const AUTO_ARCHIVE_OPTIONS: SelectOption[] = [
-  { value: '0', label: '关闭' },
-  { value: '30', label: '30 天未活动' },
-  { value: '60', label: '60 天未活动' },
-  { value: '90', label: '90 天未活动' }
+function createAutoArchiveOptions(): SelectOption[] {
+  return [
+    { value: '0', label: translate("关闭") },
+    { value: '30', label: translate("30 天未活动") },
+    { value: '60', label: translate("60 天未活动") },
+    { value: '90', label: translate("90 天未活动") }
+  ]
+}
+
+const LANGUAGE_OPTIONS: SelectOption[] = [
+  { value: 'zh-CN', label: '简体中文' },
+  { value: 'en-US', label: 'English' }
 ]
 
 const APPROVAL_POLICY_ICON_STYLES: Record<ApprovalPolicy, string> = {
@@ -323,31 +348,33 @@ const APPROVAL_POLICY_ICONS: Record<ApprovalPolicy, typeof ShieldCheck> = {
   'full-auto': ShieldOff
 }
 
-const modelConfigSchema = z.object({
-  modelId: z.string().min(1, '请选择默认模型'),
-  reasoningEffort: z.string().trim().min(1, '请选择思维强度'),
-  apiBaseURL: z
-    .string()
-    .trim()
-    .min(1, '请输入接口地址')
-    .refine((value) => {
-      try {
-        const url = new URL(value)
-        return url.protocol === 'http:' || url.protocol === 'https:'
-      } catch {
-        return false
-      }
-    }, '请输入有效的 HTTP(S) 接口地址，例如 https://api.example.com/v1'),
-  apiKey: z
-    .string()
-    .trim()
-    .superRefine((value, context) => {
-      const message = getApiKeyValidationError(value)
-      if (message) context.addIssue({ code: 'custom', message })
-    })
-})
+function createModelConfigSchema() {
+  return z.object({
+    modelId: z.string().min(1, translate("请选择默认模型")),
+    reasoningEffort: z.string().trim().min(1, translate("请选择思维强度")),
+    apiBaseURL: z
+      .string()
+      .trim()
+      .min(1, translate("请输入接口地址"))
+      .refine((value) => {
+        try {
+          const url = new URL(value)
+          return url.protocol === 'http:' || url.protocol === 'https:'
+        } catch {
+          return false
+        }
+      }, translate("请输入有效的 HTTP(S) 接口地址，例如 https://api.example.com/v1")),
+    apiKey: z
+      .string()
+      .trim()
+      .superRefine((value, context) => {
+        const message = getApiKeyValidationError(value)
+        if (message) context.addIssue({ code: 'custom', message })
+      })
+  })
+}
 
-type ModelConfigFormValues = z.infer<typeof modelConfigSchema>
+type ModelConfigFormValues = z.infer<ReturnType<typeof createModelConfigSchema>>
 
 function getModelReasoningEfforts(model?: ModelPreset): ReasoningEffort[] {
   return model?.reasoningEfforts?.length ? model.reasoningEfforts : []
@@ -562,7 +589,7 @@ function ColorPill({
   const normalizedInput = normalizeHexColor(value ?? inputColor) ?? inputColor
   return (
     <label
-      title={`选择${ariaLabel}`}
+      title={translate("选择{0}", { 0: ariaLabel })}
       className="relative inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-2 pr-3 text-[12.5px] text-[var(--ink-primary)] transition-colors hover:border-[var(--border-control)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20"
     >
       <span
@@ -570,7 +597,7 @@ function ColorPill({
         style={{ backgroundColor: value ?? displayColor }}
       />
       <span className="font-mono text-[11.5px] uppercase tracking-tight">
-        {value ? value.toUpperCase() : '自动'}
+        {value ? value.toUpperCase() : translate("自动")}
       </span>
       <input
         type="color"
@@ -591,37 +618,42 @@ export function SettingsSidebar({
   onClose
 }: SettingsSidebarProps) {
   const [query, setQuery] = useState('')
+  const { language, t } = useI18n()
+  const navGroups = useMemo(() => createNavGroups(), [language])
   const normalizedQuery = query.trim().toLowerCase()
   const filteredGroups = useMemo(() => {
     const terms = normalizedQuery.split(/\s+/).filter(Boolean)
     if (terms.length === 0) {
-      return NAV_GROUPS.map((group) => ({
+      return navGroups.map((group) => ({
         ...group,
         items: group.items.map((item) => ({ ...item, matchedSettingNames: [] as string[] }))
       }))
     }
-    return NAV_GROUPS.map((group) => ({
+    return navGroups.map((group) => ({
       ...group,
       items: group.items
         .map((item) => {
-          const searchableText = [item.label, item.keywords, ...item.settingNames]
+          const translatedNames = item.settingNames.map((name) => t(name))
+          const searchableText = [item.label, item.keywords, ...translatedNames]
             .join(' ')
             .toLowerCase()
           if (!terms.every((term) => searchableText.includes(term))) return null
           return {
             ...item,
-            matchedSettingNames: item.settingNames.filter((name) =>
-              terms.every((term) => name.toLowerCase().includes(term))
+            matchedSettingNames: item.settingNames.filter((_name, index) =>
+              terms.every((term) =>
+                (translatedNames[index] ?? '').toLowerCase().includes(term)
+              )
             )
           }
         })
         .filter((item): item is NavItem & { matchedSettingNames: string[] } => item !== null)
     })).filter((group) => group.items.length > 0)
-  }, [normalizedQuery])
+  }, [navGroups, normalizedQuery, t])
 
   return (
     <aside
-      aria-label="设置导航"
+      aria-label={translate("设置导航")}
       className={`flex h-full w-full flex-col bg-transparent select-none ${
         integratedTitleBar ? '' : 'border-r border-[var(--border-panel)]'
       }`}
@@ -633,7 +665,7 @@ export function SettingsSidebar({
           className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
         >
           <ChevronLeftIcon size={14} />
-          <span>返回应用</span>
+          <span>{translate("返回应用")}</span>
         </button>
       </div>
 
@@ -647,19 +679,19 @@ export function SettingsSidebar({
             type="search"
             value={query}
             onChange={(event) => setQuery(event.target.value)}
-            placeholder="搜索设置"
-            aria-label="搜索设置"
+            placeholder={translate("搜索设置")}
+            aria-label={translate("搜索设置")}
             className="h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-2.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
       </div>
 
       <nav
-        aria-label="设置分类"
+        aria-label={translate("设置分类")}
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3"
       >
         {filteredGroups.length === 0 ? (
-          <p className="px-2.5 py-4 text-[13px] text-[var(--ink-secondary)]">未找到相关设置</p>
+          <p className="px-2.5 py-4 text-[13px] text-[var(--ink-secondary)]">{translate("未找到相关设置")}</p>
         ) : (
           filteredGroups.map((group) => (
             <div key={group.label} className="pt-3 first:pt-1">
@@ -691,11 +723,11 @@ export function SettingsSidebar({
                             <button
                               key={settingName}
                               type="button"
-                              title={settingName}
+                              title={t(settingName)}
                               onClick={() => onJumpToSetting(item.id, settingName)}
                               className="w-full rounded-lg px-2 py-1 text-left text-[12.5px] leading-5 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
                             >
-                              <span className="block truncate">{settingName}</span>
+                              <span className="block truncate">{t(settingName)}</span>
                             </button>
                           ))}
                         </div>
@@ -736,6 +768,15 @@ export function SettingsContent({
   onSaveBrowserCredential,
   onDeleteBrowserCredential
 }: SettingsContentProps) {
+  const { language } = useI18n()
+  const themeChoices = useMemo(() => createThemeChoices(), [language])
+  const themePresets = useMemo(() => createThemePresets(), [language])
+  const accentChoices = useMemo(() => createAccentChoices(), [language])
+  const fontSizeChoices = useMemo(() => createFontSizeChoices(), [language])
+  const fontFamilyChoices = useMemo(() => createFontFamilyChoices(), [language])
+  const sendShortcutChoices = useMemo(() => createSendShortcutChoices(), [language])
+  const autoArchiveOptions = useMemo(() => createAutoArchiveOptions(), [language])
+  const modelConfigSchema = useMemo(() => createModelConfigSchema(), [language])
   const [showApiKey, setShowApiKey] = useState(false)
   const [apiKeyRevealLoading, setApiKeyRevealLoading] = useState(false)
   const [revealedSavedApiKey, setRevealedSavedApiKey] = useState(false)
@@ -880,7 +921,7 @@ export function SettingsContent({
         }
       })
     ]
-  }, [selectedModel])
+  }, [selectedModel, language])
 
   const triggerUrlShake = () => {
     setUrlShaking(false)
@@ -913,7 +954,7 @@ export function SettingsContent({
         showSavedFeedback()
         return true
       } catch (error) {
-        setSaveError(error instanceof Error ? error.message : '保存失败，请稍后重试')
+        setSaveError(error instanceof Error ? error.message : translate("保存失败，请稍后重试"))
         return false
       }
     }
@@ -942,7 +983,7 @@ export function SettingsContent({
       if (runId !== scanRunIdRef.current) return
       if (!result.ok) {
         setApiKeyConfirmed(false)
-        setScanError(result.error ?? '扫描失败，请检查接口地址与 API Key')
+        setScanError(result.error ?? translate("扫描失败，请检查接口地址与 API Key"))
         return
       }
 
@@ -990,7 +1031,7 @@ export function SettingsContent({
     } catch (error) {
       if (runId === scanRunIdRef.current) {
         setApiKeyConfirmed(false)
-        setScanError(error instanceof Error ? error.message : '扫描失败，请稍后重试')
+        setScanError(error instanceof Error ? error.message : translate("扫描失败，请稍后重试"))
       }
     }
   }
@@ -1008,7 +1049,7 @@ export function SettingsContent({
     const rawBaseURL = values.apiBaseURL.trim()
     const typedApiKey = revealedSavedApiKey ? '' : values.apiKey.trim()
     if (!typedApiKey && !settings.apiKeyConfigured) {
-      setScanError('请先填写 API Key 再扫描模型')
+      setScanError(translate("请先填写 API Key 再扫描模型"))
       return
     }
 
@@ -1125,7 +1166,7 @@ export function SettingsContent({
         return
       }
       if (!result.ok || !result.apiKey?.trim()) {
-        setScanError(result.error ?? '未读取到已保存的 API Key，请重新输入并保存')
+        setScanError(result.error ?? translate("未读取到已保存的 API Key，请重新输入并保存"))
         return
       }
       setRevealedSavedApiKey(true)
@@ -1136,7 +1177,7 @@ export function SettingsContent({
       })
       setShowApiKey(true)
     } catch (error) {
-      setScanError(error instanceof Error ? error.message : '读取已保存的 API Key 失败')
+      setScanError(error instanceof Error ? error.message : translate("读取已保存的 API Key 失败"))
     } finally {
       setApiKeyRevealLoading(false)
     }
@@ -1166,7 +1207,7 @@ export function SettingsContent({
   }
 
   const currentThemeChoice =
-    THEME_CHOICES.find((choice) => choice.value === settings.theme) ?? THEME_CHOICES[0]!
+    themeChoices.find((choice) => choice.value === settings.theme) ?? themeChoices[0]!
   const customAccentValue =
     normalizeHexColor(settings.customAccentColor) ?? DEFAULT_CUSTOM_ACCENT
   const hasCustomAppearance =
@@ -1178,7 +1219,7 @@ export function SettingsContent({
     settings.reduceMotion ||
     !settings.rgbEffects
 
-  const themePresetOptions: SelectOption[] = THEME_PRESETS.map((preset) => ({
+  const themePresetOptions: SelectOption[] = themePresets.map((preset) => ({
     value: preset.value,
     label: preset.label,
     triggerIcon: (
@@ -1188,7 +1229,7 @@ export function SettingsContent({
     )
   }))
 
-  const fontFamilyOptions: SelectOption[] = FONT_FAMILY_CHOICES.map((choice) => ({
+  const fontFamilyOptions: SelectOption[] = fontFamilyChoices.map((choice) => ({
     value: choice.value,
     label: choice.label,
     triggerIcon: (
@@ -1199,7 +1240,7 @@ export function SettingsContent({
   }))
 
   const accentOptions: SelectOption[] = [
-    ...ACCENT_CHOICES.map((choice) => ({
+    ...accentChoices.map((choice) => ({
       value: choice.value,
       label: choice.label,
       icon: <ColorDot color={choice.swatch} />,
@@ -1207,7 +1248,7 @@ export function SettingsContent({
     })),
     {
       value: 'custom',
-      label: '自定义颜色',
+      label: translate("自定义颜色"),
       icon: <ColorDot color={customAccentValue} />,
       triggerIcon: <ColorDot color={customAccentValue} />
     }
@@ -1228,10 +1269,10 @@ export function SettingsContent({
 
   const renderAppearance = () => (
     <>
-      <SectionHeader title="外观" description="选择应用中显示的颜色和字体" />
+      <SectionHeader title={translate("外观")} description={translate("选择应用中显示的颜色和字体")} />
 
       <SettingGroup
-        label="视觉风格"
+        label={translate("视觉风格")}
         action={
           <button
             type="button"
@@ -1239,17 +1280,15 @@ export function SettingsContent({
             disabled={!hasCustomAppearance}
             className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
           >
-            <RotateCcw size={12} />
-            恢复默认
-          </button>
+            <RotateCcw size={12} />{translate("恢复默认")}</button>
         }
       >
         <SettingRow
-          title="颜色模式"
-          description={`使用浅色或深色模式，或跟随系统设置。当前：${currentThemeChoice.label}`}
+          title={translate("颜色模式")}
+          description={translate("使用浅色或深色模式，或跟随系统设置。当前：{0}", { 0: currentThemeChoice.label })}
         >
           <div className="flex items-center gap-2">
-            {THEME_CHOICES.map((choice) => {
+            {themeChoices.map((choice) => {
               const selected = settings.theme === choice.value
               return (
                 <button
@@ -1274,9 +1313,9 @@ export function SettingsContent({
           </div>
         </SettingRow>
 
-        <SettingRow title="主题" description="先选择一个预设，再调整颜色和字体。">
+        <SettingRow title={translate("主题")} description={translate("先选择一个预设，再调整颜色和字体。")}>
           <Select
-            ariaLabel="主题预设"
+            ariaLabel={translate("主题预设")}
             value={settings.themePreset}
             options={themePresetOptions}
             onChange={(next) => void onSave({ themePreset: next as ThemePreset })}
@@ -1288,9 +1327,9 @@ export function SettingsContent({
           />
         </SettingRow>
 
-        <SettingRow title="强调色" description="设置高亮显示和选中控件的颜色。">
+        <SettingRow title={translate("强调色")} description={translate("设置高亮显示和选中控件的颜色。")}>
           <Select
-            ariaLabel="强调色"
+            ariaLabel={translate("强调色")}
             value={settings.accentColor}
             options={accentOptions}
             onChange={(next) => {
@@ -1314,15 +1353,15 @@ export function SettingsContent({
               value={settings.customAccentColor}
               displayColor={customAccentValue}
               inputColor={customAccentValue}
-              ariaLabel="自定义强调色"
+              ariaLabel={translate("自定义强调色")}
               onChange={(value) => void onSave({ customAccentColor: value })}
             />
           )}
         </SettingRow>
 
-        <SettingRow title="字体" description="设置菜单和控件的字体。">
+        <SettingRow title={translate("字体")} description={translate("设置菜单和控件的字体。")}>
           <Select
-            ariaLabel="界面字体"
+            ariaLabel={translate("界面字体")}
             value={settings.fontFamily}
             options={fontFamilyOptions}
             onChange={(next) => void onSave({ fontFamily: next as FontFamily })}
@@ -1335,13 +1374,13 @@ export function SettingsContent({
         </SettingRow>
       </SettingGroup>
 
-      <SettingGroup label="界面与动效" className="mt-8">
+      <SettingGroup label={translate("界面与动效")} className="mt-8">
         <SettingRow
-          title="界面字号"
-          description="原来的紧凑规格已设为标准，可按需放大或缩小。"
+          title={translate("界面字号")}
+          description={translate("原来的紧凑规格已设为标准，可按需放大或缩小。")}
         >
           <div className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1">
-            {FONT_SIZE_CHOICES.map((choice) => {
+            {fontSizeChoices.map((choice) => {
               const selected = settings.fontSize === choice.value
               return (
                 <button
@@ -1364,24 +1403,24 @@ export function SettingsContent({
         </SettingRow>
 
         <SettingRow
-          title="RGB 动效"
-          description="输入框和网页 Agent 操作使用动态 RGB 光效；关闭后改用当前主题的强调色。"
+          title={translate("RGB 动效")}
+          description={translate("输入框和网页 Agent 操作使用动态 RGB 光效；关闭后改用当前主题的强调色。")}
         >
           <ToggleSwitch
             checked={settings.rgbEffects}
             onChange={(next) => void onSave({ rgbEffects: next })}
-            label="RGB 动效"
+            label={translate("RGB 动效")}
           />
         </SettingRow>
 
         <SettingRow
-          title="减少动态效果"
-          description="尽量关闭界面过渡与动画，让交互反馈更克制。"
+          title={translate("减少动态效果")}
+          description={translate("尽量关闭界面过渡与动画，让交互反馈更克制。")}
         >
           <ToggleSwitch
             checked={settings.reduceMotion}
             onChange={(next) => void onSave({ reduceMotion: next })}
-            label="减少动态效果"
+            label={translate("减少动态效果")}
           />
         </SettingRow>
       </SettingGroup>
@@ -1390,14 +1429,14 @@ export function SettingsContent({
 
   const renderEditor = () => (
     <>
-      <SectionHeader title="编辑器" description="自定义消息输入与辅助显示方式。" />
-      <SettingGroup label="发送消息">
+      <SectionHeader title={translate("编辑器")} description={translate("自定义消息输入与辅助显示方式。")} />
+      <SettingGroup label={translate("发送消息")}>
         <SettingRow
-          title="发送方式"
-          description="选择发送快捷键；另一组组合键用于换行。"
+          title={translate("发送方式")}
+          description={translate("选择发送快捷键；另一组组合键用于换行。")}
         >
           <div className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1">
-            {SEND_SHORTCUT_CHOICES.map((choice) => {
+            {sendShortcutChoices.map((choice) => {
               const selected = settings.sendShortcut === choice.value
               return (
                 <button
@@ -1420,25 +1459,25 @@ export function SettingsContent({
         </SettingRow>
       </SettingGroup>
 
-      <SettingGroup label="输入辅助" className="mt-8">
+      <SettingGroup label={translate("输入辅助")} className="mt-8">
         <SettingRow
-          title="拼写检查"
-          description="在输入框中为拼写错误的单词添加下划线。"
+          title={translate("拼写检查")}
+          description={translate("在输入框中为拼写错误的单词添加下划线。")}
         >
           <ToggleSwitch
             checked={settings.spellCheck}
             onChange={(next) => void onSave({ spellCheck: next })}
-            label="拼写检查"
+            label={translate("拼写检查")}
           />
         </SettingRow>
         <SettingRow
-          title="显示上下文使用情况"
-          description="在输入框右下方显示当前会话的上下文占用比例。"
+          title={translate("显示上下文使用情况")}
+          description={translate("在输入框右下方显示当前会话的上下文占用比例。")}
         >
           <ToggleSwitch
             checked={settings.showContextUsage}
             onChange={(next) => void onSave({ showContextUsage: next })}
-            label="显示上下文使用情况"
+            label={translate("显示上下文使用情况")}
           />
         </SettingRow>
       </SettingGroup>
@@ -1447,17 +1486,35 @@ export function SettingsContent({
 
   const renderGeneral = () => (
     <>
-      <SectionHeader title="常规" description="管理本地会话的自动化行为。" />
-      <SettingGroup label="会话">
+      <SectionHeader title={translate("常规")} description={translate("管理界面语言和本地会话的自动化行为。")} />
+      <SettingGroup label={translate("界面")}>
+        <SettingRow title={translate("界面语言")} description={translate("切换应用界面和菜单的显示语言。")}>
+          <Select
+            id="settings-language"
+            ariaLabel={translate("界面语言")}
+            value={settings.language}
+            options={LANGUAGE_OPTIONS}
+            onChange={(value) =>
+              void onSave({ language: value as AppLanguage })
+            }
+            size="sm"
+            variant="elevated"
+            pill
+            minMenuWidth={156}
+            className="min-w-[140px]"
+          />
+        </SettingRow>
+      </SettingGroup>
+      <SettingGroup label={translate("会话")}>
         <SettingRow
-          title="自动归档"
-          description="超过所选时间未活动且未置顶的对话会自动移入「已归档」，可随时恢复；开启后立即生效。"
+          title={translate("自动归档")}
+          description={translate("超过所选时间未活动且未置顶的对话会自动移入「已归档」，可随时恢复；开启后立即生效。")}
         >
           <Select
             id="settings-auto-archive"
-            ariaLabel="自动归档不活跃对话"
+            ariaLabel={translate("自动归档不活跃对话")}
             value={String(settings.autoArchiveInactiveDays)}
-            options={AUTO_ARCHIVE_OPTIONS}
+            options={autoArchiveOptions}
             onChange={(value) =>
               void onSave({ autoArchiveInactiveDays: Number(value) as AutoArchiveDays })
             }
@@ -1481,19 +1538,19 @@ export function SettingsContent({
     if (!value) return
     if (value.length > MAX_COMMAND_BLACKLIST_ENTRY_LENGTH) {
       setCommandBlacklistError(
-        `单条命令不能超过 ${MAX_COMMAND_BLACKLIST_ENTRY_LENGTH} 个字符`
+        translate("单条命令不能超过 {0} 个字符", { 0: MAX_COMMAND_BLACKLIST_ENTRY_LENGTH })
       )
       return
     }
     if (configuredCommandBlacklist.length >= MAX_COMMAND_BLACKLIST_ENTRIES) {
       setCommandBlacklistError(
-        `黑名单最多配置 ${MAX_COMMAND_BLACKLIST_ENTRIES} 条命令`
+        translate("黑名单最多配置 {0} 条命令", { 0: MAX_COMMAND_BLACKLIST_ENTRIES })
       )
       return
     }
     const next = normalizeCommandBlacklist([...configuredCommandBlacklist, value])
     if (next.length === configuredCommandBlacklist.length) {
-      setCommandBlacklistError('该命令已在黑名单中')
+      setCommandBlacklistError(translate("该命令已在黑名单中"))
       return
     }
     setCommandBlacklistError(null)
@@ -1511,17 +1568,15 @@ export function SettingsContent({
   const renderApproval = () => (
     <>
       <SectionHeader
-        title="审批策略"
-        description="选择新会话默认的确认方式，并配置始终强制审批的命令黑名单；也可在输入框左下角随时切换策略。"
+        title={translate("审批策略")}
+        description={translate("选择新会话默认的确认方式，并配置始终强制审批的命令黑名单；也可在输入框左下角随时切换策略。")}
       />
       <section>
         <div
           data-setting-name="默认策略"
           className="mb-3 text-[13px] font-medium text-[var(--ink-secondary)]"
         >
-          <span data-setting-title className="inline-block">
-            默认策略
-          </span>
+          <span data-setting-title className="inline-block">{translate("默认策略")}</span>
         </div>
         <div className="space-y-2.5">
         {APPROVAL_POLICY_OPTIONS.map((option) => {
@@ -1553,10 +1608,10 @@ export function SettingsContent({
                     data-setting-title
                     className="inline-block text-[13.5px] font-medium text-[var(--ink-primary)]"
                   >
-                    {option.label}
+                    {translate(option.label)}
                   </div>
                   <div className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-                    {option.hint}
+                    {translate(option.hint)}
                   </div>
                 </div>
               </div>
@@ -1585,9 +1640,7 @@ export function SettingsContent({
           }}
         >
           <AlertCircle size={15} className="mt-0.5 shrink-0" />
-          <span>
-            宽松模式会跳过普通确认步骤，但命中命令黑名单的操作仍会强制请求审批。请仅在可信任的环境中使用，并确保操作范围受控。
-          </span>
+          <span>{translate("宽松模式会跳过普通确认步骤，但命中命令黑名单的操作仍会强制请求审批。请仅在可信任的环境中使用，并确保操作范围受控。")}</span>
         </div>
       )}
       <section className="mt-8" data-setting-name="命令黑名单">
@@ -1595,9 +1648,7 @@ export function SettingsContent({
           <div
             data-setting-title
             className="inline-block text-[13px] font-medium text-[var(--ink-secondary)]"
-          >
-            命令黑名单
-          </div>
+          >{translate("命令黑名单")}</div>
           <button
             type="button"
             onClick={() => {
@@ -1605,23 +1656,17 @@ export function SettingsContent({
               void onSave({ commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST] })
             }}
             className="rounded-lg px-2 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-          >
-            恢复默认
-          </button>
+          >{translate("恢复默认")}</button>
         </div>
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
-          <p className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-            命中命令关键词时，无论当前审批策略为何（包括宽松模式），Agent 都必须先获得人工审批。
-          </p>
+          <p className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">{translate("命中命令关键词时，无论当前审批策略为何（包括宽松模式），Agent 都必须先获得人工审批。")}</p>
 
           <div
             className="mt-3 flex flex-wrap gap-1.5"
-            aria-label="已配置的命令黑名单"
+            aria-label={translate("已配置的命令黑名单")}
           >
             {configuredCommandBlacklist.length === 0 ? (
-              <span className="text-[12px] text-[var(--ink-secondary)]">
-                当前未配置黑名单命令
-              </span>
+              <span className="text-[12px] text-[var(--ink-secondary)]">{translate("当前未配置黑名单命令")}</span>
             ) : (
               configuredCommandBlacklist.map((entry) => (
                 <span
@@ -1632,7 +1677,7 @@ export function SettingsContent({
                   <button
                     type="button"
                     onClick={() => removeCommandBlacklist(entry)}
-                    aria-label={`移除黑名单命令 ${entry}`}
+                    aria-label={translate("移除黑名单命令 {0}", { 0: entry })}
                     className="inline-flex h-4 w-4 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <CloseIcon size={9} />
@@ -1656,8 +1701,8 @@ export function SettingsContent({
                 }
               }}
               maxLength={MAX_COMMAND_BLACKLIST_ENTRY_LENGTH}
-              placeholder="输入命令关键词，如 rm、shutdown、git reset --hard"
-              aria-label="添加黑名单命令"
+              placeholder={translate("输入命令关键词，如 rm、shutdown、git reset --hard")}
+              aria-label={translate("添加黑名单命令")}
               className="h-9 min-w-[220px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
             />
             <button
@@ -1665,9 +1710,7 @@ export function SettingsContent({
               disabled={!commandBlacklistInput.trim()}
               onClick={addCommandBlacklist}
               className="inline-flex h-9 items-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-40"
-            >
-              添加
-            </button>
+            >{translate("添加")}</button>
           </div>
 
           {commandBlacklistError && (
@@ -1686,9 +1729,9 @@ export function SettingsContent({
   const renderModels = () => {
     const busyLabel =
       scanState === 'saving'
-        ? '正在保存...'
+        ? translate("正在保存...")
         : scanState === 'scanning'
-          ? '正在扫描可用模型、上下文与思维强度...'
+          ? translate("正在扫描可用模型、上下文与思维强度...")
           : null
     const modelDisabled = scanState !== 'idle'
     const connectionReady = actualApiKeyConfigured || apiKeyPending
@@ -1702,7 +1745,7 @@ export function SettingsContent({
         {errors.apiBaseURL.message}
       </span>
     ) : (
-      <span id="settings-baseurl-hint">OpenAI 兼容接口地址，通常以 /v1 结尾。</span>
+      <span id="settings-baseurl-hint">{translate("OpenAI 兼容接口地址，通常以 /v1 结尾。")}</span>
     )
     const tokenDescription = errors.apiKey ? (
       <span
@@ -1714,9 +1757,7 @@ export function SettingsContent({
         {errors.apiKey.message}
       </span>
     ) : (
-      <span id="settings-apikey-hint">
-        仅保存在本机；失焦后自动保存并扫描，点击眼睛可查看已保存内容。
-      </span>
+      <span id="settings-apikey-hint">{translate("仅保存在本机；失焦后自动保存并扫描，点击眼睛可查看已保存内容。")}</span>
     )
     const modelDescription = errors.modelId ? (
       <span role="alert" className="flex items-center gap-1.5 text-[var(--status-err-ink)]">
@@ -1724,30 +1765,30 @@ export function SettingsContent({
         {errors.modelId.message}
       </span>
     ) : (
-      '用于默认会话与新会话；切换后自动保存，可在输入框按会话单独调整。'
+      translate("用于默认会话与新会话；切换后自动保存，可在输入框按会话单独调整。")
     )
     const contextDescription = (
-      <span>自动使用模型最大可用上下文；优先接口返回，缺失时由 models.dev 补全，仍无来源则默认 128K</span>
+      <span>{translate("自动使用模型最大可用上下文；优先接口返回，缺失时由 models.dev 补全，仍无来源则默认 128K")}</span>
     )
     const reasoningDescription = (
       <span>
         {activeReasoningEfforts.length === 0
-          ? '接口与 models.dev 均未返回可选档位，默认会话使用服务端默认值'
-          : '设置仅作用于默认会话，当前会话可在输入框调整'}
+          ? translate("接口与 models.dev 均未返回可选档位，默认会话使用服务端默认值")
+          : translate("设置仅作用于默认会话，当前会话可在输入框调整")}
       </span>
     )
 
     return (
       <>
         <SectionHeader
-          title="模型与接口"
-          description="配置默认会话使用的接口、模型与思维强度；接口地址和 API Key 失焦后会自动保存并扫描可用模型，也可手动重新扫描元数据。"
+          title={translate("模型与接口")}
+          description={translate("配置默认会话使用的接口、模型与思维强度；接口地址和 API Key 失焦后会自动保存并扫描可用模型，也可手动重新扫描元数据。")}
         />
 
-        <SettingGroup label="接口连接">
+        <SettingGroup label={translate("接口连接")}>
           <SettingRow
             htmlFor="settings-baseurl"
-            title="接口地址"
+            title={translate("接口地址")}
             description={baseUrlDescription}
           >
             <div className={`relative w-full sm:w-[300px] ${urlShaking ? 'field-shake' : ''}`}>
@@ -1792,7 +1833,7 @@ export function SettingsContent({
                   <StatusIcon
                     status="success"
                     size={14}
-                    aria-label="API Key 已确认有效"
+                    aria-label={translate("API Key 已确认有效")}
                   />
                 )}
               </span>
@@ -1811,7 +1852,7 @@ export function SettingsContent({
                 spellCheck={false}
                 aria-invalid={Boolean(errors.apiKey)}
                 aria-describedby="settings-apikey-hint"
-                placeholder={actualApiKeyConfigured ? 'API Key 已配置，留空保持不变' : 'sk-...'}
+                placeholder={actualApiKeyConfigured ? translate("API Key 已配置，留空保持不变") : 'sk-...'}
                 {...register('apiKey', {
                   onChange: () => {
                     setRevealedSavedApiKey(false)
@@ -1834,17 +1875,17 @@ export function SettingsContent({
                 disabled={apiKeyRevealLoading}
                 aria-label={
                   apiKeyRevealLoading
-                    ? '正在读取 API Key'
+                    ? translate("正在读取 API Key")
                     : showApiKey
-                      ? '隐藏 API Key'
-                      : '显示 API Key'
+                      ? translate("隐藏 API Key")
+                      : translate("显示 API Key")
                 }
                 title={
                   apiKeyRevealLoading
-                    ? '正在读取 API Key'
+                    ? translate("正在读取 API Key")
                     : showApiKey
-                      ? '隐藏 API Key'
-                      : '显示 API Key'
+                      ? translate("隐藏 API Key")
+                      : translate("显示 API Key")
                 }
                 className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
               >
@@ -1886,23 +1927,21 @@ export function SettingsContent({
                 className="flex items-start gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--status-warn-bg)] px-3 py-2.5 text-[12px] text-[var(--status-warn-ink)]"
               >
                 <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span className="min-w-0 break-words">
-                  models.dev 兜底未完成：{scanCatalogError}，部分模型的上下文窗口或思维强度仍为未检测。
-                </span>
+                <span className="min-w-0 break-words">{translate("models.dev 兜底未完成：")}{scanCatalogError}{translate("，部分模型的上下文窗口或思维强度仍为未检测。")}</span>
               </p>
             )}
           </div>
         )}
 
-        <SettingGroup label="模型配置" className="mt-8">
-          <SettingRow title="默认模型" description={modelDescription}>
+        <SettingGroup label={translate("模型配置")} className="mt-8">
+          <SettingRow title={translate("默认模型")} description={modelDescription}>
             <Controller
               control={control}
               name="modelId"
               render={({ field }) => (
                 <Select
                   id="settings-model"
-                  ariaLabel="模型"
+                  ariaLabel={translate("模型")}
                   value={field.value}
                   options={modelOptions}
                   onChange={handleModelChange}
@@ -1919,7 +1958,7 @@ export function SettingsContent({
           </SettingRow>
 
           <SettingRow
-            title="默认思维强度"
+            title={translate("默认思维强度")}
             description={reasoningDescription}
           >
             <Controller
@@ -1928,7 +1967,7 @@ export function SettingsContent({
               render={({ field }) => (
                 <Select
                   id="settings-reasoning-effort"
-                  ariaLabel="思维强度"
+                  ariaLabel={translate("思维强度")}
                   value={field.value}
                   options={reasoningEffortOptions}
                   onChange={handleReasoningEffortChange}
@@ -1943,13 +1982,13 @@ export function SettingsContent({
             />
           </SettingRow>
 
-          <SettingRow title="上下文窗口" description={contextDescription}>
+          <SettingRow title={translate("上下文窗口")} description={contextDescription}>
             <div className="inline-flex h-8 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12.5px] text-[var(--ink-primary)]">
-              <span className="text-[var(--ink-secondary)]">自动</span>
+              <span className="text-[var(--ink-secondary)]">{translate("自动")}</span>
               <span className="text-[var(--ink-secondary)]">·</span>
               <span className="font-medium">{formatContextWindow(activeContextWindow)}</span>
               <span className="text-[var(--ink-secondary)]">
-                · {activeContextWindow.toLocaleString('en-US')} tokens
+                · {activeContextWindow.toLocaleString(language)} tokens
               </span>
             </div>
           </SettingRow>
@@ -1968,12 +2007,12 @@ export function SettingsContent({
             ) : savedFlash ? (
               <>
                 <StatusIcon status="success" size={13} />
-                <span className="text-[var(--status-ok-ink)]">已自动保存</span>
+                <span className="text-[var(--status-ok-ink)]">{translate("已自动保存")}</span>
               </>
             ) : connectionReady ? (
               <>
                 <StatusIcon status="success" muted size={13} />
-                <span>设置会自动保存并作用于默认会话；当前会话可在输入框单独调整模型与思维强度</span>
+                <span>{translate("设置会自动保存并作用于默认会话；当前会话可在输入框单独调整模型与思维强度")}</span>
               </>
             ) : null}
             {connectionReady && (
@@ -1985,9 +2024,7 @@ export function SettingsContent({
                 disabled={modelBusy}
                 className="ml-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
               >
-                <RotateCw size={12} className={modelBusy ? 'animate-spin' : undefined} />
-                重新扫描
-              </button>
+                <RotateCw size={12} className={modelBusy ? 'animate-spin' : undefined} />{translate("重新扫描")}</button>
             )}
           </div>
         )}
@@ -1997,19 +2034,19 @@ export function SettingsContent({
 
   const renderAbout = () => (
     <>
-      <SectionHeader title="关于" />
-      <SettingGroup label="应用信息">
-        <SettingRow title="版本">
+      <SectionHeader title={translate("关于")} />
+      <SettingGroup label={translate("应用信息")}>
+        <SettingRow title={translate("版本")}>
           <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-secondary)]">
             {appVersion}
           </span>
         </SettingRow>
-        <SettingRow title="构建时间">
+        <SettingRow title={translate("构建时间")}>
           <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-secondary)]">
             {buildTime}
           </span>
         </SettingRow>
-        <SettingRow title="更新地址">
+        <SettingRow title={translate("更新地址")}>
           <a
             href="https://github.com/EstamelGG/GGTerm2.0"
             target="_blank"
@@ -2021,6 +2058,9 @@ export function SettingsContent({
             <ExternalLink size={12} className="shrink-0" />
           </a>
         </SettingRow>
+      </SettingGroup>
+      <SettingGroup label={translate("应用更新")} className="mt-6">
+        <UpdateControl />
       </SettingGroup>
     </>
   )

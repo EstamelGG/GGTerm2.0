@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import {
   buildFolderPath,
   getDefaultHostAccount,
@@ -141,13 +142,13 @@ export function normalizeProjectCustomCommandName(raw: string): string {
 
 export function validateProjectCustomCommandName(raw: string): string | null {
   const command = normalizeProjectCustomCommandName(raw)
-  if (!command) return '请输入指令名称'
-  if (command.length > 32) return '指令名称不能超过 32 个字符'
+  if (!command) return translate("请输入指令名称")
+  if (command.length > 32) return translate("指令名称不能超过 32 个字符")
   if (!/^[a-z][a-z0-9_-]*$/.test(command)) {
-    return '指令名称需以字母开头，只能包含字母、数字、下划线和连字符'
+    return translate("指令名称需以字母开头，只能包含字母、数字、下划线和连字符")
   }
   if (SYSTEM_SLASH_COMMAND_NAMES.has(command)) {
-    return `指令 /${command} 与系统指令同名，请更换名称`
+    return translate("指令 /{0} 与系统指令同名，请更换名称", { 0: command })
   }
   return null
 }
@@ -160,8 +161,8 @@ export function validateProjectCustomCommands(
     const command = normalizeProjectCustomCommandName(item.command ?? '')
     const nameError = validateProjectCustomCommandName(command)
     if (nameError) return nameError
-    if (seen.has(command)) return `项目内已存在同名指令：/${command}`
-    if (!item.prompt?.trim()) return `指令 /${command} 缺少提示词`
+    if (seen.has(command)) return translate("项目内已存在同名指令：/{0}", { 0: command })
+    if (!item.prompt?.trim()) return translate("指令 /{0} 缺少提示词", { 0: command })
     seen.add(command)
   }
   return null
@@ -185,7 +186,7 @@ export function buildProjectSlashCommands(
     result.push({
       id: `project:${item.id}`,
       command,
-      title: '项目指令',
+      title: translate("项目指令"),
       description,
       promptDirective: prompt,
       source: 'project',
@@ -391,8 +392,8 @@ export function filterSlashCommands(
   const commands = [...SLASH_COMMANDS, ...buildProjectSlashCommands(projectCommands)]
   if (!q) return commands
   return commands.filter((def) => {
-    if (def.command.startsWith(q) || def.title.toLowerCase().includes(q)) return true
-    if (def.description.toLowerCase().includes(q)) return true
+    if (def.command.startsWith(q) || translate(def.title).toLowerCase().includes(q)) return true
+    if (translate(def.description).toLowerCase().includes(q)) return true
     return def.aliases?.some((alias) => alias.startsWith(q)) ?? false
   })
 }
@@ -410,10 +411,10 @@ export function groupSlashCommands(
   const project = commands.filter((command) => command.source === 'project')
   const groups: SlashCommandGroup[] = []
   if (system.length > 0) {
-    groups.push({ id: 'system', label: '系统指令', commands: system })
+    groups.push({ id: 'system', label: translate("系统指令"), commands: system })
   }
   if (project.length > 0) {
-    groups.push({ id: 'project', label: '项目指令', commands: project })
+    groups.push({ id: 'project', label: translate("项目指令"), commands: project })
   }
   return groups
 }
@@ -629,7 +630,7 @@ function resolveHostGroupLabel(
   foldersById: ReadonlyMap<string, HostFolder>
 ): string {
   const folderLabel = buildFolderPath(foldersById, host.folderId, '')
-  return folderLabel || '未分组'
+  return folderLabel || translate("未分组")
 }
 
 export function getMentionCandidates(
@@ -742,26 +743,26 @@ export function getMentionCandidates(
       id: `adhoc:${cleanedQuery}`,
       insertToken: cleanedQuery,
       label: cleanedQuery,
-      detail: '未保存主机 · 发送后由 Agent 核对并引导连接'
+      detail: translate("未保存主机 · 发送后由 Agent 核对并引导连接")
     })
   }
 
   const showAddHostAction =
     !q ||
     result.length === 0 ||
-    '添加远程主机 host ssh server'.includes(q) ||
+    translate("添加远程主机 host ssh server").includes(q) ||
     q.includes('主机') ||
     q.includes('添加')
   const showAddFolderAction =
     !q ||
     result.length === 0 ||
-    '添加本地文件夹 目录 folder dir'.includes(q) ||
+    translate("添加本地文件夹 目录 folder dir").includes(q) ||
     q.includes('目录') ||
     q.includes('添加')
   const showAddFileAction =
     !q ||
     result.length === 0 ||
-    '添加本地文件 file attach'.includes(q) ||
+    translate("添加本地文件 file attach").includes(q) ||
     q.includes('文件') ||
     q.includes('添加')
 
@@ -770,8 +771,8 @@ export function getMentionCandidates(
       kind: 'action',
       id: 'action:add-host',
       action: 'add-host',
-      label: '添加远程主机',
-      detail: '选择或新建 SSH 主机并引用'
+      label: translate("添加远程主机"),
+      detail: translate("选择或新建 SSH 主机并引用")
     })
   }
   if (showAddFolderAction) {
@@ -779,8 +780,8 @@ export function getMentionCandidates(
       kind: 'action',
       id: 'action:add-folder',
       action: 'add-folder',
-      label: '添加本地文件夹',
-      detail: '选择本地目录挂载并引用'
+      label: translate("添加本地文件夹"),
+      detail: translate("选择本地目录挂载并引用")
     })
   }
   if (showAddFileAction) {
@@ -788,8 +789,8 @@ export function getMentionCandidates(
       kind: 'action',
       id: 'action:add-file',
       action: 'add-file',
-      label: '添加本地文件',
-      detail: '选择单个或多个本地文件并引用'
+      label: translate("添加本地文件"),
+      detail: translate("选择单个或多个本地文件并引用")
     })
   }
 
@@ -1121,11 +1122,11 @@ export function buildComposerDirectiveLines(parsed: ParsedComposerInput): string
   if (parsed.slashCommand) {
     const commandLabel =
       parsed.slashCommand.source === 'project'
-        ? '项目自定义指令'
+        ? translate("项目自定义指令")
         : parsed.slashCommand.title
     lines.push(
-      `- 生效指令：/${parsed.slashCommand.command}（${commandLabel}）`,
-      `  执行要求：${parsed.slashCommand.promptDirective}`
+      translate("- 生效指令：/{0}（{1}）", { 0: parsed.slashCommand.command, 1: commandLabel }),
+      ("  " + translate("执行要求：{0}", { 0: parsed.slashCommand.promptDirective }))
     )
   }
 
@@ -1135,8 +1136,8 @@ export function buildComposerDirectiveLines(parsed: ParsedComposerInput): string
     const modeDef = getSlashCommandById(mode)
     if (modeDef) {
       lines.push(
-        `- 生效模式：${modeDef.title}（/${modeDef.command}）`,
-        `  执行要求：${modeDef.promptDirective}`
+        translate("- 生效模式：{0}（/{1}）", { 0: modeDef.title, 1: modeDef.command }),
+        ("  " + translate("执行要求：{0}", { 0: modeDef.promptDirective }))
       )
     }
   }
@@ -1157,7 +1158,7 @@ export function expandComposerCommandContext(
   if (directiveLines.length === 0) return raw
   const supplement = parsed.cleanPrompt.trim()
   return supplement
-    ? `${directiveLines.join('\n')}\n\n用户补充：${supplement}`
+    ? translate("{0}\n\n用户补充：{1}", { 0: directiveLines.join('\n'), 1: supplement })
     : directiveLines.join('\n')
 }
 
@@ -1189,39 +1190,39 @@ export function buildTurnDirectiveLines(
         const defaultAcc = host ? getDefaultHostAccount(host) : undefined
         const extras: string[] = [
           `hostId: ${mention.hostId}`,
-          `地址: ${mention.hostname}:${mention.port}`
+          translate("地址: {0}:{1}", { 0: mention.hostname, 1: mention.port })
         ]
         if (mention.matchedAddressId) extras.push(`addressId: ${mention.matchedAddressId}`)
-        if (mention.requestedUsername) extras.push(`指定账号: ${mention.requestedUsername}`)
-        else if (defaultAcc) extras.push(`默认账号: ${defaultAcc.username}`)
-        mentionLines.push(`  - ${mention.raw} -> 已保存主机（${extras.join('，')}）`)
+        if (mention.requestedUsername) extras.push(translate("指定账号: {0}", { 0: mention.requestedUsername }))
+        else if (defaultAcc) extras.push(translate("默认账号: {0}", { 0: defaultAcc.username }))
+        mentionLines.push(("  " + translate("- {0} -> 已保存主机（{1}）", { 0: mention.raw, 1: extras.join(translate("，")) })))
       } else if (mention.kind === 'adhoc-host') {
         const targetDesc = [
-          mention.username ? `账号: ${mention.username}` : null,
-          `地址: ${mention.hostname}${mention.port ? `:${mention.port}` : ''}`
+          mention.username ? translate("账号: {0}", { 0: mention.username }) : null,
+          translate("地址: {0}{1}", { 0: mention.hostname, 1: mention.port ? `:${mention.port}` : '' })
         ]
           .filter(Boolean)
-          .join('，')
+          .join(translate("，"))
         mentionLines.push(
-          `  - ${mention.raw} -> 未保存的远程主机（${targetDesc}）。当前资产库未匹配到该地址；如需登录，请先确认是否已有相近主机，若确实未建档且消息中未提供登录凭据，请先询问账号与认证方式；需要密码时调用 request_secret 弹出安全输入框，不要让用户在对话里提供明文密码（若已提供完整凭据，可调用 create_host 建档，但需要用户将该主机加入当前会话授权后才能连接），不要编造输出。`
+          ("  " + translate("- {0} -> 未保存的远程主机（{1}）。当前资产库未匹配到该地址；如需登录，请先确认是否已有相近主机，若确实未建档且消息中未提供登录凭据，请先询问账号与认证方式；需要密码时调用 request_secret 弹出安全输入框，不要让用户在对话里提供明文密码（若已提供完整凭据，可调用 create_host 建档，但需要用户将该主机加入当前会话授权后才能连接），不要编造输出。", { 0: mention.raw, 1: targetDesc }))
         )
       } else if (mention.kind === 'url') {
         mentionLines.push(
-          `  - @${mention.title} -> 网页链接：${mention.url}（可使用 browser_open / browser_navigate 访问查看页面内容）`
+          ("  " + translate("- @{0} -> 网页链接：{1}（可使用 browser_open / browser_navigate 访问查看页面内容）", { 0: mention.title, 1: mention.url }))
         )
       } else if (mention.kind === 'local-file') {
         mentionLines.push(
-          `  - ${mention.raw} -> 已授权本地文件 ${mention.path}（可使用 local_read_file 读取）`
+          ("  " + translate("- {0} -> 已授权本地文件 {1}（可使用 local_read_file 读取）", { 0: mention.raw, 1: mention.path }))
         )
       } else {
         mentionLines.push(
-          `  - ${mention.raw} -> 本地路径 ${mention.path}${mention.isMounted ? '（已挂载目录）' : '（未挂载路径，请先确认权限或目录）'}`
+          ("  " + translate("- {0} -> 本地路径 {1}{2}", { 0: mention.raw, 1: mention.path, 2: mention.isMounted ? translate("（已挂载目录）") : translate("（未挂载路径，请先确认权限或目录）") }))
         )
       }
     }
 
     if (mentionLines.length > 0) {
-      lines.push('- 本轮显式引用（@）：', ...mentionLines)
+      lines.push(translate("- 本轮显式引用（@）："), ...mentionLines)
     }
   }
 

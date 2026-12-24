@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useId, useRef, useState, type DragEvent } from 'react'
 import { Check, Eye, EyeOff, Upload } from 'lucide-react'
 import type { HostAssetsEncryptedImportResult } from '@shared/ipc'
@@ -41,14 +42,13 @@ function ImportWarnings({
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 font-medium">
           <AlertCircleIcon size={13} className="shrink-0" />
-          <span>提示与警告</span>
+          <span>{translate("提示与警告")}</span>
         </span>
         <span className="shrink-0 font-mono text-[11px] tabular-nums opacity-80">
-          {warnings.length} 条
-        </span>
+          {warnings.length}{(" " + translate("条"))}</span>
       </div>
       <ul
-        aria-label="警告列表"
+        aria-label={translate("警告列表")}
         className={`mt-1.5 list-disc space-y-1 overflow-y-auto pl-4 pr-1 leading-relaxed ${
           expanded ? 'max-h-72' : 'max-h-32'
         }`}
@@ -66,7 +66,7 @@ function ImportWarnings({
           aria-expanded={expanded}
           className="mt-2 text-[11.5px] font-medium underline underline-offset-2 transition-opacity hover:opacity-75"
         >
-          {expanded ? '收起提示' : '展开全部提示'}
+          {expanded ? translate("收起提示") : translate("展开全部提示")}
         </button>
       )}
     </div>
@@ -127,7 +127,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
       if (seq !== encryptedSeqRef.current) return
       if (!picked.ok) {
         if (!picked.canceled) {
-          setEncryptedError(picked.error || '选择加密资产文件失败')
+          setEncryptedError(picked.error || translate("选择加密资产文件失败"))
         }
         return
       }
@@ -137,7 +137,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
       focusPassword()
     } catch (error) {
       if (seq !== encryptedSeqRef.current) return
-      setEncryptedError(getErrorMessage(error, '选择加密资产文件失败'))
+      setEncryptedError(getErrorMessage(error, translate("选择加密资产文件失败")))
     } finally {
       if (seq === encryptedSeqRef.current) setEncryptedBusy(null)
     }
@@ -146,7 +146,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
   const handleDroppedFile = async (file: File) => {
     if (encryptedBusy !== null || encryptedResult) return
     if (!file.name.toLowerCase().endsWith('.ggterm')) {
-      setEncryptedError('仅支持拖入 .ggterm 加密资产文件')
+      setEncryptedError(translate("仅支持拖入 .ggterm 加密资产文件"))
       return
     }
     const seq = ++encryptedSeqRef.current
@@ -156,7 +156,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
       const accepted = await bridge.acceptDroppedEncryptedHostAssetsFile(file)
       if (seq !== encryptedSeqRef.current) return
       if (!accepted.ok) {
-        setEncryptedError(accepted.error || '无法使用拖入的加密资产文件')
+        setEncryptedError(accepted.error || translate("无法使用拖入的加密资产文件"))
         return
       }
       setEncryptedFilePath(accepted.filePath)
@@ -165,7 +165,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
       focusPassword()
     } catch (error) {
       if (seq !== encryptedSeqRef.current) return
-      setEncryptedError(getErrorMessage(error, '无法使用拖入的加密资产文件'))
+      setEncryptedError(getErrorMessage(error, translate("无法使用拖入的加密资产文件")))
     } finally {
       if (seq === encryptedSeqRef.current) setEncryptedBusy(null)
     }
@@ -174,11 +174,11 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
   const handleImportEncrypted = async () => {
     if (encryptedBusy !== null || encryptedResult) return
     if (!encryptedFilePath) {
-      setEncryptedError('请先选择或拖入 .ggterm 加密资产文件')
+      setEncryptedError(translate("请先选择或拖入 .ggterm 加密资产文件"))
       return
     }
     if (!encryptedPassword) {
-      setEncryptedError('请输入文件密码')
+      setEncryptedError(translate("请输入文件密码"))
       encryptedPasswordRef.current?.focus()
       return
     }
@@ -192,7 +192,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
       })
       if (seq !== encryptedSeqRef.current) return
       if (!imported.ok) {
-        setEncryptedError(imported.error || '导入加密资产文件失败')
+        setEncryptedError(imported.error || translate("导入加密资产文件失败"))
         return
       }
       setEncryptedResult(imported)
@@ -201,7 +201,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
       setWarningsExpanded(false)
     } catch (error) {
       if (seq !== encryptedSeqRef.current) return
-      setEncryptedError(getErrorMessage(error, '导入加密资产文件失败'))
+      setEncryptedError(getErrorMessage(error, translate("导入加密资产文件失败")))
     } finally {
       if (seq === encryptedSeqRef.current) setEncryptedBusy(null)
     }
@@ -238,11 +238,11 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
     setIsDropActive(false)
     if (encryptedResult || encryptedBusy !== null) return
     if (files.length === 0) {
-      setEncryptedError('未检测到可读取的本机文件')
+      setEncryptedError(translate("未检测到可读取的本机文件"))
       return
     }
     if (files.length > 1) {
-      setEncryptedError('一次只能导入一个 .ggterm 加密资产文件')
+      setEncryptedError(translate("一次只能导入一个 .ggterm 加密资产文件"))
       return
     }
     void handleDroppedFile(files[0]!)
@@ -296,15 +296,11 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
               <h2
                 id={titleId}
                 className="text-[16px] font-semibold leading-snug text-[var(--ink-primary)]"
-              >
-                从加密文件导入
-              </h2>
+              >{translate("从加密文件导入")}</h2>
               <p
                 id={subtitleId}
                 className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]"
-              >
-                从 GGTerm2 导出的 .ggterm 文件恢复主机、目录、项目与凭据
-              </p>
+              >{translate("从 GGTerm2 导出的 .ggterm 文件恢复主机、目录、项目与凭据")}</p>
             </div>
           </div>
           <button
@@ -312,7 +308,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
             type="button"
             onClick={closeDialog}
             disabled={importingEncrypted}
-            aria-label="关闭"
+            aria-label={translate("关闭")}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
           >
             <CloseIcon size={14} />
@@ -328,34 +324,32 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
               >
                 <Check size={15} className="mt-0.5 shrink-0" />
                 <div className="min-w-0 text-[12.5px] leading-relaxed">
-                  <div className="font-medium">导入完成</div>
-                  <div className="mt-0.5 opacity-85">
-                    主机、目录和项目列表会在后台自动刷新。
-                  </div>
+                  <div className="font-medium">{translate("导入完成")}</div>
+                  <div className="mt-0.5 opacity-85">{translate("主机、目录和项目列表会在后台自动刷新。")}</div>
                 </div>
               </div>
 
               <div className="grid grid-cols-2 gap-2">
                 <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-                  <div className="text-[11.5px] text-[var(--ink-secondary)]">已导入主机</div>
+                  <div className="text-[11.5px] text-[var(--ink-secondary)]">{translate("已导入主机")}</div>
                   <div className="mt-0.5 font-mono text-[17px] font-semibold tabular-nums text-[var(--ink-primary)]">
                     {encryptedResult.importedHosts}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-                  <div className="text-[11.5px] text-[var(--ink-secondary)]">已导入目录</div>
+                  <div className="text-[11.5px] text-[var(--ink-secondary)]">{translate("已导入目录")}</div>
                   <div className="mt-0.5 font-mono text-[17px] font-semibold tabular-nums text-[var(--ink-primary)]">
                     {encryptedResult.importedFolders}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-                  <div className="text-[11.5px] text-[var(--ink-secondary)]">已导入项目</div>
+                  <div className="text-[11.5px] text-[var(--ink-secondary)]">{translate("已导入项目")}</div>
                   <div className="mt-0.5 font-mono text-[17px] font-semibold tabular-nums text-[var(--ink-primary)]">
                     {encryptedResult.importedProjects}
                   </div>
                 </div>
                 <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-                  <div className="text-[11.5px] text-[var(--ink-secondary)]">已导入含凭据主机</div>
+                  <div className="text-[11.5px] text-[var(--ink-secondary)]">{translate("已导入含凭据主机")}</div>
                   <div className="mt-0.5 font-mono text-[17px] font-semibold tabular-nums text-[var(--ink-primary)]">
                     {encryptedResult.importedCredentialHosts}
                   </div>
@@ -397,17 +391,17 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] font-medium text-[var(--ink-primary)]">
                       {isDropActive
-                        ? '释放以选择该加密资产文件'
+                        ? translate("释放以选择该加密资产文件")
                         : encryptedFilePath
-                          ? '已选择加密资产文件'
-                          : '拖入 .ggterm 加密资产文件'}
+                          ? translate("已选择加密资产文件")
+                          : translate("拖入 .ggterm 加密资产文件")}
                     </div>
                     <div className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
                       {isDropActive
-                        ? '松手后将自动载入文件，再输入文件密码即可导入。'
+                        ? translate("松手后将自动载入文件，再输入文件密码即可导入。")
                         : encryptedFilePath
-                          ? '可重新拖入文件替换，或点击右侧按钮选择其他文件'
-                          : '将文件拖放到此处，或点击右侧“选择文件”'}
+                          ? translate("可重新拖入文件替换，或点击右侧按钮选择其他文件")
+                          : translate("将文件拖放到此处，或点击右侧“选择文件”")}
                     </div>
                   </div>
                   <button
@@ -423,12 +417,12 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
                     )}
                     <span>
                       {encryptedBusy === 'pick'
-                        ? '正在选择…'
+                        ? translate("正在选择…")
                         : encryptedBusy === 'drop'
-                          ? '正在读取…'
+                          ? translate("正在读取…")
                           : encryptedFilePath
-                            ? '重新选择'
-                            : '选择文件'}
+                            ? translate("重新选择")
+                            : translate("选择文件")}
                     </span>
                   </button>
                 </div>
@@ -446,9 +440,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
                 <label
                   htmlFor={encryptedPasswordId}
                   className="mb-1.5 block text-[12.5px] font-medium text-[var(--ink-primary)]"
-                >
-                  文件密码
-                </label>
+                >{translate("文件密码")}</label>
                 <div className="relative">
                   <input
                     ref={encryptedPasswordRef}
@@ -467,14 +459,14 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
                     }}
                     autoComplete="off"
                     spellCheck={false}
-                    placeholder="输入导出时设置的密码"
+                    placeholder={translate("输入导出时设置的密码")}
                     disabled={encryptedBusy !== null}
                     className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-3 pr-9 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60"
                   />
                   <button
                     type="button"
                     onClick={() => setShowEncryptedPassword((value) => !value)}
-                    aria-label={showEncryptedPassword ? '隐藏密码' : '显示密码'}
+                    aria-label={showEncryptedPassword ? translate("隐藏密码") : translate("显示密码")}
                     className="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     {showEncryptedPassword ? <EyeOff size={14} /> : <Eye size={14} />}
@@ -496,9 +488,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
                   size={14}
                   className="mt-0.5 shrink-0 text-[var(--warning-ink)]"
                 />
-                <span>
-                  将导入文件中的主机、目录、关联项目，以及账号中的密码、私钥等凭据；不会覆盖现有数据，重名的主机与同级目录会自动追加编号（如 (1)、(2)）。
-                </span>
+                <span>{translate("将导入文件中的主机、目录、关联项目，以及账号中的密码、私钥等凭据；不会覆盖现有数据，重名的主机与同级目录会自动追加编号（如 (1)、(2)）。")}</span>
               </div>
             </>
           )}
@@ -512,9 +502,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
                 type="button"
                 onClick={closeDialog}
                 className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-              >
-                完成
-              </button>
+              >{translate("完成")}</button>
             </div>
           ) : (
             <div className="flex flex-wrap items-center justify-end gap-2">
@@ -523,9 +511,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
                 onClick={closeDialog}
                 disabled={importingEncrypted}
                 className="h-9 rounded-xl bg-[var(--bg-subtle)] px-4 text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              >
-                取消
-              </button>
+              >{translate("取消")}</button>
               <button
                 type="button"
                 onClick={() => void handleImportEncrypted()}
@@ -533,7 +519,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
                 className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
               >
                 {importingEncrypted && <ActivityRingIcon size={12} />}
-                <span>{importingEncrypted ? '正在解密导入…' : '解密并导入'}</span>
+                <span>{importingEncrypted ? translate("正在解密导入…") : translate("解密并导入")}</span>
               </button>
             </div>
           )}

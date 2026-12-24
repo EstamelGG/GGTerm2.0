@@ -1,7 +1,7 @@
 {
   "name": "ggterm2",
   "productName": "GGTerm2",
-  "version": "2.0.1",
+  "version": "2.0.2",
   "description": "GGTerm2.0: Conversation-first SSH infrastructure operations desktop workspace",
   "author": "EstamelGG",
   "packageManager": "pnpm@11.22.0",
@@ -12,7 +12,7 @@
     "dev": "electron-vite dev",
     "dev:web": "vite --config vite.renderer.config.ts",
     "build": "electron-vite build",
-    "dist:mac": "pnpm build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir --arm64 --publish never && node scripts/patch-mac-uuid.mjs dist/mac-arm64/GGTerm2.app && node scripts/sign-mac-app.mjs dist/mac-arm64/GGTerm2.app && node scripts/notarize-mac-app.mjs dist/mac-arm64/GGTerm2.app && ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm2.app dist/GGTerm2-$npm_package_version-arm64-mac.zip",
+    "dist:mac": "pnpm build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder --mac dir --arm64 --publish never && node scripts/patch-mac-uuid.mjs dist/mac-arm64/GGTerm2.app && node scripts/sign-mac-app.mjs dist/mac-arm64/GGTerm2.app && node scripts/notarize-mac-app.mjs dist/mac-arm64/GGTerm2.app && ditto -c -k --sequesterRsrc --keepParent dist/mac-arm64/GGTerm2.app dist/GGTerm2-$npm_package_version-arm64-mac.zip && node scripts/write-mac-update-metadata.mjs dist/GGTerm2-$npm_package_version-arm64-mac.zip",
     "dist:win": "pnpm build && electron-builder --win --x64 --publish never",
     "release:local": "node scripts/release-local.mjs",
     "ship": "node scripts/ship-local.mjs",
@@ -28,8 +28,11 @@
     "@ai-sdk/openai-compatible": "^3.0.107",
     "@modelcontextprotocol/sdk": "1.32.3",
     "ai": "^7.1.9",
+    "electron-updater": "^6.8.11",
     "elkjs": "0.12.2",
+    "i18next": "^27.2.16",
     "node-pty": "^1.1.0",
+    "react-i18next": "^18.0.4",
     "shiki": "4.8.2",
     "ssh2": "^1.17.0",
     "yaml": "^2.9.1",
@@ -63,6 +66,20 @@
       "output": "dist",
       "buildResources": "build"
     },
+    "publish": [
+      {
+        "provider": "github",
+        "owner": "EstamelGG",
+        "repo": "GGTerm2.0",
+        "releaseType": "release"
+      }
+    ],
+    "extraResources": [
+      {
+        "from": "build/app-update.yml",
+        "to": "app-update.yml"
+      }
+    ],
     "files": [
       "out/**/*",
       "package.json",

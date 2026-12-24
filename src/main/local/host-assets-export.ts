@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   createCipheriv,
   createDecipheriv,
@@ -95,13 +96,13 @@ export function decryptHostAssetsFile(
   password: string
 ): HostAssetsExportPayload {
   if (file.format !== HOST_ASSETS_EXPORT_FORMAT) {
-    throw new Error('不支持的资产文件格式')
+    throw new Error(translate("不支持的资产文件格式"))
   }
   if (file.version !== HOST_ASSETS_EXPORT_VERSION) {
-    throw new Error(`不支持的资产文件版本：${String(file.version)}`)
+    throw new Error(translate("不支持的资产文件版本：{0}", { 0: String(file.version) }))
   }
   if (file.algorithm !== 'aes-256-gcm' || file.kdf?.name !== 'scrypt') {
-    throw new Error('不支持的加密算法')
+    throw new Error(translate("不支持的加密算法"))
   }
   const salt = Buffer.from(file.kdf.salt, 'base64')
   const iv = Buffer.from(file.iv, 'base64')

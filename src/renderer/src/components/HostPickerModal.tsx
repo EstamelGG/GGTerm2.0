@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useI18n } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import type { HostFolder, HostRecord } from '@shared/types'
 import {
@@ -46,7 +48,7 @@ function getDescendantIds(folders: HostFolder[], rootId: string): Set<string> {
 }
 
 function getFolderPath(folders: HostFolder[], folderId: string | null): string {
-  if (!folderId) return '未分组'
+  if (!folderId) return translate("未分组")
   const byId = new Map(folders.map((f) => [f.id, f]))
   const parts: string[] = []
   let cur = byId.get(folderId)
@@ -54,7 +56,7 @@ function getFolderPath(folders: HostFolder[], folderId: string | null): string {
     parts.unshift(cur.name)
     cur = cur.parentId ? byId.get(cur.parentId) : undefined
   }
-  return parts.join(' / ') || '未分组'
+  return parts.join(' / ') || translate("未分组")
 }
 
 export function HostPickerModal({
@@ -62,9 +64,9 @@ export function HostPickerModal({
   hosts,
   folders,
   initialSelectedHostIds,
-  title = '选择主机',
+  title = translate("选择主机"),
   selectionMode = 'multi',
-  confirmLabel = '确定',
+  confirmLabel = translate("确定"),
   hostEditorOpen = false,
   newlyCreatedHostId = null,
   onConsumeNewlyCreatedHostId,
@@ -72,6 +74,7 @@ export function HostPickerModal({
   onConfirm,
   onOpenCreateHost
 }: HostPickerModalProps) {
+  const { language } = useI18n()
   const isSingle = selectionMode === 'single'
   const [draftIds, setDraftIds] = useState<string[]>(initialSelectedHostIds)
   const [scope, setScope] = useState<FolderScope>('all')
@@ -142,7 +145,7 @@ export function HostPickerModal({
           getFolderPath(folders, h.folderId).toLowerCase().includes(q)
         )
       })
-  }, [hosts, folders, scope, query, draftSet])
+  }, [hosts, folders, scope, query, draftSet, language])
 
   const allVisibleSelected =
     filteredHosts.length > 0 && filteredHosts.every((h) => draftSet.has(h.id))
@@ -201,7 +204,7 @@ export function HostPickerModal({
             <button
               type="button"
               onClick={() => setExpanded((prev) => ({ ...prev, [folder.id]: !prev[folder.id] }))}
-              aria-label={isExpanded ? `折叠 ${folder.name}` : `展开 ${folder.name}`}
+              aria-label={isExpanded ? translate("折叠 {0}", { 0: folder.name }) : translate("展开 {0}", { 0: folder.name })}
               className={`inline-flex h-full w-6 shrink-0 items-center justify-center text-[var(--ink-secondary)] ${
                 hasChildren ? '' : 'invisible'
               }`}
@@ -236,10 +239,10 @@ export function HostPickerModal({
               onClick={() => toggleFolderBatch(folder.id)}
               title={
                 isSingle
-                  ? `「${folder.name}」下共 ${ids.length} 台主机`
+                  ? translate("「{0}」下共 {1} 台主机", { 0: folder.name, 1: ids.length })
                   : selectedCount === ids.length && ids.length > 0
-                    ? `取消全选「${folder.name}」`
-                    : `全选「${folder.name}」下全部 ${ids.length} 台主机`
+                    ? translate("取消全选「{0}」", { 0: folder.name })
+                    : translate("全选「{0}」下全部 {1} 台主机", { 0: folder.name, 1: ids.length })
               }
               disabled={isSingle}
               className={`mr-1 inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-[11.5px] leading-none tabular-nums transition-colors ${
@@ -272,11 +275,11 @@ export function HostPickerModal({
 
   const currentScopeLabel =
     scope === 'all'
-      ? '全部主机'
+      ? translate("全部主机")
       : scope === 'selected'
-        ? '已选主机'
+        ? translate("已选主机")
         : scope === 'ungrouped'
-          ? '未分组'
+          ? translate("未分组")
           : getFolderPath(folders, scope)
 
   return (
@@ -297,14 +300,14 @@ export function HostPickerModal({
               {title}
             </h2>
             <span className="whitespace-nowrap font-mono text-[13px] tabular-nums text-[var(--ink-secondary)]">
-              {isSingle ? '单选 · ' : ''}已选 {draftIds.length} / {hosts.length}
+              {isSingle ? (translate("单选 ·") + " ") : ''}{(translate("已选") + " ")}{draftIds.length} / {hosts.length}
             </span>
           </div>
 
           <button
             type="button"
             onClick={onClose}
-            aria-label="关闭主机选择器"
+            aria-label={translate("关闭主机选择器")}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           >
             <CloseIcon size={14} />
@@ -313,9 +316,7 @@ export function HostPickerModal({
 
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-panel)] px-4 py-2">
           <div className="relative flex-1">
-            <label htmlFor="host-picker-search" className="sr-only">
-              搜索主机别名、IP、用户名或文件夹
-            </label>
+            <label htmlFor="host-picker-search" className="sr-only">{translate("搜索主机别名、IP、用户名或文件夹")}</label>
             <SearchIcon
               size={14}
               className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
@@ -326,7 +327,7 @@ export function HostPickerModal({
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="搜索主机或目录"
+              placeholder={translate("搜索主机或目录")}
               className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
             />
           </div>
@@ -335,16 +336,14 @@ export function HostPickerModal({
               type="button"
               onClick={onOpenCreateHost}
               className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-            >
-              + 新主机
-            </button>
+            >{translate("+ 新主机")}</button>
           )}
         </div>
 
         {/* Two-pane folder tree + host checklist */}
         <div className="flex min-h-0 flex-1 flex-col overflow-hidden @[520px]:flex-row">
           <aside
-            aria-label="按文件夹筛选主机"
+            aria-label={translate("按文件夹筛选主机")}
             className="flex max-h-40 shrink-0 flex-col border-b border-[var(--border-panel)] bg-[var(--bg-sidebar)]/60 p-2.5 select-none @[520px]:max-h-none @[520px]:w-[228px] @[520px]:border-b-0 @[520px]:border-r"
           >
             <div className="space-y-0.5">
@@ -357,7 +356,7 @@ export function HostPickerModal({
                     : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                <span>全部主机</span>
+                <span>{translate("全部主机")}</span>
                 <span className="font-mono text-[12px] leading-none tabular-nums opacity-80">
                   {hosts.length}
                 </span>
@@ -372,7 +371,7 @@ export function HostPickerModal({
                     : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                <span>已选主机</span>
+                <span>{translate("已选主机")}</span>
                 <span className="font-mono text-[12px] leading-none tabular-nums opacity-80">
                   {draftIds.length}
                 </span>
@@ -387,7 +386,7 @@ export function HostPickerModal({
                     : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
-                <span>未分组</span>
+                <span>{translate("未分组")}</span>
                 <span className="font-mono text-[12px] leading-none tabular-nums opacity-80">
                   {hosts.filter((h) => h.folderId === null).length}
                 </span>
@@ -444,7 +443,7 @@ export function HostPickerModal({
             <div className="flex-1 overflow-y-auto px-2 py-1.5 [scrollbar-gutter:stable]">
               {filteredHosts.length === 0 ? (
                 <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                  {scope === 'selected' ? '未选主机' : '无匹配主机'}
+                  {scope === 'selected' ? translate("未选主机") : translate("无匹配主机")}
                 </div>
               ) : (
                 <div className="space-y-2">
@@ -532,9 +531,7 @@ export function HostPickerModal({
             type="button"
             onClick={onClose}
             className="h-8 whitespace-nowrap rounded-lg px-3 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-          >
-            取消
-          </button>
+          >{translate("取消")}</button>
           <button
             type="button"
             onClick={() => onConfirm(draftIds)}

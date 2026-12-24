@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useDismissable } from '../hooks/useDismissable'
@@ -101,7 +102,7 @@ export function TerminalTabContextMenu({
     <div
       ref={menuRef}
       role="menu"
-      aria-label="终端标签操作"
+      aria-label={translate("终端标签操作")}
       className="terminal-tab-context-menu fixed flex w-[196px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[13.5px] text-[var(--ink-primary)] select-none"
       style={{
         zIndex: overlayZIndex,
@@ -130,7 +131,7 @@ export function TerminalTabContextMenu({
             size={11}
             className="shrink-0 text-[var(--status-err-dot)]"
           />
-          <span>关闭</span>
+          <span>{translate("关闭")}</span>
         </span>
       </button>
 
@@ -138,7 +139,7 @@ export function TerminalTabContextMenu({
         type="button"
         role="menuitem"
         disabled={!canDuplicateTab}
-        title={canDuplicateTab ? undefined : '只读终端不支持复制标签'}
+        title={canDuplicateTab ? undefined : translate("只读终端不支持复制标签")}
         onClick={() => {
           const target = state.target
           onClose()
@@ -148,7 +149,7 @@ export function TerminalTabContextMenu({
       >
         <span className="inline-flex items-center gap-2.5">
           <CopyIcon size={11} className={iconClass} />
-          <span>复制</span>
+          <span>{translate("复制")}</span>
         </span>
       </button>
 
@@ -165,7 +166,7 @@ export function TerminalTabContextMenu({
       >
         <span className="inline-flex items-center gap-2.5">
           <CloseIcon size={11} className={iconClass} />
-          <span>关闭右侧</span>
+          <span>{translate("关闭右侧")}</span>
         </span>
       </button>
 
@@ -182,7 +183,7 @@ export function TerminalTabContextMenu({
       >
         <span className="inline-flex items-center gap-2.5">
           <CloseIcon size={11} className={iconClass} />
-          <span>关闭其他</span>
+          <span>{translate("关闭其他")}</span>
         </span>
       </button>
     </div>,

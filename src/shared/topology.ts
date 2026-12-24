@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import type {
   TopologyEdge,
   TopologyGroup,
@@ -113,20 +114,20 @@ function clipText(value: string | undefined, max: number): string | undefined {
 
 export function normalizeTopologyDraft(input: TopologyDraftInput): NormalizeTopologyResult {
   if (!Array.isArray(input.nodes) || input.nodes.length === 0) {
-    return { ok: false, error: '拓扑图至少需要一个节点' }
+    return { ok: false, error: translate("拓扑图至少需要一个节点") }
   }
   if (input.nodes.length > 40) {
-    return { ok: false, error: '拓扑图最多包含 40 个节点' }
+    return { ok: false, error: translate("拓扑图最多包含 40 个节点") }
   }
   const nodeIds = new Set<string>()
   const nodes: TopologyNode[] = []
   for (const raw of input.nodes) {
     const id = raw.id?.trim() ?? ''
-    if (!id) return { ok: false, error: '节点 id 不能为空' }
-    if (nodeIds.has(id)) return { ok: false, error: `节点 id 重复：${id}` }
+    if (!id) return { ok: false, error: translate("节点 id 不能为空") }
+    if (nodeIds.has(id)) return { ok: false, error: translate("节点 id 重复：{0}", { 0: id }) }
     nodeIds.add(id)
     const label = clipText(raw.label, 80)
-    if (!label) return { ok: false, error: `节点 ${id} 缺少 label` }
+    if (!label) return { ok: false, error: translate("节点 {0} 缺少 label", { 0: id }) }
     const group = raw.group?.trim() || undefined
     nodes.push({
       id,
@@ -143,7 +144,7 @@ export function normalizeTopologyDraft(input: TopologyDraftInput): NormalizeTopo
 
   const rawEdges = Array.isArray(input.edges) ? input.edges : []
   if (rawEdges.length > 80) {
-    return { ok: false, error: '拓扑图最多包含 80 条连接' }
+    return { ok: false, error: translate("拓扑图最多包含 80 条连接") }
   }
   const edgeIds = new Set<string>()
   const edges: TopologyEdge[] = []
@@ -153,10 +154,10 @@ export function normalizeTopologyDraft(input: TopologyDraftInput): NormalizeTopo
     const to = raw.to?.trim() ?? ''
     if (!from || !to) continue
     if (!nodeIds.has(from)) {
-      return { ok: false, error: `连接引用了不存在的起点节点：${from}` }
+      return { ok: false, error: translate("连接引用了不存在的起点节点：{0}", { 0: from }) }
     }
     if (!nodeIds.has(to)) {
-      return { ok: false, error: `连接引用了不存在的终点节点：${to}` }
+      return { ok: false, error: translate("连接引用了不存在的终点节点：{0}", { 0: to }) }
     }
     let id = raw.id?.trim() || `edge-${index + 1}`
     while (edgeIds.has(id)) id = `${id}-${index + 1}`
@@ -590,7 +591,7 @@ export function summarizeTopologyForContext(part: {
       const status = node.status && node.status !== 'neutral' ? `[${node.status}]` : ''
       return `${node.id}:${node.label}${detail}${status}`
     })
-    .join('；')
+    .join(translate("；"))
   const edges = part.edges
     .map((edge) => {
       const symbol =
@@ -598,10 +599,15 @@ export function summarizeTopologyForContext(part: {
       const label = edge.label ? `(${edge.label})` : ''
       return `${edge.from}${symbol}${edge.to}${label}`
     })
-    .join('；')
-  const header = `[拓扑图] ${part.title || '未命名拓扑'}${
-    part.caption ? `：${part.caption}` : ''
-  }`
-  const text = `${header}\n节点：${nodes}${edges ? `\n连接：${edges}` : ''}`
+    .join(translate("；"))
+  const header = translate("[拓扑图] {0}{1}", {
+    0: part.title || translate("未命名拓扑"),
+    1: part.caption ? translate("：{0}", { 0: part.caption }) : ''
+  })
+  const text = translate("{0}\n节点：{1}{2}", {
+    0: header,
+    1: nodes,
+    2: edges ? `\n${translate("连接：{0}", { 0: edges })}` : ''
+  })
   return text.length > 2000 ? `${text.slice(0, 1999)}…` : text
 }

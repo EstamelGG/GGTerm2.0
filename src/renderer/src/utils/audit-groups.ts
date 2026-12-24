@@ -1,4 +1,6 @@
+import { translate } from '@shared/i18n'
 import type { AuditLogEntry, ProjectRecord, ThreadRecord } from '@shared/types'
+import { formatHostAlias } from './host-alias'
 
 export type AuditGroupMode = 'none' | 'host' | 'project' | 'thread'
 
@@ -8,12 +10,17 @@ export interface AuditLogGroup {
   entries: AuditLogEntry[]
 }
 
-export const AUDIT_GROUP_OPTIONS: ReadonlyArray<{ value: AuditGroupMode; label: string }> = [
-  { value: 'none', label: '不分组' },
-  { value: 'host', label: '主机' },
-  { value: 'project', label: '项目' },
-  { value: 'thread', label: '会话' }
-]
+export function getAuditGroupOptions(): ReadonlyArray<{
+  value: AuditGroupMode
+  label: string
+}> {
+  return [
+    { value: 'none', label: translate("不分组") },
+    { value: 'host', label: translate("主机") },
+    { value: 'project', label: translate("项目") },
+    { value: 'thread', label: translate("会话") }
+  ]
+}
 
 export function groupAuditLogs(
   entries: readonly AuditLogEntry[],
@@ -36,7 +43,7 @@ export function groupAuditLogs(
 
     if (mode === 'host') {
       key = entry.hostId ? `host:${entry.hostId}` : `host-alias:${entry.hostAlias}`
-      label = entry.hostAlias || '未知主机'
+      label = formatHostAlias(entry.hostAlias, translate("未知主机"))
     } else if (mode === 'project') {
       const thread = entry.threadId ? threadsById.get(entry.threadId) : undefined
       const project = thread?.projectId ? projectsById.get(thread.projectId) : undefined
@@ -45,19 +52,19 @@ export function groupAuditLogs(
         label = project.name
       } else if (thread) {
         key = 'project:temp'
-        label = '临时对话'
+        label = translate("临时对话")
       } else {
         key = 'project:unassigned'
-        label = '未关联会话'
+        label = translate("未关联会话")
       }
     } else {
       const thread = entry.threadId ? threadsById.get(entry.threadId) : undefined
       if (thread) {
         key = `thread:${thread.id}`
-        label = thread.title || '未命名会话'
+        label = thread.title || translate("未命名会话")
       } else {
         key = 'thread:unassigned'
-        label = '未关联会话'
+        label = translate("未关联会话")
       }
     }
 

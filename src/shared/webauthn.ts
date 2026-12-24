@@ -1,11 +1,11 @@
-export const DEFAULT_MAC_WEBAUTHN_TEAM_ID = 'TEAMID0000'
 export const DEFAULT_MAC_WEBAUTHN_BUNDLE_ID = 'com.estamelgg.ggterm2'
 
 export function resolveMacWebAuthnKeychainGroup(
   teamId?: string,
   bundleId?: string
-): string {
-  const normalizedTeamId = teamId?.trim() || DEFAULT_MAC_WEBAUTHN_TEAM_ID
+): string | null {
+  const normalizedTeamId = teamId?.trim()
+  if (!normalizedTeamId) return null
   const normalizedBundleId = bundleId?.trim() || DEFAULT_MAC_WEBAUTHN_BUNDLE_ID
   return `${normalizedTeamId}.${normalizedBundleId}.webauthn`
 }

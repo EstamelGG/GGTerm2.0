@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { CloseIcon } from './Icons'
 import { Modal } from './Modal'
 
@@ -19,14 +20,14 @@ export function ImageLightbox({ image, onClose }: ImageLightboxProps) {
       open
       onClose={onClose}
       bare
-      ariaLabel="查看大图"
+      ariaLabel={translate("查看大图")}
       overlayClassName="bg-black/80 backdrop-blur-[2px]"
     >
       <button
         type="button"
         onClick={onClose}
-        aria-label="关闭大图"
-        title="关闭"
+        aria-label={translate("关闭大图")}
+        title={translate("关闭")}
         className="absolute right-4 top-4 inline-flex h-9 w-9 items-center justify-center rounded-full bg-black/45 text-white transition-colors hover:bg-black/65"
       >
         <CloseIcon size={15} />

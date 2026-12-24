@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useLayoutEffect, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { useDismissable } from '../hooks/useDismissable'
@@ -31,7 +32,7 @@ export function AnchoredConfirmBubble({
   title,
   description,
   confirmLabel,
-  cancelLabel = '取消',
+  cancelLabel = translate("取消"),
   onCancel,
   onConfirm
 }: AnchoredConfirmBubbleProps) {

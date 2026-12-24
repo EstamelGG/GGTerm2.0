@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useCallback, useRef, useState } from 'react'
 import type { HostMetricSnapshot } from '@shared/types'
 import type { GGTermBridgeAPI, HostMetricsSampleResult } from '@shared/ipc'
@@ -76,7 +77,7 @@ export function useHostMetricsSampler(bridge: HostMetricsBridge) {
       if (!options.manual && !options.force) {
         const lastSampleAt = lastSampleAtRef.current.get(hostId) ?? 0
         if (now - lastSampleAt < HOST_METRICS_POLL_INTERVAL_MS - 250) {
-          return Promise.resolve({ ok: false, error: '未到采样时间' })
+          return Promise.resolve({ ok: false, error: translate("未到采样时间") })
         }
       }
       if (
@@ -84,7 +85,7 @@ export function useHostMetricsSampler(bridge: HostMetricsBridge) {
           manual: options.manual
         })
       ) {
-        return Promise.resolve({ ok: false, error: '采样退避中' })
+        return Promise.resolve({ ok: false, error: translate("采样退避中") })
       }
 
       const generation = generationRef.current.get(hostId) ?? 0
@@ -120,14 +121,14 @@ export function useHostMetricsSampler(bridge: HostMetricsBridge) {
               delete next[hostId]
               return next
             }
-            return { ...previous, [hostId]: result.error || '采样失败' }
+            return { ...previous, [hostId]: result.error || translate("采样失败") }
           })
           return result
         } catch (error) {
           if ((generationRef.current.get(hostId) ?? 0) !== generation) {
-            return { ok: false, error: error instanceof Error ? error.message : '采样失败' }
+            return { ok: false, error: error instanceof Error ? error.message : translate("采样失败") }
           }
-          const message = error instanceof Error ? error.message : '采样失败'
+          const message = error instanceof Error ? error.message : translate("采样失败")
           backoffRef.current.set(
             hostId,
             recordHostMetricsFailure(backoffRef.current.get(hostId), Date.now())

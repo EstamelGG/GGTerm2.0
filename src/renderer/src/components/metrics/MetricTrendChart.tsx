@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useLocaleSubscription } from '../../i18n'
 import { memo, useState } from 'react'
 import type { HostMetricSeries, HostMetricSnapshot } from '@shared/types'
 import {
@@ -15,15 +17,17 @@ import { METRIC_GREEN, METRIC_RED } from '../../utils/metric-colors'
 
 type MetricTrendMode = 'performance' | 'network' | 'disk'
 
-const METRIC_TREND_OPTIONS: Array<{
+function createMetricTrendOptions(): Array<{
   id: MetricTrendMode
   label: string
   title: string
-}> = [
-  { id: 'performance', label: '性能', title: 'CPU 与内存使用率' },
-  { id: 'network', label: '网络', title: '网络上下行速率' },
-  { id: 'disk', label: '磁盘', title: '磁盘读写速率' }
-]
+}> {
+  return [
+    { id: 'performance', label: translate("性能"), title: translate("CPU 与内存使用率") },
+    { id: 'network', label: translate("网络"), title: translate("网络上下行速率") },
+    { id: 'disk', label: translate("磁盘"), title: translate("磁盘读写速率") }
+  ]
+}
 
 function buildSparkSegments(
   values: HostMetricSeries,
@@ -136,7 +140,9 @@ export const MetricTrendChart = memo(function MetricTrendChart({
   hostAlias: string
   snapshot: HostMetricSnapshot
 }) {
+  useLocaleSubscription()
   const [mode, setMode] = useState<MetricTrendMode>('performance')
+  const metricTrendOptions = createMetricTrendOptions()
   const width = METRIC_TREND_VIEWBOX_WIDTH
   const height = METRIC_TREND_VIEWBOX_HEIGHT
   const networkRx = snapshot.networkRxMBps ?? snapshot.networkMBps
@@ -169,14 +175,14 @@ export const MetricTrendChart = memo(function MetricTrendChart({
     mode === 'performance'
       ? { label: 'CPU', value: `${snapshot.cpuPercent}%` }
       : mode === 'network'
-        ? { label: '下行', value: formatThroughput(networkRx) }
-        : { label: '读', value: formatThroughput(snapshot.diskReadMBps) }
+        ? { label: translate("下行"), value: formatThroughput(networkRx) }
+        : { label: translate("读"), value: formatThroughput(snapshot.diskReadMBps) }
   const secondaryLegend =
     mode === 'performance'
-      ? { label: '内存', value: `${snapshot.memoryPercent}%` }
+      ? { label: translate("内存"), value: `${snapshot.memoryPercent}%` }
       : mode === 'network'
-        ? { label: '上行', value: formatThroughput(networkTx) }
-        : { label: '写', value: formatThroughput(snapshot.diskWriteMBps) }
+        ? { label: translate("上行"), value: formatThroughput(networkTx) }
+        : { label: translate("写"), value: formatThroughput(snapshot.diskWriteMBps) }
   const visiblePrimarySeries = primarySeries.slice(-HOST_METRICS_TREND_CAPACITY)
   const visibleSecondarySeries = secondarySeries.slice(-HOST_METRICS_TREND_CAPACITY)
   const hasData = [...visiblePrimarySeries, ...visibleSecondarySeries].some(
@@ -240,22 +246,22 @@ export const MetricTrendChart = memo(function MetricTrendChart({
   const stackedPeakBadges = peaks.length > 1
   const ariaLabel =
     mode === 'performance'
-      ? `${hostAlias} CPU 与内存使用率趋势图`
+      ? translate("{0} CPU 与内存使用率趋势图", { 0: hostAlias })
       : mode === 'network'
-        ? `${hostAlias} 网络上下行速率趋势图`
-        : `${hostAlias} 磁盘读写速率趋势图`
+        ? translate("{0} 网络上下行速率趋势图", { 0: hostAlias })
+        : translate("{0} 磁盘读写速率趋势图", { 0: hostAlias })
   const peakSummary = peaks
-    .map((peak) => `${peak.label}峰值 ${peak.valueLabel}`)
-    .join('，')
+    .map((peak) => translate("{0}峰值 {1}", { 0: peak.label, 1: peak.valueLabel }))
+    .join(translate("，"))
   const chartAriaLabel = peakSummary
-    ? `${ariaLabel}，15 分钟内 ${peakSummary}`
+    ? translate("{0}，15 分钟内 {1}", { 0: ariaLabel, 1: peakSummary })
     : ariaLabel
   const emptyLabel =
     mode === 'performance'
-      ? '暂无 CPU 与内存采样'
+      ? translate("暂无 CPU 与内存采样")
       : mode === 'network'
-        ? '暂无网络上下行采样'
-        : '暂无磁盘读写采样'
+        ? translate("暂无网络上下行采样")
+        : translate("暂无磁盘读写采样")
   const safeHostKey = hostId.replace(/[^a-zA-Z0-9_-]/g, '')
   const primaryGradientId = `metric-primary-${safeHostKey}-${mode}`
   const secondaryGradientId = `metric-secondary-${safeHostKey}-${mode}`
@@ -463,16 +469,16 @@ export const MetricTrendChart = memo(function MetricTrendChart({
                 color: peak.color
               }}
             >
-              {peak.label}峰值 {peak.valueLabel}
+              {peak.label}{(translate("峰值") + " ")}{peak.valueLabel}
             </span>
           ))}
         </div>
         <div
           role="group"
-          aria-label="趋势指标"
+          aria-label={translate("趋势指标")}
           className="flex shrink-0 flex-col justify-between gap-0.5 border-l border-[var(--border-hairline)] pl-1.5"
         >
-          {METRIC_TREND_OPTIONS.map((option) => {
+          {metricTrendOptions.map((option) => {
             const selected = mode === option.id
             return (
               <button

@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import { errorMessage } from './error-message'
 import type { TestConnectionHopInput } from './ipc'
 
@@ -81,14 +82,14 @@ export function classifySshError(error: unknown): Pick<
   if (!raw) {
     return {
       code: 'unknown',
-      reason: '连接失败',
+      reason: translate("连接失败"),
       retryable: false
     }
   }
   if (HOST_KEY_FAILURE_PATTERN.test(raw)) {
     return {
       code: 'host_key_failed',
-      reason: '主机密钥校验失败',
+      reason: translate("主机密钥校验失败"),
       retryable: false,
       ...(rawMessage ? { rawMessage } : {})
     }
@@ -96,7 +97,7 @@ export function classifySshError(error: unknown): Pick<
   if (AUTH_FAILURE_PATTERN.test(raw)) {
     return {
       code: 'auth_failed',
-      reason: '认证失败',
+      reason: translate("认证失败"),
       retryable: false,
       ...(rawMessage ? { rawMessage } : {})
     }
@@ -104,7 +105,7 @@ export function classifySshError(error: unknown): Pick<
   if (CONNECTION_REFUSED_PATTERN.test(raw)) {
     return {
       code: 'connection_refused',
-      reason: '连接被拒绝',
+      reason: translate("连接被拒绝"),
       retryable: false,
       ...(rawMessage ? { rawMessage } : {})
     }
@@ -112,7 +113,7 @@ export function classifySshError(error: unknown): Pick<
   if (TIMEOUT_PATTERN.test(raw)) {
     return {
       code: 'timeout',
-      reason: '连接超时',
+      reason: translate("连接超时"),
       retryable: true,
       ...(rawMessage ? { rawMessage } : {})
     }
@@ -120,7 +121,7 @@ export function classifySshError(error: unknown): Pick<
   if (DNS_PATTERN.test(raw)) {
     return {
       code: 'dns_failed',
-      reason: '域名解析失败',
+      reason: translate("域名解析失败"),
       retryable: false,
       ...(rawMessage ? { rawMessage } : {})
     }
@@ -128,7 +129,7 @@ export function classifySshError(error: unknown): Pick<
   if (NETWORK_UNREACHABLE_PATTERN.test(raw)) {
     return {
       code: 'network_unreachable',
-      reason: '网络不可达',
+      reason: translate("网络不可达"),
       retryable: true,
       ...(rawMessage ? { rawMessage } : {})
     }
@@ -136,7 +137,7 @@ export function classifySshError(error: unknown): Pick<
   if (PERMISSION_DENIED_PATTERN.test(raw)) {
     return {
       code: 'permission_denied',
-      reason: '权限不足',
+      reason: translate("权限不足"),
       retryable: false,
       ...(rawMessage ? { rawMessage } : {})
     }
@@ -144,7 +145,7 @@ export function classifySshError(error: unknown): Pick<
   if (PATH_NOT_FOUND_PATTERN.test(raw)) {
     return {
       code: 'remote_path_not_found',
-      reason: '远程路径不存在',
+      reason: translate("远程路径不存在"),
       retryable: false,
       ...(rawMessage ? { rawMessage } : {})
     }
@@ -173,7 +174,7 @@ export function createSshFailure(input: {
 }): SshFailureDetail {
   const classified = input.error !== undefined ? classifySshError(input.error) : null
   const code = input.code ?? classified?.code ?? 'unknown'
-  const reason = input.reason ?? classified?.reason ?? '连接失败'
+  const reason = input.reason ?? classified?.reason ?? translate("连接失败")
   const retryable =
     input.retryable ??
     classified?.retryable ??
@@ -199,7 +200,7 @@ function endpointLabel(failure: SshFailureDetail): string {
   const target = failure.username
     ? `${failure.username}@${failure.endpoint}`
     : failure.endpoint
-  return `（${target}）`
+  return translate("（{0}）", { 0: target })
 }
 
 function hopLabel(failure: SshFailureDetail): string {
@@ -212,20 +213,20 @@ export function formatSshFailure(failure: SshFailureDetail): string {
   switch (failure.stage) {
     case 'config':
       if (failure.hopAlias) {
-        return `跳板${hop}「${failure.hopAlias}」配置错误：${failure.reason}`
+        return translate("跳板{0}「{1}」配置错误：{2}", { 0: hop, 1: failure.hopAlias, 2: failure.reason })
       }
       if (failure.hostAlias) {
-        return `目标主机「${failure.hostAlias}」配置错误：${failure.reason}`
+        return translate("目标主机「{0}」配置错误：{1}", { 0: failure.hostAlias, 1: failure.reason })
       }
       return failure.reason
     case 'hop_connect':
-      return `跳板${hop}「${failure.hopAlias ?? '未知跳板'}」${endpoint}${failure.reason}`
+      return translate("跳板{0}「{1}」{2}{3}", { 0: hop, 1: failure.hopAlias ?? translate("未知跳板"), 2: endpoint, 3: failure.reason })
     case 'hop_forward':
-      return `跳板「${failure.fromAlias ?? '上一跳'}」无法转发到跳板${hop}「${failure.hopAlias ?? '未知跳板'}」${endpoint}：${failure.reason}`
+      return translate("跳板「{0}」无法转发到跳板{1}「{2}」{3}：{4}", { 0: failure.fromAlias ?? translate("上一跳"), 1: hop, 2: failure.hopAlias ?? translate("未知跳板"), 3: endpoint, 4: failure.reason })
     case 'target_forward':
-      return `跳板「${failure.fromAlias ?? '上一跳'}」无法转发到目标主机「${failure.hostAlias ?? '目标主机'}」${endpoint}：${failure.reason}`
+      return translate("跳板「{0}」无法转发到目标主机「{1}」{2}：{3}", { 0: failure.fromAlias ?? translate("上一跳"), 1: failure.hostAlias ?? translate("目标主机"), 2: endpoint, 3: failure.reason })
     case 'target_connect':
-      return `目标主机「${failure.hostAlias ?? '目标主机'}」${endpoint}${failure.reason}`
+      return translate("目标主机「{0}」{1}{2}", { 0: failure.hostAlias ?? translate("目标主机"), 1: endpoint, 2: failure.reason })
     case 'operation':
       return failure.reason
   }

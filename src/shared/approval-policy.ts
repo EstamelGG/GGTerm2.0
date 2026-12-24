@@ -1,10 +1,11 @@
+import { translate } from './i18n'
 import type { ApprovalPolicy } from './types'
 
 export const MAX_REJECTION_REASON_LENGTH = 200
 
 export function rejectionSummary(reason?: string): string {
   const text = typeof reason === 'string' ? reason.trim().slice(0, MAX_REJECTION_REASON_LENGTH) : ''
-  return text ? `用户已拒绝执行该操作。拒绝原因：${text}` : '用户已拒绝执行该操作'
+  return text ? translate("用户已拒绝执行该操作。拒绝原因：{0}", { 0: text }) : translate("用户已拒绝执行该操作")
 }
 
 export interface ApprovalPolicyOption {
@@ -32,5 +33,5 @@ export const APPROVAL_POLICY_OPTIONS: ApprovalPolicyOption[] = [
 ]
 
 export function getApprovalPolicyLabel(policy: ApprovalPolicy): string {
-  return APPROVAL_POLICY_OPTIONS.find((option) => option.value === policy)?.label ?? policy
+  return translate(APPROVAL_POLICY_OPTIONS.find((option) => option.value === policy)?.label ?? policy)
 }

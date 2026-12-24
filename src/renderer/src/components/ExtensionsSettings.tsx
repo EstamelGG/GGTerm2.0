@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useCallback, useEffect, useRef, useState } from 'react'
 import {
   AlertCircle,
@@ -71,10 +72,12 @@ const TRANSPORT_LABELS: Record<McpTransport, string> = {
   stdio: 'stdio'
 }
 
-const GATEWAY_SCOPE_OPTIONS = [
-  { value: 'local', label: '本机', host: '127.0.0.1' },
-  { value: 'lan', label: '局域网', host: '0.0.0.0' }
-] as const
+function createGatewayScopeOptions() {
+  return [
+    { value: 'local', label: translate("本机"), host: '127.0.0.1' },
+    { value: 'lan', label: translate("局域网"), host: '0.0.0.0' }
+  ] as const
+}
 
 function createId(prefix: string): string {
   return `${prefix}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 7)}`
@@ -285,9 +288,7 @@ function ResultBadge({
     return (
       <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-[var(--status-ok-ink)]">
         <StatusIcon status="success" size={13} />
-        <span>
-          连接成功
-          {result.tools ? ` · ${result.tools.length} 个工具` : ''}
+        <span>{translate("连接成功")}{result.tools ? (" " + translate("· {0} 个工具", { 0: result.tools.length })) : ''}
           {result.serverInfo?.name ? ` · ${result.serverInfo.name}` : ''}
         </span>
       </div>
@@ -296,7 +297,7 @@ function ResultBadge({
   return (
     <div className="mt-2 flex items-start gap-1.5 text-[11.5px] text-[var(--status-err-ink)]">
       <StatusIcon status="error" size={13} className="mt-0.5" />
-      <span className="break-words">{result.error ?? '连接失败'}</span>
+      <span className="break-words">{result.error ?? translate("连接失败")}</span>
     </div>
   )
 }
@@ -386,7 +387,7 @@ export function ExtensionsSettings({
       return status
     } catch (error) {
       setGatewayFailure(
-        error instanceof Error ? error.message : '读取 MCP 服务状态失败'
+        error instanceof Error ? error.message : translate("读取 MCP 服务状态失败")
       )
       return null
     }
@@ -398,7 +399,7 @@ export function ExtensionsSettings({
     try {
       setSkillScan(await onScanSkills())
     } catch (error) {
-      setSkillError(error instanceof Error ? error.message : '扫描技能目录失败')
+      setSkillError(error instanceof Error ? error.message : translate("扫描技能目录失败"))
     } finally {
       setSkillLoading(false)
     }
@@ -449,7 +450,7 @@ export function ExtensionsSettings({
         const reverted: McpGatewayConfig = { ...saved, enabled: false }
         setGatewayDraft(reverted)
         setGatewayFailure(
-          status.error ?? 'MCP 服务启动失败，请检查端口或监听权限'
+          status.error ?? translate("MCP 服务启动失败，请检查端口或监听权限")
         )
         await onSave({ mcpGateway: reverted })
         await refreshGatewayStatus()
@@ -464,7 +465,7 @@ export function ExtensionsSettings({
     } catch (error) {
       revertEnabled()
       setGatewayFailure(
-        error instanceof Error ? error.message : '应用 MCP 服务配置失败'
+        error instanceof Error ? error.message : translate("应用 MCP 服务配置失败")
       )
     } finally {
       setGatewayBusy(false)
@@ -505,12 +506,12 @@ export function ExtensionsSettings({
   const gatewayTokenMissing =
     gatewayScope === 'lan' && !gatewayDraft.authToken.trim()
   const gatewayStatusLabel = gatewayBusy
-    ? '应用中'
+    ? translate("应用中")
     : gatewayFailure || gatewayStatus?.error
-      ? '状态异常'
+      ? translate("状态异常")
       : gatewayStatus?.running
-        ? '运行中'
-        : '未启动'
+        ? translate("运行中")
+        : translate("未启动")
   const gatewayStatusColor = gatewayBusy
     ? 'text-[var(--ink-secondary)]'
     : gatewayFailure
@@ -579,19 +580,19 @@ export function ExtensionsSettings({
     setMcpError(null)
     try {
       const config = toConfig(mcpEditor)
-      if (!config.name) throw new Error('请填写 MCP 服务名称')
+      if (!config.name) throw new Error(translate("请填写 MCP 服务名称"))
       if (config.transport === 'stdio') {
-        if (!config.command) throw new Error('stdio 模式需要填写启动命令')
+        if (!config.command) throw new Error(translate("stdio 模式需要填写启动命令"))
       } else {
-        if (!config.url) throw new Error('请填写 MCP 服务地址')
+        if (!config.url) throw new Error(translate("请填写 MCP 服务地址"))
         try {
           const parsed = new URL(config.url)
           if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') {
-            throw new Error('MCP 地址必须使用 HTTP 或 HTTPS')
+            throw new Error(translate("MCP 地址必须使用 HTTP 或 HTTPS"))
           }
         } catch (error) {
           if (error instanceof Error && error.message.includes('HTTP')) throw error
-          throw new Error('请输入有效的 MCP 服务地址')
+          throw new Error(translate("请输入有效的 MCP 服务地址"))
         }
       }
       const next = [...settings.mcpClients]
@@ -603,7 +604,7 @@ export function ExtensionsSettings({
       await saveMcpServers(next)
       setMcpEditor(null)
     } catch (error) {
-      setMcpError(error instanceof Error ? error.message : '保存 MCP 服务失败')
+      setMcpError(error instanceof Error ? error.message : translate("保存 MCP 服务失败"))
     } finally {
       setMcpBusy(false)
     }
@@ -618,7 +619,7 @@ export function ExtensionsSettings({
         )
       )
     } catch (error) {
-      setMcpError(error instanceof Error ? error.message : '更新 MCP 服务失败')
+      setMcpError(error instanceof Error ? error.message : translate("更新 MCP 服务失败"))
     }
   }
 
@@ -632,7 +633,7 @@ export function ExtensionsSettings({
         return next
       })
     } catch (error) {
-      setMcpError(error instanceof Error ? error.message : '删除 MCP 服务失败')
+      setMcpError(error instanceof Error ? error.message : translate("删除 MCP 服务失败"))
     }
   }
 
@@ -646,7 +647,7 @@ export function ExtensionsSettings({
         ...prev,
         [server.id]: {
           ok: false,
-          error: error instanceof Error ? error.message : '测试连接失败'
+          error: error instanceof Error ? error.message : translate("测试连接失败")
         }
       }))
     } finally {
@@ -693,7 +694,7 @@ export function ExtensionsSettings({
       await onSave({ skills: next })
       await refreshSkills()
     } catch (error) {
-      setSkillError(error instanceof Error ? error.message : '更新技能引用失败')
+      setSkillError(error instanceof Error ? error.message : translate("更新技能引用失败"))
     } finally {
       setSkillBusyPath(null)
     }
@@ -710,7 +711,7 @@ export function ExtensionsSettings({
       }
       await refreshSkills()
     } catch (error) {
-      setSkillError(error instanceof Error ? error.message : '添加技能目录失败')
+      setSkillError(error instanceof Error ? error.message : translate("添加技能目录失败"))
     } finally {
       setSkillLoading(false)
     }
@@ -723,7 +724,7 @@ export function ExtensionsSettings({
       })
       await refreshSkills()
     } catch (error) {
-      setSkillError(error instanceof Error ? error.message : '移除技能目录失败')
+      setSkillError(error instanceof Error ? error.message : translate("移除技能目录失败"))
     }
   }
 
@@ -746,7 +747,7 @@ export function ExtensionsSettings({
     try {
       const result = await onReadSkill(skill.path)
       if (!result.ok) {
-        throw new Error(result.error ?? '读取技能失败')
+        throw new Error(result.error ?? translate("读取技能失败"))
       }
       setSkillEditor({
         mode: 'edit',
@@ -756,7 +757,7 @@ export function ExtensionsSettings({
         content: result.content ?? ''
       })
     } catch (error) {
-      setSkillError(error instanceof Error ? error.message : '读取技能失败')
+      setSkillError(error instanceof Error ? error.message : translate("读取技能失败"))
     } finally {
       setSkillBusyPath(null)
     }
@@ -769,17 +770,17 @@ export function ExtensionsSettings({
     try {
       const name = skillEditor.name.trim()
       const content = skillEditor.content.trim()
-      if (!name) throw new Error('请填写技能名称')
-      if (!content) throw new Error('请填写 SKILL.md 内容')
+      if (!name) throw new Error(translate("请填写技能名称"))
+      if (!content) throw new Error(translate("请填写 SKILL.md 内容"))
       if (skillEditor.mode === 'edit') {
-        if (!skillEditor.path) throw new Error('缺少技能路径')
+        if (!skillEditor.path) throw new Error(translate("缺少技能路径"))
         const result = await onUpdateSkill({
           path: skillEditor.path,
           name,
           description: skillEditor.description,
           content
         })
-        if (!result.ok) throw new Error(result.error ?? '保存技能失败')
+        if (!result.ok) throw new Error(result.error ?? translate("保存技能失败"))
       } else {
         const result = await onCreateSkill({
           name,
@@ -787,7 +788,7 @@ export function ExtensionsSettings({
           content
         })
         if (!result.ok || !result.path) {
-          throw new Error(result.error ?? '创建技能失败')
+          throw new Error(result.error ?? translate("创建技能失败"))
         }
         const existing = settings.skills ?? []
         await onSave({
@@ -800,7 +801,7 @@ export function ExtensionsSettings({
       setSkillEditor(null)
       await refreshSkills()
     } catch (error) {
-      setSkillEditorError(error instanceof Error ? error.message : '保存技能失败')
+      setSkillEditorError(error instanceof Error ? error.message : translate("保存技能失败"))
     } finally {
       setSkillEditorBusy(false)
     }
@@ -828,11 +829,11 @@ export function ExtensionsSettings({
   return (
     <>
       <SectionHeader
-        title="MCP和Skills"
-        description="把 GGTerm2 能力通过 MCP 提供给外部 Agent，也可接入外部 MCP 工具和本地技能目录。"
+        title={translate("MCP和Skills")}
+        description={translate("把 GGTerm2 能力通过 MCP 提供给外部 Agent，也可接入外部 MCP 工具和本地技能目录。")}
       />
 
-      <SettingGroup label="对外 MCP 服务">
+      <SettingGroup label={translate("对外 MCP 服务")}>
         <div className="border-b border-[var(--border-hairline)] py-4">
           <div
             className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
@@ -845,9 +846,7 @@ export function ExtensionsSettings({
                 </span>
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                      MCP 网关
-                    </h3>
+                    <h3 className="text-[14px] font-semibold text-[var(--ink-primary)]">{translate("MCP 网关")}</h3>
                     {showGatewayStatus && (
                       <>
                         <AnimatedGatewayStatusLabel
@@ -862,21 +861,18 @@ export function ExtensionsSettings({
                         />
                         {gatewayStatus?.sessions ? (
                           <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                            · {gatewayStatus.sessions} 个会话
-                          </span>
+                            · {gatewayStatus.sessions}{(" " + translate("个会话"))}</span>
                         ) : null}
                       </>
                     )}
                   </div>
-                  <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-                    通过 Streamable HTTP 向外部 Agent 提供主机列表、SSH 执行、SFTP 和技能读取工具。
-                  </p>
+                  <p className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">{translate("通过 Streamable HTTP 向外部 Agent 提供主机列表、SSH 执行、SFTP 和技能读取工具。")}</p>
                 </div>
               </div>
 
               <div className="flex shrink-0 items-center gap-2">
                 <div className="flex items-center gap-1.5 text-[12px] text-[var(--ink-secondary)]">
-                  <span>启用</span>
+                  <span>{translate("启用")}</span>
                   <ToggleSwitch
                     checked={gatewayDraft.enabled}
                     disabled={gatewayBusy}
@@ -898,7 +894,7 @@ export function ExtensionsSettings({
                         ...(generateForLan ? { authToken } : {})
                       })
                     }}
-                    label="启用对外 MCP 服务"
+                    label={translate("启用对外 MCP 服务")}
                   />
                 </div>
               </div>
@@ -907,19 +903,15 @@ export function ExtensionsSettings({
             <div className="border-t border-[var(--border-hairline)] px-4 py-3.5">
               <div className="flex flex-wrap items-center justify-between gap-3">
                 <div>
-                  <div className="text-[13px] font-medium text-[var(--ink-primary)]">
-                    监听范围
-                  </div>
-                  <div className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">
-                    本机仅当前电脑可访问；局域网允许同一网络内其他设备访问。
-                  </div>
+                  <div className="text-[13px] font-medium text-[var(--ink-primary)]">{translate("监听范围")}</div>
+                  <div className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">{translate("本机仅当前电脑可访问；局域网允许同一网络内其他设备访问。")}</div>
                 </div>
                 <div
                   role="radiogroup"
-                  aria-label="MCP 监听范围"
+                  aria-label={translate("MCP 监听范围")}
                   className="inline-flex rounded-lg bg-[var(--bg-subtle)] p-0.5"
                 >
-                  {GATEWAY_SCOPE_OPTIONS.map((option) => {
+                  {createGatewayScopeOptions().map((option) => {
                     const selected = gatewayScope === option.value
                     return (
                       <button
@@ -976,8 +968,8 @@ export function ExtensionsSettings({
                         <button
                           type="button"
                           onClick={() => copyGatewayEndpoint(url)}
-                          aria-label={copied ? '已复制网关地址' : '复制网关地址'}
-                          title={copied ? '已复制' : '复制地址'}
+                          aria-label={copied ? translate("已复制网关地址") : translate("复制网关地址")}
+                          title={copied ? translate("已复制") : translate("复制地址")}
                           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
                           {copied ? (
@@ -994,23 +986,17 @@ export function ExtensionsSettings({
             </div>
           </div>
 
-          <p className="mt-2.5 px-1 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-            访问令牌用于校验接入客户端；切换到局域网且尚未配置时会自动生成。
-          </p>
+          <p className="mt-2.5 px-1 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("访问令牌用于校验接入客户端；切换到局域网且尚未配置时会自动生成。")}</p>
 
           <div className="mt-4">
             <div className="mb-2 flex flex-wrap items-center justify-between gap-2 px-1">
-              <span className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
-                接入配置
-              </span>
+              <span className="text-[12.5px] font-medium text-[var(--ink-secondary)]">{translate("接入配置")}</span>
             </div>
 
             <div className="space-y-3 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-3.5">
                 <div className="grid gap-3 sm:grid-cols-[120px_minmax(0,1fr)]">
                   <label className="block">
-                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                      端口
-                      <span
+                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("端口")}<span
                         aria-hidden="true"
                         className="ml-0.5 font-semibold text-[var(--status-err-dot)]"
                       >
@@ -1040,9 +1026,7 @@ export function ExtensionsSettings({
                     />
                   </label>
                   <label className="block">
-                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                      访问令牌
-                      {gatewayScope === 'lan' && (
+                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("访问令牌")}{gatewayScope === 'lan' && (
                         <span
                           aria-hidden="true"
                           className="ml-0.5 font-semibold text-[var(--status-err-dot)]"
@@ -1064,8 +1048,8 @@ export function ExtensionsSettings({
                         }}
                         placeholder={
                           gatewayScope === 'lan'
-                            ? '输入访问令牌'
-                            : '留空表示不校验令牌'
+                            ? translate("输入访问令牌")
+                            : translate("留空表示不校验令牌")
                         }
                         className={`h-9 min-w-0 flex-1 rounded-lg border px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] focus:outline-none ${
                           gatewayTokenMissing
@@ -1083,25 +1067,21 @@ export function ExtensionsSettings({
                           }))
                         }}
                         className="inline-flex h-9 shrink-0 items-center rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                      >
-                        生成
-                      </button>
+                      >{translate("生成")}</button>
                     </div>
                   </label>
                 </div>
 
                 <div className="rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-3">
                   <div className="mb-2 flex items-center justify-between gap-2">
-                    <span className="text-[12px] font-medium text-[var(--ink-secondary)]">
-                      外部 Agent 接入配置
-                    </span>
+                    <span className="text-[12px] font-medium text-[var(--ink-secondary)]">{translate("外部 Agent 接入配置")}</span>
                     <button
                       type="button"
                       onClick={copyClientConfig}
                       className="inline-flex items-center gap-1.5 rounded-md px-2 py-1 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                     >
                       {copiedConfig ? <CheckIcon size={12} /> : <CopyIcon size={12} />}
-                      {copiedConfig ? '已复制' : '复制配置'}
+                      {copiedConfig ? translate("已复制") : translate("复制配置")}
                     </button>
                   </div>
                   <pre className="overflow-x-auto whitespace-pre font-mono text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
@@ -1114,7 +1094,7 @@ export function ExtensionsSettings({
       </SettingGroup>
 
       <SettingGroup
-        label="外部 MCP 服务"
+        label={translate("外部 MCP 服务")}
         className="mt-8"
         action={
           <button
@@ -1125,16 +1105,12 @@ export function ExtensionsSettings({
             }}
             className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           >
-            <Plus size={12} />
-            添加 MCP
-          </button>
+            <Plus size={12} />{translate("添加 MCP")}</button>
         }
       >
         <div className="space-y-2.5 border-b border-[var(--border-hairline)] py-4">
           {settings.mcpClients.length === 0 && !mcpEditor ? (
-            <div className="rounded-xl border border-dashed border-[var(--border-hairline)] px-3.5 py-4 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-              尚未配置外部 MCP 服务。支持 Streamable HTTP、SSE 和本地 stdio 命令。
-            </div>
+            <div className="rounded-xl border border-dashed border-[var(--border-hairline)] px-3.5 py-4 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("尚未配置外部 MCP 服务。支持 Streamable HTTP、SSE 和本地 stdio 命令。")}</div>
           ) : (
             settings.mcpClients.map((server) => {
               const testing = testingIds.has(server.id)
@@ -1150,7 +1126,7 @@ export function ExtensionsSettings({
                         <ToggleSwitch
                           checked={server.enabled}
                           onChange={(enabled) => void toggleMcpServer(server, enabled)}
-                          label={`启用 ${server.name}`}
+                          label={translate("启用 {0}", { 0: server.name })}
                         />
                       </div>
                       <div className="min-w-0">
@@ -1181,20 +1157,18 @@ export function ExtensionsSettings({
                         type="button"
                         disabled={testing}
                         onClick={() => void testMcpServer(server)}
-                        title="测试连接"
+                        title={translate("测试连接")}
                         className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                       >
-                        <RefreshCw size={11} className={testing ? 'animate-spin' : ''} />
-                        测试
-                      </button>
+                        <RefreshCw size={11} className={testing ? 'animate-spin' : ''} />{translate("测试")}</button>
                       <button
                         type="button"
                         onClick={() => {
                           setMcpError(null)
                           setMcpEditor(editorFromConfig(server))
                         }}
-                        aria-label={`编辑 ${server.name}`}
-                        title="编辑"
+                        aria-label={translate("编辑 {0}", { 0: server.name })}
+                        title={translate("编辑")}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                       >
                         <Pencil size={12} />
@@ -1202,8 +1176,8 @@ export function ExtensionsSettings({
                       <button
                         type="button"
                         onClick={() => void deleteMcpServer(server)}
-                        aria-label={`删除 ${server.name}`}
-                        title="删除"
+                        aria-label={translate("删除 {0}", { 0: server.name })}
+                        title={translate("删除")}
                         className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--status-err-bg-hover)] hover:text-[var(--status-err-ink)]"
                       >
                         <Trash2 size={12} />
@@ -1220,7 +1194,7 @@ export function ExtensionsSettings({
             <div className="rounded-xl border border-[var(--accent)]/35 bg-[var(--bg-subtle)] p-3.5">
               <div className="mb-3 flex items-center justify-between gap-2">
                 <span className="text-[13px] font-medium text-[var(--ink-primary)]">
-                  {mcpEditor.originalId ? '编辑 MCP 服务' : '添加 MCP 服务'}
+                  {mcpEditor.originalId ? translate("编辑 MCP 服务") : translate("添加 MCP 服务")}
                 </span>
                 <button
                   type="button"
@@ -1228,7 +1202,7 @@ export function ExtensionsSettings({
                     setMcpEditor(null)
                     setMcpError(null)
                   }}
-                  aria-label="关闭 MCP 编辑"
+                  aria-label={translate("关闭 MCP 编辑")}
                   className="inline-flex h-6 w-6 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <CloseIcon size={11} />
@@ -1237,9 +1211,7 @@ export function ExtensionsSettings({
               <div className="space-y-3">
                 <div className="grid gap-3 sm:grid-cols-2">
                   <label className="block">
-                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                      名称
-                    </span>
+                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("名称")}</span>
                     <input
                       autoFocus
                       value={mcpEditor.name}
@@ -1248,14 +1220,12 @@ export function ExtensionsSettings({
                           prev ? { ...prev, name: event.target.value } : prev
                         )
                       }
-                      placeholder="例如 filesystem"
+                      placeholder={translate("例如 filesystem")}
                       className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
                     />
                   </label>
                   <div>
-                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                      传输方式
-                    </span>
+                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("传输方式")}</span>
                     <div className="inline-flex w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-0.5">
                       {(['http', 'sse', 'stdio'] as McpTransport[]).map((transport) => (
                         <button
@@ -1282,9 +1252,7 @@ export function ExtensionsSettings({
                 {mcpEditor.transport === 'stdio' ? (
                   <>
                     <label className="block">
-                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                        启动命令
-                      </span>
+                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("启动命令")}</span>
                       <input
                         value={mcpEditor.command}
                         onChange={(event) =>
@@ -1298,9 +1266,7 @@ export function ExtensionsSettings({
                     </label>
                     <div className="grid gap-3 sm:grid-cols-2">
                       <label className="block">
-                        <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                          参数（每行一个）
-                        </span>
+                        <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("参数（每行一个）")}</span>
                         <textarea
                           value={mcpEditor.argsText}
                           onChange={(event) =>
@@ -1314,9 +1280,7 @@ export function ExtensionsSettings({
                         />
                       </label>
                       <label className="block">
-                        <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                          环境变量（KEY=VALUE，每行一个）
-                        </span>
+                        <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("环境变量（KEY=VALUE，每行一个）")}</span>
                         <textarea
                           value={mcpEditor.envText}
                           onChange={(event) =>
@@ -1334,9 +1298,7 @@ export function ExtensionsSettings({
                 ) : (
                   <>
                     <label className="block">
-                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                        服务地址
-                      </span>
+                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("服务地址")}</span>
                       <input
                         value={mcpEditor.url}
                         onChange={(event) =>
@@ -1349,9 +1311,7 @@ export function ExtensionsSettings({
                       />
                     </label>
                     <label className="block">
-                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                        请求头（Key: Value，每行一个）
-                      </span>
+                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("请求头（Key: Value，每行一个）")}</span>
                       <textarea
                         value={mcpEditor.headersText}
                         onChange={(event) =>
@@ -1376,10 +1336,8 @@ export function ExtensionsSettings({
                           prev ? { ...prev, enabled } : prev
                         )
                       }
-                      label="启用此 MCP 服务"
-                    />
-                    启用
-                  </label>
+                      label={translate("启用此 MCP 服务")}
+                    />{translate("启用")}</label>
                   <div className="flex items-center gap-2">
                     <button
                       type="button"
@@ -1388,16 +1346,14 @@ export function ExtensionsSettings({
                         setMcpError(null)
                       }}
                       className="h-8 rounded-lg px-3 text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                    >
-                      取消
-                    </button>
+                    >{translate("取消")}</button>
                     <button
                       type="button"
                       disabled={mcpBusy}
                       onClick={() => void commitMcpEditor()}
                       className="inline-flex h-8 items-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
                     >
-                      {mcpBusy ? '保存中…' : '保存'}
+                      {mcpBusy ? translate("保存中…") : translate("保存")}
                     </button>
                   </div>
                 </div>
@@ -1414,7 +1370,7 @@ export function ExtensionsSettings({
       </SettingGroup>
 
       <SettingGroup
-        label={`技能 · 已引用 ${importedCount} 个（启用 ${enabledCount} 个）`}
+        label={translate("技能 · 已引用 {0} 个（启用 {1} 个）", { 0: importedCount, 1: enabledCount })}
         className="mt-8"
         action={
           <div className="flex items-center gap-1">
@@ -1423,14 +1379,12 @@ export function ExtensionsSettings({
               onClick={openCreateSkillEditor}
               className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
-              <Plus size={12} />
-              新建技能
-            </button>
+              <Plus size={12} />{translate("新建技能")}</button>
             <button
               type="button"
               onClick={() => void refreshSkills()}
-              title="重新扫描技能目录"
-              aria-label="重新扫描技能目录"
+              title={translate("重新扫描技能目录")}
+              aria-label={translate("重新扫描技能目录")}
               className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <RefreshIcon size={12} className={skillLoading ? 'animate-spin' : ''} />
@@ -1440,16 +1394,12 @@ export function ExtensionsSettings({
               onClick={() => void addSkillDirectory()}
               className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
-              <FolderPlus size={12} />
-              添加目录
-            </button>
+              <FolderPlus size={12} />{translate("添加目录")}</button>
           </div>
         }
       >
         <div className="space-y-3 border-b border-[var(--border-hairline)] py-4">
-          <p className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-            可在应用内新建和编辑 GGTerm2 本地技能；同时自动扫描 Codex、Claude、Agents、Cursor、OpenCode 的 skills 目录，外部技能按原路径实时读取。
-          </p>
+          <p className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">{translate("可在应用内新建和编辑 GGTerm2 本地技能；同时自动扫描 Codex、Claude、Agents、Cursor、OpenCode 的 skills 目录，外部技能按原路径实时读取。")}</p>
 
           {settings.skillDirectories.length > 0 && (
             <div className="flex flex-wrap gap-1.5">
@@ -1463,7 +1413,7 @@ export function ExtensionsSettings({
                   <button
                     type="button"
                     onClick={() => void removeSkillDirectory(directory)}
-                    aria-label={`移除目录 ${directory}`}
+                    aria-label={translate("移除目录 {0}", { 0: directory })}
                     className="inline-flex h-5 w-5 items-center justify-center rounded-full transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <CloseIcon size={9} />
@@ -1482,7 +1432,7 @@ export function ExtensionsSettings({
                     key={root.path}
                     type="button"
                     aria-pressed={selected}
-                    title={`${root.path} · 点击筛选，再次点击取消`}
+                    title={translate("{0} · 点击筛选，再次点击取消", { 0: root.path })}
                     onClick={() =>
                       setSkillRootFilter((current) =>
                         current === root.path ? null : root.path
@@ -1515,23 +1465,17 @@ export function ExtensionsSettings({
 
           {skillLoading && !skillScan ? (
             <div className="flex items-center gap-2 py-4 text-[12.5px] text-[var(--ink-secondary)]">
-              <RefreshCw size={13} className="animate-spin" />
-              正在扫描技能目录…
-            </div>
+              <RefreshCw size={13} className="animate-spin" />{translate("正在扫描技能目录…")}</div>
           ) : skillScan && skillScan.skills.length === 0 ? (
-            <div className="rounded-xl border border-dashed border-[var(--border-hairline)] px-3.5 py-4 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-              还没有技能。点击“新建技能”创建本地技能，或通过“添加目录”引用已有技能目录。
-            </div>
+            <div className="rounded-xl border border-dashed border-[var(--border-hairline)] px-3.5 py-4 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("还没有技能。点击“新建技能”创建本地技能，或通过“添加目录”引用已有技能目录。")}</div>
           ) : activeSkillRootFilter && visibleSkills.length === 0 ? (
             <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-dashed border-[var(--border-hairline)] px-3.5 py-4 text-[12.5px] text-[var(--ink-secondary)]">
-              <span>该分类下暂无可用技能。</span>
+              <span>{translate("该分类下暂无可用技能。")}</span>
               <button
                 type="button"
                 onClick={() => setSkillRootFilter(null)}
                 className="rounded-lg px-2 py-1 text-[12px] font-medium text-[var(--accent-link)] transition-colors hover:bg-[var(--bg-hover)]"
-              >
-                查看全部技能
-              </button>
+              >{translate("查看全部技能")}</button>
             </div>
           ) : (
             <div className="space-y-2">
@@ -1552,9 +1496,7 @@ export function ExtensionsSettings({
                             {skill.sourceLabel}
                           </span>
                           {skill.imported && skill.enabled && (
-                            <span className="rounded bg-[var(--status-ok-bg)] px-1.5 py-0.5 text-[10.5px] text-[var(--status-ok-ink)]">
-                              已启用
-                            </span>
+                            <span className="rounded bg-[var(--status-ok-bg)] px-1.5 py-0.5 text-[10.5px] text-[var(--status-ok-ink)]">{translate("已启用")}</span>
                           )}
                         </div>
                         {skill.description && (
@@ -1575,8 +1517,8 @@ export function ExtensionsSettings({
                             type="button"
                             disabled={busy}
                             onClick={() => void openEditSkillEditor(skill)}
-                            aria-label={`编辑技能 ${skill.name}`}
-                            title="编辑技能"
+                            aria-label={translate("编辑技能 {0}", { 0: skill.name })}
+                            title={translate("编辑技能")}
                             className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                           >
                             <Pencil size={12} />
@@ -1597,8 +1539,8 @@ export function ExtensionsSettings({
                               onClick={() =>
                                 void updateSkillReference(skill.path, { remove: true })
                               }
-                              aria-label={`移除引用 ${skill.name}`}
-                              title="移除引用"
+                              aria-label={translate("移除引用 {0}", { 0: skill.name })}
+                              title={translate("移除引用")}
                               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                             >
                               <Trash2 size={12} />
@@ -1612,9 +1554,7 @@ export function ExtensionsSettings({
                               void updateSkillReference(skill.path, { enabled: true })
                             }
                             className="inline-flex h-7 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[12px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                          >
-                            引用
-                          </button>
+                          >{translate("引用")}</button>
                         )}
                       </div>
                     </div>
@@ -1639,7 +1579,7 @@ export function ExtensionsSettings({
                     id="skill-editor-title"
                     className="text-[16px] font-semibold leading-snug text-[var(--ink-primary)]"
                   >
-                    {skillEditor.mode === 'edit' ? '编辑本地技能' : '新建本地技能'}
+                    {skillEditor.mode === 'edit' ? translate("编辑本地技能") : translate("新建本地技能")}
                   </h2>
                   {skillEditor.path && (
                     <div
@@ -1654,7 +1594,7 @@ export function ExtensionsSettings({
                   type="button"
                   disabled={skillEditorBusy}
                   onClick={closeSkillEditor}
-                  aria-label="关闭技能编辑器"
+                  aria-label={translate("关闭技能编辑器")}
                   className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
                 >
                   <CloseIcon size={14} />
@@ -1665,9 +1605,7 @@ export function ExtensionsSettings({
                 <div className="space-y-3.5">
                   <div className="grid gap-3 sm:grid-cols-2">
                     <label className="block">
-                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                        技能名称
-                      </span>
+                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("技能名称")}</span>
                       <input
                         autoFocus
                         value={skillEditor.name}
@@ -1676,14 +1614,12 @@ export function ExtensionsSettings({
                             prev ? { ...prev, name: event.target.value } : prev
                           )
                         }
-                        placeholder="例如 日志排查"
+                        placeholder={translate("例如 日志排查")}
                         className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
                       />
                     </label>
                     <label className="block">
-                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                        描述（用于判断何时启用）
-                      </span>
+                      <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("描述（用于判断何时启用）")}</span>
                       <input
                         value={skillEditor.description}
                         onChange={(event) =>
@@ -1691,15 +1627,13 @@ export function ExtensionsSettings({
                             prev ? { ...prev, description: event.target.value } : prev
                           )
                         }
-                        placeholder="一句话说明技能用途"
+                        placeholder={translate("一句话说明技能用途")}
                         className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
                       />
                     </label>
                   </div>
                   <label className="block">
-                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">
-                      SKILL.md 内容
-                    </span>
+                    <span className="mb-1 block text-[12px] text-[var(--ink-secondary)]">{translate("SKILL.md 内容")}</span>
                     <textarea
                       value={skillEditor.content}
                       onChange={(event) =>
@@ -1709,7 +1643,7 @@ export function ExtensionsSettings({
                       }
                       rows={16}
                       spellCheck={false}
-                      placeholder={'# 技能说明\n\n当用户需要……时，按以下步骤执行：\n\n1. ...'}
+                      placeholder={translate("# 技能说明\n\n当用户需要……时，按以下步骤执行：\n\n1. ...")}
                       className="min-h-[320px] w-full resize-y rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 py-2 font-mono text-[12px] leading-relaxed text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
                     />
                   </label>
@@ -1729,16 +1663,14 @@ export function ExtensionsSettings({
                     disabled={skillEditorBusy}
                     onClick={closeSkillEditor}
                     className="h-8 rounded-lg px-3 text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                  >
-                    取消
-                  </button>
+                  >{translate("取消")}</button>
                   <button
                     type="button"
                     disabled={skillEditorBusy}
                     onClick={() => void commitSkillEditor()}
                     className="inline-flex h-8 items-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
                   >
-                    {skillEditorBusy ? '保存中…' : '保存技能'}
+                    {skillEditorBusy ? translate("保存中…") : translate("保存技能")}
                   </button>
                 </div>
               </div>
@@ -1749,5 +1681,5 @@ export function ExtensionsSettings({
 }
 
 function enabledLabel(enabled: boolean): string {
-  return enabled ? '停用' : '启用'
+  return enabled ? translate("停用") : translate("启用")
 }

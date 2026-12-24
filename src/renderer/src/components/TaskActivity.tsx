@@ -1,7 +1,9 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import type { SlashCommandDef } from '@shared/composer-directives'
 import type { ChatMessage, MessagePart } from '@shared/types'
 import { collectExecShellSessions } from '../utils/exec-sessions'
+import { formatHostAlias } from '../utils/host-alias'
 import { Collapse } from './Collapse'
 import { ChartBlock } from './ChartBlock'
 import { ContextCompactionNotice } from './ContextCompactionNotice'
@@ -163,30 +165,30 @@ export function getTaskActivityLayout(parts: readonly MessagePart[]) {
     }
   }
   let status: string | null = null
-  if (pendingSecret) status = '等待输入密码'
-  else if (pendingChoice) status = '等待你的选择'
-  else if (pendingApproval) status = '等待确认'
+  if (pendingSecret) status = translate("等待输入密码")
+  else if (pendingChoice) status = translate("等待你的选择")
+  else if (pendingApproval) status = translate("等待确认")
   // Keep the thinking indicator mounted while a tool is running as well. Tool
   // calls are part of the model's current turn, and removing this row between
   // two parts makes the conversation jump vertically.
-  else if (thinking) status = '正在思考问题'
-  else if (!busy && timeline.length) status = '正在生成回复'
+  else if (thinking) status = translate("正在思考问题")
+  else if (!busy && timeline.length) status = translate("正在生成回复")
   return { steps, answer, topologies, charts, timeline, status, failedCount }
 }
 
 export function formatTaskDuration(milliseconds: number): string {
   const totalSeconds = Math.max(0, Math.floor(milliseconds / 1000))
-  if (totalSeconds < 1) return '不足 1 秒'
+  if (totalSeconds < 1) return translate("不足 1 秒")
   const hours = Math.floor(totalSeconds / 3600)
   const minutes = Math.floor((totalSeconds % 3600) / 60)
   const seconds = totalSeconds % 60
   if (hours > 0) {
-    return minutes > 0 ? `${hours}小时 ${minutes}分钟` : `${hours}小时`
+    return minutes > 0 ? translate("{0}小时 {1}分钟", { 0: hours, 1: minutes }) : translate("{0}小时", { 0: hours })
   }
   if (minutes > 0) {
-    return seconds > 0 ? `${minutes}分钟 ${seconds}秒` : `${minutes}分钟`
+    return seconds > 0 ? translate("{0}分钟 {1}秒", { 0: minutes, 1: seconds }) : translate("{0}分钟", { 0: minutes })
   }
-  return `${seconds}秒`
+  return translate("{0}秒", { 0: seconds })
 }
 
 interface TaskActivityProps {
@@ -247,61 +249,59 @@ function ProcessSegmentLabel({ segment }: { segment: ProcessSegment }) {
   switch (segment.category) {
     case 'read':
       return (
-        <>已读取 <RollingNumber value={count} /> 个文件</>
+        <>{(translate("已读取") + " ")}<RollingNumber value={count} />{(" " + translate("个文件"))}</>
       )
     case 'search':
       return (
-        <>已搜索 <RollingNumber value={count} /> 次文件</>
+        <>{(translate("已搜索") + " ")}<RollingNumber value={count} />{(" " + translate("次文件"))}</>
       )
     case 'write':
       return (
-        <>已修改 <RollingNumber value={count} /> 个文件</>
+        <>{(translate("已修改") + " ")}<RollingNumber value={count} />{(" " + translate("个文件"))}</>
       )
     case 'command':
       return (
-        <>
-          执行了 <RollingNumber value={count} /> 条命令
-        </>
+        <>{(translate("执行了") + " ")}<RollingNumber value={count} />{(" " + translate("条命令"))}</>
       )
     case 'background':
       return (
-        <>已处理 <RollingNumber value={count} /> 个后台任务</>
+        <>{(translate("已处理") + " ")}<RollingNumber value={count} />{(" " + translate("个后台任务"))}</>
       )
     case 'browser':
       return (
-        <>已操作浏览器 <RollingNumber value={count} /> 次</>
+        <>{(translate("已操作浏览器") + " ")}<RollingNumber value={count} />{(" " + translate("次"))}</>
       )
     case 'mcp':
       return (
-        <>调用了 <RollingNumber value={count} /> 次 MCP 工具</>
+        <>{(translate("调用了") + " ")}<RollingNumber value={count} />{(" " + translate("次 MCP 工具"))}</>
       )
     case 'host':
       return (
-        <>执行了 <RollingNumber value={count} /> 次主机配置操作</>
+        <>{(translate("执行了") + " ")}<RollingNumber value={count} />{(" " + translate("次主机配置操作"))}</>
       )
     case 'workspace':
       return (
-        <>执行了 <RollingNumber value={count} /> 次工作区操作</>
+        <>{(translate("执行了") + " ")}<RollingNumber value={count} />{(" " + translate("次工作区操作"))}</>
       )
     case 'automation':
       return (
-        <>执行了 <RollingNumber value={count} /> 次计划任务操作</>
+        <>{(translate("执行了") + " ")}<RollingNumber value={count} />{(" " + translate("次计划任务操作"))}</>
       )
     case 'skill':
       return (
-        <>执行了 <RollingNumber value={count} /> 次技能操作</>
+        <>{(translate("执行了") + " ")}<RollingNumber value={count} />{(" " + translate("次技能操作"))}</>
       )
     case 'network':
       return (
-        <>执行了 <RollingNumber value={count} /> 次端口转发操作</>
+        <>{(translate("执行了") + " ")}<RollingNumber value={count} />{(" " + translate("次端口转发操作"))}</>
       )
     case 'permission':
       return (
-        <>执行了 <RollingNumber value={count} /> 次授权操作</>
+        <>{(translate("执行了") + " ")}<RollingNumber value={count} />{(" " + translate("次授权操作"))}</>
       )
     case 'other':
       return (
-        <>执行了 <RollingNumber value={count} /> 次其他操作</>
+        <>{(translate("执行了") + " ")}<RollingNumber value={count} />{(" " + translate("次其他操作"))}</>
       )
   }
 }
@@ -342,7 +342,7 @@ function ProcessGroupRow({
           <span className="tabular-nums">
             {group.segments.map((segment, index) => (
               <span key={`${group.id}-${segment.category}`}>
-                {index > 0 && '，'}
+                {index > 0 && translate("，")}
                 <ProcessSegmentLabel segment={segment} />
               </span>
             ))}
@@ -385,7 +385,7 @@ export function TaskActivity({
     [parts]
   )
   const interactiveShellSessions = useMemo(() => collectExecShellSessions([parts]), [parts])
-  const duration = completedAt === undefined ? '执行摘要' : `用时 ${formatTaskDuration(completedAt - createdAt)}`
+  const duration = completedAt === undefined ? translate("执行摘要") : translate("用时 {0}", { 0: formatTaskDuration(completedAt - createdAt) })
   const renderText = (part: TextPart) => (
     <MarkdownBlocks
       key={part.id}
@@ -447,7 +447,7 @@ export function TaskActivity({
                 className="inline-flex max-w-full items-center gap-1.5 rounded-lg py-0.5 text-left text-[13px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
               >
                 <span className="tabular-nums">
-                  {duration}{failedCount > 0 ? ` · ${failedCount} 项失败` : ''}
+                  {duration}{failedCount > 0 ? (" " + translate("· {0} 项失败", { 0: failedCount })) : ''}
                 </span>
                 <ChevronRightIcon
                   size={12}
@@ -485,9 +485,7 @@ export function TaskActivity({
                         strokeWidth={1.75}
                         className="shrink-0 text-[var(--ink-secondary)]"
                       />
-                      <span className="min-w-0 truncate tabular-nums">
-                        交互式 Shell · {interactiveShellSessions.length} 个会话
-                      </span>
+                      <span className="min-w-0 truncate tabular-nums">{(translate("交互式 Shell ·") + " ")}{interactiveShellSessions.length}{(" " + translate("个会话"))}</span>
                       <ChevronRightIcon
                         size={11}
                         className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
@@ -508,7 +506,7 @@ export function TaskActivity({
                           key={session.sessionId}
                           type="button"
                           onClick={() => onOpenExecSessionView(session.sessionId)}
-                          title={`只读查看终端：${session.label}`}
+                          title={translate("只读查看终端：{0}", { 0: session.label })}
                           className="group flex w-full min-w-0 items-center gap-2 rounded-lg px-1.5 py-1 text-left text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <TerminalPromptIcon size={11} className="shrink-0" />
@@ -517,7 +515,7 @@ export function TaskActivity({
                             session.hostAlias !== '本机' &&
                             session.hostAlias !== '工作区' && (
                               <span className="shrink-0 font-mono text-[11px] opacity-70">
-                                {session.hostAlias}
+                                {formatHostAlias(session.hostAlias)}
                               </span>
                             )}
                           <span className="shrink-0 font-mono text-[10.5px] tabular-nums opacity-55">

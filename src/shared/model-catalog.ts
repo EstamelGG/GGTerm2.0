@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import type { ReasoningEffort } from './types'
 import { extractModelReasoningEfforts } from './reasoning-effort'
 
@@ -329,14 +330,14 @@ function parseModelsDevCatalog(payload: unknown): ModelContextCatalog {
 function describeCatalogError(error: unknown): string {
   if (error instanceof Error) {
     if (error.name === 'AbortError' || error.name === 'TimeoutError') {
-      return 'models.dev 请求超时'
+      return translate("models.dev 请求超时")
     }
     if (error.message.includes('Failed to fetch') || error.message.includes('NetworkError')) {
-      return '无法连接 models.dev'
+      return translate("无法连接 models.dev")
     }
     if (error.message) return error.message
   }
-  return '无法读取 models.dev 目录'
+  return translate("无法读取 models.dev 目录")
 }
 
 async function fetchModelsDevCatalog(): Promise<ModelContextCatalog> {
@@ -351,12 +352,12 @@ async function fetchModelsDevCatalog(): Promise<ModelContextCatalog> {
         signal: controller.signal
       })
       if (!response.ok) {
-        throw new Error(`models.dev 返回 HTTP ${response.status}`)
+        throw new Error(translate("models.dev 返回 HTTP {0}", { 0: response.status }))
       }
       const payload = (await response.json()) as unknown
       const catalog = parseModelsDevCatalog(payload)
       if (catalog.byFullId.size === 0) {
-        throw new Error('models.dev 返回的数据为空或格式异常')
+        throw new Error(translate("models.dev 返回的数据为空或格式异常"))
       }
       void Promise.resolve(catalogCache?.write(payload)).catch(() => {})
       return catalog

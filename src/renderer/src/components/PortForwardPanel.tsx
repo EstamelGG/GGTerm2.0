@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useMemo, useState } from 'react'
 import type {
   CreatePortForwardInput,
@@ -76,10 +77,10 @@ function ForwardToggle({
 }
 
 function statusLabel(status: PortForwardRecord['status']): string {
-  if (status === 'active') return '运行中'
-  if (status === 'starting') return '连接中'
-  if (status === 'stopped') return '已停用'
-  return '异常'
+  if (status === 'active') return translate("运行中")
+  if (status === 'starting') return translate("连接中")
+  if (status === 'stopped') return translate("已停用")
+  return translate("异常")
 }
 
 export function PortForwardPanel({
@@ -127,11 +128,11 @@ export function PortForwardPanel({
       const result = await onSetEnabled(forward.id, enabled)
       if (!result.ok) {
         setActionError(
-          result.error ?? (enabled ? '启用端口映射失败' : '停用端口映射失败')
+          result.error ?? (enabled ? translate("启用端口映射失败") : translate("停用端口映射失败"))
         )
       }
     } catch {
-      setActionError(enabled ? '启用端口映射失败' : '停用端口映射失败')
+      setActionError(enabled ? translate("启用端口映射失败") : translate("停用端口映射失败"))
     } finally {
       setTogglingIds((previous) => {
         const next = new Set(previous)
@@ -147,9 +148,9 @@ export function PortForwardPanel({
     setClosingId(forwardId)
     try {
       const result = await onCloseForward(forwardId)
-      if (!result.ok) setActionError(result.error ?? '删除端口映射失败')
+      if (!result.ok) setActionError(result.error ?? translate("删除端口映射失败"))
     } catch {
-      setActionError('删除端口映射失败')
+      setActionError(translate("删除端口映射失败"))
     } finally {
       setClosingId(null)
     }
@@ -165,12 +166,8 @@ export function PortForwardPanel({
             <PortForwardIcon size={15} />
           </span>
           <div className="min-w-0">
-            <h2 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">
-              端口转发
-            </h2>
-            <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-              通过 SSH 主机建立 TCP 端口映射，可单独启用或停用每条规则。
-            </p>
+            <h2 className="text-[14.5px] font-semibold text-[var(--ink-primary)]">{translate("端口转发")}</h2>
+            <p className="mt-1 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("通过 SSH 主机建立 TCP 端口映射，可单独启用或停用每条规则。")}</p>
           </div>
         </div>
         <button
@@ -180,18 +177,16 @@ export function PortForwardPanel({
             setCreateOpen(true)
           }}
           disabled={hosts.length === 0}
-          title={hosts.length === 0 ? '请先添加主机资产' : '添加转发规则'}
+          title={hosts.length === 0 ? translate("请先添加主机资产") : translate("添加转发规则")}
           className="inline-flex h-8 shrink-0 items-center justify-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
         >
           <PlusIcon size={12} />
-          <span>添加转发规则</span>
+          <span>{translate("添加转发规则")}</span>
         </button>
       </div>
 
       {hosts.length === 0 && (
-        <div className="mt-4 rounded-xl border border-dashed border-[var(--border-hairline)] px-3 py-5 text-center text-[13px] text-[var(--ink-secondary)]">
-          还没有可用主机，请先在「主机资产」中添加主机。
-        </div>
+        <div className="mt-4 rounded-xl border border-dashed border-[var(--border-hairline)] px-3 py-5 text-center text-[13px] text-[var(--ink-secondary)]">{translate("还没有可用主机，请先在「主机资产」中添加主机。")}</div>
       )}
 
       {shownError && (
@@ -203,12 +198,10 @@ export function PortForwardPanel({
         </p>
       )}
 
-      <section className="mt-5" aria-label="转发规则">
+      <section className="mt-5" aria-label={translate("转发规则")}>
         <div className="flex items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <h3 className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-              转发规则
-            </h3>
+            <h3 className="text-[13.5px] font-semibold text-[var(--ink-primary)]">{translate("转发规则")}</h3>
             <span className="font-mono text-[11.5px] tabular-nums text-[var(--ink-secondary)]">
               {forwards.length}
             </span>
@@ -220,8 +213,8 @@ export function PortForwardPanel({
               void onRefresh()
             }}
             disabled={loading}
-            aria-label="刷新端口映射"
-            title="刷新"
+            aria-label={translate("刷新端口映射")}
+            title={translate("刷新")}
             className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-45"
           >
             <RefreshIcon size={12} className={loading ? 'animate-spin' : ''} />
@@ -231,13 +224,13 @@ export function PortForwardPanel({
         {loading && forwards.length === 0 ? (
           <div className="mt-2 flex items-center gap-2 rounded-xl border border-[var(--border-hairline)] px-3 py-3 text-[12.5px] text-[var(--ink-secondary)]">
             <ActivityRingIcon size={12} />
-            <span>读取端口映射…</span>
+            <span>{translate("读取端口映射…")}</span>
           </div>
         ) : sortedForwards.length === 0 ? (
           <div className="mt-2 rounded-xl border border-dashed border-[var(--border-hairline)] px-3 py-5 text-center text-[12.5px] text-[var(--ink-secondary)]">
             {hosts.length === 0
-              ? '添加主机后即可创建转发规则'
-              : '暂无转发规则，点击右上角「添加转发规则」开始'}
+              ? translate("添加主机后即可创建转发规则")
+              : translate("暂无转发规则，点击右上角「添加转发规则」开始")}
           </div>
         ) : (
           <div className="mt-2 space-y-2">
@@ -249,12 +242,12 @@ export function PortForwardPanel({
               const failed = forward.status === 'error'
               const checked = active || starting
               const toggleLabel = toggling
-                ? '正在切换映射状态'
+                ? translate("正在切换映射状态")
                 : checked
-                  ? `停用映射 ${forward.hostAlias}`
+                  ? translate("停用映射 {0}", { 0: forward.hostAlias })
                   : failed
-                    ? `重试映射 ${forward.hostAlias}`
-                    : `启用映射 ${forward.hostAlias}`
+                    ? translate("重试映射 {0}", { 0: forward.hostAlias })
+                    : translate("启用映射 {0}", { 0: forward.hostAlias })
               return (
                 <div
                   key={forward.id}
@@ -314,8 +307,8 @@ export function PortForwardPanel({
                         type="button"
                         onClick={() => void handleCloseForward(forward.id)}
                         disabled={closingId !== null || toggling}
-                        aria-label={`删除映射 ${forward.id}`}
-                        title="删除规则"
+                        aria-label={translate("删除映射 {0}", { 0: forward.id })}
+                        title={translate("删除规则")}
                         className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-err-ink)] disabled:cursor-not-allowed disabled:opacity-45"
                       >
                         {closing ? (

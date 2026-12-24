@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useMemo, useState } from 'react'
 import {
   buildTurnPreview,
@@ -89,7 +90,7 @@ export function ConversationScrollbar({
   return (
     <div
       role="navigation"
-      aria-label="对话滚动条"
+      aria-label={translate("对话滚动条")}
       className="pointer-events-none absolute inset-y-0 left-2 z-20 hidden w-8 @[900px]:block"
     >
       <div
@@ -124,7 +125,7 @@ export function ConversationScrollbar({
               }}
               onBlur={() => setFocusedId((current) => (current === turn.id ? null : current))}
               onClick={() => onJump(offset)}
-              aria-label={`跳转到第 ${index + 1} 轮对话`}
+              aria-label={translate("跳转到第 {0} 轮对话", { 0: index + 1 })}
               className="group absolute left-0 flex w-full -translate-y-1/2 items-center justify-start rounded focus-visible:outline-none"
               style={{
                 top: firstCenter + index * spacing,

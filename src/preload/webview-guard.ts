@@ -4,7 +4,7 @@ import { ipcRenderer, webFrame } from 'electron'
 import {
   BROWSER_AUTOFILL_ANCHOR_CHANNEL,
   BROWSER_LOGIN_CAPTURE_CHANNEL
-} from '@shared/browser-credentials'
+} from '@shared/browser-channels'
 
 // Prevent embedded webview pages from stealing OS window focus or host
 // keyboard focus before any page script executes.

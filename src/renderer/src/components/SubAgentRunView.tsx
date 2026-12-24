@@ -1,3 +1,4 @@
+import { getLanguage, translate } from '@shared/i18n'
 import {
   useEffect,
   useLayoutEffect,
@@ -25,6 +26,7 @@ import { StatusIcon } from './StatusIcon'
 import { Collapse } from './Collapse'
 import { useNow } from '../hooks/useNow'
 import { formatCommandDuration } from '../utils/format-duration'
+import { formatHostAlias } from '../utils/host-alias'
 import {
   TaskCard,
   TaskCollectionEmptyState,
@@ -165,7 +167,7 @@ function RunStatusChip({ status }: { status: SubAgentRun['status'] }) {
         ) : undefined
       }
     >
-      {SUB_AGENT_STATUS_LABELS[status]}
+      {translate(SUB_AGENT_STATUS_LABELS[status])}
     </TaskStatusChip>
   )
 }
@@ -208,11 +210,11 @@ function getStepStatusLabel(
   status: SubAgentStep['status'],
   runFailed: boolean
 ): string {
-  if (status === 'done') return '已完成'
-  if (status === 'running') return '执行中'
-  if (runFailed) return '异常'
-  if (status === 'waiting') return '等待中'
-  return '已暂停'
+  if (status === 'done') return translate("已完成")
+  if (status === 'running') return translate("执行中")
+  if (runFailed) return translate("异常")
+  if (status === 'waiting') return translate("等待中")
+  return translate("已暂停")
 }
 
 function runDuration(run: SubAgentRun, now: number): number {
@@ -256,14 +258,14 @@ function RunCard({
   const doneSteps = run.steps.filter((step) => step.status === 'done').length
   const previewSteps = run.steps.slice(-2)
   const fallbackSummary =
-    run.resultSummary || run.messages?.[0]?.content || '等待子代理开始执行'
+    run.resultSummary || run.messages?.[0]?.content || translate("等待子代理开始执行")
   return (
     <TaskCard
       onOpen={onOpen}
-      openLabel={`查看子代理 ${run.title}`}
+      openLabel={translate("查看子代理 {0}", { 0: run.title })}
       icon={<SubAgentGlyph variant={getRunVariant(run.id)} size={16} />}
       title={run.title}
-      subtitle={`${run.role ? `${run.role} · ` : ''}${run.hostAlias}`}
+      subtitle={`${run.role ? `${run.role} · ` : ''}${formatHostAlias(run.hostAlias)}`}
       status={<RunStatusChip status={run.status} />}
       startedAt={run.startedAt}
       highlighted={active}
@@ -277,13 +279,12 @@ function RunCard({
           </span>
           <span aria-hidden="true">·</span>
           <span className="font-mono tabular-nums">
-            {doneSteps}/{run.steps.length} 步
-          </span>
+            {doneSteps}/{run.steps.length}{(" " + translate("步"))}</span>
         </>
       }
       footerRight={
         <span className="min-w-0 truncate text-right">
-          {run.modelLabel || run.modelId || '子代理'}
+          {run.modelLabel || run.modelId || translate("子代理")}
         </span>
       }
     >
@@ -323,21 +324,21 @@ export function SubAgentRunList({ runs, onOpenRun }: SubAgentRunListProps) {
 
   return (
     <TaskCollectionView
-      title="子代理运行"
-      description="查看当前会话中所有正在执行和历史子代理任务"
+      title={translate("子代理运行")}
+      description={translate("查看当前会话中所有正在执行和历史子代理任务")}
       activeCount={runningCount}
       emptyState={
         runs.length === 0 ? (
           <TaskCollectionEmptyState
             icon={<SubAgentTreeIcon size={19} />}
-            title="暂无子代理运行"
-            description="主代理委派任务后，运行中和已完成的子代理会集中显示在这里。"
+            title={translate("暂无子代理运行")}
+            description={translate("主代理委派任务后，运行中和已完成的子代理会集中显示在这里。")}
           />
         ) : undefined
       }
     >
       {activeRuns.length > 0 && (
-        <TaskCollectionSection title="当前运行" count={activeRuns.length}>
+        <TaskCollectionSection title={translate("当前运行")} count={activeRuns.length}>
           {activeRuns.map((run) => (
             <RunCard
               key={run.id}
@@ -350,7 +351,7 @@ export function SubAgentRunList({ runs, onOpenRun }: SubAgentRunListProps) {
       )}
 
       {historyRuns.length > 0 && (
-        <TaskCollectionSection title="历史运行" count={historyCount}>
+        <TaskCollectionSection title={translate("历史运行")} count={historyCount}>
           {historyRuns.map((run) => (
             <RunCard
               key={run.id}
@@ -415,7 +416,7 @@ function StepTimelineList({
   return (
     <ol
       ref={listRef}
-      aria-label="执行步骤"
+      aria-label={translate("执行步骤")}
       className="relative ml-[7px] space-y-0.5"
     >
       <span
@@ -486,8 +487,7 @@ function StepTimelineList({
                 className="ml-[60px] mr-1 mb-2 mt-1 select-text rounded-xl bg-[var(--bg-subtle)] px-3.5 py-2.5 text-[11.5px] leading-[1.6] text-[var(--ink-secondary)]"
               >
                 <div className="mb-1 flex items-center gap-1.5 text-[10.5px] opacity-80">
-                  <span className="font-mono tabular-nums">
-                    步骤 {String(index + 1).padStart(2, '0')}
+                  <span className="font-mono tabular-nums">{(translate("步骤") + " ")}{String(index + 1).padStart(2, '0')}
                   </span>
                   <span aria-hidden="true">·</span>
                   <span>{getStepStatusLabel(step.status, runFailed)}</span>
@@ -532,7 +532,7 @@ export function SubAgentRunDetail({
   const doneSteps = run.steps.filter((step) => step.status === 'done').length
   const taskText = taskMessage?.content.trim() || run.title
   const variant = getRunVariant(run.id)
-  const modelName = run.modelLabel || run.modelId || '子代理'
+  const modelName = run.modelLabel || run.modelId || translate("子代理")
   const activeStepIndex = run.steps.findIndex(
     (step) => step.status === 'running' || step.status === 'waiting'
   )
@@ -559,9 +559,9 @@ export function SubAgentRunDetail({
     setToggleError(null)
     try {
       const updated = await onTogglePause(run.id)
-      if (!updated) setToggleError('无法更新运行状态')
+      if (!updated) setToggleError(translate("无法更新运行状态"))
     } catch (error) {
-      setToggleError(error instanceof Error ? error.message : '无法更新运行状态')
+      setToggleError(error instanceof Error ? error.message : translate("无法更新运行状态"))
     } finally {
       setToggling(false)
     }
@@ -583,7 +583,7 @@ export function SubAgentRunDetail({
       <TaskDetailHeader
         icon={<SubAgentGlyph variant={variant} size={19} />}
         title={run.title}
-        subtitle={`${run.role ? `${run.role} · ` : ''}${run.hostAlias}`}
+        subtitle={`${run.role ? `${run.role} · ` : ''}${formatHostAlias(run.hostAlias)}`}
         status={<RunStatusChip status={run.status} />}
       />
 
@@ -637,7 +637,7 @@ export function SubAgentRunDetail({
                   <VerticalScrollPreview
                     maxHeight="140px"
                     previewKey={taskText}
-                    label="任务目标详情，可滚动查看全文"
+                    label={translate("任务目标详情，可滚动查看全文")}
                   >
                     <div className="select-text break-words text-[12.5px] leading-5 text-[var(--ink-secondary)]">
                       <MarkdownBlocks content={taskText} />
@@ -659,9 +659,7 @@ export function SubAgentRunDetail({
                     <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                       <BranchForkIcon size={13} />
                     </span>
-                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-secondary)]">
-                      拆分为 {run.steps.length} 个执行步骤
-                    </span>
+                    <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-secondary)]">{(translate("拆分为") + " ")}{run.steps.length}{(" " + translate("个执行步骤"))}</span>
                     <ChevronRightIcon
                       size={13}
                       className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-200 ease-[cubic-bezier(0.22,1,0.36,1)] ${
@@ -674,9 +672,7 @@ export function SubAgentRunDetail({
                     <span className="inline-flex h-5 w-4 shrink-0 items-center justify-center text-[var(--ink-secondary)]">
                       <BranchForkIcon size={13} />
                     </span>
-                    <span className="text-[12.5px] text-[var(--ink-secondary)]">
-                      拆分为 {run.steps.length} 个执行步骤
-                    </span>
+                    <span className="text-[12.5px] text-[var(--ink-secondary)]">{(translate("拆分为") + " ")}{run.steps.length}{(" " + translate("个执行步骤"))}</span>
                   </div>
                 )}
               </div>
@@ -695,8 +691,8 @@ export function SubAgentRunDetail({
                   .join('\n')}
                 label={
                   stepsExpanded
-                    ? '全部执行步骤，可滚动查看'
-                    : '最近执行步骤，可滚动查看'
+                    ? translate("全部执行步骤，可滚动查看")
+                    : translate("最近执行步骤，可滚动查看")
                 }
               >
                 <StepTimelineList
@@ -716,14 +712,14 @@ export function SubAgentRunDetail({
       <footer className="mt-auto flex shrink-0 flex-wrap items-center gap-2 px-1.5 pt-3">
         <div className="flex min-w-0 flex-1 items-center gap-3">
           <div className="min-w-[64px]">
-            <div className="text-[10.5px] text-[var(--ink-secondary)]">用时</div>
+            <div className="text-[10.5px] text-[var(--ink-secondary)]">{translate("用时")}</div>
             <div className="mt-0.5 font-mono text-[12px] font-medium tabular-nums text-[var(--ink-primary)]">
               {formatCommandDuration(runDuration(run, now))}
             </div>
           </div>
           <span aria-hidden="true" className="h-7 w-px bg-[var(--border-hairline)]" />
           <div className="min-w-[54px]">
-            <div className="text-[10.5px] text-[var(--ink-secondary)]">步骤</div>
+            <div className="text-[10.5px] text-[var(--ink-secondary)]">{translate("步骤")}</div>
             <div className="mt-0.5 font-mono text-[12px] font-medium tabular-nums text-[var(--ink-primary)]">
               {doneSteps}/{run.steps.length}
             </div>
@@ -733,11 +729,11 @@ export function SubAgentRunDetail({
             className="h-7 w-px bg-[var(--border-hairline)]"
           />
           <div className="hidden min-w-0 @[470px]:block">
-            <div className="text-[10.5px] text-[var(--ink-secondary)]">更新</div>
+            <div className="text-[10.5px] text-[var(--ink-secondary)]">{translate("更新")}</div>
             <div
               className="mt-0.5 font-mono text-[11.5px] font-medium tabular-nums text-[var(--ink-primary)]"
             >
-              {new Date(run.updatedAt).toLocaleTimeString('zh-CN', {
+              {new Date(run.updatedAt).toLocaleTimeString(getLanguage(), {
                 hour: '2-digit',
                 minute: '2-digit',
                 hour12: false
@@ -749,7 +745,7 @@ export function SubAgentRunDetail({
             className="hidden h-7 w-px bg-[var(--border-hairline)] @[470px]:block"
           />
           <div className="min-w-0 flex-1">
-            <div className="text-[10.5px] text-[var(--ink-secondary)]">模型</div>
+            <div className="text-[10.5px] text-[var(--ink-secondary)]">{translate("模型")}</div>
             <div
               title={modelName}
               className="mt-0.5 truncate text-[12px] font-medium text-[var(--ink-primary)]"
@@ -772,7 +768,7 @@ export function SubAgentRunDetail({
             ) : (
               <Pause size={12} fill="currentColor" />
             )}
-            {run.status === 'paused' ? '继续运行' : '暂停'}
+            {run.status === 'paused' ? translate("继续运行") : translate("暂停")}
           </button>
         )}
         {toggleError && (

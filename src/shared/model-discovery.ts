@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import type {
   DiscoverModelsInput,
   ModelDiscoveryResult,
@@ -17,18 +18,18 @@ interface ModelURLCandidate {
 function buildModelURLCandidates(rawBaseURL: string): ModelURLCandidate[] {
   const trimmed = rawBaseURL.trim()
   if (!trimmed) {
-    throw new Error('请先填写接口地址')
+    throw new Error(translate("请先填写接口地址"))
   }
 
   let url: URL
   try {
     url = new URL(trimmed)
   } catch {
-    throw new Error('接口地址格式无效，请输入完整的 HTTP(S) 地址')
+    throw new Error(translate("接口地址格式无效，请输入完整的 HTTP(S) 地址"))
   }
 
   if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-    throw new Error('接口地址仅支持 HTTP 或 HTTPS 协议')
+    throw new Error(translate("接口地址仅支持 HTTP 或 HTTPS 协议"))
   }
 
   let pathname = url.pathname.replace(/\/+$/, '')
@@ -232,29 +233,29 @@ export function extractApiErrorMessage(body: string): string {
 
 function describeHTTPError(status: number, body: string): string {
   if (status === 401 || status === 403) {
-    return `认证失败（HTTP ${status}），请检查 Token 是否有效以及是否有权限访问该接口`
+    return translate("认证失败（HTTP {0}），请检查 Token 是否有效以及是否有权限访问该接口", { 0: status })
   }
   if (status === 404) {
-    return '接口未提供模型列表（/models 返回 404），请检查接口地址是否需要以 /v1 结尾'
+    return translate("接口未提供模型列表（/models 返回 404），请检查接口地址是否需要以 /v1 结尾")
   }
   if (status === 429) {
-    return '请求过于频繁（HTTP 429），请稍后重试'
+    return translate("请求过于频繁（HTTP 429），请稍后重试")
   }
   const detail = extractApiErrorMessage(body)
-  return detail ? `扫描失败（HTTP ${status}）：${detail}` : `扫描失败（HTTP ${status}）`
+  return detail ? translate("扫描失败（HTTP {0}）：{1}", { 0: status, 1: detail }) : translate("扫描失败（HTTP {0}）", { 0: status })
 }
 
 function describeRequestError(error: unknown): string {
   if (error instanceof Error) {
     if (error.name === 'AbortError' || error.name === 'TimeoutError') {
-      return '扫描超时，请检查接口地址或网络连通性'
+      return translate("扫描超时，请检查接口地址或网络连通性")
     }
     if (error.message === 'Failed to fetch' || error.message.includes('NetworkError')) {
-      return '无法连接到接口，请检查地址和网络；浏览器预览还可能受跨域限制'
+      return translate("无法连接到接口，请检查地址和网络；浏览器预览还可能受跨域限制")
     }
-    if (error.message) return `无法连接到接口：${error.message}`
+    if (error.message) return translate("无法连接到接口：{0}", { 0: error.message })
   }
-  return '无法连接到接口，请检查接口地址和网络连通性'
+  return translate("无法连接到接口，请检查接口地址和网络连通性")
 }
 
 async function fetchModelList(
@@ -281,7 +282,7 @@ async function fetchModelList(
     try {
       return { ok: true, payload: (await response.json()) as unknown }
     } catch {
-      return { ok: false, status: response.status, body: '响应不是有效的 JSON' }
+      return { ok: false, status: response.status, body: translate("响应不是有效的 JSON") }
     }
   } finally {
     clearTimeout(timer)
@@ -300,7 +301,7 @@ export async function discoverAvailableModels(
     return {
       ok: false,
       models: [],
-      error: error instanceof Error ? error.message : '接口地址无效'
+      error: error instanceof Error ? error.message : translate("接口地址无效")
     }
   }
 
@@ -309,7 +310,7 @@ export async function discoverAvailableModels(
   if (apiKeyError) {
     return { ok: false, models: [], error: apiKeyError }
   }
-  let lastError = '未找到可用的模型列表接口'
+  let lastError = translate("未找到可用的模型列表接口")
 
   for (let index = 0; index < candidates.length; index += 1) {
     const candidate = candidates[index]!
@@ -341,7 +342,7 @@ export async function discoverAvailableModels(
       return {
         ok: false,
         models: [],
-        error: '接口连接成功，但返回的模型列表为空'
+        error: translate("接口连接成功，但返回的模型列表为空")
       }
     }
 

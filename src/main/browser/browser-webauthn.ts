@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { execFileSync } from 'node:child_process'
 import { BrowserWindow, app, dialog, type Session } from 'electron'
 import {
@@ -18,24 +19,58 @@ interface WebAuthnAccountDetails {
 }
 
 let cachedBrowserPasskeyEntitlement: boolean | null = null
+let cachedEntitlements: string | null | undefined
+
+function readAppEntitlements(): string {
+  if (cachedEntitlements !== undefined) return cachedEntitlements ?? ''
+  try {
+    cachedEntitlements = execFileSync(
+      '/usr/bin/codesign',
+      ['-d', '--entitlements', ':-', app.getPath('exe')],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    )
+  } catch {
+    cachedEntitlements = null
+  }
+  return cachedEntitlements ?? ''
+}
+
+function readEntitlementString(entitlements: string, key: string): string | undefined {
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  const match = entitlements.match(
+    new RegExp(`<key>${escapedKey}<\\/key>\\s*<string>([^<]*)<\\/string>`)
+  )
+  return match?.[1]?.trim() || undefined
+}
+
+function resolveRuntimeMacWebAuthnKeychainGroup(): string | null {
+  const entitlements = readAppEntitlements()
+  const applicationIdentifier = readEntitlementString(
+    entitlements,
+    'com.apple.application-identifier'
+  )
+  const entitlementTeamId =
+    readEntitlementString(entitlements, 'com.apple.developer.team-identifier') ??
+    (applicationIdentifier?.includes('.')
+      ? applicationIdentifier.slice(0, applicationIdentifier.indexOf('.'))
+      : applicationIdentifier)
+  const entitlementBundleId = applicationIdentifier?.includes('.')
+    ? applicationIdentifier.slice(applicationIdentifier.indexOf('.') + 1)
+    : undefined
+  return resolveMacWebAuthnKeychainGroup(
+    process.env.GGTERM_MAC_TEAM_ID?.trim() || entitlementTeamId,
+    process.env.GGTERM_BUNDLE_ID?.trim() || entitlementBundleId
+  )
+}
 
 function macAppHasBrowserPasskeyEntitlement(): boolean {
   const override = process.env.GGTERM_MAC_PLATFORM_PASSKEYS
   if (override === '1') return true
   if (override === '0') return false
   if (cachedBrowserPasskeyEntitlement !== null) return cachedBrowserPasskeyEntitlement
-  try {
-    const entitlements = execFileSync(
-      '/usr/bin/codesign',
-      ['-d', '--entitlements', ':-', app.getPath('exe')],
-      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
-    )
-    cachedBrowserPasskeyEntitlement = entitlements.includes(
-      'com.apple.developer.web-browser.public-key-credential'
-    )
-  } catch {
-    cachedBrowserPasskeyEntitlement = false
-  }
+  cachedBrowserPasskeyEntitlement = readAppEntitlements().includes(
+    'com.apple.developer.web-browser.public-key-credential'
+  )
   return cachedBrowserPasskeyEntitlement
 }
 
@@ -54,10 +89,10 @@ async function chooseWebAuthnAccount(
     null
   const options = {
     type: 'question' as const,
-    title: '选择通行密钥',
-    message: `选择用于 ${details.relyingPartyId} 的通行密钥`,
-    detail: '检测到多个可用账号，请选择本次验证使用的账号。',
-    buttons: [...accounts.map(formatWebAuthnAccountLabel), '取消'],
+    title: translate("选择通行密钥"),
+    message: translate("选择用于 {0} 的通行密钥", { 0: details.relyingPartyId }),
+    detail: translate("检测到多个可用账号，请选择本次验证使用的账号。"),
+    buttons: [...accounts.map(formatWebAuthnAccountLabel), translate("取消")],
     defaultId: 0,
     cancelId: accounts.length,
     noLink: true
@@ -72,21 +107,24 @@ export function configureBrowserWebAuthn(browserSession: Session): void {
   if (process.platform !== 'darwin') return
 
   const platformPasskeys = macAppHasBrowserPasskeyEntitlement()
-  const keychainAccessGroup = resolveMacWebAuthnKeychainGroup(
-    process.env.GGTERM_MAC_TEAM_ID,
-    process.env.GGTERM_BUNDLE_ID
-  )
+  const keychainAccessGroup = resolveRuntimeMacWebAuthnKeychainGroup()
 
-  try {
-    app.configureWebAuthn({
-      touchID: {
-        keychainAccessGroup,
-        promptReason: 'verify your identity for $1'
-      },
-      platformPasskeys
-    })
-  } catch (error) {
-    console.warn('[webauthn] Failed to configure macOS platform authenticator:', error)
+  if (keychainAccessGroup || platformPasskeys) {
+    try {
+      app.configureWebAuthn({
+        ...(keychainAccessGroup
+          ? {
+              touchID: {
+                keychainAccessGroup,
+                promptReason: 'verify your identity for $1'
+              }
+            }
+          : {}),
+        platformPasskeys
+      })
+    } catch (error) {
+      console.warn('[webauthn] Failed to configure macOS platform authenticator:', error)
+    }
   }
 
   browserSession.on('select-webauthn-account', (_event, details, callback) => {

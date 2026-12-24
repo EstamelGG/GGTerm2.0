@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import type { SshFailureDetail } from '@shared/ssh-errors'
 
 export interface ShellSessionOutput {
@@ -87,5 +88,5 @@ export function truncateHeadTail(text: string, maxChars = 12_000): string {
   const headChars = Math.floor(limit * 0.45)
   const tailChars = limit - headChars
   const omitted = text.length - headChars - tailChars
-  return `${text.slice(0, headChars)}\n...[已省略中间 ${omitted} 个字符]...\n${text.slice(text.length - tailChars)}`
+  return translate("{0}\n...[已省略中间 {1} 个字符]...\n{2}", { 0: text.slice(0, headChars), 1: omitted, 2: text.slice(text.length - tailChars) })
 }

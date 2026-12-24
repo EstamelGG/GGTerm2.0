@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { createMCPClient, type CallToolResult, type MCPClient } from '@ai-sdk/mcp'
 import { StdioMCPTransport } from '@ai-sdk/mcp/mcp-stdio'
 import { nonEmptyErrorMessage } from '@shared/error-message'
@@ -48,20 +49,20 @@ function configSignature(config: McpServerConfig): string {
 }
 
 export function validateMcpServerConfig(config: McpServerConfig): string | null {
-  if (!config.id?.trim()) return 'MCP 配置缺少 ID'
-  if (!config.name?.trim()) return '请填写 MCP 服务名称'
+  if (!config.id?.trim()) return translate("MCP 配置缺少 ID")
+  if (!config.name?.trim()) return translate("请填写 MCP 服务名称")
   if (config.transport === 'stdio') {
-    if (!config.command?.trim()) return 'stdio 模式需要填写启动命令'
+    if (!config.command?.trim()) return translate("stdio 模式需要填写启动命令")
     return null
   }
-  if (!config.url?.trim()) return 'HTTP/SSE 模式需要填写服务地址'
+  if (!config.url?.trim()) return translate("HTTP/SSE 模式需要填写服务地址")
   try {
     const url = new URL(config.url.trim())
     if (url.protocol !== 'http:' && url.protocol !== 'https:') {
-      return 'MCP 地址必须使用 HTTP 或 HTTPS'
+      return translate("MCP 地址必须使用 HTTP 或 HTTPS")
     }
   } catch {
-    return '请输入有效的 MCP 服务地址'
+    return translate("请输入有效的 MCP 服务地址")
   }
   return null
 }
@@ -78,7 +79,7 @@ async function connectClient(config: McpServerConfig): Promise<MCPClient> {
       protocolVersionDiscovery: false,
       initializationOptions: { timeout: 15_000 },
       clientName: 'GGTerm2',
-      version: '2.0.1'
+      version: '2.0.2'
     })
   }
   return createMCPClient({
@@ -90,7 +91,7 @@ async function connectClient(config: McpServerConfig): Promise<MCPClient> {
     protocolVersionDiscovery: false,
     initializationOptions: { timeout: 15_000 },
     clientName: 'GGTerm2',
-    version: '2.0.1'
+    version: '2.0.2'
   })
 }
 
@@ -154,7 +155,7 @@ export class McpClientManager {
       const client = await connectClient(config)
       if (this.disposed) {
         await client.close().catch(() => {})
-        throw new Error('MCP 客户端管理器已关闭')
+        throw new Error(translate("MCP 客户端管理器已关闭"))
       }
       try {
         const listed = await client.listTools()

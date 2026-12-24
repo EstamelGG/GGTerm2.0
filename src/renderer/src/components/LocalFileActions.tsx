@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   createContext,
   useCallback,
@@ -188,7 +189,7 @@ export function LocalFileActionsProvider({
       const resolved = resolveLocalPathTarget(targetPath)
       if (resolved.unresolvedTruncated) {
         notify(
-          `无法外部打开 ${getPathDisplayName(targetPath)}：路径已缩写，无法解析完整路径`,
+          translate("无法外部打开 {0}：路径已缩写，无法解析完整路径", { 0: getPathDisplayName(targetPath) }),
           'error'
         )
         return
@@ -201,15 +202,13 @@ export function LocalFileActionsProvider({
         )
         if (!result.ok) {
           notify(
-            `无法外部打开 ${getPathDisplayName(resolvedPath)}：${result.error ?? '系统未返回可用应用'}`,
+            translate("无法外部打开 {0}：{1}", { 0: getPathDisplayName(resolvedPath), 1: result.error ?? translate("系统未返回可用应用") }),
             'error'
           )
         }
       } catch (error) {
         notify(
-          `无法外部打开 ${getPathDisplayName(resolvedPath)}：${
-            error instanceof Error ? error.message : '系统调用失败'
-          }`,
+          translate("无法外部打开 {0}：{1}", { 0: getPathDisplayName(resolvedPath), 1: error instanceof Error ? error.message : translate("系统调用失败") }),
           'error'
         )
       }
@@ -223,15 +222,13 @@ export function LocalFileActionsProvider({
         const result = await bridge.revealLocalPath(targetPath, baseDirFor(targetPath))
         if (!result.ok) {
           notify(
-            `无法定位 ${getPathDisplayName(targetPath)}：${result.error ?? '文件管理器不可用'}`,
+            translate("无法定位 {0}：{1}", { 0: getPathDisplayName(targetPath), 1: result.error ?? translate("文件管理器不可用") }),
             'error'
           )
         }
       } catch (error) {
         notify(
-          `无法定位 ${getPathDisplayName(targetPath)}：${
-            error instanceof Error ? error.message : '系统调用失败'
-          }`,
+          translate("无法定位 {0}：{1}", { 0: getPathDisplayName(targetPath), 1: error instanceof Error ? error.message : translate("系统调用失败") }),
           'error'
         )
       }
@@ -243,7 +240,7 @@ export function LocalFileActionsProvider({
     async (targetPath: string, mode: 'auto' | 'editor' | 'external' = 'auto') => {
       const cleaned = targetPath.trim()
       if (!cleaned) {
-        notify('路径为空，无法打开', 'error')
+        notify(translate("路径为空，无法打开"), 'error')
         return
       }
       if (mode === 'external') {
@@ -254,7 +251,7 @@ export function LocalFileActionsProvider({
       const resolved = resolveLocalPathTarget(cleaned)
       if (resolved.unresolvedTruncated) {
         notify(
-          `无法打开 ${getPathDisplayName(cleaned)}：路径已缩写，无法解析完整路径`,
+          translate("无法打开 {0}：路径已缩写，无法解析完整路径", { 0: getPathDisplayName(cleaned) }),
           'error'
         )
         return
@@ -266,16 +263,14 @@ export function LocalFileActionsProvider({
         result = await bridge.readLocalFile(resolvedPath, baseDir)
       } catch (error) {
         notify(
-          `无法打开 ${getPathDisplayName(resolvedPath)}：${
-            error instanceof Error ? error.message : '读取路径失败'
-          }`,
+          translate("无法打开 {0}：{1}", { 0: getPathDisplayName(resolvedPath), 1: error instanceof Error ? error.message : translate("读取路径失败") }),
           'error'
         )
         return
       }
       if (!result.ok) {
         notify(
-          `无法打开 ${getPathDisplayName(resolvedPath)}：${result.error ?? '路径不可用'}`,
+          translate("无法打开 {0}：{1}", { 0: getPathDisplayName(resolvedPath), 1: result.error ?? translate("路径不可用") }),
           'error'
         )
         return
@@ -297,17 +292,17 @@ export function LocalFileActionsProvider({
     async (targetPath: string, hostId: string) => {
       const cleaned = targetPath.trim()
       if (!cleaned) {
-        notify('远程路径为空，无法打开', 'error')
+        notify(translate("远程路径为空，无法打开"), 'error')
         return
       }
       const host = knownHostById.get(hostId.trim())
       if (!host) {
-        notify(`主机不存在：${hostId}`, 'error')
+        notify(translate("主机不存在：{0}", { 0: hostId }), 'error')
         return
       }
 
       notify(
-        `正在通过 SFTP 读取 ${host.alias}:${formatPathMiddleEllipsis(cleaned)}…`,
+        translate("正在通过 SFTP 读取 {0}:{1}…", { 0: host.alias, 1: formatPathMiddleEllipsis(cleaned) }),
         'info'
       )
       try {
@@ -317,16 +312,14 @@ export function LocalFileActionsProvider({
         })
         if (!result.ok) {
           notify(
-            `无法打开远程路径 ${formatPathMiddleEllipsis(cleaned)}（${host.alias}）：${
-              result.error ?? '读取远程文件失败'
-            }`,
+            translate("无法打开远程路径 {0}（{1}）：{2}", { 0: formatPathMiddleEllipsis(cleaned), 1: host.alias, 2: result.error ?? translate("读取远程文件失败") }),
             'error'
           )
           return
         }
         if (result.kind === 'directory') {
           notify(
-            `${host.alias}:${formatPathMiddleEllipsis(cleaned)} 是远程目录，当前文件查看器仅支持打开远程文件`,
+            translate("{0}:{1} 是远程目录，当前文件查看器仅支持打开远程文件", { 0: host.alias, 1: formatPathMiddleEllipsis(cleaned) }),
             'info'
           )
           return
@@ -342,9 +335,7 @@ export function LocalFileActionsProvider({
         })
       } catch (error) {
         notify(
-          `无法打开远程路径 ${formatPathMiddleEllipsis(cleaned)}（${host.alias}）：${
-            error instanceof Error ? error.message : '读取远程文件失败'
-          }`,
+          translate("无法打开远程路径 {0}（{1}）：{2}", { 0: formatPathMiddleEllipsis(cleaned), 1: host.alias, 2: error instanceof Error ? error.message : translate("读取远程文件失败") }),
           'error'
         )
       }
@@ -363,12 +354,12 @@ export function LocalFileActionsProvider({
       if (!cleaned) return
       const host = knownHostById.get(cleaned)
       if (!host) {
-        notify(`主机不存在：${cleaned}`, 'error')
+        notify(translate("主机不存在：{0}", { 0: cleaned }), 'error')
         return
       }
       const handler = onOpenHostShellRef.current
       if (!handler) {
-        notify('当前界面无法打开远程 Shell', 'error')
+        notify(translate("当前界面无法打开远程 Shell"), 'error')
         return
       }
       handler(host.id)
@@ -389,7 +380,7 @@ export function LocalFileActionsProvider({
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : '读取目录失败'
+          error: error instanceof Error ? error.message : translate("读取目录失败")
         }
       }
     },
@@ -412,7 +403,7 @@ export function LocalFileActionsProvider({
       } catch (error) {
         return {
           ok: false,
-          error: error instanceof Error ? error.message : '保存文件失败'
+          error: error instanceof Error ? error.message : translate("保存文件失败")
         }
       }
     },
@@ -480,7 +471,7 @@ export function LocalFileActionsProvider({
                 <button
                   type="button"
                   onClick={() => dismissToast(toast.id)}
-                  aria-label="关闭提示"
+                  aria-label={translate("关闭提示")}
                   className="-mr-1 mt-0.5 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <CloseIcon size={9} />

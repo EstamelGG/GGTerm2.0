@@ -1,3 +1,5 @@
+import { getLanguage, translate } from '@shared/i18n'
+import { useI18n } from '../i18n'
 import {
   useCallback,
   useEffect,
@@ -22,13 +24,15 @@ import {
   type BrowserShortcutAction
 } from '@shared/browser-shortcuts'
 import {
-  BROWSER_AUTOFILL_ANCHOR_CHANNEL,
-  BROWSER_LOGIN_CAPTURE_CHANNEL,
   buildBrowserCredentialFillScript,
   isBrowserPasswordManagerEnabledForOrigin,
   normalizeBrowserCredentialOrigin,
   type BrowserCredentialFillResult
 } from '@shared/browser-credentials'
+import {
+  BROWSER_AUTOFILL_ANCHOR_CHANNEL,
+  BROWSER_LOGIN_CAPTURE_CHANNEL
+} from '@shared/browser-channels'
 import { getBridge } from '../state/bridge'
 import { useDismissable } from '../hooks/useDismissable'
 import {
@@ -131,7 +135,7 @@ function formatVisitTime(timestamp: number): string {
   const date = new Date(timestamp)
   const now = new Date()
   if (date.toDateString() === now.toDateString()) {
-    return date.toLocaleTimeString('zh-CN', {
+    return date.toLocaleTimeString(getLanguage(), {
       hour: '2-digit',
       minute: '2-digit',
       hour12: false
@@ -150,17 +154,17 @@ function getDownloadStatus(entry: BrowserDownloadEntry): { label: string; classN
         ? Math.min(100, Math.round((entry.receivedBytes / entry.totalBytes) * 100))
         : null
     return {
-      label: percent !== null ? `下载中 ${percent}%` : `下载中 ${formatByteSize(entry.receivedBytes)}`,
+      label: percent !== null ? translate("下载中 {0}%", { 0: percent }) : translate("下载中 {0}", { 0: formatByteSize(entry.receivedBytes) }),
       className: 'text-[var(--accent-link)]'
     }
   }
   if (entry.state === 'completed') {
-    return { label: '已完成', className: 'text-[var(--ink-secondary)]' }
+    return { label: translate("已完成"), className: 'text-[var(--ink-secondary)]' }
   }
   if (entry.state === 'interrupted') {
-    return { label: '已中断', className: 'text-[var(--status-err-ink)]' }
+    return { label: translate("已中断"), className: 'text-[var(--status-err-ink)]' }
   }
-  return { label: '已取消', className: 'text-[var(--ink-secondary)]' }
+  return { label: translate("已取消"), className: 'text-[var(--ink-secondary)]' }
 }
 
 export function BrowserPane({
@@ -181,6 +185,7 @@ export function BrowserPane({
   onNavigate,
   onFaviconChange
 }: BrowserPaneProps) {
+  const { language } = useI18n()
   const bridge = useMemo(() => getBridge(), [])
   const isElectronRuntime = bridge.getPlatform() !== 'web'
   const normalizedUrl = useMemo(() => {
@@ -473,13 +478,13 @@ export function BrowserPane({
               bridge.activateBrowserView(tabId)
             }
           } else {
-            setLoadError(result.error ?? '内嵌浏览器视图注册失败')
+            setLoadError(result.error ?? translate("内嵌浏览器视图注册失败"))
           }
         })
         .catch((error) => {
           registering = false
           if (!disposed) {
-            setLoadError(error instanceof Error ? error.message : '内嵌浏览器视图注册失败')
+            setLoadError(error instanceof Error ? error.message : translate("内嵌浏览器视图注册失败"))
           }
         })
     }
@@ -591,8 +596,8 @@ export function BrowserPane({
       setCertificateError(null)
       setLoadError(
         detail.errorDescription
-          ? `页面加载失败：${detail.errorDescription}`
-          : `页面加载失败（错误 ${detail.errorCode ?? '未知'}）`
+          ? translate("页面加载失败：{0}", { 0: detail.errorDescription })
+          : translate("页面加载失败（错误 {0}）", { 0: detail.errorCode ?? translate("未知") })
       )
     }
 
@@ -744,7 +749,7 @@ export function BrowserPane({
           if (!disposed) {
             const msg = errorMessage(error)
             if (!/ERR_ABORTED|-3/.test(msg) && !isCertificateErrorMessage(msg)) {
-              setLoadError(msg || '页面加载失败')
+              setLoadError(msg || translate("页面加载失败"))
             }
           }
         })
@@ -810,7 +815,7 @@ export function BrowserPane({
     currentUrlRef.current = normalizedUrl
     setLoadError(null)
     void webview.loadURL(normalizedUrl).catch((error) => {
-      const message = error instanceof Error ? error.message : '页面加载失败'
+      const message = error instanceof Error ? error.message : translate("页面加载失败")
       if (!isCertificateErrorMessage(message)) {
         setLoadError(message)
       }
@@ -849,7 +854,7 @@ export function BrowserPane({
         setCredentials(list)
       } catch (error) {
         if (requestSeq !== credentialRequestSeqRef.current) return
-        setCredentialsError(error instanceof Error ? error.message : '读取网站账号失败')
+        setCredentialsError(error instanceof Error ? error.message : translate("读取网站账号失败"))
       } finally {
         if (requestSeq === credentialRequestSeqRef.current) {
           setCredentialsLoading(false)
@@ -905,14 +910,14 @@ export function BrowserPane({
   const handleSaveCredential = useCallback(
     async (input: SaveBrowserCredentialInput): Promise<BrowserCredentialMutationResult> => {
       const origin = activeOriginRef.current
-      if (!origin) return { ok: false, error: '当前页面不是可保存账号的网站' }
+      if (!origin) return { ok: false, error: translate("当前页面不是可保存账号的网站") }
       if (
         !isBrowserPasswordManagerEnabledForOrigin(
           origin,
           browserPasswordDisabledOriginsRef.current
         )
       ) {
-        return { ok: false, error: '此网站已停用密码管理器' }
+        return { ok: false, error: translate("此网站已停用密码管理器") }
       }
       const result = await bridge.saveBrowserCredential({ ...input, origin })
       if (result.ok) await refreshCredentials(origin)
@@ -933,10 +938,10 @@ export function BrowserPane({
   const handleFillCredential = useCallback(
     async (credential: BrowserCredential): Promise<{ ok: boolean; error?: string }> => {
       if (agentLockedRef.current) {
-        return { ok: false, error: 'Agent 正在操作网页，暂时无法填充账号' }
+        return { ok: false, error: translate("Agent 正在操作网页，暂时无法填充账号") }
       }
       if (!isElectronRuntime) {
-        return { ok: false, error: '浏览器预览模式不支持填充网站账号' }
+        return { ok: false, error: translate("浏览器预览模式不支持填充网站账号") }
       }
       if (
         !isBrowserPasswordManagerEnabledForOrigin(
@@ -944,10 +949,10 @@ export function BrowserPane({
           browserPasswordDisabledOriginsRef.current
         )
       ) {
-        return { ok: false, error: '此网站已停用密码管理器' }
+        return { ok: false, error: translate("此网站已停用密码管理器") }
       }
       const webview = webviewRef.current
-      if (!webview) return { ok: false, error: '网页视图尚未就绪' }
+      if (!webview) return { ok: false, error: translate("网页视图尚未就绪") }
       suppressAutofillUntilRef.current = performance.now() + 900
       setAutofillAnchor(null)
       try {
@@ -964,19 +969,19 @@ export function BrowserPane({
             ok: false,
             error:
               result?.reason === 'password-input-not-found'
-                ? '当前页面未找到可见的密码输入框'
-                : '无法填充账号，请刷新页面后重试'
+                ? translate("当前页面未找到可见的密码输入框")
+                : translate("无法填充账号，请刷新页面后重试")
           }
         }
         setCredentialDialogOpen(false)
         showCredentialNotice(
           result.filledUsername
-            ? `已填充账号 ${credential.username}`
-            : '已填充密码（未找到账号输入框）'
+            ? translate("已填充账号 {0}", { 0: credential.username })
+            : translate("已填充密码（未找到账号输入框）")
         )
         return { ok: true }
       } catch {
-        return { ok: false, error: '无法填充账号，请确认页面已加载完成' }
+        return { ok: false, error: translate("无法填充账号，请确认页面已加载完成") }
       }
     },
     [isElectronRuntime, showCredentialNotice]
@@ -998,15 +1003,15 @@ export function BrowserPane({
     try {
       const result = await bridge.saveBrowserCredential(capture)
       if (!result.ok) {
-        showCredentialNotice(result.error ?? '保存账号失败', 'error')
+        showCredentialNotice(result.error ?? translate("保存账号失败"), 'error')
         return
       }
       setLoginCapture(null)
       await refreshCredentials(capture.origin)
-      showCredentialNotice(result.updated ? '已更新网站账号' : '已保存网站账号')
+      showCredentialNotice(result.updated ? translate("已更新网站账号") : translate("已保存网站账号"))
     } catch (error) {
       showCredentialNotice(
-        error instanceof Error ? error.message : '保存账号失败',
+        error instanceof Error ? error.message : translate("保存账号失败"),
         'error'
       )
     } finally {
@@ -1031,7 +1036,7 @@ export function BrowserPane({
       browserHistory.find((entry) => entry.url === normalizedActivePageUrl)?.title ??
       formatBrowserTabTitle(normalizedActivePageUrl)
     )
-  }, [browserHistory, normalizedActivePageUrl])
+  }, [browserHistory, normalizedActivePageUrl, language])
 
   const handleToggleFavorite = () => {
     if (agentLocked || !normalizedActivePageUrl) return
@@ -1062,7 +1067,7 @@ export function BrowserPane({
     if (agentLocked) return
     const normalized = normalizeBrowserUrl(raw)
     if (!normalized) {
-      setLoadError('请输入有效的网址，例如 http://127.0.0.1:8080')
+      setLoadError(translate("请输入有效的网址，例如 http://127.0.0.1:8080"))
       return
     }
     setLoadError(null)
@@ -1078,7 +1083,7 @@ export function BrowserPane({
       if (webview && currentUrlRef.current !== normalized) {
         currentUrlRef.current = normalized
         void webview.loadURL(normalized).catch((error) => {
-          const message = error instanceof Error ? error.message : '页面加载失败'
+          const message = error instanceof Error ? error.message : translate("页面加载失败")
           if (!isCertificateErrorMessage(message)) {
             setLoadError(message)
           }
@@ -1097,9 +1102,9 @@ export function BrowserPane({
     if (!entry.path) return
     try {
       const result = await bridge.openLocalPathExternal(entry.path)
-      if (!result.ok) setLibraryNotice(result.error ?? '无法打开下载文件')
+      if (!result.ok) setLibraryNotice(result.error ?? translate("无法打开下载文件"))
     } catch (error) {
-      setLibraryNotice(error instanceof Error ? error.message : '无法打开下载文件')
+      setLibraryNotice(error instanceof Error ? error.message : translate("无法打开下载文件"))
     }
   }
 
@@ -1107,9 +1112,9 @@ export function BrowserPane({
     if (!entry.path) return
     try {
       const result = await bridge.revealLocalPath(entry.path)
-      if (!result.ok) setLibraryNotice(result.error ?? '无法定位下载文件')
+      if (!result.ok) setLibraryNotice(result.error ?? translate("无法定位下载文件"))
     } catch (error) {
-      setLibraryNotice(error instanceof Error ? error.message : '无法定位下载文件')
+      setLibraryNotice(error instanceof Error ? error.message : translate("无法定位下载文件"))
     }
   }
 
@@ -1259,7 +1264,7 @@ export function BrowserPane({
     try {
       const allowed = await bridge.allowBrowserCertificate(tabId, targetUrl)
       if (!allowed) {
-        setLoadError('无法放行该证书，请重试或检查网页标签状态')
+        setLoadError(translate("无法放行该证书，请重试或检查网页标签状态"))
         return
       }
       setCertificateError(null)
@@ -1269,7 +1274,7 @@ export function BrowserPane({
       currentUrlRef.current = targetUrl
       await webview.loadURL(targetUrl)
     } catch (error) {
-      setLoadError(error instanceof Error ? error.message : '继续访问失败')
+      setLoadError(error instanceof Error ? error.message : translate("继续访问失败"))
     }
   }
 
@@ -1366,7 +1371,7 @@ export function BrowserPane({
           type="button"
           onClick={handleBack}
           disabled={agentLocked || !isElectronRuntime || !canGoBack}
-          aria-label="后退"
+          aria-label={translate("后退")}
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
         >
           <ChevronLeftIcon size={13} />
@@ -1375,7 +1380,7 @@ export function BrowserPane({
           type="button"
           onClick={handleForward}
           disabled={agentLocked || !isElectronRuntime || !canGoForward}
-          aria-label="前进"
+          aria-label={translate("前进")}
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
         >
           <ChevronRightIcon size={13} />
@@ -1384,16 +1389,14 @@ export function BrowserPane({
           type="button"
           onClick={handleReload}
           disabled={agentLocked || !activeUrl}
-          aria-label="刷新"
+          aria-label={translate("刷新")}
           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
         >
           <RefreshIcon size={12} className={isLoading ? 'animate-spin' : undefined} />
         </button>
 
         <form onSubmit={handleSubmit} className="min-w-0 flex-1">
-          <label htmlFor={`browser-url-${tabId}`} className="sr-only">
-            网址
-          </label>
+          <label htmlFor={`browser-url-${tabId}`} className="sr-only">{translate("网址")}</label>
           <input
             ref={addressInputRef}
             id={`browser-url-${tabId}`}
@@ -1401,7 +1404,7 @@ export function BrowserPane({
             value={addressInput}
             onChange={(event) => setAddressInput(event.target.value)}
             disabled={agentLocked}
-            placeholder="输入网址，如 http://127.0.0.1:8080"
+            placeholder={translate("输入网址，如 http://127.0.0.1:8080")}
             className="h-7 w-full rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] disabled:cursor-not-allowed disabled:opacity-60"
           />
         </form>
@@ -1412,8 +1415,8 @@ export function BrowserPane({
               type="button"
               onClick={handleToggleFavorite}
               disabled={agentLocked || !normalizedActivePageUrl}
-              aria-label={isCurrentFavorite ? '取消收藏' : '收藏此页面'}
-              title={isCurrentFavorite ? '取消收藏' : '收藏此页面'}
+              aria-label={isCurrentFavorite ? translate("取消收藏") : translate("收藏此页面")}
+              title={isCurrentFavorite ? translate("取消收藏") : translate("收藏此页面")}
               className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
             >
               <Star
@@ -1426,8 +1429,8 @@ export function BrowserPane({
               href={activeUrl}
               target="_blank"
               rel="noreferrer"
-              aria-label="外部打开"
-              title="外部打开"
+              aria-label={translate("外部打开")}
+              title={translate("外部打开")}
               onClick={(event) => {
                 if (agentLocked) event.preventDefault()
               }}
@@ -1444,17 +1447,17 @@ export function BrowserPane({
           type="button"
           onClick={handleToggleCredentials}
           disabled={agentLocked || !isElectronRuntime || !activeOrigin || !passwordManagerEnabled}
-          aria-label="网站账号密码"
+          aria-label={translate("网站账号密码")}
           title={
             !isElectronRuntime
-              ? '桌面端支持保存网站账号'
+              ? translate("桌面端支持保存网站账号")
               : !activeOrigin
-                ? '打开网站后可保存账号'
+                ? translate("打开网站后可保存账号")
                 : !passwordManagerEnabled
-                  ? '此网站已停用密码管理器，可在「设置 → 浏览器 → 密码管理器」中开启'
+                  ? translate("此网站已停用密码管理器，可在「设置 → 浏览器 → 密码管理器」中开启")
                 : activeOriginCredentials.length > 0
-                  ? `网站账号（已保存 ${activeOriginCredentials.length} 个）`
-                  : '保存网站账号密码'
+                  ? translate("网站账号（已保存 {0} 个）", { 0: activeOriginCredentials.length })
+                  : translate("保存网站账号密码")
           }
           aria-expanded={credentialDialogOpen && passwordManagerEnabled}
           aria-haspopup="dialog"
@@ -1476,8 +1479,8 @@ export function BrowserPane({
           ref={libraryButtonRef}
           type="button"
           onClick={handleToggleLibrary}
-          aria-label="历史、收藏与下载"
-          title="历史、收藏与下载"
+          aria-label={translate("历史、收藏与下载")}
+          title={translate("历史、收藏与下载")}
           aria-expanded={libraryOpen}
           aria-haspopup="dialog"
           className={`inline-flex h-6 w-6 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] ${
@@ -1503,7 +1506,7 @@ export function BrowserPane({
           <div
             ref={libraryPanelRef}
             role="dialog"
-            aria-label="浏览器历史、收藏与下载"
+            aria-label={translate("浏览器历史、收藏与下载")}
             className="absolute right-2 top-[40px] z-40 flex flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
             style={{
               width: 'min(360px, calc(100% - 16px))',
@@ -1514,9 +1517,9 @@ export function BrowserPane({
             <div className="flex shrink-0 items-center gap-1 border-b border-[var(--border-hairline)] px-2 py-1.5">
               {(
                 [
-                  ['history', '历史', browserHistory.length],
-                  ['favorites', '收藏', browserFavorites.length],
-                  ['downloads', '下载', browserDownloads.length]
+                  ['history', translate("历史"), browserHistory.length],
+                  ['favorites', translate("收藏"), browserFavorites.length],
+                  ['downloads', translate("下载"), browserDownloads.length]
                 ] as const
               ).map(([tab, label, count]) => (
                 <button
@@ -1555,14 +1558,14 @@ export function BrowserPane({
                       : 'text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
                   }`}
                 >
-                  {confirmClearHistory ? '确认清空' : '清空'}
+                  {confirmClearHistory ? translate("确认清空") : translate("清空")}
                 </button>
               )}
               <button
                 type="button"
                 onClick={closeLibrary}
-                aria-label="关闭"
-                title="关闭"
+                aria-label={translate("关闭")}
+                title={translate("关闭")}
                 className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
                 <CloseIcon size={9} />
@@ -1572,9 +1575,7 @@ export function BrowserPane({
             <div className="min-h-0 flex-1 overflow-y-auto p-1">
               {libraryTab === 'history' &&
                 (browserHistory.length === 0 ? (
-                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--ink-secondary)]">
-                    暂无浏览历史
-                  </div>
+                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--ink-secondary)]">{translate("暂无浏览历史")}</div>
                 ) : (
                   <div className="space-y-0.5">
                     {browserHistory.map((entry) => {
@@ -1610,8 +1611,8 @@ export function BrowserPane({
                           <button
                             type="button"
                             onClick={() => onToggleFavorite(entry.url, entry.title)}
-                            aria-label={isFavorite ? '取消收藏' : '收藏'}
-                            title={isFavorite ? '取消收藏' : '收藏'}
+                            aria-label={isFavorite ? translate("取消收藏") : translate("收藏")}
+                            title={isFavorite ? translate("取消收藏") : translate("收藏")}
                             className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                           >
                             <Star
@@ -1630,9 +1631,7 @@ export function BrowserPane({
 
               {libraryTab === 'favorites' &&
                 (browserFavorites.length === 0 ? (
-                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--ink-secondary)]">
-                    暂无收藏，点击地址栏右侧星标收藏页面
-                  </div>
+                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--ink-secondary)]">{translate("暂无收藏，点击地址栏右侧星标收藏页面")}</div>
                 ) : (
                   <div className="space-y-0.5">
                     {browserFavorites.map((favorite) => (
@@ -1666,8 +1665,8 @@ export function BrowserPane({
                         <button
                           type="button"
                           onClick={() => onToggleFavorite(favorite.url, favorite.title)}
-                          aria-label="取消收藏"
-                          title="取消收藏"
+                          aria-label={translate("取消收藏")}
+                          title={translate("取消收藏")}
                           className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <Star
@@ -1683,9 +1682,7 @@ export function BrowserPane({
 
               {libraryTab === 'downloads' &&
                 (browserDownloads.length === 0 ? (
-                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--ink-secondary)]">
-                    暂无下载记录
-                  </div>
+                  <div className="px-3 py-8 text-center text-[12.5px] text-[var(--ink-secondary)]">{translate("暂无下载记录")}</div>
                 ) : (
                   <div className="space-y-0.5">
                     {browserDownloads.map((entry) => {
@@ -1741,8 +1738,8 @@ export function BrowserPane({
                                 type="button"
                                 onClick={() => void handleOpenDownload(entry)}
                                 disabled={!canOpen}
-                                aria-label="打开文件"
-                                title="打开文件"
+                                aria-label={translate("打开文件")}
+                                title={translate("打开文件")}
                                 className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                               >
                                 <ExternalLinkIcon size={11} />
@@ -1750,8 +1747,8 @@ export function BrowserPane({
                               <button
                                 type="button"
                                 onClick={() => void handleRevealDownload(entry)}
-                                aria-label="在文件夹中显示"
-                                title="在文件夹中显示"
+                                aria-label={translate("在文件夹中显示")}
+                                title={translate("在文件夹中显示")}
                                 className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                               >
                                 <FolderOpen size={12} strokeWidth={1.6} />
@@ -1791,7 +1788,7 @@ export function BrowserPane({
       {autofillPlacement && (
         <div
           role="listbox"
-          aria-label="填入已保存的网站账号"
+          aria-label={translate("填入已保存的网站账号")}
           className="absolute z-[38] flex flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
           style={{
             left: autofillPlacement.left,
@@ -1827,9 +1824,7 @@ export function BrowserPane({
                     ••••••••
                   </span>
                 </span>
-                <span className="shrink-0 text-[11px] font-medium text-[var(--accent-link)]">
-                  填入
-                </span>
+                <span className="shrink-0 text-[11px] font-medium text-[var(--accent-link)]">{translate("填入")}</span>
               </button>
             ))}
           </div>
@@ -1843,7 +1838,7 @@ export function BrowserPane({
             className="flex shrink-0 items-center gap-2 border-t border-[var(--border-hairline)] px-2.5 py-1.5 text-left text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           >
             <KeyRound size={11} />
-            <span className="min-w-0 flex-1 truncate">管理已保存账号…</span>
+            <span className="min-w-0 flex-1 truncate">{translate("管理已保存账号…")}</span>
             <span className="shrink-0 font-mono text-[10.5px] tabular-nums opacity-70">
               {activeOriginCredentials.length}
             </span>
@@ -1863,7 +1858,7 @@ export function BrowserPane({
             </span>
             <div className="min-w-0 flex-1">
               <div className="text-[12.5px] font-medium">
-                {loginCaptureIsUpdate ? '更新网站账号密码？' : '保存此网站账号？'}
+                {loginCaptureIsUpdate ? translate("更新网站账号密码？") : translate("保存此网站账号？")}
               </div>
               <div className="mt-0.5 truncate font-mono text-[11px] text-[var(--ink-secondary)]">
                 {loginCapture.username} · {loginCapture.origin}
@@ -1872,7 +1867,7 @@ export function BrowserPane({
             <button
               type="button"
               onClick={() => setLoginCapture(null)}
-              aria-label="忽略保存账号"
+              aria-label={translate("忽略保存账号")}
               className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <CloseIcon size={9} />
@@ -1884,9 +1879,7 @@ export function BrowserPane({
               disabled={credentialMutationBusy}
               onClick={() => setLoginCapture(null)}
               className="inline-flex h-7 items-center rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-            >
-              忽略
-            </button>
+            >{translate("忽略")}</button>
             <button
               type="button"
               disabled={credentialMutationBusy}
@@ -1894,10 +1887,10 @@ export function BrowserPane({
               className="inline-flex h-7 items-center rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
             >
               {credentialMutationBusy
-                ? '保存中…'
+                ? translate("保存中…")
                 : loginCaptureIsUpdate
-                  ? '更新账号'
-                  : '保存账号'}
+                  ? translate("更新账号")
+                  : translate("保存账号")}
             </button>
           </div>
         </div>
@@ -1927,7 +1920,7 @@ export function BrowserPane({
             <button
               type="button"
               onClick={() => setLoadError(null)}
-              aria-label="关闭错误提示"
+              aria-label={translate("关闭错误提示")}
               className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded transition-colors hover:bg-[var(--bg-hover)]"
             >
               <CloseIcon size={8} />
@@ -1941,20 +1934,14 @@ export function BrowserPane({
           <div className="mx-auto w-full max-w-[460px]">
             <div className="flex flex-col items-center pt-2 text-center">
               <GlobeIcon size={24} className="text-[var(--ink-secondary)]" />
-              <p className="mt-2.5 text-[13.5px] text-[var(--ink-secondary)]">
-                输入地址验证部署服务
-              </p>
+              <p className="mt-2.5 text-[13.5px] text-[var(--ink-secondary)]">{translate("输入地址验证部署服务")}</p>
             </div>
 
             {recentUrls.length > 0 && (
               <section className="mt-6">
                 <div className="mb-1.5 flex items-center justify-between px-1">
-                  <h3 className="text-[11.5px] font-medium text-[var(--ink-secondary)]">
-                    最近访问
-                  </h3>
-                  <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
-                    最近 5 个
-                  </span>
+                  <h3 className="text-[11.5px] font-medium text-[var(--ink-secondary)]">{translate("最近访问")}</h3>
+                  <span className="font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">{translate("最近 5 个")}</span>
                 </div>
                 <div className="space-y-0.5">
                   {recentUrls.slice(0, 5).map((entry) => (
@@ -1984,7 +1971,7 @@ export function BrowserPane({
             {browserFavorites.length > 0 && (
               <section className="mt-5">
                 <div className="mb-1.5 flex items-center justify-between px-1">
-                  <h3 className="text-[11.5px] font-medium text-[var(--ink-secondary)]">收藏夹</h3>
+                  <h3 className="text-[11.5px] font-medium text-[var(--ink-secondary)]">{translate("收藏夹")}</h3>
                   {browserFavorites.length > 5 && (
                     <button
                       type="button"
@@ -1995,8 +1982,7 @@ export function BrowserPane({
                         setLibraryOpen(true)
                       }}
                       className="text-[11px] text-[var(--accent-link)] hover:underline"
-                    >
-                      全部 {browserFavorites.length}
+                    >{(translate("全部") + " ")}{browserFavorites.length}
                     </button>
                   )}
                 </div>
@@ -2035,12 +2021,8 @@ export function BrowserPane({
                     <ShieldAlert size={18} strokeWidth={1.8} aria-hidden="true" />
                   </span>
                   <div className="min-w-0">
-                    <div className="text-[14px] font-semibold text-[var(--ink-primary)]">
-                      此连接不是私密连接
-                    </div>
-                    <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">
-                      目标站点的 HTTPS 证书无效或不受信任。继续访问可能泄露数据，请确认这是可信的内部系统。
-                    </p>
+                    <div className="text-[14px] font-semibold text-[var(--ink-primary)]">{translate("此连接不是私密连接")}</div>
+                    <p className="mt-1.5 text-[12.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("目标站点的 HTTPS 证书无效或不受信任。继续访问可能泄露数据，请确认这是可信的内部系统。")}</p>
                   </div>
                 </div>
                 <div className="mt-3 break-all rounded-lg bg-[var(--bg-subtle)] px-3 py-2 font-mono text-[11.5px] text-[var(--ink-secondary)]">
@@ -2057,17 +2039,13 @@ export function BrowserPane({
                     onClick={handleDismissCertificateError}
                     disabled={agentLocked}
                     className="inline-flex h-8 items-center justify-center rounded-lg px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                  >
-                    返回
-                  </button>
+                  >{translate("返回")}</button>
                   <button
                     type="button"
                     onClick={() => void handleContinueUnsafeCertificate()}
                     disabled={agentLocked}
                     className="inline-flex h-8 items-center justify-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
-                  >
-                    继续访问（不安全）
-                  </button>
+                  >{translate("继续访问（不安全）")}</button>
                 </div>
               </div>
             </div>
@@ -2078,7 +2056,7 @@ export function BrowserPane({
               tabIndex={-1}
               role="status"
               aria-live="polite"
-              aria-label="Agent 正在操作网页，已暂时锁定用户操作"
+              aria-label={translate("Agent 正在操作网页，已暂时锁定用户操作")}
               onKeyDown={(event) => {
                 event.preventDefault()
                 event.stopPropagation()
@@ -2110,12 +2088,10 @@ export function BrowserPane({
                   <ActivityRingIcon size={12} className="shrink-0 text-[var(--accent-link)]" />
                   <span className="truncate">
                     {agentControl?.label
-                      ? `Agent 正在操作网页 · ${agentControl.label}`
-                      : 'Agent 正在操作网页'}
+                      ? translate("Agent 正在操作网页 · {0}", { 0: agentControl.label })
+                      : translate("Agent 正在操作网页")}
                   </span>
-                  <span className="hidden shrink-0 text-[var(--ink-secondary)] @[360px]:inline">
-                    用户操作已锁定
-                  </span>
+                  <span className="hidden shrink-0 text-[var(--ink-secondary)] @[360px]:inline">{translate("用户操作已锁定")}</span>
                   <button
                     type="button"
                     onMouseDown={(event) => {
@@ -2129,7 +2105,7 @@ export function BrowserPane({
                     className="pointer-events-auto inline-flex h-6 shrink-0 items-center gap-1 rounded-full bg-[var(--btn-solid-bg)] px-2 text-[11.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
                   >
                     <span className="h-2 w-2 rounded-[2px] bg-current" aria-hidden="true" />
-                    <span>中断占用</span>
+                    <span>{translate("中断占用")}</span>
                   </button>
                 </div>
               </div>

@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { formatHostAlias } from '../utils/host-alias'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CheckIcon, ChevronDownIcon, CopyIcon, PolicyOctagonIcon } from './Icons'
 import { RejectionForm } from './RejectionForm'
@@ -80,8 +82,8 @@ function ApprovalCommandBlock({
       <button
         type="button"
         onClick={onCopy}
-        aria-label={copied ? '已复制待确认命令' : '复制待确认命令'}
-        title={copied ? '已复制' : '复制命令'}
+        aria-label={copied ? translate("已复制待确认命令") : translate("复制待确认命令")}
+        title={copied ? translate("已复制") : translate("复制命令")}
         className="absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
       >
         {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
@@ -144,7 +146,7 @@ export function PendingApprovalPanel({
           }}
           className="inline-flex h-7 items-center whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
         >
-          {batch ? '全部拒绝' : '拒绝'}
+          {batch ? translate("全部拒绝") : translate("拒绝")}
         </button>
         <button
           type="button"
@@ -152,7 +154,7 @@ export function PendingApprovalPanel({
           onClick={() => void onDecide(items, 'approve')}
           className="inline-flex h-7 items-center whitespace-nowrap rounded-lg bg-[var(--btn-solid-bg)] px-2.5 text-[13px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
         >
-          {batch ? `全部批准（${items.length}）` : '批准'}
+          {batch ? translate("全部批准（{0}）", { 0: items.length }) : translate("批准")}
         </button>
       </>
     )
@@ -173,8 +175,8 @@ export function PendingApprovalPanel({
       onClick={() => setCollapsed(value => !value)}
       aria-expanded={!collapsed}
       aria-controls={contentId}
-      aria-label={collapsed ? '展开审批卡' : '折叠审批卡'}
-      title={collapsed ? '展开审批卡' : '折叠审批卡'}
+      aria-label={collapsed ? translate("展开审批卡") : translate("折叠审批卡")}
+      title={collapsed ? translate("展开审批卡") : translate("折叠审批卡")}
       className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
     >
       <ChevronDownIcon
@@ -200,7 +202,7 @@ export function PendingApprovalPanel({
                 <PolicyOctagonIcon size={13} />
               </span>
               <div className="min-w-0 text-[13px] font-medium text-[var(--ink-primary)]">
-                {multiple ? `有 ${headerItems.length} 项操作等待审批` : '需要你的批准'}
+                {multiple ? translate("有 {0} 项操作等待审批", { 0: headerItems.length }) : translate("需要你的批准")}
               </div>
               {collapsed && !multiple && collapsedHint && (
                 <span className="min-w-0 truncate text-[12px] text-[var(--ink-secondary)]" title={collapsedHint}>
@@ -235,20 +237,18 @@ export function PendingApprovalPanel({
                               aria-hidden="true"
                               className="h-1.5 w-1.5 rounded-full"
                               style={{ backgroundColor: 'var(--accent)' }}
-                            />
-                            等待确认
-                          </span>
+                            />{translate("等待确认")}</span>
                           {approval.hostId ? (
                             <button
                               type="button"
                               onClick={() => onOpenHostShell(approval.hostId!)}
                               className="min-w-0 truncate font-mono text-[12px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
                             >
-                              {approval.hostAlias}
+                              {formatHostAlias(approval.hostAlias)}
                             </button>
                           ) : (
                             <span className="min-w-0 truncate font-mono text-[12px] text-[var(--ink-secondary)]">
-                              {approval.hostAlias}
+                              {formatHostAlias(approval.hostAlias)}
                             </span>
                           )}
                         </div>
@@ -303,9 +303,7 @@ export function PendingApprovalPanel({
                 rejectionForm(true)
               ) : (
                 <div className="flex flex-wrap items-center justify-between gap-2">
-                  <p className="text-[11.5px] font-normal text-[var(--ink-secondary)]">
-                    批量批准后将并行执行
-                  </p>
+                  <p className="text-[11.5px] font-normal text-[var(--ink-secondary)]">{translate("批量批准后将并行执行")}</p>
                   <div className="ml-auto flex items-center gap-2">
                     {buttons(headerItems)}
                   </div>

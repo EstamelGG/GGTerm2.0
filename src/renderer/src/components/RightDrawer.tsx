@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   Suspense,
   lazy,
@@ -78,6 +79,7 @@ import { AnchoredConfirmBubble } from './AnchoredConfirmBubble'
 import { TerminalPanel } from './TerminalPanel'
 import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
 import { formatCommandDuration } from '../utils/format-duration'
+import { formatHostAlias } from '../utils/host-alias'
 import {
   countLocalTerminalSessions,
   countVisibleTerminalSessions,
@@ -206,6 +208,7 @@ interface RightDrawerProps {
     faviconUrl?: string,
     ownerSessionKey?: string
   ) => void
+  onUpdateTabTitle: (tabId: string, title: string) => void
   onToggleFullscreen: () => void
   onCollapseDrawer: () => void
   onToggleSubAgentPause: (runId: string) => Promise<SubAgentRun | null>
@@ -220,30 +223,34 @@ interface RightDrawerProps {
   onAddHostToProject?: (hostId: string) => Promise<void> | void
 }
 
-const SESSION_TILES: Array<{
+function createSessionTiles(): Array<{
   kind: Exclude<DrawerTabKind, 'new-tab'>
   title: string
   Icon: typeof TerminalPromptIcon
-}> = [
-  { kind: 'terminal', title: '终端', Icon: TerminalPromptIcon },
-  { kind: 'background-tasks', title: '后台任务', Icon: BackgroundTasksIcon },
-  { kind: 'subagents', title: '子代理', Icon: SubAgentTreeIcon },
-  { kind: 'files', title: '资源目录', Icon: FolderIcon },
-  { kind: 'browser', title: '网页', Icon: GlobeIcon },
-  { kind: 'port-forward', title: '端口转发', Icon: PortForwardIcon },
-  { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon }
-]
+}> {
+  return [
+    { kind: 'terminal', title: translate("终端"), Icon: TerminalPromptIcon },
+    { kind: 'background-tasks', title: translate("后台任务"), Icon: BackgroundTasksIcon },
+    { kind: 'subagents', title: translate("子代理"), Icon: SubAgentTreeIcon },
+    { kind: 'files', title: translate("资源目录"), Icon: FolderIcon },
+    { kind: 'browser', title: translate("网页"), Icon: GlobeIcon },
+    { kind: 'port-forward', title: translate("端口转发"), Icon: PortForwardIcon },
+    { kind: 'metrics', title: translate("性能卡片"), Icon: MetricsPulseIcon }
+  ]
+}
 
-const ASSET_TILES: Array<{
+function createAssetTiles(): Array<{
   kind: Exclude<DrawerTabKind, 'new-tab'>
   title: string
   Icon: typeof TerminalPromptIcon
-}> = [
-  { kind: 'terminal', title: '终端', Icon: TerminalPromptIcon },
-  { kind: 'port-forward', title: '端口转发', Icon: PortForwardIcon },
-  { kind: 'metrics', title: '性能卡片', Icon: MetricsPulseIcon },
-  { kind: 'audit', title: 'Agent 命令记录', Icon: CommandTraceIcon }
-]
+}> {
+  return [
+    { kind: 'terminal', title: translate("终端"), Icon: TerminalPromptIcon },
+    { kind: 'port-forward', title: translate("端口转发"), Icon: PortForwardIcon },
+    { kind: 'metrics', title: translate("性能卡片"), Icon: MetricsPulseIcon },
+    { kind: 'audit', title: translate("Agent 命令记录"), Icon: CommandTraceIcon }
+  ]
+}
 
 const DRAWER_TOOL_ICON_CLASS: Record<Exclude<DrawerTabKind, 'new-tab'>, string> = {
   subagents: 'text-[var(--icon-subagent)]',
@@ -360,6 +367,7 @@ export function RightDrawer({
   onOpenToolInTab,
   onUpdateTabUrl,
   onUpdateTabFavicon,
+  onUpdateTabTitle,
   onToggleFullscreen,
   onCollapseDrawer,
   onToggleSubAgentPause,
@@ -460,7 +468,7 @@ export function RightDrawer({
       const list = await getBridge().listPortForwards()
       setPortForwards(list)
     } catch {
-      setPortForwardsError('读取端口映射失败')
+      setPortForwardsError(translate("读取端口映射失败"))
     } finally {
       setPortForwardsLoading(false)
     }
@@ -514,7 +522,7 @@ export function RightDrawer({
         if (active) setPortForwards(list)
       })
       .catch(() => {
-        if (active) setPortForwardsError('读取端口映射失败')
+        if (active) setPortForwardsError(translate("读取端口映射失败"))
       })
       .finally(() => {
         if (active) setPortForwardsLoading(false)
@@ -537,6 +545,13 @@ export function RightDrawer({
   }, [upsertPortForward])
 
   const activeTab = tabs.find((t) => t.id === activeTabId) ?? tabs[0]
+  const handleTerminalSelectedTitleChange = useCallback(
+    (title: string | null) => {
+      if (!activeTab || activeTab.kind !== 'terminal') return
+      onUpdateTabTitle(activeTab.id, title ?? translate("终端"))
+    },
+    [activeTab, onUpdateTabTitle]
+  )
   const focusedSubAgent = focusedSubAgentId
     ? subAgents.find((run) => run.id === focusedSubAgentId) ?? null
     : null
@@ -754,7 +769,7 @@ export function RightDrawer({
       })
       .then((result) => {
         if (cancelled || seq !== drawerAuditRequestSeqRef.current) return
-        if (!result.ok) throw new Error(result.error || '读取 Agent 命令记录失败')
+        if (!result.ok) throw new Error(result.error || translate("读取 Agent 命令记录失败"))
         drawerAuditLoadedOffsetRef.current = result.entries.length
         setDrawerAuditEntries(result.entries)
         setDrawerAuditTotal(result.total)
@@ -762,7 +777,7 @@ export function RightDrawer({
       })
       .catch((error) => {
         if (cancelled || seq !== drawerAuditRequestSeqRef.current) return
-        setDrawerAuditError(error instanceof Error ? error.message : '读取 Agent 命令记录失败')
+        setDrawerAuditError(error instanceof Error ? error.message : translate("读取 Agent 命令记录失败"))
       })
       .finally(() => {
         if (!cancelled && seq === drawerAuditRequestSeqRef.current) setDrawerAuditLoading(false)
@@ -795,7 +810,7 @@ export function RightDrawer({
         ...(drawerAuditCategory ? { category: drawerAuditCategory } : {})
       })
       if (seq !== drawerAuditRequestSeqRef.current) return
-      if (!result.ok) throw new Error(result.error || '读取 Agent 命令记录失败')
+      if (!result.ok) throw new Error(result.error || translate("读取 Agent 命令记录失败"))
       drawerAuditLoadedOffsetRef.current += result.entries.length
       setDrawerAuditEntries((current) => {
         const existingIds = new Set(current.map((entry) => entry.id))
@@ -805,7 +820,7 @@ export function RightDrawer({
       setDrawerAuditHasMore(drawerAuditLoadedOffsetRef.current < result.total)
     } catch (error) {
       if (seq === drawerAuditRequestSeqRef.current) {
-        setDrawerAuditError(error instanceof Error ? error.message : '读取 Agent 命令记录失败')
+        setDrawerAuditError(error instanceof Error ? error.message : translate("读取 Agent 命令记录失败"))
       }
     } finally {
       if (seq === drawerAuditRequestSeqRef.current) setDrawerAuditLoadingMore(false)
@@ -1055,7 +1070,7 @@ export function RightDrawer({
     try {
       const result = await getBridge().getAuditLogOutput(entry.id)
       if (!result.ok) {
-        throw new Error(result.error ?? '无法读取完整输出')
+        throw new Error(result.error ?? translate("无法读取完整输出"))
       }
       setAuditOutputs((prev) => ({
         ...prev,
@@ -1067,7 +1082,7 @@ export function RightDrawer({
         [entry.id]: {
           key,
           status: 'error',
-          error: error instanceof Error ? error.message : '无法读取完整输出'
+          error: error instanceof Error ? error.message : translate("无法读取完整输出")
         }
       }))
     } finally {
@@ -1148,7 +1163,7 @@ export function RightDrawer({
     mergedDrawerAuditLogs
   ])
 
-  const launcherTiles = contextMode === 'asset' ? ASSET_TILES : SESSION_TILES
+  const launcherTiles = contextMode === 'asset' ? createAssetTiles() : createSessionTiles()
   const portForwardPreferredHostIds =
     contextMode === 'asset'
       ? selectedAssetHost
@@ -1263,7 +1278,7 @@ export function RightDrawer({
 
   return (
     <aside
-      aria-label={contextMode === 'asset' ? '右侧主机观察台' : '右侧会话观察台'}
+      aria-label={contextMode === 'asset' ? translate("右侧主机观察台") : translate("右侧会话观察台")}
       className={`relative flex h-full w-full flex-col border-[var(--border-panel)] bg-[var(--bg-canvas)] ${
         integratedTitleBar && isFullscreen ? '' : 'border-l'
       }`}
@@ -1283,12 +1298,12 @@ export function RightDrawer({
             <button
               type="button"
               onClick={() => onCloseSubAgentConversation?.()}
-              aria-label="返回之前的标签页"
-              title="返回"
+              aria-label={translate("返回之前的标签页")}
+              title={translate("返回")}
               className="app-no-drag inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <ChevronLeftIcon size={13} />
-              <span>返回</span>
+              <span>{translate("返回")}</span>
             </button>
           </div>
         ) : focusedBackgroundTask ? (
@@ -1296,12 +1311,12 @@ export function RightDrawer({
             <button
               type="button"
               onClick={handleCloseBackgroundTask}
-              aria-label="返回后台任务"
-              title="返回后台任务"
+              aria-label={translate("返回后台任务")}
+              title={translate("返回后台任务")}
               className="app-no-drag inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <ChevronLeftIcon size={13} />
-              <span>返回</span>
+              <span>{translate("返回")}</span>
             </button>
           </div>
         ) : (
@@ -1309,7 +1324,7 @@ export function RightDrawer({
           <HoverAutoScroll
             scrollRef={tabsScrollRef}
             role="tablist"
-            aria-label="观察台标签页"
+            aria-label={translate("观察台标签页")}
             onDragOver={(event) => {
               if (!draggingTabId) return
               const scrollEl = tabsScrollRef.current
@@ -1482,7 +1497,7 @@ export function RightDrawer({
                         event.currentTarget
                       )
                     }}
-                    aria-label={`关闭 ${tab.title}`}
+                    aria-label={translate("关闭 {0}", { 0: tab.title })}
                     className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <CloseIcon size={10} />
@@ -1495,8 +1510,8 @@ export function RightDrawer({
           <button
             type="button"
             onClick={onAddNewTab}
-            aria-label="新标签页"
-            title="新标签页"
+            aria-label={translate("新标签页")}
+            title={translate("新标签页")}
             className="app-no-drag inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
           >
             <PlusIcon size={13} />
@@ -1509,19 +1524,19 @@ export function RightDrawer({
             <button
               type="button"
               onClick={onToggleFullscreen}
-              aria-label="退出全屏视图"
-              title="退出全屏视图"
+              aria-label={translate("退出全屏视图")}
+              title={translate("退出全屏视图")}
               className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
               <Minimize2 size={14} strokeWidth={1.9} />
-              <span>退出全屏视图</span>
+              <span>{translate("退出全屏视图")}</span>
             </button>
           ) : (
             <button
               type="button"
               onClick={onToggleFullscreen}
-              aria-label="全屏"
-              title="全屏"
+              aria-label={translate("全屏")}
+              title={translate("全屏")}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <ExpandIcon size={13} />
@@ -1531,8 +1546,8 @@ export function RightDrawer({
             <button
               type="button"
               onClick={onCollapseDrawer}
-              aria-label="收起右侧面板"
-              title="收起"
+              aria-label={translate("收起右侧面板")}
+              title={translate("收起")}
               className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <DrawerToggleIcon size={14} />
@@ -1707,7 +1722,7 @@ export function RightDrawer({
               }}
             >
               <label htmlFor="drawer-quick-search" className="sr-only">
-                {contextMode === 'session' ? '搜索或输入网址' : '搜索'}
+                {contextMode === 'session' ? translate("搜索或输入网址") : translate("搜索")}
               </label>
               <SearchIcon
                 size={14}
@@ -1718,7 +1733,7 @@ export function RightDrawer({
                 type="search"
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={contextMode === 'session' ? '搜索或输入网址' : '搜索'}
+                placeholder={contextMode === 'session' ? translate("搜索或输入网址") : translate("搜索")}
                 className="w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3.5 text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
               />
             </form>
@@ -1730,9 +1745,7 @@ export function RightDrawer({
                 searchResults.hosts.length === 0 &&
                 searchResults.subAgents.length === 0 &&
                 searchResults.audits.length === 0 ? (
-                  <p className="py-4 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                    无匹配结果
-                  </p>
+                  <p className="py-4 text-center text-[13.5px] text-[var(--ink-secondary)]">{translate("无匹配结果")}</p>
                 ) : (
                   <>
                     {searchResults.dirs.map((dir) => (
@@ -1743,7 +1756,7 @@ export function RightDrawer({
                         className="flex w-full items-center justify-between py-2 text-left text-[13.5px]"
                       >
                         <span className="truncate font-mono text-[var(--ink-primary)]">{dir}</span>
-                        <span className="shrink-0 text-[var(--ink-secondary)]">目录</span>
+                        <span className="shrink-0 text-[var(--ink-secondary)]">{translate("目录")}</span>
                       </button>
                     ))}
                     {searchResults.files.map((file) => (
@@ -1754,7 +1767,7 @@ export function RightDrawer({
                         className="flex w-full items-center justify-between py-2 text-left text-[13.5px]"
                       >
                         <span className="truncate font-mono text-[var(--ink-primary)]">{file}</span>
-                        <span className="shrink-0 text-[var(--ink-secondary)]">文件</span>
+                        <span className="shrink-0 text-[var(--ink-secondary)]">{translate("文件")}</span>
                       </button>
                     ))}
                     {searchResults.hosts.map((host) => (
@@ -1786,7 +1799,7 @@ export function RightDrawer({
                           <span className="truncate">{run.title}</span>
                         </span>
                         <span className="shrink-0 text-[var(--ink-secondary)]">
-                          {SUB_AGENT_STATUS_LABELS[run.status]}
+                          {translate(SUB_AGENT_STATUS_LABELS[run.status])}
                         </span>
                       </button>
                     ))}
@@ -1805,7 +1818,7 @@ export function RightDrawer({
                           {audit.command}
                         </div>
                         <div className="text-[12.5px] text-[var(--ink-secondary)]">
-                          {audit.hostAlias} · {audit.summary}
+                          {formatHostAlias(audit.hostAlias)} · {audit.summary}
                         </div>
                       </button>
                     ))}
@@ -1864,7 +1877,6 @@ export function RightDrawer({
         {activeTab?.kind === 'terminal' && (
           <TerminalPanel
             workspaceKey={getTerminalWorkspaceKey(contextMode, activeTab.id)}
-            contextMode={contextMode}
             tab={activeTab}
             isOpen={isOpen}
             hosts={allHosts}
@@ -1889,6 +1901,7 @@ export function RightDrawer({
             onBeforeSideEffect={
               contextMode === 'session' ? onBeforeSideEffect : undefined
             }
+            onSelectedTitleChange={handleTerminalSelectedTitleChange}
           />
         )}
 
@@ -1958,12 +1971,12 @@ export function RightDrawer({
               <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
                 <Select
                   id="audit-host-filter"
-                  ariaLabel="按主机筛选"
+                  ariaLabel={translate("按主机筛选")}
                   value={auditHostFilter}
                   options={[
                     {
                       value: 'all',
-                      label: `全部 (${Math.max(drawerAuditTotal, filteredAudits.length)})`
+                      label: translate("全部 ({0})", { 0: Math.max(drawerAuditTotal, filteredAudits.length) })
                     },
                     ...auditHostOptions.map((host) => ({
                       value: host.id,
@@ -1983,9 +1996,9 @@ export function RightDrawer({
               <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12.5px]">
                 {(
                   [
-                    ['all', '全部'],
-                    ['readonly', '只读'],
-                    ['mutation', '变更']
+                    ['all', translate("全部")],
+                    ['readonly', translate("只读")],
+                    ['mutation', translate("变更")]
                   ] as const
                 ).map(([val, label]) => (
                   <button
@@ -2011,24 +2024,22 @@ export function RightDrawer({
             >
             {drawerAuditError && (
               <div className="mx-3 mt-3 flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-2 text-[12px] text-[var(--status-err-ink)]">
-                <span>读取命令记录失败：{drawerAuditError}</span>
+                <span>{translate("读取命令记录失败：")}{drawerAuditError}</span>
                 <button
                   type="button"
                   onClick={() => setDrawerAuditReloadNonce((value) => value + 1)}
                   className="shrink-0 font-medium"
-                >
-                  重试
-                </button>
+                >{translate("重试")}</button>
               </div>
             )}
             {drawerAuditLoading && filteredAudits.length === 0 ? (
               <div className="flex items-center justify-center gap-2 p-8 text-[13px] text-[var(--ink-secondary)]">
                 <ActivityRingIcon size={11} />
-                <span>正在加载 Agent 命令记录…</span>
+                <span>{translate("正在加载 Agent 命令记录…")}</span>
               </div>
             ) : filteredAudits.length === 0 ? (
               <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
-                {drawerAuditError ? '暂时无法读取 Agent 命令记录' : '暂无 Agent 命令记录'}
+                {drawerAuditError ? translate("暂时无法读取 Agent 命令记录") : translate("暂无 Agent 命令记录")}
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)]">
@@ -2052,7 +2063,7 @@ export function RightDrawer({
                     !isRunning &&
                     hasCurrentOutput &&
                     outputState?.status === 'error'
-                      ? outputState.error ?? '无法读取完整输出'
+                      ? outputState.error ?? translate("无法读取完整输出")
                       : null
                   const displayOutput =
                     fullOutput !== undefined ? fullOutput || entry.outputPreview : entry.outputPreview
@@ -2096,9 +2107,9 @@ export function RightDrawer({
                               </span>
                               <span
                                 className="min-w-0 flex-1 truncate font-mono"
-                                title={entry.hostAlias}
+                                title={formatHostAlias(entry.hostAlias)}
                               >
-                                {entry.hostAlias}
+                                {formatHostAlias(entry.hostAlias)}
                               </span>
                             </div>
                           </div>
@@ -2114,7 +2125,7 @@ export function RightDrawer({
                           </span>
                           {entry.durationMs !== undefined && entry.durationMs > 0 && (
                             <span className="whitespace-nowrap text-[12.5px] tabular-nums text-[var(--ink-secondary)]">
-                              {isBackgroundSession ? '等待 ' : ''}
+                              {isBackgroundSession ? (translate("等待") + " ") : ''}
                               {formatCommandDuration(entry.durationMs)}
                             </span>
                           )}
@@ -2130,7 +2141,7 @@ export function RightDrawer({
                             <button
                               type="button"
                               onClick={() => handleCopyAuditCommand(entry.id, entry.command)}
-                              aria-label="复制命令"
+                              aria-label={translate("复制命令")}
                               className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                             >
                               {copiedAuditId === entry.id ? (
@@ -2143,12 +2154,11 @@ export function RightDrawer({
                           {isLoadingOutput && (
                             <div className="inline-flex items-center gap-1 text-[11.5px] text-[var(--ink-secondary)]">
                               <ActivityRingIcon size={9} />
-                              <span>正在加载完整输出...</span>
+                              <span>{translate("正在加载完整输出...")}</span>
                             </div>
                           )}
                           {outputError && (
-                            <div className="text-[11.5px] text-[var(--status-err-ink)]">
-                              完整输出读取失败：{outputError}
+                            <div className="text-[11.5px] text-[var(--status-err-ink)]">{translate("完整输出读取失败：")}{outputError}
                             </div>
                           )}
                           {displayOutput && (
@@ -2157,14 +2167,12 @@ export function RightDrawer({
                             </pre>
                           )}
                           {isPending && (
-                            <div className="pt-1 text-[12px] text-[var(--status-warn-text)]">
-                              请在输入框上方的审批卡中处理
-                            </div>
+                            <div className="pt-1 text-[12px] text-[var(--status-warn-text)]">{translate("请在输入框上方的审批卡中处理")}</div>
                           )}
                           {isRunning && (
                             <div className="inline-flex items-center gap-1 pt-1 text-[11.5px] text-[var(--ink-secondary)]">
                               <ActivityRingIcon size={9} />
-                              <span>命令正在执行中...</span>
+                              <span>{translate("命令正在执行中...")}</span>
                             </div>
                           )}
                           {backgroundSessionId && (
@@ -2179,7 +2187,7 @@ export function RightDrawer({
                               className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
                             >
                               <TerminalPromptIcon size={11} />
-                              <span>在终端查看</span>
+                              <span>{translate("在终端查看")}</span>
                             </button>
                           )}
                         </div>
@@ -2200,11 +2208,11 @@ export function RightDrawer({
                   {drawerAuditLoadingMore && <ActivityRingIcon size={9} />}
                   <span>
                     {drawerAuditLoadingMore
-                      ? '正在加载…'
-                      : `加载更多（已加载 ${filteredAudits.length} / 共 ${Math.max(
+                      ? translate("正在加载…")
+                      : translate("加载更多（已加载 {0} / 共 {1} 条）", { 0: filteredAudits.length, 1: Math.max(
                           drawerAuditTotal,
                           filteredAudits.length
-                        )} 条）`}
+                        ) })}
                   </span>
                 </button>
               </div>
@@ -2265,11 +2273,11 @@ export function RightDrawer({
         anchor={pendingLocalShellClose?.anchor ?? null}
         title={
           pendingLocalShellClose?.localShellCount === 1
-            ? '关闭本地终端？'
-            : `关闭 ${pendingLocalShellClose?.localShellCount ?? 0} 个本地终端？`
+            ? translate("关闭本地终端？")
+            : translate("关闭 {0} 个本地终端？", { 0: pendingLocalShellClose?.localShellCount ?? 0 })
         }
-        description="关闭后将终止正在运行的本地终端会话，其中未完成的命令可能会被中断。"
-        confirmLabel="关闭终端"
+        description={translate("关闭后将终止正在运行的本地终端会话，其中未完成的命令可能会被中断。")}
+        confirmLabel={translate("关闭终端")}
         onCancel={() => setPendingLocalShellClose(null)}
         onConfirm={confirmLocalShellClose}
       />
@@ -2280,11 +2288,11 @@ export function RightDrawer({
         }
         title={
           pendingLocalShellClose?.localShellCount === 1
-            ? '关闭本地终端？'
-            : `关闭 ${pendingLocalShellClose?.localShellCount ?? 0} 个本地终端？`
+            ? translate("关闭本地终端？")
+            : translate("关闭 {0} 个本地终端？", { 0: pendingLocalShellClose?.localShellCount ?? 0 })
         }
-        description="关闭后将终止正在运行的本地终端会话，其中未完成的命令可能会被中断。"
-        confirmLabel="关闭终端"
+        description={translate("关闭后将终止正在运行的本地终端会话，其中未完成的命令可能会被中断。")}
+        confirmLabel={translate("关闭终端")}
         tone="danger"
         onCancel={() => setPendingLocalShellClose(null)}
         onConfirm={confirmLocalShellClose}

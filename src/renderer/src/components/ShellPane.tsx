@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useI18n } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import {
   getHostAccounts,
@@ -96,6 +98,7 @@ export function ShellPane({
   onBeforeRemoteConnect,
   onSelectHost
 }: ShellPaneProps) {
+  const { language } = useI18n()
   const cachedSnapshot = useMemo(() => getShellPaneSnapshot(paneKey), [paneKey])
   const rememberedStatus: ShellPaneStatus =
     cachedSnapshot?.status === 'connecting'
@@ -141,7 +144,7 @@ export function ShellPane({
       activeHost
         ? buildShellRouteOptions(activeHost, allHosts, hosts, defaultRouteId)
         : [],
-    [activeHost, allHosts, hosts, defaultRouteId]
+    [activeHost, allHosts, hosts, defaultRouteId, language]
   )
 
   const [selectedAccountId, setSelectedAccountId] = useState<string>(
@@ -567,7 +570,7 @@ export function ShellPane({
         if (!result.ok || !result.sessionId) {
           connectionProgressRef.current?.clear(attemptId)
           setConnectionNotice(null)
-          const message = result.error ?? '无法启动终端会话'
+          const message = result.error ?? translate("无法启动终端会话")
           setNetworkRelatedFailure(
             mode === 'remote' && isNetworkRelatedShellFailure(result.failure)
           )
@@ -599,7 +602,7 @@ export function ShellPane({
         connectionProgressRef.current?.clear(attemptId)
         setConnectionNotice(null)
         if (cancelled || generation !== connectGenerationRef.current) return
-        const message = error instanceof Error ? error.message : '无法启动终端会话'
+        const message = error instanceof Error ? error.message : translate("无法启动终端会话")
         setNetworkRelatedFailure(false)
         setSessionStatus('error')
         setSessionError(message)
@@ -681,7 +684,7 @@ export function ShellPane({
           const { ok, output, closed, error } = await entry.pendingRead.result
           if (!active()) return
           entry.pendingRead = undefined
-          if (!ok) throw new Error(error ?? '读取终端输出失败')
+          if (!ok) throw new Error(error ?? translate("读取终端输出失败"))
           if (output) {
             await new Promise<void>((resolve) => entry.term.write(output, resolve))
           }
@@ -696,7 +699,7 @@ export function ShellPane({
       } catch (error) {
         if (!active()) return
         entry.pendingRead = undefined
-        const message = error instanceof Error ? error.message : '读取终端输出失败'
+        const message = error instanceof Error ? error.message : translate("读取终端输出失败")
         sessionIdRef.current = null
         setSessionId(null)
         setNetworkRelatedFailure(true)
@@ -750,21 +753,21 @@ export function ShellPane({
     mode === 'remote' && activeHost && activeRoute
       ? describeShellRouteDetail(activeRoute, allHosts.length > 0 ? allHosts : hosts)
       : ''
-  const routeKindLabel = activeRoute?.kind === 'jump' ? '跳板' : '直连'
+  const routeKindLabel = activeRoute?.kind === 'jump' ? translate("跳板") : translate("直连")
   const latencyLabel =
     sessionStatus === 'connected'
       ? shellLatencyMs !== null
-        ? `延时 ${shellLatencyMs} ms`
+        ? translate("延时 {0} ms", { 0: shellLatencyMs })
         : shellLatencyUnavailable
-          ? '延时 —'
-          : '测量中…'
+          ? translate("延时 —")
+          : translate("测量中…")
       : sessionStatus === 'connecting'
-        ? '连接中…'
+        ? translate("连接中…")
         : sessionStatus === 'error'
-          ? '连接失败'
+          ? translate("连接失败")
           : sessionStatus === 'closed'
-            ? '已断开'
-            : '未连接'
+            ? translate("已断开")
+            : translate("未连接")
   const latencyDotClass =
     sessionStatus === 'connected'
       ? shellLatencyMs !== null
@@ -784,7 +787,7 @@ export function ShellPane({
       {mode === 'remote' && activeHost && activeRoute && (
         <div
           role="group"
-          aria-label="远程 Shell 连接信息"
+          aria-label={translate("远程 Shell 连接信息")}
           className="flex h-7 shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] bg-[var(--bg-elevated)] px-3 text-[11.5px]"
         >
           <div className="flex min-w-0 items-center gap-1.5">
@@ -837,43 +840,33 @@ export function ShellPane({
                     </span>
                     <p className="mt-3 max-w-full break-words text-[13px] font-medium leading-relaxed text-[var(--ink-primary)]">
                       {connectionNotice ??
-                        (mode === 'remote' ? '正在连接远程终端…' : '正在启动本地终端…')}
+                        (mode === 'remote' ? translate("正在连接远程终端…") : translate("正在启动本地终端…"))}
                     </p>
-                    <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">
-                      正在建立终端会话，请稍候
-                    </p>
+                    <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">{translate("正在建立终端会话，请稍候")}</p>
                     <button
                       type="button"
                       onClick={handleCancelConnection}
                       className="mt-4 h-8 rounded-lg bg-[var(--bg-subtle)] px-3.5 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-                    >
-                      取消连接
-                    </button>
+                    >{translate("取消连接")}</button>
                   </>
                 ) : sessionStatus === 'error' ? (
                   <>
                     <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--status-err-bg)] text-[var(--status-err-ink)]">
                       <AlertCircleIcon size={18} />
                     </span>
-                    <h2 className="mt-3 text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                      连接失败
-                    </h2>
+                    <h2 className="mt-3 text-[13.5px] font-semibold text-[var(--ink-primary)]">{translate("连接失败")}</h2>
                     <p className="mt-1.5 max-h-28 w-full select-text overflow-y-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-subtle)] px-3 py-2 text-left text-[12px] leading-relaxed text-[var(--status-err-ink)]">
-                      {sessionError ?? '无法建立终端连接'}
+                      {sessionError ?? translate("无法建立终端连接")}
                     </p>
                     {!networkRelatedFailure && (
-                      <p className="mt-3 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                        请先检查账号、密钥或连接配置，再手动重新连接。
-                      </p>
+                      <p className="mt-3 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("请先检查账号、密钥或连接配置，再手动重新连接。")}</p>
                     )}
                     <button
                       type="button"
                       onClick={handleReconnect}
                       className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
                     >
-                      <RefreshIcon size={11} />
-                      重新连接
-                    </button>
+                      <RefreshIcon size={11} />{translate("重新连接")}</button>
                   </>
                 ) : (
                   <>
@@ -881,23 +874,21 @@ export function ShellPane({
                       <TerminalPromptIcon size={18} />
                     </span>
                     <h2 className="mt-3 text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                      {connectionStoppedByUser ? '连接已取消' : '会话已断开'}
+                      {connectionStoppedByUser ? translate("连接已取消") : translate("会话已断开")}
                     </h2>
                     <p className="mt-1.5 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
                       {connectionStoppedByUser
-                        ? '连接尝试已取消，可以随时重新连接。'
+                        ? translate("连接尝试已取消，可以随时重新连接。")
                         : networkRelatedFailure
-                          ? '终端会话已断开，可以重新连接继续使用。'
-                          : '终端会话已由你关闭，当前保持断开状态。'}
+                          ? translate("终端会话已断开，可以重新连接继续使用。")
+                          : translate("终端会话已由你关闭，当前保持断开状态。")}
                     </p>
                     <button
                       type="button"
                       onClick={handleReconnect}
                       className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
                     >
-                      <RefreshIcon size={11} />
-                      重新连接
-                    </button>
+                      <RefreshIcon size={11} />{translate("重新连接")}</button>
                   </>
                 )}
               </div>
@@ -905,9 +896,7 @@ export function ShellPane({
           )}
         </div>
       ) : (
-        <div className="min-h-0 flex-1 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--term-muted)]">
-          浏览器预览模式不支持启动真实终端，请在 Electron 桌面端使用。
-        </div>
+        <div className="min-h-0 flex-1 px-3 py-2.5 font-mono text-[13px] leading-relaxed text-[var(--term-muted)]">{translate("浏览器预览模式不支持启动真实终端，请在 Electron 桌面端使用。")}</div>
       )}
     </div>
   )

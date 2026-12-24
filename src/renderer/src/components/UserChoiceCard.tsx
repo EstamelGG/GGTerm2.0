@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useId, useState, type FormEvent } from 'react'
 import type {
   UserChoiceResponsePayload,
@@ -30,7 +31,7 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
   const [customText, setCustomText] = useState('')
   const pending = part.status === 'pending'
   const answered = part.status === 'answered'
-  const otherLabel = part.otherLabel?.trim() || '其他'
+  const otherLabel = part.otherLabel?.trim() || translate("其他")
 
   useEffect(() => {
     if (!pending) {
@@ -53,11 +54,11 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
       const result = await onRespond(payload)
       if (!result.accepted) {
         setBusy(null)
-        setError(result.error?.trim() || '提交失败，请重试。')
+        setError(result.error?.trim() || translate("提交失败，请重试。"))
       }
     } catch {
       setBusy(null)
-      setError('提交失败，请重试。')
+      setError(translate("提交失败，请重试。"))
     }
   }
 
@@ -112,14 +113,12 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
                 className="mt-[2px] shrink-0 text-[var(--status-ok-dot)]"
               />
               <span className="min-w-0 break-words">
-                {part.isCustom ? `${otherLabel}：` : ''}
+                {part.isCustom ? translate("{0}：", { 0: otherLabel }) : ''}
                 {part.answer}
               </span>
             </div>
           ) : part.status === 'cancelled' ? (
-            <div className="mt-1.5 text-[12px] text-[var(--ink-secondary)]">
-              未作选择，已失效
-            </div>
+            <div className="mt-1.5 text-[12px] text-[var(--ink-secondary)]">{translate("未作选择，已失效")}</div>
           ) : (
             <div
               role="group"
@@ -158,9 +157,7 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
                           </span>
                         )}
                         {option.recommended && (
-                          <span className="shrink-0 rounded-full bg-[var(--accent-soft-bg)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--accent-soft-ink)]">
-                            推荐
-                          </span>
+                          <span className="shrink-0 rounded-full bg-[var(--accent-soft-bg)] px-1.5 py-0.5 text-[10px] font-medium leading-none text-[var(--accent-soft-ink)]">{translate("推荐")}</span>
                         )}
                       </span>
                     </button>
@@ -189,14 +186,14 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
                       setCustomText(event.target.value)
                       if (error) setError(null)
                     }}
-                    placeholder="输入答案…"
+                    placeholder={translate("输入答案…")}
                     className="min-w-0 flex-1 bg-transparent py-1 text-[12.5px] leading-5 text-[var(--ink-primary)] outline-none placeholder:text-[var(--ink-secondary)]/65 disabled:opacity-60"
                   />
                   <button
                     type="submit"
                     disabled={Boolean(busy) || customText.trim().length === 0}
-                    aria-label={`提交${otherLabel}答案`}
-                    title={`提交${otherLabel}答案`}
+                    aria-label={translate("提交{0}答案", { 0: otherLabel })}
+                    title={translate("提交{0}答案", { 0: otherLabel })}
                     className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md bg-[var(--btn-solid-bg)] text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-not-allowed disabled:opacity-35"
                   >
                     {busy === 'custom' ? (

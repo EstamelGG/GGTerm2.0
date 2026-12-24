@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
 import type { CreatePortForwardInput, PortForwardCreateResult } from '@shared/ipc'
 import { getDefaultHostAddress } from '@shared/host-utils'
@@ -23,22 +24,24 @@ interface PortForwardCreateModalProps {
 const FIELD_CLASS =
   'h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] outline-none transition-colors placeholder:text-[var(--ink-secondary)]/65 focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15'
 
-const MODE_OPTIONS: Array<{
+function createModeOptions(): Array<{
   value: PortForwardDirection
   label: string
   hint: string
-}> = [
-  {
-    value: 'local',
-    label: '本地 → 远程',
-    hint: '本机监听，转发到远端'
-  },
-  {
-    value: 'remote',
-    label: '远程 → 本地',
-    hint: '主机监听，回连到本机'
-  }
-]
+}> {
+  return [
+    {
+      value: 'local',
+      label: translate("本地 → 远程"),
+      hint: translate("本机监听，转发到远端")
+    },
+    {
+      value: 'remote',
+      label: translate("远程 → 本地"),
+      hint: translate("主机监听，回连到本机")
+    }
+  ]
+}
 
 function onlyDigits(value: string): string {
   return value.replace(/[^\d]/g, '').slice(0, 5)
@@ -133,28 +136,28 @@ export function PortForwardCreateModal({
   const targetPortInvalid = !isValidPortText(targetPort)
   const previewBind = formatPortForwardEndpoint(
     bindAddress.trim() || DEFAULT_PORT_FORWARD_BIND_ADDRESS,
-    bindPort.trim() || '端口'
+    bindPort.trim() || translate("端口")
   )
   const previewTarget = formatPortForwardEndpoint(
-    targetHost.trim() || '目标地址',
-    targetPort.trim() || '端口'
+    targetHost.trim() || translate("目标地址"),
+    targetPort.trim() || translate("端口")
   )
   const preview =
     direction === 'local'
-      ? `本机 ${previewBind} → ${selectedHost?.alias ?? 'SSH 主机'} → ${previewTarget}`
-      : `${selectedHost?.alias ?? 'SSH 主机'} ${previewBind} → 本机 ${previewTarget}`
+      ? translate("本机 {0} → {1} → {2}", { 0: previewBind, 1: selectedHost?.alias ?? translate("SSH 主机"), 2: previewTarget })
+      : translate("{0} {1} → 本机 {2}", { 0: selectedHost?.alias ?? translate("SSH 主机"), 1: previewBind, 2: previewTarget })
 
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (submitting) return
     setFormError(null)
     if (!selectedHostId) {
-      setFormError('请选择 SSH 主机')
+      setFormError(translate("请选择 SSH 主机"))
       return
     }
     if (!bindAddress.trim()) {
       setFormError(
-        direction === 'local' ? '请填写本机监听地址' : '请填写主机监听地址'
+        direction === 'local' ? translate("请填写本机监听地址") : translate("请填写主机监听地址")
       )
       return
     }
@@ -174,12 +177,12 @@ export function PortForwardCreateModal({
     try {
       const result = await onCreate(normalized.value)
       if (!result.ok) {
-        setFormError(result.error ?? '创建端口映射失败')
+        setFormError(result.error ?? translate("创建端口映射失败"))
         return
       }
       onClose()
     } catch {
-      setFormError('创建端口映射失败')
+      setFormError(translate("创建端口映射失败"))
     } finally {
       setSubmitting(false)
     }
@@ -203,19 +206,15 @@ export function PortForwardCreateModal({
               <h2
                 id={titleId}
                 className="text-[15px] font-semibold leading-snug text-[var(--ink-primary)]"
-              >
-                添加转发规则
-              </h2>
-              <p className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">
-                通过 SSH 主机建立 TCP 端口映射
-              </p>
+              >{translate("添加转发规则")}</h2>
+              <p className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">{translate("通过 SSH 主机建立 TCP 端口映射")}</p>
             </div>
           </div>
           <button
             type="button"
             onClick={onClose}
             disabled={submitting}
-            aria-label="关闭添加转发规则弹窗"
+            aria-label={translate("关闭添加转发规则弹窗")}
             className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
           >
             <CloseIcon size={14} />
@@ -228,16 +227,14 @@ export function PortForwardCreateModal({
               <label
                 htmlFor={hostFieldId}
                 className="mb-1.5 block text-[11.5px] font-medium text-[var(--ink-secondary)]"
-              >
-                SSH 主机
-                <RequiredMark />
+              >{translate("SSH 主机")}<RequiredMark />
               </label>
               <Select
                 id={hostFieldId}
-                ariaLabel="选择端口转发主机"
+                ariaLabel={translate("选择端口转发主机")}
                 value={selectedHostId}
                 options={hostOptions}
-                placeholder="选择主机"
+                placeholder={translate("选择主机")}
                 onChange={setHostId}
                 size="sm"
                 variant="elevated"
@@ -250,15 +247,13 @@ export function PortForwardCreateModal({
             </div>
 
             <div>
-              <div className="mb-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)]">
-                映射方向
-              </div>
+              <div className="mb-1.5 text-[11.5px] font-medium text-[var(--ink-secondary)]">{translate("映射方向")}</div>
               <div
                 role="group"
-                aria-label="映射方向"
+                aria-label={translate("映射方向")}
                 className="grid grid-cols-2 gap-1 rounded-xl bg-[var(--bg-subtle)] p-1"
               >
-                {MODE_OPTIONS.map((option) => {
+                {createModeOptions().map((option) => {
                   const selected = direction === option.value
                   return (
                     <button
@@ -287,7 +282,7 @@ export function PortForwardCreateModal({
                 htmlFor={bindAddressId}
                 className="mb-1 block text-[11.5px] font-medium text-[var(--ink-secondary)]"
               >
-                {direction === 'local' ? '本机监听地址' : '主机监听地址（远端）'}
+                {direction === 'local' ? translate("本机监听地址") : translate("主机监听地址（远端）")}
                 <RequiredMark />
               </label>
               <div className="grid grid-cols-[minmax(0,1fr)_92px] gap-2">
@@ -306,10 +301,10 @@ export function PortForwardCreateModal({
                 <input
                   type="text"
                   inputMode="numeric"
-                  aria-label="监听端口"
+                  aria-label={translate("监听端口")}
                   value={bindPort}
                   onChange={(event) => setBindPort(onlyDigits(event.target.value))}
-                  placeholder="端口"
+                  placeholder={translate("端口")}
                   aria-required="true"
                   aria-invalid={bindPortInvalid || undefined}
                   className={`${FIELD_CLASS} ${bindPortInvalid ? 'field-invalid' : ''}`}
@@ -321,8 +316,8 @@ export function PortForwardCreateModal({
               <span className="h-px flex-1 bg-[var(--border-hairline)]" />
               <span className="max-w-[55%] truncate">
                 {direction === 'local'
-                  ? `${selectedHost?.alias ?? 'SSH 主机'} 转发`
-                  : `${selectedHost?.alias ?? 'SSH 主机'} 回连本机`}
+                  ? translate("{0} 转发", { 0: selectedHost?.alias ?? translate("SSH 主机") })
+                  : translate("{0} 回连本机", { 0: selectedHost?.alias ?? translate("SSH 主机") })}
               </span>
               <span className="h-px flex-1 bg-[var(--border-hairline)]" />
             </div>
@@ -332,7 +327,7 @@ export function PortForwardCreateModal({
                 htmlFor={targetHostId}
                 className="mb-1 block text-[11.5px] font-medium text-[var(--ink-secondary)]"
               >
-                {direction === 'local' ? '目标地址（由 SSH 主机访问）' : '本机目标地址'}
+                {direction === 'local' ? translate("目标地址（由 SSH 主机访问）") : translate("本机目标地址")}
                 <RequiredMark />
               </label>
               <div className="grid grid-cols-[minmax(0,1fr)_92px] gap-2">
@@ -351,10 +346,10 @@ export function PortForwardCreateModal({
                 <input
                   type="text"
                   inputMode="numeric"
-                  aria-label="目标端口"
+                  aria-label={translate("目标端口")}
                   value={targetPort}
                   onChange={(event) => setTargetPort(onlyDigits(event.target.value))}
-                  placeholder="端口"
+                  placeholder={translate("端口")}
                   aria-required="true"
                   aria-invalid={targetPortInvalid || undefined}
                   className={`${FIELD_CLASS} ${targetPortInvalid ? 'field-invalid' : ''}`}
@@ -382,16 +377,14 @@ export function PortForwardCreateModal({
               onClick={onClose}
               disabled={submitting}
               className="inline-flex h-8 items-center justify-center rounded-lg px-3 text-[12.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-45"
-            >
-              取消
-            </button>
+            >{translate("取消")}</button>
             <button
               type="submit"
               disabled={submitting || !selectedHostId}
               className="inline-flex h-8 items-center justify-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-not-allowed disabled:opacity-45"
             >
               {submitting && <ActivityRingIcon size={12} />}
-              {submitting ? '添加中…' : '添加并启用'}
+              {submitting ? translate("添加中…") : translate("添加并启用")}
             </button>
           </div>
         </form>

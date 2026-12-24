@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useLocaleSubscription } from '../i18n'
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type {
@@ -98,11 +100,17 @@ const GROUP_TONE_CLASSES: Record<TopologyGroupTone, string> = {
     'border-[var(--remote-link-border)] bg-[var(--remote-link-bg)] text-[var(--remote-link-ink)]'
 }
 
-const STATUS_LABELS: Record<Exclude<TopologyStatus, 'neutral'>, string> = {
-  active: '使用中',
-  success: '正常',
-  warning: '警告',
-  error: '异常'
+function getTopologyStatusLabel(status: Exclude<TopologyStatus, 'neutral'>): string {
+  switch (status) {
+    case 'active':
+      return translate("使用中")
+    case 'success':
+      return translate("正常")
+    case 'warning':
+      return translate("警告")
+    case 'error':
+      return translate("异常")
+  }
 }
 
 const STATUS_ORDER: TopologyStatus[] = [
@@ -134,6 +142,7 @@ function TopologyDiagramComponent({
   displayMode?: 'inline' | 'modal'
   scale?: number
 }) {
+  useLocaleSubscription()
   const isModal = displayMode === 'modal'
   const markerUid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
   const [fullscreen, setFullscreen] = useState(false)
@@ -276,7 +285,7 @@ function TopologyDiagramComponent({
   return (
     <>
       <section
-        aria-label={part.title ? `拓扑图：${part.title}` : '拓扑图'}
+        aria-label={part.title ? translate("拓扑图：{0}", { 0: part.title }) : translate("拓扑图")}
         className={
           isModal
             ? 'bg-[var(--bg-canvas)]'
@@ -291,11 +300,10 @@ function TopologyDiagramComponent({
             <div className="min-w-0 flex-1">
               <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                 <h3 className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
-                  {part.title || '拓扑图'}
+                  {part.title || translate("拓扑图")}
                 </h3>
                 <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                  {part.nodes.length} 节点 · {part.edges.length} 连接
-                </span>
+                  {translate("{0} 节点 · {1} 连接", { 0: part.nodes.length, 1: part.edges.length })}</span>
               </div>
               {part.caption && (
                 <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
@@ -306,8 +314,8 @@ function TopologyDiagramComponent({
             <button
               type="button"
               onClick={openFullscreen}
-              aria-label="全屏查看拓扑图"
-              title="全屏查看"
+              aria-label={translate("全屏查看拓扑图")}
+              title={translate("全屏查看")}
               className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <ExpandIcon size={13} />
@@ -475,7 +483,7 @@ function TopologyDiagramComponent({
                       node.label,
                       node.detail,
                       status !== 'neutral'
-                        ? STATUS_LABELS[status as Exclude<TopologyStatus, 'neutral'>]
+                        ? getTopologyStatusLabel(status as Exclude<TopologyStatus, 'neutral'>)
                         : ''
                     ]
                       .filter(Boolean)
@@ -524,9 +532,7 @@ function TopologyDiagramComponent({
           <footer className="border-t border-[var(--border-hairline)] px-3.5 py-2.5">
           {edgeNotes.length > 0 && (
             <div>
-              <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">
-                链路说明
-              </div>
+              <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">{translate("链路说明")}</div>
               <div className="space-y-1.5">
                 {edgeNotes.map(({ edge, index, sourceLabel, targetLabel, label }) => {
                   const status = edge.status ?? 'neutral'
@@ -574,7 +580,7 @@ function TopologyDiagramComponent({
                     aria-hidden="true"
                     className={`h-1.5 w-1.5 rounded-full ${STATUS_DOT_CLASSES[status]}`}
                   />
-                  {STATUS_LABELS[status as Exclude<TopologyStatus, 'neutral'>]}
+                  {getTopologyStatusLabel(status as Exclude<TopologyStatus, 'neutral'>)}
                 </span>
               ))}
             </div>
@@ -593,7 +599,7 @@ function TopologyDiagramComponent({
             style={fullscreenHost ? undefined : { zIndex: overlayZIndex ?? undefined }}
             role="dialog"
             aria-modal="true"
-            aria-label={part.title ? `全屏查看拓扑图：${part.title}` : '全屏查看拓扑图'}
+            aria-label={part.title ? translate("全屏查看拓扑图：{0}", { 0: part.title }) : translate("全屏查看拓扑图")}
           >
             <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3">
               <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
@@ -603,11 +609,10 @@ function TopologyDiagramComponent({
                 <div className="min-w-0">
                   <div className="flex min-w-0 items-center gap-1.5">
                     <h2 className="truncate text-[15px] font-semibold text-[var(--ink-primary)]">
-                      {part.title || '拓扑图'}
+                      {part.title || translate("拓扑图")}
                     </h2>
                     <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                      {part.nodes.length} 节点 · {part.edges.length} 连接
-                    </span>
+                      {translate("{0} 节点 · {1} 连接", { 0: part.nodes.length, 1: part.edges.length })}</span>
                   </div>
                   {part.caption && (
                     <p className="mt-0.5 truncate text-[12px] text-[var(--ink-secondary)]">
@@ -623,8 +628,8 @@ function TopologyDiagramComponent({
                     setFullscreenZoom((value) => Math.max(0.5, Math.round((value - 0.25) * 100) / 100))
                   }
                   disabled={fullscreenZoom <= 0.5}
-                  aria-label="缩小拓扑图"
-                  title="缩小"
+                  aria-label={translate("缩小拓扑图")}
+                  title={translate("缩小")}
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-35"
                 >
                   −
@@ -632,8 +637,8 @@ function TopologyDiagramComponent({
                 <button
                   type="button"
                   onClick={() => setFullscreenZoom(1)}
-                  aria-label="重置缩放"
-                  title="重置缩放"
+                  aria-label={translate("重置缩放")}
+                  title={translate("重置缩放")}
                   className="inline-flex h-8 min-w-12 items-center justify-center rounded-lg px-2 font-mono text-[11.5px] tabular-nums text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   {Math.round(fullscreenZoom * 100)}%
@@ -644,8 +649,8 @@ function TopologyDiagramComponent({
                     setFullscreenZoom((value) => Math.min(2.5, Math.round((value + 0.25) * 100) / 100))
                   }
                   disabled={fullscreenZoom >= 2.5}
-                  aria-label="放大拓扑图"
-                  title="放大"
+                  aria-label={translate("放大拓扑图")}
+                  title={translate("放大")}
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-35"
                 >
                   +
@@ -657,8 +662,8 @@ function TopologyDiagramComponent({
                 <button
                   type="button"
                   onClick={closeFullscreen}
-                  aria-label="关闭全屏拓扑图"
-                  title="关闭全屏 (Esc)"
+                  aria-label={translate("关闭全屏拓扑图")}
+                  title={translate("关闭全屏 (Esc)")}
                   className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <CloseIcon size={15} />

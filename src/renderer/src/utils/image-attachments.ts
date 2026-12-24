@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import type { ImageAttachmentInput } from '@shared/types'
 
 export const MAX_IMAGE_ATTACHMENTS = 6
@@ -25,11 +26,11 @@ const MIME_BY_EXTENSION: Record<string, string> = {
 function readAsDataUrl(blob: Blob): Promise<string> {
   return new Promise((resolve, reject) => {
     const reader = new FileReader()
-    reader.onerror = () => reject(new Error('图片读取失败'))
+    reader.onerror = () => reject(new Error(translate("图片读取失败")))
     reader.onload = () =>
       typeof reader.result === 'string'
         ? resolve(reader.result)
-        : reject(new Error('图片读取失败'))
+        : reject(new Error(translate("图片读取失败")))
     reader.readAsDataURL(blob)
   })
 }
@@ -38,7 +39,7 @@ function loadImage(src: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image()
     image.onload = () => resolve(image)
-    image.onerror = () => reject(new Error('图片解析失败'))
+    image.onerror = () => reject(new Error(translate("图片解析失败")))
     image.src = src
   })
 }
@@ -50,7 +51,7 @@ function canvasToBlob(
 ): Promise<Blob> {
   return new Promise((resolve, reject) => {
     canvas.toBlob(
-      (blob) => (blob ? resolve(blob) : reject(new Error('图片处理失败'))),
+      (blob) => (blob ? resolve(blob) : reject(new Error(translate("图片处理失败")))),
       mediaType,
       quality
     )
@@ -65,11 +66,11 @@ function getMediaType(file: File): string | null {
 }
 
 export async function fileToImageAttachment(file: File): Promise<ImageAttachmentInput> {
-  if (file.size <= 0) throw new Error('图片为空')
-  if (file.size > MAX_SOURCE_BYTES) throw new Error('单张图片不能超过 15MB')
+  if (file.size <= 0) throw new Error(translate("图片为空"))
+  if (file.size > MAX_SOURCE_BYTES) throw new Error(translate("单张图片不能超过 15MB"))
 
   const mediaType = getMediaType(file)
-  if (!mediaType) throw new Error('仅支持 PNG、JPEG、WebP、GIF 或 BMP 图片')
+  if (!mediaType) throw new Error(translate("仅支持 PNG、JPEG、WebP、GIF 或 BMP 图片"))
 
   let dataUrl = await readAsDataUrl(file)
   const image = await loadImage(dataUrl)
@@ -99,12 +100,12 @@ export async function fileToImageAttachment(file: File): Promise<ImageAttachment
   }
 
   const commaIndex = dataUrl.indexOf(',')
-  if (commaIndex < 0) throw new Error('图片读取失败')
+  if (commaIndex < 0) throw new Error(translate("图片读取失败"))
   const data = dataUrl.slice(commaIndex + 1)
-  if (!data) throw new Error('图片读取失败')
+  if (!data) throw new Error(translate("图片读取失败"))
   return {
     data,
     mediaType: outputMediaType,
-    name: file.name.trim() || '粘贴的图片'
+    name: file.name.trim() || translate("粘贴的图片")
   }
 }

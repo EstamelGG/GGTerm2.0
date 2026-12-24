@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import type {
   ChartColorTone,
   ChartKind,
@@ -130,7 +131,7 @@ export function normalizeChartDraft(input: ChartDraftInput): NormalizeChartResul
   if (!kind) {
     return {
       ok: false,
-      error: `不支持的图表类型：${input.kind ?? ''}。可用类型：${CHART_KINDS.join('、')}`
+      error: translate("不支持的图表类型：{0}。可用类型：{1}", { 0: input.kind ?? '', 1: CHART_KINDS.join(translate("、")) })
     }
   }
 
@@ -143,56 +144,56 @@ export function normalizeChartDraft(input: ChartDraftInput): NormalizeChartResul
 
   if (kind === 'pie' || kind === 'doughnut') {
     if (!Array.isArray(input.slices) || input.slices.length === 0) {
-      return { ok: false, error: '饼图/环形图需要提供非空的 slices 数据' }
+      return { ok: false, error: translate("饼图/环形图需要提供非空的 slices 数据") }
     }
     if (input.slices.length > MAX_CHART_SLICES) {
-      return { ok: false, error: `饼图最多支持 ${MAX_CHART_SLICES} 个分片` }
+      return { ok: false, error: translate("饼图最多支持 {0} 个分片", { 0: MAX_CHART_SLICES }) }
     }
     const slices: ChartSlice[] = []
     for (let index = 0; index < input.slices.length; index += 1) {
       const item = input.slices[index]!
       if (!isFiniteNumber(item.value)) {
-        return { ok: false, error: `第 ${index + 1} 个分片的 value 必须是有限数字` }
+        return { ok: false, error: translate("第 {0} 个分片的 value 必须是有限数字", { 0: index + 1 }) }
       }
       if (item.value < 0) {
-        return { ok: false, error: '饼图数据不能包含负数' }
+        return { ok: false, error: translate("饼图数据不能包含负数") }
       }
       if (item.value === 0) continue
-      const label = clipText(item.label, 40) ?? `分片 ${index + 1}`
+      const label = clipText(item.label, 40) ?? translate("分片 {0}", { 0: index + 1 })
       const tone = oneOf(item.tone, CHART_TONES)
       slices.push({ label, value: item.value, ...(tone ? { tone } : {}) })
     }
     if (slices.length === 0) {
-      return { ok: false, error: '饼图至少需要一个大于 0 的数据项' }
+      return { ok: false, error: translate("饼图至少需要一个大于 0 的数据项") }
     }
     return { ok: true, value: { ...meta, kind, slices } }
   }
 
   if (!Array.isArray(input.categories) || input.categories.length === 0) {
-    return { ok: false, error: '折线图/面积图/柱状图需要提供非空的 categories' }
+    return { ok: false, error: translate("折线图/面积图/柱状图需要提供非空的 categories") }
   }
   const maxCategories =
     kind === 'bar' ? MAX_CHART_BAR_CATEGORIES : MAX_CHART_CATEGORIES
   if (input.categories.length > maxCategories) {
-    return { ok: false, error: `当前图表最多支持 ${maxCategories} 个分类/数据点` }
+    return { ok: false, error: translate("当前图表最多支持 {0} 个分类/数据点", { 0: maxCategories }) }
   }
   const categories: string[] = []
   for (let index = 0; index < input.categories.length; index += 1) {
     const label = clipText(input.categories[index], 40)
     if (!label) {
-      return { ok: false, error: `第 ${index + 1} 个分类标签不能为空` }
+      return { ok: false, error: translate("第 {0} 个分类标签不能为空", { 0: index + 1 }) }
     }
     categories.push(label)
   }
 
   if (!Array.isArray(input.series) || input.series.length === 0) {
-    return { ok: false, error: '折线图/面积图/柱状图需要提供至少一个 series' }
+    return { ok: false, error: translate("折线图/面积图/柱状图需要提供至少一个 series") }
   }
   if (input.series.length > MAX_CHART_SERIES) {
-    return { ok: false, error: `图表最多支持 ${MAX_CHART_SERIES} 个数据系列` }
+    return { ok: false, error: translate("图表最多支持 {0} 个数据系列", { 0: MAX_CHART_SERIES }) }
   }
   if (input.stacked && kind !== 'bar') {
-    return { ok: false, error: 'stacked 仅支持柱状图（bar）' }
+    return { ok: false, error: translate("stacked 仅支持柱状图（bar）") }
   }
 
   const series: ChartSeries[] = []
@@ -201,7 +202,7 @@ export function normalizeChartDraft(input: ChartDraftInput): NormalizeChartResul
     if (!Array.isArray(item.values) || item.values.length !== categories.length) {
       return {
         ok: false,
-        error: `第 ${seriesIndex + 1} 个系列的 values 数量必须与 categories 一致（${categories.length} 个）`
+        error: translate("第 {0} 个系列的 values 数量必须与 categories 一致（{1} 个）", { 0: seriesIndex + 1, 1: categories.length })
       }
     }
     const values: number[] = []
@@ -210,14 +211,14 @@ export function normalizeChartDraft(input: ChartDraftInput): NormalizeChartResul
       if (!isFiniteNumber(value)) {
         return {
           ok: false,
-          error: `第 ${seriesIndex + 1} 个系列的第 ${valueIndex + 1} 个值必须是有限数字`
+          error: translate("第 {0} 个系列的第 {1} 个值必须是有限数字", { 0: seriesIndex + 1, 1: valueIndex + 1 })
         }
       }
       values.push(value)
     }
     const name =
       clipText(item.name, 40) ??
-      (input.series.length === 1 ? '数值' : `系列 ${seriesIndex + 1}`)
+      (input.series.length === 1 ? translate("数值") : translate("系列 {0}", { 0: seriesIndex + 1 }))
     const tone = oneOf(item.tone, CHART_TONES)
     series.push({ name, values, ...(tone ? { tone } : {}) })
   }
@@ -293,20 +294,18 @@ export function summarizeChartForContext(part: {
   series?: readonly ChartSeries[]
   slices?: readonly ChartSlice[]
 }): string {
-  const title = part.title || '未命名图表'
-  const header = `[图表] ${title}（${KIND_LABELS[part.kind]}）${
-    part.caption ? `：${part.caption}` : ''
-  }${part.unit ? `，单位：${part.unit}` : ''}`
+  const title = part.title || translate("未命名图表")
+  const header = translate("[图表] {0}（{1}）{2}{3}", { 0: title, 1: translate(KIND_LABELS[part.kind]), 2: part.caption ? translate("：{0}", { 0: part.caption }) : '', 3: part.unit ? translate("，单位：{0}", { 0: part.unit }) : '' })
   let detail = ''
   if (part.kind === 'pie' || part.kind === 'doughnut') {
-    detail = `分片：${(part.slices ?? [])
+    detail = translate("分片：{0}", { 0: (part.slices ?? [])
       .map((slice) => `${slice.label}=${formatChartNumber(slice.value)}${part.unit ?? ''}`)
-      .join('；')}`
+      .join(translate("；")) })
   } else {
     const categories = part.categories ?? []
     const series = part.series ?? []
     detail = [
-      `类别：${categories.join('、')}`,
+      translate("类别：{0}", { 0: categories.join(translate("、")) }),
       ...series.map(
         (item) =>
           `${item.name}=[${item.values.map((value) => formatChartNumber(value)).join(', ')}]`

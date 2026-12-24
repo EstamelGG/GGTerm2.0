@@ -1,3 +1,4 @@
+import { getLanguage, translate } from '@shared/i18n'
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import {
   AlertTriangle,
@@ -20,10 +21,15 @@ import { Modal } from './Modal'
 
 type DebugFilter = 'all' | AiDebugRoundKind
 
-const KIND_LABELS: Record<AiDebugRoundKind, string> = {
-  model: '模型',
-  judge: '审批',
-  compaction: '压缩'
+function getKindLabel(kind: AiDebugRoundKind): string {
+  switch (kind) {
+    case 'model':
+      return translate("模型")
+    case 'judge':
+      return translate("审批")
+    case 'compaction':
+      return translate("压缩")
+  }
 }
 
 const KIND_BADGE_CLASSES: Record<AiDebugRoundKind, string> = {
@@ -32,11 +38,17 @@ const KIND_BADGE_CLASSES: Record<AiDebugRoundKind, string> = {
   compaction: 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
 }
 
-const STATUS_LABELS: Record<AiDebugRoundSummary['status'], string> = {
-  running: '运行中',
-  completed: '完成',
-  failed: '失败',
-  aborted: '已中止'
+function getStatusLabel(status: AiDebugRoundSummary['status']): string {
+  switch (status) {
+    case 'running':
+      return translate("运行中")
+    case 'completed':
+      return translate("完成")
+    case 'failed':
+      return translate("失败")
+    case 'aborted':
+      return translate("已中止")
+  }
 }
 
 function formatJson(value: unknown): string {
@@ -50,7 +62,7 @@ function formatJson(value: unknown): string {
 }
 
 function formatClock(timestamp: number): string {
-  return new Date(timestamp).toLocaleTimeString('zh-CN', {
+  return new Date(timestamp).toLocaleTimeString(getLanguage(), {
     hour: '2-digit',
     minute: '2-digit',
     second: '2-digit',
@@ -68,9 +80,9 @@ function formatTokens(summary: AiDebugRoundSummary): string {
   const usage = summary.usage
   if (!usage) return ''
   const parts: string[] = []
-  if (usage.inputTokens !== undefined) parts.push(`入 ${usage.inputTokens}`)
-  if (usage.outputTokens !== undefined) parts.push(`出 ${usage.outputTokens}`)
-  if (usage.totalTokens !== undefined) parts.push(`总 ${usage.totalTokens}`)
+  if (usage.inputTokens !== undefined) parts.push(translate("入 {0}", { 0: usage.inputTokens }))
+  if (usage.outputTokens !== undefined) parts.push(translate("出 {0}", { 0: usage.outputTokens }))
+  if (usage.totalTokens !== undefined) parts.push(translate("总 {0}", { 0: usage.totalTokens }))
   return parts.join(' · ')
 }
 
@@ -83,7 +95,7 @@ function formatMessageContent(content: unknown): string {
       const record = part as Record<string, unknown>
       if (typeof record.text === 'string') return record.text
       if (record.type === 'image' || record.type === 'image_url') {
-        return `[图片 ${String(record.mediaType ?? record.mimeType ?? '')}]`
+        return translate("[图片 {0}]", { 0: String(record.mediaType ?? record.mimeType ?? '') })
       }
       return formatJson(record)
     })
@@ -91,9 +103,9 @@ function formatMessageContent(content: unknown): string {
 }
 
 function roundTitle(summary: AiDebugRoundSummary, index: number): string {
-  if (summary.kind === 'judge') return '审批判断'
-  if (summary.kind === 'compaction') return '上下文压缩'
-  return summary.stepNumber ? `第 ${summary.stepNumber} 轮` : `第 ${index + 1} 轮`
+  if (summary.kind === 'judge') return translate("审批判断")
+  if (summary.kind === 'compaction') return translate("上下文压缩")
+  return summary.stepNumber ? translate("第 {0} 轮", { 0: summary.stepNumber }) : translate("第 {0} 轮", { 0: index + 1 })
 }
 
 function DetailSection({
@@ -124,7 +136,7 @@ function DetailSection({
 
 function JsonBlock({ value }: { value: unknown }) {
   const text = formatJson(value)
-  if (!text) return <span className="text-[12px] text-[var(--ink-secondary)]">（空）</span>
+  if (!text) return <span className="text-[12px] text-[var(--ink-secondary)]">{translate("（空）")}</span>
   return (
     <pre className="max-h-[320px] overflow-auto whitespace-pre-wrap break-words rounded-lg bg-[var(--bg-subtle)] p-2.5 font-mono text-[11.5px] leading-[1.55] text-[var(--ink-primary)]">
       {text}
@@ -153,7 +165,7 @@ function RoundDetail({
   if (!round) {
     return (
       <div className="flex h-full items-center justify-center px-4 text-center text-[12.5px] text-[var(--ink-secondary)]">
-        {loading ? '正在读取调试详情…' : '选择左侧任意一轮查看请求、响应与工具结果'}
+        {loading ? translate("正在读取调试详情…") : translate("选择左侧任意一轮查看请求、响应与工具结果")}
       </div>
     )
   }
@@ -177,7 +189,7 @@ function RoundDetail({
           <span
             className={`rounded-md px-1.5 py-0.5 text-[10.5px] font-medium ${KIND_BADGE_CLASSES[round.kind]}`}
           >
-            {KIND_LABELS[round.kind]}
+            {getKindLabel(round.kind)}
           </span>
           {round.agentLabel && (
             <span className="max-w-[240px] truncate rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[11px] text-[var(--ink-secondary)]">
@@ -200,14 +212,12 @@ function RoundDetail({
           className="inline-flex h-6 shrink-0 items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-1.5 text-[11px] text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
         >
           {copied ? <Check size={11} /> : <Copy size={11} />}
-          <span>{copied ? '已复制' : '复制 JSON'}</span>
+          <span>{copied ? translate("已复制") : translate("复制 JSON")}</span>
         </button>
       </div>
 
       <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ink-secondary)]">
-        <span>
-          状态：
-          <span
+        <span>{translate("状态：")}<span
             className={
               round.status === 'failed'
                 ? 'text-[var(--status-err-ink)]'
@@ -216,13 +226,13 @@ function RoundDetail({
                   : 'text-[var(--ink-primary)]'
             }
           >
-            {STATUS_LABELS[round.status]}
+            {getStatusLabel(round.status)}
           </span>
         </span>
         {formatTokens(round) && <span className="font-mono tabular-nums">{formatTokens(round)}</span>}
         {round.finishReason && <span className="font-mono">finish: {round.finishReason}</span>}
-        {round.approvalPolicy && <span>策略：{round.approvalPolicy}</span>}
-        {round.reasoningEffort && <span>思维：{round.reasoningEffort}</span>}
+        {round.approvalPolicy && <span>{translate("策略：")}{round.approvalPolicy}</span>}
+        {round.reasoningEffort && <span>{translate("思维：")}{round.reasoningEffort}</span>}
       </div>
 
       {round.error && (
@@ -237,13 +247,13 @@ function RoundDetail({
           {judge?.parseFailed && (
             <div className="flex items-start gap-2 rounded-lg bg-[var(--warning-bg)] px-2.5 py-2 text-[12px] leading-snug text-[var(--warning-ink)]">
               <AlertTriangle size={13} className="mt-0.5 shrink-0" />
-              <span>自动审批返回无法解析，已回退为人工确认。下面是模型的原始输出。</span>
+              <span>{translate("自动审批返回无法解析，已回退为人工确认。下面是模型的原始输出。")}</span>
             </div>
           )}
           <div className="grid gap-1.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] p-3 text-[12px]">
             {judge?.toolName && (
               <div className="flex gap-2">
-                <span className="w-16 shrink-0 text-[var(--ink-secondary)]">工具</span>
+                <span className="w-16 shrink-0 text-[var(--ink-secondary)]">{translate("工具")}</span>
                 <span className="min-w-0 truncate font-mono text-[var(--ink-primary)]">
                   {judge.toolName}
                 </span>
@@ -251,30 +261,30 @@ function RoundDetail({
             )}
             {judge?.action && (
               <div className="flex gap-2">
-                <span className="w-16 shrink-0 text-[var(--ink-secondary)]">动作</span>
+                <span className="w-16 shrink-0 text-[var(--ink-secondary)]">{translate("动作")}</span>
                 <span className="min-w-0 break-words text-[var(--ink-primary)]">{judge.action}</span>
               </div>
             )}
             {judge?.reason && (
               <div className="flex gap-2">
-                <span className="w-16 shrink-0 text-[var(--ink-secondary)]">理由</span>
+                <span className="w-16 shrink-0 text-[var(--ink-secondary)]">{translate("理由")}</span>
                 <span className="min-w-0 break-words text-[var(--ink-primary)]">{judge.reason}</span>
               </div>
             )}
             {parsedJudge && (
               <div className="flex gap-2">
-                <span className="w-16 shrink-0 text-[var(--ink-secondary)]">解析结果</span>
+                <span className="w-16 shrink-0 text-[var(--ink-secondary)]">{translate("解析结果")}</span>
                 <span className="min-w-0 break-words text-[var(--ink-primary)]">
-                  {parsedJudge.needsApproval ? '需要审批' : '自动放行'}
+                  {parsedJudge.needsApproval ? translate("需要审批") : translate("自动放行")}
                   {parsedJudge.reason ? ` · ${parsedJudge.reason}` : ''}
                 </span>
               </div>
             )}
           </div>
-          <DetailSection title="模型原始输出" defaultOpen>
-            <JsonBlock value={judge?.rawOutput || '（空）'} />
+          <DetailSection title={translate("模型原始输出")} defaultOpen>
+            <JsonBlock value={judge?.rawOutput || translate("（空）")} />
           </DetailSection>
-          <DetailSection title="审批提示词" defaultOpen={!judge?.parseFailed}>
+          <DetailSection title={translate("审批提示词")} defaultOpen={!judge?.parseFailed}>
             <div className="space-y-2">
               {round.instructions && (
                 <div>
@@ -298,7 +308,7 @@ function RoundDetail({
       {round.kind !== 'judge' && (
         <div className="mt-3 space-y-2">
           {(round.text || round.reasoning || toolCalls.length > 0) && (
-            <DetailSection title="模型响应" defaultOpen>
+            <DetailSection title={translate("模型响应")} defaultOpen>
               <div className="space-y-3">
                 {round.reasoning && (
                   <div>
@@ -358,7 +368,7 @@ function RoundDetail({
             </DetailSection>
           )}
 
-          <DetailSection title={`发送给模型的内容（${messages.length} 条消息）`} defaultOpen>
+          <DetailSection title={translate("发送给模型的内容（{0} 条消息）", { 0: messages.length })} defaultOpen>
             <div className="space-y-2">
               {round.instructions && (
                 <div>
@@ -369,7 +379,7 @@ function RoundDetail({
                 </div>
               )}
               {messages.length === 0 ? (
-                <div className="text-[12px] text-[var(--ink-secondary)]">（无消息）</div>
+                <div className="text-[12px] text-[var(--ink-secondary)]">{translate("（无消息）")}</div>
               ) : (
                 messages.map((message, index) => {
                   const record =
@@ -388,7 +398,7 @@ function RoundDetail({
                         <span className="font-mono tabular-nums">#{index + 1}</span>
                       </div>
                       <pre className="max-h-[260px] overflow-auto whitespace-pre-wrap break-words font-mono text-[11.5px] leading-[1.55] text-[var(--ink-primary)]">
-                        {content || '（空）'}
+                        {content || translate("（空）")}
                       </pre>
                     </div>
                   )
@@ -400,7 +410,7 @@ function RoundDetail({
       )}
 
       <div className="mt-2">
-        <DetailSection title="完整原始 JSON">
+        <DetailSection title={translate("完整原始 JSON")}>
           <JsonBlock value={round} />
         </DetailSection>
       </div>
@@ -432,7 +442,7 @@ export function AiDebugTool({
       setSummaries(next)
       setError(null)
     } catch (err) {
-      setError(err instanceof Error ? err.message : '读取 AI 调试记录失败')
+      setError(err instanceof Error ? err.message : translate("读取 AI 调试记录失败"))
     }
   }, [bridge, threadId])
 
@@ -468,7 +478,7 @@ export function AiDebugTool({
         if (!cancelled) setDetail(round)
       })
       .catch((err) => {
-        if (!cancelled) setError(err instanceof Error ? err.message : '读取轮次详情失败')
+        if (!cancelled) setError(err instanceof Error ? err.message : translate("读取轮次详情失败"))
       })
       .finally(() => {
         if (!cancelled) setDetailLoading(false)
@@ -506,10 +516,10 @@ export function AiDebugTool({
       <button
         type="button"
         onClick={() => setOpen((value) => !value)}
-        aria-label="AI 调试"
+        aria-label={translate("AI 调试")}
         aria-haspopup="dialog"
         aria-expanded={open}
-        title="AI 调试（查看每轮模型 / 审批调用）"
+        title={translate("AI 调试（查看每轮模型 / 审批调用）")}
         className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
           open
             ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
@@ -522,7 +532,7 @@ export function AiDebugTool({
       <Modal
         open={open}
         onClose={() => setOpen(false)}
-        ariaLabel="AI 调试"
+        ariaLabel={translate("AI 调试")}
         className="@container flex h-[min(760px,88dvh)] max-w-[1040px] flex-col overflow-hidden"
         panelProps={{ id: dialogId }}
       >
@@ -532,20 +542,16 @@ export function AiDebugTool({
                     <Bug size={15} />
                   </span>
                   <div className="min-w-0">
-                    <h2 className="text-[15px] font-semibold leading-tight text-[var(--ink-primary)]">
-                      AI 调试
-                    </h2>
+                    <h2 className="text-[15px] font-semibold leading-tight text-[var(--ink-primary)]">{translate("AI 调试")}</h2>
                     <p className="mt-0.5 truncate text-[11.5px] text-[var(--ink-secondary)]">
-                      {threadTitle ? `${threadTitle} · ` : ''}
-                      每轮模型调用、审批判断与上下文压缩（仅本次运行期间保留）
-                    </p>
+                      {threadTitle ? `${threadTitle} · ` : ''}{translate("每轮模型调用、审批判断与上下文压缩（仅本次运行期间保留）")}</p>
                   </div>
                 </div>
                 <div className="flex shrink-0 items-center gap-1">
                   <button
                     type="button"
                     onClick={() => bridge.windowOpenDevTools()}
-                    title="打开 UI 开发者工具"
+                    title={translate("打开 UI 开发者工具")}
                     className="inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <MonitorCog size={13} />
@@ -554,7 +560,7 @@ export function AiDebugTool({
                   <button
                     type="button"
                     onClick={() => void refreshList()}
-                    title="刷新"
+                    title={translate("刷新")}
                     className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <RefreshCw size={13} className={loadingList ? 'animate-spin' : undefined} />
@@ -562,7 +568,7 @@ export function AiDebugTool({
                   <button
                     type="button"
                     onClick={() => void handleClear()}
-                    title={threadId ? '清空当前会话调试记录' : '清空全部调试记录'}
+                    title={threadId ? translate("清空当前会话调试记录") : translate("清空全部调试记录")}
                     className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-err-ink)]"
                   >
                     <Trash2 size={13} />
@@ -570,7 +576,7 @@ export function AiDebugTool({
                   <button
                     type="button"
                     onClick={() => setOpen(false)}
-                    aria-label="关闭 AI 调试"
+                    aria-label={translate("关闭 AI 调试")}
                     className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                   >
                     <CloseIcon size={14} />
@@ -583,10 +589,10 @@ export function AiDebugTool({
                   <div className="flex shrink-0 flex-wrap items-center gap-1 px-2.5 py-2">
                     {(
                       [
-                        ['all', '全部'],
-                        ['model', '模型'],
-                        ['judge', '审批'],
-                        ['compaction', '压缩']
+                        ['all', translate("全部")],
+                        ['model', translate("模型")],
+                        ['judge', translate("审批")],
+                        ['compaction', translate("压缩")]
                       ] as Array<[DebugFilter, string]>
                     ).map(([value, label]) => (
                       <button
@@ -611,7 +617,7 @@ export function AiDebugTool({
                     )}
                     {visibleSummaries.length === 0 ? (
                       <div className="px-3 py-8 text-center text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-                        {loadingList ? '正在读取…' : '还没有 AI 调用记录。发送一条消息后再打开查看。'}
+                        {loadingList ? translate("正在读取…") : translate("还没有 AI 调用记录。发送一条消息后再打开查看。")}
                       </div>
                     ) : (
                       <div className="space-y-1">
@@ -649,14 +655,14 @@ export function AiDebugTool({
                                   <span
                                     className={`shrink-0 rounded px-1 py-0.5 text-[10px] font-medium ${KIND_BADGE_CLASSES[summary.kind]}`}
                                   >
-                                    {KIND_LABELS[summary.kind]}
+                                    {getKindLabel(summary.kind)}
                                   </span>
                                   <span className="ml-auto shrink-0 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
                                     {formatClock(summary.startedAt)}
                                   </span>
                                 </div>
                                 <div className="mt-1 line-clamp-2 break-words text-[11.5px] leading-snug text-[var(--ink-secondary)]">
-                                  {summary.preview || '（无摘要）'}
+                                  {summary.preview || translate("（无摘要）")}
                                 </div>
                                 <div className="mt-1 flex flex-wrap items-center gap-x-2 text-[10.5px] text-[var(--ink-secondary)]">
                                   {summary.durationMs !== undefined && (
@@ -670,9 +676,7 @@ export function AiDebugTool({
                                     </span>
                                   )}
                                   {summary.judgeParseFailed && (
-                                    <span className="font-medium text-[var(--warning-ink)]">
-                                      解析失败
-                                    </span>
+                                    <span className="font-medium text-[var(--warning-ink)]">{translate("解析失败")}</span>
                                   )}
                                 </div>
                               </button>

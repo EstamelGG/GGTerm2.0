@@ -1,3 +1,4 @@
+import { getLanguage, translate } from './i18n'
 import type { ScheduledTaskSchedule } from './types'
 
 const MINUTE_MS = 60_000
@@ -100,8 +101,8 @@ function fromZonedDate(
 }
 
 export function formatScheduledRunAt(timestamp: number | null, timezone?: string): string {
-  if (!timestamp) return '未安排'
-  return new Intl.DateTimeFormat('zh-CN', {
+  if (!timestamp) return translate("未安排")
+  return new Intl.DateTimeFormat(getLanguage(), {
     month: 'numeric',
     day: 'numeric',
     hour: '2-digit',

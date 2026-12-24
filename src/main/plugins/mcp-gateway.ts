@@ -6,6 +6,7 @@ import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/
 import { z } from 'zod'
 import { buildFolderPath, describeHostForAgent } from '@shared/host-utils'
 import { nonEmptyErrorMessage } from '@shared/error-message'
+import { translate } from '@shared/i18n'
 import type {
   HostRecord,
   McpGatewayConfig,
@@ -158,7 +159,7 @@ export class McpGatewayServer {
           port: normalized.port,
           url: urls[0],
           urls,
-          error: `MCP 服务启动失败：${nonEmptyErrorMessage(error)}`
+          error: translate("MCP 服务启动失败：{0}", { 0: nonEmptyErrorMessage(error) })
         }
       })
     return this.operation.then(() => this.getStatus())
@@ -205,7 +206,7 @@ export class McpGatewayServer {
         port: config.port,
         url: urls[0],
         urls,
-        error: '监听非本机地址时必须设置访问令牌'
+        error: translate("监听非本机地址时必须设置访问令牌")
       }
       return
     }
@@ -226,7 +227,7 @@ export class McpGatewayServer {
           running: false,
           host: config.host,
           port: config.port,
-          error: `MCP 服务启动失败：${nonEmptyErrorMessage(error)}`
+          error: translate("MCP 服务启动失败：{0}", { 0: nonEmptyErrorMessage(error) })
         }
         finish()
       })
@@ -373,14 +374,14 @@ export class McpGatewayServer {
       }
       res.end(
         JSON.stringify({
-          error: `MCP 请求处理失败：${nonEmptyErrorMessage(error)}`
+          error: translate("MCP 请求处理失败：{0}", { 0: nonEmptyErrorMessage(error) })
         })
       )
     }
   }
 
   private createMcpServer(): McpServer {
-    const server = new McpServer({ name: 'ggterm', version: '2.0.1' })
+    const server = new McpServer({ name: 'ggterm', version: '2.0.2' })
     const db = this.db
     const sshManager = this.sshManager
 
@@ -404,7 +405,7 @@ export class McpGatewayServer {
               id: host.id,
               alias: host.alias,
               folderId: host.folderId,
-              folderPath: buildFolderPath(folderLookup, host.folderId, '未分组'),
+              folderPath: buildFolderPath(folderLookup, host.folderId, translate("未分组")),
               isPinned: host.isPinned
             })),
             folders: folders.map((folder) => ({
@@ -434,7 +435,7 @@ export class McpGatewayServer {
         try {
           const allHosts = db.listHosts()
           const host = findHost(allHosts, input.hostId)
-          if (!host) return errorResult(`主机不存在：${input.hostId}`)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
           const folders = db.listFolders()
           const folderLookup = new Map(folders.map((folder) => [folder.id, folder]))
           return jsonResult({
@@ -442,7 +443,7 @@ export class McpGatewayServer {
             host: {
               ...describeHostForAgent(host, allHosts),
               folderId: host.folderId,
-              folderPath: buildFolderPath(folderLookup, host.folderId, '未分组'),
+              folderPath: buildFolderPath(folderLookup, host.folderId, translate("未分组")),
               isPinned: host.isPinned
             }
           })
@@ -520,7 +521,7 @@ export class McpGatewayServer {
       async (input) => {
         try {
           const thread = db.listThreads().find((item) => item.id === input.threadId)
-          if (!thread) return errorResult(`会话不存在：${input.threadId}`)
+          if (!thread) return errorResult(translate("会话不存在：{0}", { 0: input.threadId }))
           const limit = input.messageLimit ?? 20
           const messages = db
             .listMessagesByThread(thread.id)
@@ -576,7 +577,7 @@ export class McpGatewayServer {
         try {
           const allHosts = db.listHosts()
           const host = findHost(allHosts, input.hostId)
-          if (!host) return errorResult(`主机不存在：${input.hostId}`)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
           const result = await sshManager.execUnified(host, input.command, {
             tty: input.tty,
             cwd: input.cwd,
@@ -663,7 +664,7 @@ export class McpGatewayServer {
         try {
           const allHosts = db.listHosts()
           const host = findHost(allHosts, input.hostId)
-          if (!host) return errorResult(`主机不存在：${input.hostId}`)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
           const result = await sshManager.listDirectory(host, input.path, {
             allHosts,
             connectTimeoutMs: input.connectTimeoutMs
@@ -692,7 +693,7 @@ export class McpGatewayServer {
         try {
           const allHosts = db.listHosts()
           const host = findHost(allHosts, input.hostId)
-          if (!host) return errorResult(`主机不存在：${input.hostId}`)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
           const result = await sshManager.readFile(host, input.path, 'auto', {
             allHosts,
             connectTimeoutMs: input.connectTimeoutMs,
@@ -745,7 +746,7 @@ export class McpGatewayServer {
       async (input) => {
         try {
           const result = await readSkillContent(db.getSettings(), input.name, input.file)
-          return result.ok ? jsonResult(result) : errorResult(result.error ?? '读取技能失败')
+          return result.ok ? jsonResult(result) : errorResult(result.error ?? translate("读取技能失败"))
         } catch (error) {
           return errorResult(error)
         }

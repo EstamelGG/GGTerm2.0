@@ -1,3 +1,4 @@
+import { translate } from './i18n'
 import type { CreateFolderInput, CreateHostInput, CreateProjectInput, CreateThreadInput } from './ipc'
 import {
   getHostNotesValidationError,
@@ -124,7 +125,7 @@ export function createThreadRecord(
 ): ThreadRecord {
   return {
     ...recordTimestamps(id),
-    title: options.title?.trim() || '临时对话',
+    title: options.title?.trim() || translate("临时对话"),
     projectId: options.projectId ?? null,
     localDirs: options.localDirs ?? [],
     localFiles: options.localFiles ?? [],

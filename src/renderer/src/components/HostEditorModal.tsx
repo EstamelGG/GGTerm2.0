@@ -1,3 +1,5 @@
+import { translate } from '@shared/i18n'
+import { useI18n } from '../i18n'
 import {
   useEffect,
   useLayoutEffect,
@@ -104,8 +106,8 @@ function looksLikePrivateKey(value: string): boolean {
 function summarizePrivateKey(value?: string): string {
   const normalized = normalizePrivateKeyText(value ?? '')
   if (!normalized) return ''
-  const type = normalized.match(/-----BEGIN ([A-Z0-9 ]+?)-----/)?.[1] ?? '私钥'
-  return `${type} · ${normalized.split('\n').length} 行`
+  const type = normalized.match(/-----BEGIN ([A-Z0-9 ]+?)-----/)?.[1] ?? translate("私钥")
+  return translate("{0} · {1} 行", { 0: type, 1: normalized.split('\n').length })
 }
 
 interface HostDraftBuildResult {
@@ -160,7 +162,7 @@ function buildHostEditorDraft(params: {
   let error: string | null = null
   if (!trimmedAlias || duplicateAlias) {
     badKeys.push('alias')
-    error = duplicateAlias ? `已存在同名主机「${trimmedAlias}」` : '请输入主机名称'
+    error = duplicateAlias ? translate("已存在同名主机「{0}」", { 0: trimmedAlias }) : translate("请输入主机名称")
   }
   const normalizedNotes = normalizeHostNotes(params.notes)
   const notesError = getHostNotesValidationError(normalizedNotes)
@@ -190,7 +192,7 @@ function buildHostEditorDraft(params: {
     .filter((chain) => chain.hopHostIds.length > 0)
     .map((chain, index) => ({
       ...chain,
-      name: chain.name.trim() || `跳板链 ${index + 1}`,
+      name: chain.name.trim() || translate("跳板链 {0}", { 0: index + 1 }),
       addressId: validAddressIds.has(chain.addressId) ? chain.addressId : defaultAddress.id,
       isDefault: chain.isDefault === true
     }))
@@ -244,7 +246,7 @@ function StepOutcome({ step }: { step?: TestConnectionStepResult }) {
       ) : (
         <>
           <StatusIcon status="error" size={12} />
-          <span>{step.error ?? '失败'}</span>
+          <span>{step.error ?? translate("失败")}</span>
         </>
       )}
     </span>
@@ -261,6 +263,7 @@ export function HostEditorModal({
   onClose,
   onSave
 }: HostEditorModalProps) {
+  const { language } = useI18n()
   const [view, setView] = useState<'basic' | 'jump-chains'>('basic')
   const [alias, setAlias] = useState('')
   const [folderId, setFolderId] = useState('')
@@ -536,7 +539,7 @@ export function HostEditorModal({
       setFolderId(defaultFolderId ?? '')
       setNotes('')
       setAddresses([
-        { id: initAddrId, label: '内网', hostname: '', port: 22, isDefault: true }
+        { id: initAddrId, label: translate("内网"), hostname: '', port: 22, isDefault: true }
       ])
       setAccounts([
         { id: initAccId, username: 'root', authMethod: 'password', password: '', isDefault: true }
@@ -607,7 +610,7 @@ export function HostEditorModal({
         return true
       } catch (error) {
         setAutoSaveError(
-          error instanceof Error && error.message ? error.message : '自动保存主机失败'
+          error instanceof Error && error.message ? error.message : translate("自动保存主机失败")
         )
         setAutoSaveState('error')
         return false
@@ -661,10 +664,10 @@ export function HostEditorModal({
       byParent.set(key, list)
     }
     for (const list of byParent.values()) {
-      list.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'))
+      list.sort((a, b) => a.name.localeCompare(b.name, language))
     }
 
-    const opts: SelectOption[] = [{ value: '', label: '根目录', indent: 0 }]
+    const opts: SelectOption[] = [{ value: '', label: translate("根目录"), indent: 0 }]
     const walk = (parentId: string | null, depth: number, prefix: string[]) => {
       const children = byParent.get(parentId) ?? []
       for (const folder of children) {
@@ -681,25 +684,25 @@ export function HostEditorModal({
     }
     walk(null, 0, [])
     return opts
-  }, [folders])
+  }, [folders, language])
 
   const authMethodOptions = useMemo<SelectOption[]>(
     () => [
-      { value: 'password', label: '密码' },
-      { value: 'key', label: '私钥' }
+      { value: 'password', label: translate("密码") },
+      { value: 'key', label: translate("私钥") }
     ],
-    []
+    [language]
   )
 
   const addressSelectOptions = useMemo<SelectOption[]>(
     () =>
       addresses.map((addr) => ({
         value: addr.id,
-        label: addr.label || addr.hostname || '未命名地址',
-        triggerLabel: `${addr.label ? `${addr.label} · ` : ''}${addr.hostname || '未填地址'}:${addr.port}`,
-        sublabel: `${addr.hostname || '未填地址'}:${addr.port}${addr.isDefault ? ' · 默认' : ''}`
+        label: addr.label || addr.hostname || translate("未命名地址"),
+        triggerLabel: `${addr.label ? `${addr.label} · ` : ''}${addr.hostname || translate("未填地址")}:${addr.port}`,
+        sublabel: `${addr.hostname || translate("未填地址")}:${addr.port}${addr.isDefault ? (" " + translate("· 默认")) : ''}`
       })),
-    [addresses]
+    [addresses, language]
   )
 
   const accountTestRoutes = useMemo(() => {
@@ -733,8 +736,8 @@ export function HostEditorModal({
       : addresses
     const opts: SelectOption[] = orderedAddresses.map((addr) => ({
       value: `direct:${addr.id}`,
-      label: `直连 · ${addr.label || addr.hostname || '未填地址'}`,
-      sublabel: `${!effectiveDefaultJumpChain && addr.isDefault ? '默认 · ' : ''}${addr.hostname || '未填'}:${addr.port}`
+      label: translate("直连 · {0}", { 0: addr.label || addr.hostname || translate("未填地址") }),
+      sublabel: `${!effectiveDefaultJumpChain && addr.isDefault ? (translate("默认 ·") + " ") : ''}${addr.hostname || translate("未填")}:${addr.port}`
     }))
     for (const chain of jumpChains) {
       if (chain.hopHostIds.length === 0) continue
@@ -742,21 +745,21 @@ export function HostEditorModal({
       const hopNames = chain.hopHostIds.map((id) => hostById.get(id)?.alias ?? id).join(' → ')
       opts.push({
         value: `jump:${chain.id}`,
-        label: `跳板 · ${chain.name || '未命名'}`,
-        sublabel: `${chain.id === effectiveDefaultJumpChain?.id ? '默认 · ' : ''}${hopNames} → ${targetAddr?.hostname || '未填'}${targetAddr?.port ? `:${targetAddr.port}` : ''}`
+        label: translate("跳板 · {0}", { 0: chain.name || translate("未命名") }),
+        sublabel: `${chain.id === effectiveDefaultJumpChain?.id ? (translate("默认 ·") + " ") : ''}${hopNames} → ${targetAddr?.hostname || translate("未填")}${targetAddr?.port ? `:${targetAddr.port}` : ''}`
       })
     }
     return opts
-  }, [addresses, jumpChains, hostById, effectiveDefaultJumpChain])
+  }, [addresses, jumpChains, hostById, effectiveDefaultJumpChain, language])
 
   const jumpTestAccountOptions = useMemo<SelectOption[]>(
     () =>
       accounts.map((acc) => ({
         value: acc.id,
-        label: acc.username || '未填用户名',
-        sublabel: `${acc.isDefault ? '默认 · ' : ''}${acc.authMethod === 'password' ? '密码' : '私钥'}`
+        label: acc.username || translate("未填用户名"),
+        sublabel: `${acc.isDefault ? (translate("默认 ·") + " ") : ''}${acc.authMethod === 'password' ? translate("密码") : translate("私钥")}`
       })),
-    [accounts]
+    [accounts, language]
   )
 
   useEffect(() => {
@@ -865,13 +868,13 @@ export function HostEditorModal({
   const applyPrivateKey = (accountId: string, raw: string) => {
     const normalized = normalizePrivateKeyText(raw)
     if (!normalized) {
-      setKeyErrors((prev) => ({ ...prev, [accountId]: '私钥内容为空' }))
+      setKeyErrors((prev) => ({ ...prev, [accountId]: translate("私钥内容为空") }))
       return false
     }
     if (!looksLikePrivateKey(normalized)) {
       setKeyErrors((prev) => ({
         ...prev,
-        [accountId]: '未识别到 PEM / OpenSSH 私钥格式'
+        [accountId]: translate("未识别到 PEM / OpenSSH 私钥格式")
       }))
       return false
     }
@@ -895,13 +898,13 @@ export function HostEditorModal({
 
   const importPrivateKeyFile = async (accountId: string, file: File) => {
     if (file.size > 1024 * 1024) {
-      setKeyErrors((prev) => ({ ...prev, [accountId]: '密钥文件不能超过 1MB' }))
+      setKeyErrors((prev) => ({ ...prev, [accountId]: translate("密钥文件不能超过 1MB") }))
       return
     }
     try {
       applyPrivateKey(accountId, await file.text())
     } catch {
-      setKeyErrors((prev) => ({ ...prev, [accountId]: '密钥文件读取失败' }))
+      setKeyErrors((prev) => ({ ...prev, [accountId]: translate("密钥文件读取失败") }))
     }
   }
 
@@ -914,7 +917,7 @@ export function HostEditorModal({
     } catch {
       setKeyErrors((prev) => ({
         ...prev,
-        [accountId]: '无法读取剪贴板，请在编辑框中直接粘贴私钥'
+        [accountId]: translate("无法读取剪贴板，请在编辑框中直接粘贴私钥")
       }))
       openKeyEditor(accountId)
     }
@@ -951,7 +954,7 @@ export function HostEditorModal({
 
   const buildTargetHop = (addr: HostAddress, acc: HostAccount): TestConnectionHopInput => ({
     hostId: host?.id,
-    alias: alias.trim() || host?.alias || addr.label || addr.hostname || '目标主机',
+    alias: alias.trim() || host?.alias || addr.label || addr.hostname || translate("目标主机"),
     hostname: addr.hostname.trim(),
     port: Number(addr.port),
     username: acc.username.trim(),
@@ -975,7 +978,7 @@ export function HostEditorModal({
       return
     }
 
-    setAddrTests((prev) => ({ ...prev, [addr.id]: { status: 'testing', label: '测试中' } }))
+    setAddrTests((prev) => ({ ...prev, [addr.id]: { status: 'testing', label: translate("测试中") } }))
     const res = await getBridge().testHostConnection({
       target: buildTargetHop(addr, defAcc!)
     })
@@ -984,7 +987,7 @@ export function HostEditorModal({
       ...prev,
       [addr.id]: {
         status: res.ok ? 'ok' : 'fail',
-        label: res.ok ? `${res.totalMs}ms` : (lastStep?.error ?? '失败'),
+        label: res.ok ? `${res.totalMs}ms` : (lastStep?.error ?? translate("失败")),
         result: res
       }
     }))
@@ -1020,7 +1023,7 @@ export function HostEditorModal({
       return
     }
 
-    setAccTests((prev) => ({ ...prev, [acc.id]: { status: 'testing', label: '测试中' } }))
+    setAccTests((prev) => ({ ...prev, [acc.id]: { status: 'testing', label: translate("测试中") } }))
     const res = await getBridge().testHostConnection({
       target: buildTargetHop(targetAddr, acc),
       hops
@@ -1030,7 +1033,7 @@ export function HostEditorModal({
       ...prev,
       [acc.id]: {
         status: res.ok ? 'ok' : 'fail',
-        label: res.ok ? `${res.totalMs}ms` : (failedStep?.error ?? '失败'),
+        label: res.ok ? `${res.totalMs}ms` : (failedStep?.error ?? translate("失败")),
         result: res
       }
     }))
@@ -1048,7 +1051,7 @@ export function HostEditorModal({
       accounts[0]
     if (!targetAddr || !testAcc) return
 
-    setChainTests((prev) => ({ ...prev, [chain.id]: { status: 'testing', label: '测试中' } }))
+    setChainTests((prev) => ({ ...prev, [chain.id]: { status: 'testing', label: translate("测试中") } }))
     const res = await getBridge().testHostConnection({
       target: buildTargetHop(targetAddr, testAcc),
       hops: buildTestHopsFromIds(chain.hopHostIds, hostById)
@@ -1058,7 +1061,7 @@ export function HostEditorModal({
       ...prev,
       [chain.id]: {
         status: res.ok ? 'ok' : 'fail',
-        label: res.ok ? `${res.totalMs}ms` : (failedStep?.error ?? '失败'),
+        label: res.ok ? `${res.totalMs}ms` : (failedStep?.error ?? translate("失败")),
         result: res
       }
     }))
@@ -1114,7 +1117,7 @@ export function HostEditorModal({
       ...prev,
       {
         id: chainId,
-        name: `跳板链 ${prev.length + 1}`,
+        name: translate("跳板链 {0}", { 0: prev.length + 1 }),
         addressId: defAddrId,
         hopHostIds: [],
         isDefault: prev.length === 0 && defaultConnectionMode !== 'direct'
@@ -1295,7 +1298,7 @@ export function HostEditorModal({
     }
     const latest = latestDraftRef.current
     if (!latest?.input) {
-      setSaveError(latest?.error ?? '请检查主机配置')
+      setSaveError(latest?.error ?? translate("请检查主机配置"))
       setAutoSaveState('invalid')
       triggerInvalid(latest?.badKeys ?? [])
       return false
@@ -1376,7 +1379,7 @@ export function HostEditorModal({
       await onSave(null, draft.input)
       onClose()
     } catch (error) {
-      setSaveError(error instanceof Error && error.message ? error.message : '保存主机失败')
+      setSaveError(error instanceof Error && error.message ? error.message : translate("保存主机失败"))
       triggerInvalid(['alias'])
     } finally {
       setSaving(false)
@@ -1416,7 +1419,7 @@ export function HostEditorModal({
         ) : isFail ? (
           <StatusIcon status="error" size={12} />
         ) : null}
-        <span>{state ? state.label : '测试'}</span>
+        <span>{state ? state.label : translate("测试")}</span>
       </button>
     )
   }
@@ -1440,24 +1443,24 @@ export function HostEditorModal({
         {busy ? (
           <>
             <ActivityRingIcon size={12} />
-            <span>保存中…</span>
+            <span>{translate("保存中…")}</span>
           </>
         ) : autoSaveState === 'saved' ? (
           <>
             <StatusIcon status="success" size={12} />
-            <span>已自动保存</span>
+            <span>{translate("已自动保存")}</span>
           </>
         ) : autoSaveState === 'error' ? (
           <>
             <StatusIcon status="error" size={12} />
             <span className="max-w-[280px] truncate">
-              {autoSaveError ?? '自动保存失败'}
+              {autoSaveError ?? translate("自动保存失败")}
             </span>
           </>
         ) : autoSaveState === 'invalid' ? (
-          <span>修改尚未保存</span>
+          <span>{translate("修改尚未保存")}</span>
         ) : (
-          <span>修改会自动保存</span>
+          <span>{translate("修改会自动保存")}</span>
         )}
       </span>
     )
@@ -1490,16 +1493,16 @@ export function HostEditorModal({
                   id="host-editor-title"
                   className="truncate text-[17px] font-semibold text-[var(--ink-primary)]"
                 >
-                  {host ? '编辑主机' : '新主机'}
+                  {host ? translate("编辑主机") : translate("新主机")}
                 </h2>
                 <p className="mt-0.5 truncate text-[12.5px] text-[var(--ink-secondary)]">
-                  {host ? '修改会自动保存，跳板链编辑即时生效' : '配置连接地址、登录方式与跳板链路'}
+                  {host ? translate("修改会自动保存，跳板链编辑即时生效") : translate("配置连接地址、登录方式与跳板链路")}
                 </p>
               </div>
               <button
                 type="button"
                 onClick={() => void requestClose()}
-                aria-label="关闭"
+                aria-label={translate("关闭")}
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
               >
                 <CloseIcon size={14} />
@@ -1512,9 +1515,7 @@ export function HostEditorModal({
                   <label
                     htmlFor="he-alias"
                     className="mb-1.5 block text-[13px] font-medium text-[var(--ink-secondary)]"
-                  >
-                    别名
-                    <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
+                  >{translate("别名")}<span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
                       *
                     </span>
                   </label>
@@ -1530,7 +1531,7 @@ export function HostEditorModal({
                       setSaveError(null)
                       clearInvalid('alias')
                     }}
-                    placeholder="例如：生产网关"
+                    placeholder={translate("例如：生产网关")}
                     className={`h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono text-[14px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass('alias')}`}
                   />
                   {saveError && (
@@ -1547,12 +1548,10 @@ export function HostEditorModal({
                   <label
                     htmlFor="he-folder"
                     className="mb-1.5 block text-[13px] font-medium text-[var(--ink-secondary)]"
-                  >
-                    目录
-                  </label>
+                  >{translate("目录")}</label>
                   <Select
                     id="he-folder"
-                    ariaLabel="目录"
+                    ariaLabel={translate("目录")}
                     value={folderId}
                     options={folderSelectOptions}
                     onChange={setFolderId}
@@ -1569,9 +1568,7 @@ export function HostEditorModal({
                   <label
                     htmlFor="he-notes"
                     className="block text-[13px] font-medium text-[var(--ink-secondary)]"
-                  >
-                    备注
-                  </label>
+                  >{translate("备注")}</label>
                   <span className="font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
                     {notes.length}/{HOST_NOTES_MAX_LENGTH}
                   </span>
@@ -1587,7 +1584,7 @@ export function HostEditorModal({
                     setNotes(e.target.value)
                     clearInvalid('notes')
                   }}
-                  placeholder="记录主机用途、环境、登录提示等，最多 1000 字"
+                  placeholder={translate("记录主机用途、环境、登录提示等，最多 1000 字")}
                   className={`block min-h-[76px] w-full resize-y rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2 text-[13px] leading-5 text-[var(--ink-primary)] transition-colors placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass('notes')}`}
                 />
               </div>
@@ -1595,9 +1592,7 @@ export function HostEditorModal({
               {/* Multi-Address Section */}
               <section className="space-y-2">
                 <div className="flex items-center gap-2">
-                  <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                    可用地址
-                    <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
+                  <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">{translate("可用地址")}<span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
                       *
                     </span>
                   </div>
@@ -1612,7 +1607,7 @@ export function HostEditorModal({
                         type="button"
                         onClick={() => setDefaultAddress(addr.id)}
                         aria-pressed={addr.isDefault}
-                        title={addr.isDefault ? '当前默认地址' : '设为默认地址'}
+                        title={addr.isDefault ? translate("当前默认地址") : translate("设为默认地址")}
                         className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium transition-colors ${
                           addr.isDefault
                             ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
@@ -1630,12 +1625,12 @@ export function HostEditorModal({
                             <span className="h-1 w-1 rounded-full bg-[var(--accent-ink)]" />
                           )}
                         </span>
-                        <span>默认</span>
+                        <span>{translate("默认")}</span>
                       </button>
                       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                         <input
                           type="text"
-                          aria-label="地址标签"
+                          aria-label={translate("地址标签")}
                           value={addr.label ?? ''}
                           onChange={(e) =>
                             setAddresses((prev) =>
@@ -1644,12 +1639,12 @@ export function HostEditorModal({
                               )
                             )
                           }
-                          placeholder="标签"
+                          placeholder={translate("标签")}
                           className="h-8 w-20 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none"
                         />
                         <input
                           type="text"
-                          aria-label="IP 或域名"
+                          aria-label={translate("IP 或域名")}
                           required
                           data-field-key={`addr-host-${addr.id}`}
                           aria-invalid={invalidKeys.has(`addr-host-${addr.id}`) || undefined}
@@ -1668,12 +1663,12 @@ export function HostEditorModal({
                               )
                             )
                           }}
-                          placeholder="IP 地址或域名"
+                          placeholder={translate("IP 地址或域名")}
                           className={`h-8 min-w-[140px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass(`addr-host-${addr.id}`)}`}
                         />
                         <input
                           type="number"
-                          aria-label="端口"
+                          aria-label={translate("端口")}
                           required
                           data-field-key={`addr-port-${addr.id}`}
                           aria-invalid={invalidKeys.has(`addr-port-${addr.id}`) || undefined}
@@ -1702,14 +1697,14 @@ export function HostEditorModal({
                         {renderTestChip(
                           addrTests[addr.id],
                           () => void runTestAddress(addr),
-                          `测试直连 ${addr.label || addr.hostname || '地址'}`
+                          translate("测试直连 {0}", { 0: addr.label || addr.hostname || translate("地址") })
                         )}
                       </div>
                       <button
                         type="button"
                         disabled={addresses.length <= 1}
                         onClick={() => removeAddress(addr.id)}
-                        aria-label="删除地址"
+                        aria-label={translate("删除地址")}
                         className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                       >
                         <CloseIcon size={11} />
@@ -1727,7 +1722,7 @@ export function HostEditorModal({
                     className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                   >
                     <PlusIcon size={13} className="text-[var(--ink-secondary)]" />
-                    <span>添加地址</span>
+                    <span>{translate("添加地址")}</span>
                   </button>
                 </div>
               </section>
@@ -1736,9 +1731,7 @@ export function HostEditorModal({
               <section className="space-y-2">
                 <div className="flex flex-wrap items-center justify-between gap-x-3 gap-y-2">
                   <div className="flex items-center gap-2">
-                    <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">
-                      登录账号
-                      <span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
+                    <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">{translate("登录账号")}<span className="ml-0.5 text-[var(--status-err-dot)]" aria-hidden="true">
                         *
                       </span>
                     </div>
@@ -1748,11 +1741,9 @@ export function HostEditorModal({
                   </div>
                   {accountTestRouteOptions.length > 1 && (
                     <div className="flex min-w-0 items-center gap-2">
-                      <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--ink-secondary)]">
-                        测试链路
-                      </span>
+                      <span className="shrink-0 whitespace-nowrap text-[12px] text-[var(--ink-secondary)]">{translate("测试链路")}</span>
                       <Select
-                        ariaLabel="账号测试链路"
+                        ariaLabel={translate("账号测试链路")}
                         value={accountTestRouteId}
                         options={accountTestRouteOptions}
                         onChange={(nextRoute) => {
@@ -1782,7 +1773,7 @@ export function HostEditorModal({
                         type="button"
                         onClick={() => setDefaultAccount(acc.id)}
                         aria-pressed={acc.isDefault}
-                        title={acc.isDefault ? '当前默认账号' : '设为默认账号'}
+                        title={acc.isDefault ? translate("当前默认账号") : translate("设为默认账号")}
                         className={`inline-flex h-8 shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 text-[12px] font-medium transition-colors ${
                           acc.isDefault
                             ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
@@ -1800,12 +1791,12 @@ export function HostEditorModal({
                             <span className="h-1 w-1 rounded-full bg-[var(--accent-ink)]" />
                           )}
                         </span>
-                        <span>默认</span>
+                        <span>{translate("默认")}</span>
                       </button>
                       <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                         <input
                           type="text"
-                          aria-label="用户名"
+                          aria-label={translate("用户名")}
                           required
                           data-field-key={`acc-user-${acc.id}`}
                           aria-invalid={invalidKeys.has(`acc-user-${acc.id}`) || undefined}
@@ -1824,11 +1815,11 @@ export function HostEditorModal({
                               )
                             )
                           }}
-                          placeholder="用户名"
+                          placeholder={translate("用户名")}
                           className={`h-8 w-28 shrink-0 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none ${fieldInvalidClass(`acc-user-${acc.id}`)}`}
                         />
                         <Select
-                          ariaLabel="认证方式"
+                          ariaLabel={translate("认证方式")}
                           value={acc.authMethod}
                           options={authMethodOptions}
                           onChange={(nextVal) => {
@@ -1867,7 +1858,7 @@ export function HostEditorModal({
                               type={
                                 revealedPasswordIds.has(acc.id) ? 'text' : 'password'
                               }
-                              aria-label="密码"
+                              aria-label={translate("密码")}
                               value={acc.password ?? ''}
                               onChange={(e) => {
                                 setAccTests((prev) => {
@@ -1882,7 +1873,7 @@ export function HostEditorModal({
                                   )
                                 )
                               }}
-                              placeholder="密码"
+                              placeholder={translate("密码")}
                               autoComplete="off"
                               className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] py-0 pl-2.5 pr-8 font-mono text-[13px] text-[var(--ink-primary)] transition-colors focus:border-[var(--accent)] focus:outline-none"
                             />
@@ -1892,13 +1883,13 @@ export function HostEditorModal({
                               onClick={() => togglePasswordVisibility(acc.id)}
                               aria-label={
                                 revealedPasswordIds.has(acc.id)
-                                  ? '隐藏密码'
-                                  : '显示密码'
+                                  ? translate("隐藏密码")
+                                  : translate("显示密码")
                               }
                               title={
                                 revealedPasswordIds.has(acc.id)
-                                  ? '隐藏密码'
-                                  : '显示密码'
+                                  ? translate("隐藏密码")
+                                  : translate("显示密码")
                               }
                               className="absolute right-0.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                             >
@@ -1912,7 +1903,7 @@ export function HostEditorModal({
                         ) : (
                           <input
                             type="text"
-                            aria-label="私钥路径"
+                            aria-label={translate("私钥路径")}
                             value={acc.privateKeyPath ?? ''}
                             onChange={(e) => {
                               setAccTests((prev) => {
@@ -1940,14 +1931,14 @@ export function HostEditorModal({
                         {renderTestChip(
                           accTests[acc.id],
                           () => void runTestAccount(acc),
-                          `测试账号 ${acc.username || '登录'}`
+                          translate("测试账号 {0}", { 0: acc.username || translate("登录") })
                         )}
                       </div>
                       <button
                         type="button"
                         disabled={accounts.length <= 1}
                         onClick={() => removeAccount(acc.id)}
-                        aria-label="删除账号"
+                        aria-label={translate("删除账号")}
                         className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-30"
                       >
                         <CloseIcon size={11} />
@@ -1988,13 +1979,13 @@ export function HostEditorModal({
                               <div className="min-w-0">
                                 <div className="truncate text-[12px] font-medium text-[var(--ink-primary)]">
                                   {acc.privateKey?.trim()
-                                    ? '私钥已保存在应用内'
-                                    : '拖入密钥文件，或粘贴 / 导入私钥'}
+                                    ? translate("私钥已保存在应用内")
+                                    : translate("拖入密钥文件，或粘贴 / 导入私钥")}
                                 </div>
                                 <div className="truncate text-[11px] text-[var(--ink-secondary)]">
                                   {acc.privateKey?.trim()
                                     ? summarizePrivateKey(acc.privateKey)
-                                    : '支持 PEM / OpenSSH 私钥，内容仅保存在本应用'}
+                                    : translate("支持 PEM / OpenSSH 私钥，内容仅保存在本应用")}
                                 </div>
                               </div>
                             </div>
@@ -2003,16 +1994,12 @@ export function HostEditorModal({
                                 type="button"
                                 onClick={() => void pastePrivateKey(acc.id)}
                                 className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                              >
-                                粘贴
-                              </button>
+                              >{translate("粘贴")}</button>
                               <button
                                 type="button"
                                 onClick={() => openPrivateKeyPicker(acc.id)}
                                 className="inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                              >
-                                导入文件
-                              </button>
+                              >{translate("导入文件")}</button>
                               {acc.privateKey?.trim() && (
                                 <>
                                   <button
@@ -2020,13 +2007,13 @@ export function HostEditorModal({
                                     onClick={() => togglePrivateKeyVisibility(acc.id)}
                                     aria-label={
                                       revealedPrivateKeyIds.has(acc.id)
-                                        ? '隐藏私钥内容'
-                                        : '显示私钥内容'
+                                        ? translate("隐藏私钥内容")
+                                        : translate("显示私钥内容")
                                     }
                                     title={
                                       revealedPrivateKeyIds.has(acc.id)
-                                        ? '隐藏私钥内容'
-                                        : '显示私钥内容'
+                                        ? translate("隐藏私钥内容")
+                                        : translate("显示私钥内容")
                                     }
                                     className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                                   >
@@ -2052,15 +2039,13 @@ export function HostEditorModal({
                                     }}
                                     className="inline-flex h-6 items-center rounded-md px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                                   >
-                                    {keyEditingIds.has(acc.id) ? '收起' : '编辑'}
+                                    {keyEditingIds.has(acc.id) ? translate("收起") : translate("编辑")}
                                   </button>
                                   <button
                                     type="button"
                                     onClick={() => removePrivateKey(acc.id)}
                                     className="inline-flex h-6 items-center rounded-md px-1.5 text-[11.5px] text-[var(--status-err-ink)] transition-colors hover:bg-[var(--bg-hover)]"
-                                  >
-                                    清除
-                                  </button>
+                                  >{translate("清除")}</button>
                                 </>
                               )}
                             </div>
@@ -2068,7 +2053,7 @@ export function HostEditorModal({
 
                           {keyEditingIds.has(acc.id) && (
                             <textarea
-                              aria-label="私钥内容"
+                              aria-label={translate("私钥内容")}
                               value={acc.privateKey ?? ''}
                               onChange={(event) =>
                                 updatePrivateKeyDraft(acc.id, event.target.value)
@@ -2109,14 +2094,14 @@ export function HostEditorModal({
                     className="flex h-9 w-full items-center gap-2 px-3 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                   >
                     <PlusIcon size={13} className="text-[var(--ink-secondary)]" />
-                    <span>添加账号</span>
+                    <span>{translate("添加账号")}</span>
                   </button>
                 </div>
               </section>
 
               {/* Advanced Section -> Dedicated Jump Chain Config Page */}
               <section className="space-y-2">
-                <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">高级</div>
+                <div className="text-[13.5px] font-semibold text-[var(--ink-primary)]">{translate("高级")}</div>
                 <button
                   type="button"
                   onClick={() => {
@@ -2130,19 +2115,17 @@ export function HostEditorModal({
                       <HostNodeIcon size={14} />
                     </span>
                     <span className="min-w-0">
-                      <span className="block text-[13.5px] font-medium text-[var(--ink-primary)]">
-                        跳板链配置
-                      </span>
+                      <span className="block text-[13.5px] font-medium text-[var(--ink-primary)]">{translate("跳板链配置")}</span>
                       <span className="mt-0.5 block truncate text-[12px] text-[var(--ink-secondary)]">
                         {effectiveDefaultJumpChain
-                          ? `默认经 ${effectiveDefaultJumpChain.name}`
-                          : '默认直连'}
+                          ? translate("默认经 {0}", { 0: effectiveDefaultJumpChain.name })
+                          : translate("默认直连")}
                       </span>
                     </span>
                   </span>
                   <span className="inline-flex shrink-0 items-center gap-1.5 text-[12.5px] text-[var(--ink-secondary)]">
                     <span className="font-mono tabular-nums">
-                      {configuredJumpCount > 0 ? `${configuredJumpCount} 条` : '直连'}
+                      {configuredJumpCount > 0 ? translate("{0} 条", { 0: configuredJumpCount }) : translate("直连")}
                     </span>
                     <ChevronRightIcon
                       size={13}
@@ -2165,9 +2148,7 @@ export function HostEditorModal({
                     type="button"
                     onClick={() => void requestClose()}
                     className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                  >
-                    完成
-                  </button>
+                  >{translate("完成")}</button>
                 </>
               ) : (
                 <>
@@ -2175,16 +2156,14 @@ export function HostEditorModal({
                     type="button"
                     onClick={onClose}
                     className="h-9 rounded-xl px-3.5 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    取消
-                  </button>
+                  >{translate("取消")}</button>
                   <button
                     key="btn-save-host"
                     type="submit"
                     disabled={saving}
                     className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
                   >
-                    {saving ? '保存中...' : '保存'}
+                    {saving ? translate("保存中...") : translate("保存")}
                   </button>
                 </>
               )}
@@ -2198,7 +2177,7 @@ export function HostEditorModal({
                 <button
                   type="button"
                   onClick={() => void handleBackToBasic()}
-                  aria-label="返回"
+                  aria-label={translate("返回")}
                   className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <ChevronLeftIcon size={15} />
@@ -2206,9 +2185,7 @@ export function HostEditorModal({
                 <h2
                   id="host-editor-title"
                   className="truncate text-[17px] font-semibold text-[var(--ink-primary)]"
-                >
-                  跳板链配置
-                </h2>
+                >{translate("跳板链配置")}</h2>
                 {alias.trim() && (
                   <span className="truncate rounded-md bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ink-secondary)]">
                     {alias.trim()}
@@ -2223,12 +2200,12 @@ export function HostEditorModal({
                   className="inline-flex h-8 items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
                 >
                   <PlusIcon size={12} />
-                  <span>添加跳板链</span>
+                  <span>{translate("添加跳板链")}</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void requestClose()}
-                  aria-label="关闭"
+                  aria-label={translate("关闭")}
                   className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <CloseIcon size={14} />
@@ -2259,17 +2236,11 @@ export function HostEditorModal({
                   )}
                 </span>
                 <span className="min-w-0 flex-1">
-                  <span className="block text-[13.5px] font-medium text-[var(--ink-primary)]">
-                    默认直连
-                  </span>
-                  <span className="mt-0.5 block text-[12px] text-[var(--ink-secondary)]">
-                    始终直接连接目标主机；已配置的跳板链仍保留，可随时手动切换
-                  </span>
+                  <span className="block text-[13.5px] font-medium text-[var(--ink-primary)]">{translate("默认直连")}</span>
+                  <span className="mt-0.5 block text-[12px] text-[var(--ink-secondary)]">{translate("始终直接连接目标主机；已配置的跳板链仍保留，可随时手动切换")}</span>
                 </span>
                 {!effectiveDefaultJumpChain && (
-                  <span className="shrink-0 rounded-md bg-[var(--accent-soft-bg)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--accent-soft-ink)]">
-                    当前默认
-                  </span>
+                  <span className="shrink-0 rounded-md bg-[var(--accent-soft-bg)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--accent-soft-ink)]">{translate("当前默认")}</span>
                 )}
               </button>
 
@@ -2278,19 +2249,15 @@ export function HostEditorModal({
                   <span className="inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
                     <HostNodeIcon size={18} />
                   </span>
-                  <p className="mt-3 text-[14px] font-medium text-[var(--ink-primary)]">
-                    暂无跳板链
-                  </p>
-                  <p className="mt-1 text-[12.5px] text-[var(--ink-secondary)]">
-                    需要经跳板机连接时，可以添加自定义跳板链，再选择一条设为默认链路。
-                  </p>
+                  <p className="mt-3 text-[14px] font-medium text-[var(--ink-primary)]">{translate("暂无跳板链")}</p>
+                  <p className="mt-1 text-[12.5px] text-[var(--ink-secondary)]">{translate("需要经跳板机连接时，可以添加自定义跳板链，再选择一条设为默认链路。")}</p>
                   <button
                     type="button"
                     onClick={addJumpChain}
                     className="mt-4 inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--btn-solid-bg)] px-3.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
                   >
                     <PlusIcon size={12} />
-                    <span>添加跳板链</span>
+                    <span>{translate("添加跳板链")}</span>
                   </button>
                 </div>
               ) : (
@@ -2306,7 +2273,7 @@ export function HostEditorModal({
                   return (
                     <section
                       key={chain.id}
-                      aria-label={`跳板链 ${chainIdx + 1}`}
+                      aria-label={translate("跳板链 {0}", { 0: chainIdx + 1 })}
                       className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)]"
                     >
                       {/* Chain Header: index + name + test + delete */}
@@ -2316,7 +2283,7 @@ export function HostEditorModal({
                         </span>
                         <input
                           type="text"
-                          aria-label="跳板链名称"
+                          aria-label={translate("跳板链名称")}
                           required
                           data-field-key={nameKey}
                           aria-invalid={invalidKeys.has(nameKey) || undefined}
@@ -2329,13 +2296,13 @@ export function HostEditorModal({
                               )
                             )
                           }}
-                          placeholder="跳板链名称 *"
+                          placeholder={translate("跳板链名称 *")}
                           className={`h-8 min-w-0 flex-1 rounded-lg border border-transparent bg-transparent px-2 text-[13.5px] font-medium text-[var(--ink-primary)] transition-colors hover:border-[var(--border-hairline)] hover:bg-[var(--bg-elevated)] focus:border-[var(--accent)] focus:bg-[var(--bg-elevated)] focus:outline-none ${fieldInvalidClass(nameKey)}`}
                         />
                         <button
                           type="button"
                           aria-pressed={isDefaultChain}
-                          title={isDefaultChain ? '默认连接链路' : '设为默认连接链路'}
+                          title={isDefaultChain ? translate("默认连接链路") : translate("设为默认连接链路")}
                           onClick={() => setDefaultJumpChain(chain.id)}
                           className={`inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[11.5px] transition-colors ${
                             isDefaultChain
@@ -2354,12 +2321,12 @@ export function HostEditorModal({
                               <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)]" />
                             )}
                           </span>
-                          <span>默认</span>
+                          <span>{translate("默认")}</span>
                         </button>
                         {renderTestChip(
                           chainTest,
                           () => void runTestJumpChain(chain),
-                          `测试跳板链 ${chain.name || chainIdx + 1}`
+                          translate("测试跳板链 {0}", { 0: chain.name || chainIdx + 1 })
                         )}
                         <button
                           type="button"
@@ -2368,8 +2335,8 @@ export function HostEditorModal({
                             clearInvalid(hopsKey)
                             removeJumpChain(chain.id)
                           }}
-                          aria-label={`删除跳板链 ${chain.name || chainIdx + 1}`}
-                          title="删除"
+                          aria-label={translate("删除跳板链 {0}", { 0: chain.name || chainIdx + 1 })}
+                          title={translate("删除")}
                           className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                         >
                           <TrashIcon size={12} />
@@ -2379,11 +2346,9 @@ export function HostEditorModal({
                       <div className="space-y-3 p-3.5">
                         {/* Target Address Picker */}
                         <div className="flex items-center gap-2.5">
-                          <span className="w-14 shrink-0 text-[12.5px] font-medium text-[var(--ink-secondary)]">
-                            目标地址
-                          </span>
+                          <span className="w-14 shrink-0 text-[12.5px] font-medium text-[var(--ink-secondary)]">{translate("目标地址")}</span>
                           <Select
-                            ariaLabel="跳板链目标地址"
+                            ariaLabel={translate("跳板链目标地址")}
                             value={chain.addressId}
                             options={addressSelectOptions}
                             onChange={(nextAddrId) => {
@@ -2406,9 +2371,7 @@ export function HostEditorModal({
                         {/* Ordered Hop List with Per-Hop Test Status */}
                         <div className="space-y-1.5">
                           <div className="flex items-center justify-between gap-2">
-                            <div className="text-[12.5px] font-medium text-[var(--ink-secondary)]">
-                              跳板顺序
-                              <span
+                            <div className="text-[12.5px] font-medium text-[var(--ink-secondary)]">{translate("跳板顺序")}<span
                                 className="ml-0.5 text-[var(--status-err-dot)]"
                                 aria-hidden="true"
                               >
@@ -2416,16 +2379,14 @@ export function HostEditorModal({
                               </span>
                             </div>
                             {chain.hopHostIds.length > 1 && (
-                              <span className="text-[11.5px] text-[var(--ink-secondary)]">
-                                拖动主机可调整顺序
-                              </span>
+                              <span className="text-[11.5px] text-[var(--ink-secondary)]">{translate("拖动主机可调整顺序")}</span>
                             )}
                           </div>
 
                           <div className="ml-2 space-y-1.5 border-l border-[var(--border-hairline)] pl-3.5">
                             <div className="flex h-6 items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
                               <span className="h-1.5 w-1.5 rounded-full bg-[var(--ink-secondary)]" />
-                              <span>本机</span>
+                              <span>{translate("本机")}</span>
                             </div>
 
                             {chain.hopHostIds.map((hopId, hopIdx) => {
@@ -2453,9 +2414,7 @@ export function HostEditorModal({
                                   }
                                   onDrop={(event) => dropHop(event, chain.id, hopId)}
                                   onDragEnd={endHopDrag}
-                                  aria-label={`第 ${hopIdx + 1} 跳主机 ${
-                                    hopHost?.alias ?? '已移除主机'
-                                  }`}
+                                  aria-label={translate("第 {0} 跳主机 {1}", { 0: hopIdx + 1, 1: hopHost?.alias ?? translate("已移除主机") })}
                                   className={`flex select-none items-center gap-2 rounded-lg border px-2 py-1.5 transition-colors ${
                                     isDragOver
                                       ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]'
@@ -2466,21 +2425,21 @@ export function HostEditorModal({
                                     {hopIdx + 1}
                                   </span>
                                   <span
-                                    title="拖动调整跳板顺序"
+                                    title={translate("拖动调整跳板顺序")}
                                     className="inline-flex h-5 w-4 shrink-0 cursor-grab items-center justify-center text-[var(--ink-secondary)] active:cursor-grabbing"
                                   >
                                     <GripVertical size={13} />
                                   </span>
                                   <span className="min-w-0 flex-1">
                                     <span className="block truncate font-mono text-[13px] font-medium text-[var(--ink-primary)]">
-                                      {hopHost?.alias ?? '已移除主机'}
+                                      {hopHost?.alias ?? translate("已移除主机")}
                                     </span>
                                     <span className="block truncate font-mono text-[11.5px] text-[var(--ink-secondary)]">
                                       {hopHost
-                                        ? `${hopAddr?.hostname || '未填地址'}:${
+                                        ? `${hopAddr?.hostname || translate("未填地址")}:${
                                             hopAddr?.port ?? hopHost.port
                                           }`
-                                        : '请移除后重新选择跳板主机'}
+                                        : translate("请移除后重新选择跳板主机")}
                                     </span>
                                   </span>
                                   <StepOutcome step={stepRes} />
@@ -2488,8 +2447,8 @@ export function HostEditorModal({
                                     type="button"
                                     disabled={hopIdx === 0}
                                     onClick={() => moveHop(chain.id, hopIdx, -1)}
-                                    aria-label="上移跳板"
-                                    title="上移"
+                                    aria-label={translate("上移跳板")}
+                                    title={translate("上移")}
                                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-25"
                                   >
                                     <ChevronDownIcon size={12} className="rotate-180" />
@@ -2498,8 +2457,8 @@ export function HostEditorModal({
                                     type="button"
                                     disabled={hopIdx === chain.hopHostIds.length - 1}
                                     onClick={() => moveHop(chain.id, hopIdx, 1)}
-                                    aria-label="下移跳板"
-                                    title="下移"
+                                    aria-label={translate("下移跳板")}
+                                    title={translate("下移")}
                                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-25"
                                   >
                                     <ChevronDownIcon size={12} />
@@ -2521,8 +2480,8 @@ export function HostEditorModal({
                                         )
                                       )
                                     }}
-                                    aria-label="移除跳板"
-                                    title="移除"
+                                    aria-label={translate("移除跳板")}
+                                    title={translate("移除")}
                                     className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                                   >
                                     <CloseIcon size={11} />
@@ -2547,8 +2506,8 @@ export function HostEditorModal({
                                 <PlusIcon size={12} />
                                 <span>
                                   {chain.hopHostIds.length > 0
-                                    ? '选择跳板主机'
-                                    : '+ 选择跳板主机'}
+                                    ? translate("选择跳板主机")
+                                    : translate("+ 选择跳板主机")}
                                 </span>
                               </button>
                             </div>
@@ -2558,8 +2517,8 @@ export function HostEditorModal({
                                 <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-[var(--accent)]" />
                                 <span className="truncate font-mono">
                                   {targetAddr
-                                    ? `${targetAddr.label ? `${targetAddr.label} · ` : ''}${targetAddr.hostname || '未填地址'}:${targetAddr.port}`
-                                    : '目标主机'}
+                                    ? `${targetAddr.label ? `${targetAddr.label} · ` : ''}${targetAddr.hostname || translate("未填地址")}:${targetAddr.port}`
+                                    : translate("目标主机")}
                                 </span>
                               </span>
                               <StepOutcome step={targetStepResult} />
@@ -2580,18 +2539,16 @@ export function HostEditorModal({
               <div className="flex items-center gap-2">
                 <span className="font-mono text-[12.5px] tabular-nums text-[var(--ink-secondary)]">
                   {configuredJumpCount > 0
-                    ? `共 ${configuredJumpCount} 条${
-                        effectiveDefaultJumpChain
-                          ? ` · 默认：${effectiveDefaultJumpChain.name}`
-                          : ' · 默认直连'
-                      }`
-                    : '默认直连'}
+                    ? translate("共 {0} 条{1}", { 0: configuredJumpCount, 1: effectiveDefaultJumpChain
+                          ? translate(" · 默认：{0}", { 0: effectiveDefaultJumpChain.name })
+                          : translate(" · 默认直连") })
+                    : translate("默认直连")}
                 </span>
                 {accounts.length > 1 && jumpChains.length > 0 && (
                   <div className="flex items-center gap-2">
-                    <span className="shrink-0 text-[12px] text-[var(--ink-secondary)]">测试账号</span>
+                    <span className="shrink-0 text-[12px] text-[var(--ink-secondary)]">{translate("测试账号")}</span>
                     <Select
-                      ariaLabel="跳板测试账号"
+                      ariaLabel={translate("跳板测试账号")}
                       value={jumpTestAccountId}
                       options={jumpTestAccountOptions}
                       onChange={(nextAccId) => {
@@ -2618,9 +2575,7 @@ export function HostEditorModal({
                     void handleFinishJumpChains()
                   }}
                   className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-                >
-                  完成
-                </button>
+                >{translate("完成")}</button>
               </div>
             </div>
           </>
@@ -2632,7 +2587,7 @@ export function HostEditorModal({
         hosts={jumpCandidateHosts}
         folders={folders}
         initialSelectedHostIds={jumpPickerSeedIds}
-        title="选择跳板主机"
+        title={translate("选择跳板主机")}
         onClose={() => setJumpPickerChainId(null)}
         onConfirm={handleConfirmJumpHosts}
       />

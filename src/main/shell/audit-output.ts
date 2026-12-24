@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import { createGzip, type Gzip } from 'node:zlib'
 
 const MAX_AUDIT_OUTPUT_CHARS = 32_000_000
@@ -51,7 +52,7 @@ export class AuditOutputCollector {
   }
 
   private writeTruncationNotice(): void {
-    const notice = `\n...[输出超过 ${this.maxChars.toLocaleString('en-US')} 字符上限，后续内容已省略]`
+    const notice = translate("\n...[输出超过 {0} 字符上限，后续内容已省略]", { 0: this.maxChars.toLocaleString('en-US') })
     this.gzip?.write(notice)
     this.size += notice.length
   }

@@ -1,3 +1,4 @@
+import { translate } from '@shared/i18n'
 import {
   useCallback,
   useEffect,
@@ -78,12 +79,12 @@ export function MetricsPanel({
   )
   const metricStatusText =
     visibleMetricHosts.length === 0
-      ? '未添加监控项'
+      ? translate("未添加监控项")
       : metricsPaused
-        ? '采样已暂停'
+        ? translate("采样已暂停")
         : hasVisibleMetricFailure
-          ? '实时采样 · 5s（失败降为 30s）'
-          : '实时采样 · 5s'
+          ? translate("实时采样 · 5s（失败降为 30s）")
+          : translate("实时采样 · 5s")
 
   const cancelMetricHostRemovals = useCallback((hostIds: readonly string[]) => {
     for (const hostId of hostIds) {
@@ -295,12 +296,8 @@ export function MetricsPanel({
     return (
       <div className="@container p-2.5">
         <div className="py-10 text-center">
-          <p className="text-[13.5px] text-[var(--ink-secondary)]">
-            暂无可监控主机
-          </p>
-          <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">
-            请先在主机资产中添加主机
-          </p>
+          <p className="text-[13.5px] text-[var(--ink-secondary)]">{translate("暂无可监控主机")}</p>
+          <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">{translate("请先在主机资产中添加主机")}</p>
         </div>
       </div>
     )
@@ -324,7 +321,7 @@ export function MetricsPanel({
             <span
               title={
                 hasVisibleMetricFailure
-                  ? '采样成功的主机每 5 秒刷新；连接失败后自动降频为每 30 秒重试，也可点击重试立即刷新。'
+                  ? translate("采样成功的主机每 5 秒刷新；连接失败后自动降频为每 30 秒重试，也可点击重试立即刷新。")
                   : undefined
               }
             >
@@ -341,12 +338,12 @@ export function MetricsPanel({
                   disabled={metricHosts.length === 0}
                   onClick={() => setMetricHostPickerOpen(true)}
                   aria-haspopup="dialog"
-                  aria-label="添加性能监控项"
-                  title="从主机资产选择性能监控卡片"
+                  aria-label={translate("添加性能监控项")}
+                  title={translate("从主机资产选择性能监控卡片")}
                   className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-45 disabled:hover:border-[var(--border-hairline)] disabled:hover:text-[var(--ink-secondary)]"
                 >
                   <PlusIcon size={11} />
-                  <span>添加监控项</span>
+                  <span>{translate("添加监控项")}</span>
                 </button>
                 <button
                   type="button"
@@ -357,7 +354,7 @@ export function MetricsPanel({
                     key={metricsPaused ? 'resume' : 'pause'}
                     className="lightweight-text-enter"
                   >
-                    {metricsPaused ? '继续' : '暂停'}
+                    {metricsPaused ? translate("继续") : translate("暂停")}
                   </span>
                 </button>
                 <button
@@ -367,11 +364,11 @@ export function MetricsPanel({
                       handleManualSample(host.id)
                     }
                   }}
-                  title="刷新当前可见卡片的性能指标"
+                  title={translate("刷新当前可见卡片的性能指标")}
                   className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <RefreshIcon size={11} />
-                  <span>刷新</span>
+                  <span>{translate("刷新")}</span>
                 </button>
               </>
             )}
@@ -380,12 +377,8 @@ export function MetricsPanel({
         {visibleMetricHosts.length === 0 ? (
           <div className="mx-auto flex max-w-[420px] flex-col items-center rounded-xl border border-dashed border-[var(--border-hairline)] px-4 py-8 text-center">
             <MetricsPulseIcon size={20} className="text-[var(--ink-secondary)]" />
-            <p className="mt-2 text-[13px] text-[var(--ink-secondary)]">
-              还没有监控项
-            </p>
-            <p className="mt-1 text-[11px] text-[var(--ink-secondary)]/80">
-              添加主机后会在性能卡片页实时采样并展示
-            </p>
+            <p className="mt-2 text-[13px] text-[var(--ink-secondary)]">{translate("还没有监控项")}</p>
+            <p className="mt-1 text-[11px] text-[var(--ink-secondary)]/80">{translate("添加主机后会在性能卡片页实时采样并展示")}</p>
             <button
               type="button"
               disabled={metricHosts.length === 0}
@@ -394,7 +387,7 @@ export function MetricsPanel({
               className="mt-3 inline-flex h-7 items-center gap-1 rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[12px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-default disabled:opacity-45"
             >
               <PlusIcon size={12} />
-              <span>添加监控项</span>
+              <span>{translate("添加监控项")}</span>
             </button>
           </div>
         ) : (
@@ -414,7 +407,7 @@ export function MetricsPanel({
         hosts={metricHosts}
         folders={folders}
         initialSelectedHostIds={visibleMetricHostIds}
-        title="添加监控项"
+        title={translate("添加监控项")}
         onClose={() => setMetricHostPickerOpen(false)}
         onConfirm={handleApplyMetricHosts}
       />
