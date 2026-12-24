@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from 'react'
-import { createPortal } from 'react-dom'
 import type { DeleteProjectResult } from '@shared/ipc'
 import { getHostAccounts } from '@shared/host-utils'
 import {
@@ -25,8 +24,7 @@ import {
   TrashIcon
 } from './Icons'
 import { MarkdownBlocks } from './MarkdownBlocks'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
+import { Modal } from './Modal'
 
 interface ProjectSettingsModalProps {
   open: boolean
@@ -121,8 +119,6 @@ export function ProjectSettingsModal({
   const customCommandNameRef = useRef<HTMLInputElement>(null)
   const customCommandPromptRef = useRef<HTMLTextAreaElement>(null)
   const shakeTimerRef = useRef<number | null>(null)
-  const overlayZIndex = useOverlayZIndex(open)
-  const customCommandModalZIndex = useOverlayZIndex(open && customCommandEditor !== null)
 
   const triggerNameInvalid = () => {
     setNameInvalid(true)
@@ -185,23 +181,6 @@ export function ProjectSettingsModal({
     }
   }, [pendingHostIds, onConsumePendingHostIds])
 
-  useDismissable({
-    open: open && !hostPickerOpen && customCommandEditor === null,
-    onDismiss: onClose,
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
-  useDismissable({
-    open: open && customCommandEditor !== null,
-    onDismiss: () => {
-      setCustomCommandTouched({ name: false, prompt: false })
-      setSaveError(null)
-      setCustomCommandEditor(null)
-    },
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
-
   const customCommandValidation = useMemo(() => {
     if (!customCommandEditor) return { name: null, prompt: null }
     const command = normalizeProjectCustomCommandName(customCommandEditor.command)
@@ -233,8 +212,6 @@ export function ProjectSettingsModal({
       .map((id) => byId.get(id))
       .filter((item): item is HostRecord => Boolean(item))
   }, [hosts, selectedHostIds])
-
-  if (!open || overlayZIndex === null) return null
 
   const isCreateMode = project === null
 
@@ -432,20 +409,16 @@ export function ProjectSettingsModal({
 
   const hasPrompt = prompt.trim().length > 0
 
-  return createPortal(
-    <div
-      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
-      style={{ zIndex: overlayZIndex }}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
-    >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="project-settings-title"
-        className="@container flex h-[min(580px,86dvh)] w-full max-w-[600px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-        style={{ boxShadow: 'var(--shadow-popover)' }}
+  return (
+    <>
+      <Modal
+        open={open}
+        onClose={() => {
+          if (hostPickerOpen || customCommandEditor !== null) return
+          onClose()
+        }}
+        ariaLabelledBy="project-settings-title"
+        className="@container flex h-[min(580px,86dvh)] max-w-[600px] flex-col overflow-hidden"
       >
         <div className="flex shrink-0 items-center justify-between px-5 pb-3 pt-4">
           <h2
@@ -1062,24 +1035,14 @@ export function ProjectSettingsModal({
             </button>
           </div>
         </div>
-      </div>
-      {customCommandEditor &&
-        customCommandModalZIndex !== null &&
-        createPortal(
-          <div
-            className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/35 p-4"
-            style={{ zIndex: customCommandModalZIndex }}
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) cancelCustomCommandEdit()
-            }}
-          >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="project-command-dialog-title"
-              className="@container flex max-h-[min(600px,88dvh)] w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-              style={{ boxShadow: 'var(--shadow-popover)' }}
-            >
+      </Modal>
+      {customCommandEditor && (
+        <Modal
+          open
+          onClose={cancelCustomCommandEdit}
+          ariaLabelledBy="project-command-dialog-title"
+          className="@container flex max-h-[min(600px,88dvh)] max-w-[520px] flex-col overflow-hidden"
+        >
               <div className="flex shrink-0 items-center justify-between px-5 pb-3 pt-4">
                 <h2
                   id="project-command-dialog-title"
@@ -1286,11 +1249,8 @@ export function ProjectSettingsModal({
                   保存指令
                 </button>
               </div>
-            </div>
-          </div>,
-          document.body
-        )}
-    </div>,
-    document.body
+        </Modal>
+      )}
+    </>
   )
 }

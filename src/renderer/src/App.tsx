@@ -33,7 +33,6 @@ import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { resolveReasoningEffortForModel } from '@shared/reasoning-effort'
 import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
-import { createHostDuplicateInput } from '@shared/host-copy'
 import type {
   AppSettings,
   ApprovalPolicy,
@@ -41,7 +40,6 @@ import type {
   BackgroundTaskSummary,
   ChatMessage,
   HostFolder,
-  HostMetricSnapshot,
   HostRecord,
   ImageAttachmentInput,
   MessagePart,
@@ -105,6 +103,7 @@ const ProjectSettingsModal = lazy(() =>
   import('./components/ProjectSettingsModal').then((m) => ({ default: m.ProjectSettingsModal }))
 )
 import { useDrawerTabs } from './hooks/useDrawerTabs'
+import { useHostMetricsSampler } from './hooks/useHostMetricsSampler'
 import { useNavigationHistory } from './hooks/useNavigationHistory'
 import { getBridge } from './state/bridge'
 import {
@@ -184,7 +183,14 @@ export function App() {
   const [resourceAuthorizations, setResourceAuthorizations] = useState<
     SessionResourceAuthorization[]
   >([])
-  const [metricsByHost, setMetricsByHost] = useState<Record<string, HostMetricSnapshot>>({})
+  const {
+    snapshots: metricsByHost,
+    samplingHostIds: metricSamplingHostIds,
+    errorsByHost: metricErrorsByHost,
+    replaceSnapshots: replaceMetricSnapshots,
+    sampleHost: handleSampleHostMetrics,
+    clearHost: handleClearHostMetrics
+  } = useHostMetricsSampler(bridge)
   const [baseModels, setBaseModels] = useState<ModelPreset[]>([])
   const [settings, setSettings] = useState<AppSettings>(() => {
     const base = structuredClone(DEFAULT_APP_SETTINGS)
@@ -530,6 +536,7 @@ export function App() {
   const [pendingProjectHostIds, setPendingProjectHostIds] = useState<string[] | null>(null)
   const [hostEditorOpen, setHostEditorOpen] = useState(false)
   const [editingHostId, setEditingHostId] = useState<string | null>(null)
+  const [hostEditorTemplate, setHostEditorTemplate] = useState<HostRecord | null>(null)
   const [newlyCreatedHostId, setNewlyCreatedHostId] = useState<string | null>(null)
   const [autoOpenAddHost, setAutoOpenAddHost] = useState(false)
   const [draftLeaveDialogOpen, setDraftLeaveDialogOpen] = useState(false)
@@ -831,7 +838,7 @@ export function App() {
       setSubAgents(data.subAgents)
       setAuditLogs(data.auditLogs)
       setResourceAuthorizations(data.resourceAuthorizations)
-      setMetricsByHost(data.metricsByHost)
+      replaceMetricSnapshots(data.metricsByHost)
       setBaseModels(data.models)
       const nextSettings: AppSettings = {
         ...DEFAULT_APP_SETTINGS,
@@ -1733,8 +1740,11 @@ export function App() {
     }
   }
 
-  const handleDuplicateHost = async (host: HostRecord) => {
-    await handleCreateHost(createHostDuplicateInput(host, hosts))
+  const handleDuplicateHost = (host: HostRecord) => {
+    setEditingHostId(null)
+    setHostEditorTemplate(host)
+    setHostEditorOpen(true)
+    setAutoOpenAddHost(false)
   }
 
   const handleUpdateHost = async (hostId: string, patch: Partial<CreateHostInput>) => {
@@ -1753,17 +1763,20 @@ export function App() {
 
   const handleOpenCreateHost = useCallback(() => {
     setEditingHostId(null)
+    setHostEditorTemplate(null)
     setHostEditorOpen(true)
     setAutoOpenAddHost(false)
   }, [])
 
   const handleOpenEditHost = useCallback((host: HostRecord) => {
     setEditingHostId(host.id)
+    setHostEditorTemplate(null)
     setHostEditorOpen(true)
   }, [])
 
   const handleDeleteHost = async (hostId: string) => {
     await bridge.deleteHost(hostId)
+    handleClearHostMetrics(hostId)
     setHosts((prev) => {
       const next = prev.filter((h) => h.id !== hostId)
       if (selectedAssetHostId === hostId) {
@@ -2000,17 +2013,6 @@ export function App() {
       console.error('创建主机会话失败', error)
     }
   }
-
-  const handleSampleHostMetrics = useCallback(
-    async (hostId: string) => {
-      const result = await bridge.sampleHostMetrics(hostId)
-      if (result.ok && result.snapshot) {
-        setMetricsByHost((prev) => ({ ...prev, [hostId]: result.snapshot! }))
-      }
-      return result
-    },
-    [bridge]
-  )
 
   const handleOpenHostShell = (hostId: string) => {
     const host = hosts.find((item) => item.id === hostId)
@@ -2921,6 +2923,8 @@ export function App() {
               folders={folders}
               selectedAssetHost={selectedAssetHost}
               metricsByHost={metricsByHost}
+              metricSamplingHostIds={metricSamplingHostIds}
+              metricErrorsByHost={metricErrorsByHost}
               metricHostRevealRequest={metricHostRevealRequest}
               onMetricHostRevealRequestHandled={(nonce) =>
                 setMetricHostRevealRequest((prev) =>
@@ -2928,6 +2932,7 @@ export function App() {
                 )
               }
               onSampleHostMetrics={handleSampleHostMetrics}
+              onClearHostMetrics={handleClearHostMetrics}
               subAgents={isHostsView ? assetHostSubAgents : scopedSubAgents}
               focusedSubAgentId={isHostsView ? null : focusedSubAgentId}
               onOpenSubAgentConversation={handleOpenSubAgentConversation}
@@ -3190,11 +3195,13 @@ export function App() {
           <HostEditorModal
             open={hostEditorOpen}
             host={editingHostId ? (hosts.find((h) => h.id === editingHostId) ?? null) : null}
+            templateHost={hostEditorTemplate}
             allHosts={hosts}
             folders={folders}
             onClose={() => {
               setHostEditorOpen(false)
               setEditingHostId(null)
+              setHostEditorTemplate(null)
             }}
             onSave={handleSaveHostEditor}
           />

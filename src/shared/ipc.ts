@@ -90,6 +90,7 @@ export const IPC_CHANNELS = {
   HOST_ASSETS_IMPORT_ENCRYPTED: 'ggterm:host-assets:import-encrypted',
   HOST_TEST_CONNECTION: 'ggterm:host:test-connection',
   HOST_METRICS_SAMPLE: 'ggterm:host:metrics-sample',
+  HOST_METRICS_CLEAR: 'ggterm:host:metrics-clear',
   FOLDER_CREATE: 'ggterm:folder:create',
   FOLDER_DELETE: 'ggterm:folder:delete',
   THREAD_CREATE: 'ggterm:thread:create',
@@ -820,6 +821,7 @@ export interface GGTermBridgeAPI {
   ) => Promise<HostAssetsEncryptedImportResult>
   testHostConnection: (input: TestHostConnectionInput) => Promise<TestHostConnectionResult>
   sampleHostMetrics: (hostId: string) => Promise<HostMetricsSampleResult>
+  clearHostMetrics: (hostId: string) => Promise<void>
   createFolder: (input: CreateFolderInput) => Promise<HostFolder>
   deleteFolder: (folderId: string) => Promise<{ deleted: boolean }>
   createThread: (options: CreateThreadInput) => Promise<ThreadRecord>

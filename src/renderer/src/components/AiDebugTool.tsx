@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import {
   AlertTriangle,
   Bug,
@@ -15,10 +14,9 @@ import type {
   AiDebugRoundKind,
   AiDebugRoundSummary
 } from '@shared/ai-debug'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { getBridge } from '../state/bridge'
 import { CloseIcon } from './Icons'
+import { Modal } from './Modal'
 
 type DebugFilter = 'all' | AiDebugRoundKind
 
@@ -419,7 +417,6 @@ export function AiDebugTool({
 }) {
   const bridge = useMemo(() => getBridge(), [])
   const [open, setOpen] = useState(false)
-  const overlayZIndex = useOverlayZIndex(open)
   const [filter, setFilter] = useState<DebugFilter>('all')
   const [summaries, setSummaries] = useState<AiDebugRoundSummary[]>([])
   const [selectedId, setSelectedId] = useState<string | null>(null)
@@ -427,16 +424,7 @@ export function AiDebugTool({
   const [detailLoading, setDetailLoading] = useState(false)
   const [loadingList, setLoadingList] = useState(false)
   const [error, setError] = useState<string | null>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
   const dialogId = useId()
-
-  useDismissable({
-    open,
-    onDismiss: () => setOpen(false),
-    ignoreRefs: [panelRef],
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
 
   const refreshList = useCallback(async () => {
     try {
@@ -531,25 +519,13 @@ export function AiDebugTool({
         <Bug size={15} strokeWidth={1.9} />
       </button>
 
-      {open &&
-        overlayZIndex !== null &&
-        createPortal(
-          <div
-            className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-3 sm:p-5"
-            style={{ zIndex: overlayZIndex }}
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setOpen(false)
-            }}
-          >
-            <div
-              ref={panelRef}
-              id={dialogId}
-              role="dialog"
-              aria-modal="true"
-              aria-label="AI 调试"
-              className="@container flex h-[min(760px,88dvh)] w-full max-w-[1040px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-              style={{ boxShadow: 'var(--shadow-popover)' }}
-            >
+      <Modal
+        open={open}
+        onClose={() => setOpen(false)}
+        ariaLabel="AI 调试"
+        className="@container flex h-[min(760px,88dvh)] max-w-[1040px] flex-col overflow-hidden"
+        panelProps={{ id: dialogId }}
+      >
               <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
                 <div className="flex min-w-0 items-center gap-2.5">
                   <span className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--bg-subtle)] text-[var(--ink-primary)]">
@@ -710,10 +686,7 @@ export function AiDebugTool({
                   <RoundDetail round={detail?.id === selectedId ? detail : null} loading={detailLoading} />
                 </section>
               </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      </Modal>
     </>
   )
 }

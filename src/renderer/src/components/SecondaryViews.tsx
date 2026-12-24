@@ -139,7 +139,7 @@ interface SecondaryViewsProps {
   onCreateHostSession: (hosts: HostRecord[]) => Promise<void> | void
   onOpenCreateHost: () => void
   onOpenEditHost: (host: HostRecord) => void
-  onDuplicateHost: (host: HostRecord) => Promise<void>
+  onDuplicateHost: (host: HostRecord) => void
   onDeleteHost: (hostId: string) => Promise<void>
   onToggleHostPin: (hostId: string) => Promise<void>
   onCreateFolder: (input: CreateFolderInput) => Promise<HostFolder>
@@ -575,6 +575,7 @@ export function SecondaryViews({
     x: number
     y: number
     openLeft: boolean
+    showCopyAddress: boolean
   } | null>(null)
   const hostContextMenuZIndex = useOverlayZIndex(hostContextMenu !== null)
   const [hostSubmenu, setHostSubmenu] = useState<'copy' | 'move' | null>(null)
@@ -1219,6 +1220,13 @@ export function SecondaryViews({
     x: number,
     y: number
   ) => {
+    const row = hostListRef.current?.querySelector<HTMLElement>(
+      `[data-host-id="${CSS.escape(host.id)}"]`
+    )
+    const addressButton = row?.querySelector<HTMLElement>('[data-host-address="true"]')
+    const showCopyAddress = Boolean(
+      addressButton && addressButton.getClientRects().length === 0
+    )
     const menuWidth = 208
     const submenuWidth = 224
     const submenuGap = 4
@@ -1231,7 +1239,8 @@ export function SecondaryViews({
       hosts: targets,
       x: nextX,
       y: nextY,
-      openLeft: nextX + menuWidth + submenuGap + submenuWidth > window.innerWidth
+      openLeft: nextX + menuWidth + submenuGap + submenuWidth > window.innerWidth,
+      showCopyAddress
     })
   }
 
@@ -1324,12 +1333,26 @@ export function SecondaryViews({
           }`}
           style={{ boxShadow: 'var(--shadow-popover)' }}
         >
+          {hostContextMenu?.host.id === host.id && hostContextMenu.showCopyAddress && (
+            <button
+              type="button"
+              role="menuitem"
+              onClick={() => {
+                closeHostMenus()
+                void handleCopyHostAddress(host)
+              }}
+              className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+            >
+              <CopyIcon size={11} className="shrink-0 text-[var(--ink-secondary)]" />
+              <span className="min-w-0 flex-1">复制地址信息</span>
+            </button>
+          )}
           <button
             type="button"
             role="menuitem"
             onClick={() => {
               closeHostMenus()
-              void onDuplicateHost(host)
+              onDuplicateHost(host)
             }}
             className="flex w-full items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
           >
@@ -1807,6 +1830,7 @@ export function SecondaryViews({
 
           <button
             type="button"
+            data-host-address="true"
             onClick={(event) => {
               event.stopPropagation()
               void handleCopyHostAddress(host)

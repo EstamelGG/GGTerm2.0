@@ -1,11 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import type { ReadLocalFileResult, WriteLocalFileResult } from '@shared/ipc'
 import { formatByteSize } from '@shared/local-file-format'
 import { getPathDisplayName } from '@shared/local-path'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { ConfirmDialog } from './ConfirmDialog'
+import { Modal } from './Modal'
 import {
   AlertCircleIcon,
   FileImageIcon,
@@ -76,10 +74,8 @@ export function FileEditorModal({
   const [imageSize, setImageSize] = useState<{ width: number; height: number } | null>(null)
   const [pdfLoaded, setPdfLoaded] = useState(false)
 
-  const panelRef = useRef<HTMLDivElement>(null)
   const textareaRef = useRef<HTMLTextAreaElement>(null)
   const gutterRef = useRef<HTMLPreElement>(null)
-  const overlayZIndex = useOverlayZIndex(true)
 
   const displayPath = target.initial.path ?? target.path
   const fileName = getPathDisplayName(displayPath)
@@ -104,13 +100,6 @@ export function FileEditorModal({
     }
     onClose()
   }, [dirty, onClose])
-
-  useDismissable({
-    open: true,
-    onDismiss: requestClose,
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
 
   const handleSave = useCallback(async () => {
     if (!editable || saving || !dirty) return
@@ -232,25 +221,15 @@ export function FileEditorModal({
               : '目录不会载入文件查看器，请在系统文件管理器中查看。'
             : target.initial.error ?? '读取文件失败'
 
-  if (overlayZIndex === null) return null
-
-  const modal = createPortal(
+  return (
     <>
-      <div
-        className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/35 p-3 backdrop-blur-[2px]"
-        style={{ zIndex: overlayZIndex }}
-        onMouseDown={(event) => {
-          if (event.target === event.currentTarget) requestClose()
-        }}
+      <Modal
+        open
+        onClose={requestClose}
+        ariaLabel={`${isRemote ? '远程' : '本地'}文件查看器：${fileName}`}
+        overlayClassName="backdrop-blur-[2px]"
+        className="@container flex h-[min(86vh,820px)] max-w-[1080px] flex-col overflow-hidden"
       >
-        <div
-          ref={panelRef}
-          role="dialog"
-          aria-modal="true"
-          aria-label={`${isRemote ? '远程' : '本地'}文件查看器：${fileName}`}
-          className="@container flex h-[min(86vh,820px)] w-full max-w-[1080px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-          style={{ boxShadow: 'var(--shadow-popover)' }}
-        >
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
             <div className="flex min-w-0 items-center gap-2.5">
               <span
@@ -517,8 +496,7 @@ export function FileEditorModal({
               <span className="font-mono tabular-nums">{fileSizeLabel}</span>
             ) : null}
           </div>
-        </div>
-      </div>
+      </Modal>
 
       <ConfirmDialog
         open={discardConfirmOpen}
@@ -532,9 +510,6 @@ export function FileEditorModal({
           onClose()
         }}
       />
-    </>,
-    document.body
+    </>
   )
-
-  return modal
 }

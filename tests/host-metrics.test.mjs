@@ -1,10 +1,15 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import {
+import test, { after } from 'node:test'
+import { createModuleLoader } from './load-modules.mjs'
+
+const loader = await createModuleLoader()
+after(() => loader.close())
+const {
   buildHostMetricsProbeCommand,
   formatHostUptime,
+  HostMetricsCollector,
   parseHostMetricsOutput
-} from '../src/main/ssh/host-metrics.ts'
+} = await loader.load('/src/main/ssh/host-metrics.ts')
 
 const SAMPLE_HOST = {
   id: 'host-1',
@@ -159,12 +164,51 @@ test('computes warm-start deltas from previous counters and appends rolling seri
   assert.equal(second.snapshot.networkTxMBps, 0.5)
   assert.equal(second.snapshot.diskReadMBps, 2)
   assert.equal(second.snapshot.diskWriteMBps, 1)
-  assert.deepEqual(second.snapshot.cpuSeries, [0, 50])
+  assert.deepEqual(first.snapshot.cpuSeries, [null])
+  assert.deepEqual(first.snapshot.networkRxSeries, [null])
+  assert.deepEqual(first.snapshot.diskReadSeries, [null])
+  assert.deepEqual(second.snapshot.cpuSeries, [null, 50])
   assert.deepEqual(second.snapshot.memorySeries, [40, 50])
-  assert.deepEqual(second.snapshot.networkRxSeries, [0, 1])
-  assert.deepEqual(second.snapshot.networkTxSeries, [0, 0.5])
-  assert.deepEqual(second.snapshot.diskReadSeries, [0, 2])
-  assert.deepEqual(second.snapshot.diskWriteSeries, [0, 1])
+  assert.deepEqual(second.snapshot.networkRxSeries, [null, 1])
+  assert.deepEqual(second.snapshot.networkTxSeries, [null, 0.5])
+  assert.deepEqual(second.snapshot.diskReadSeries, [null, 2])
+  assert.deepEqual(second.snapshot.diskWriteSeries, [null, 1])
+})
+
+test('records unavailable throughput samples as null slots', () => {
+  const raw = [
+    '===STAT===',
+    'cpu  1300 0 600 9100 0 0 0 0',
+    '===MEM===',
+    'MemTotal: 10000 kB',
+    'MemAvailable: 6000 kB'
+  ].join('\n')
+
+  const { snapshot, nextCounters } = parseHostMetricsOutput(
+    raw,
+    SAMPLE_HOST,
+    null,
+    1_700_000_000_000
+  )
+
+  assert.equal(snapshot.diskReadMBps, undefined)
+  assert.equal(snapshot.diskWriteMBps, undefined)
+  assert.deepEqual(snapshot.networkRxSeries, [null])
+  assert.deepEqual(snapshot.networkTxSeries, [null])
+  assert.deepEqual(snapshot.diskReadSeries, [null])
+  assert.deepEqual(snapshot.diskWriteSeries, [null])
+
+  const second = parseHostMetricsOutput(
+    raw,
+    SAMPLE_HOST,
+    nextCounters,
+    1_700_000_005_000
+  )
+
+  assert.deepEqual(second.snapshot.networkRxSeries, [null, null])
+  assert.deepEqual(second.snapshot.networkTxSeries, [null, null])
+  assert.deepEqual(second.snapshot.diskReadSeries, [null, null])
+  assert.deepEqual(second.snapshot.diskWriteSeries, [null, null])
 })
 
 test('keeps a 15-minute rolling window for every trend series', () => {
@@ -212,6 +256,97 @@ test('keeps a 15-minute rolling window for every trend series', () => {
   }
 })
 
+test('keeps null collection slots in the bounded rolling history', () => {
+  const raw = [
+    '===STAT1===',
+    'cpu  1000 0 500 8500 0 0 0 0',
+    '===STAT===',
+    'cpu  1300 0 600 9100 0 0 0 0',
+    '===MEM===',
+    'MemTotal: 10000 kB',
+    'MemAvailable: 6000 kB'
+  ].join('\n')
+
+  let counters = null
+  let snapshot = null
+  for (let index = 0; index < 200; index += 1) {
+    const result = parseHostMetricsOutput(
+      raw,
+      SAMPLE_HOST,
+      counters,
+      1_700_000_000_000 + index * 5_000
+    )
+    counters = result.nextCounters
+    snapshot = result.snapshot
+  }
+
+  assert.equal(snapshot.cpuSeries.length, 180)
+  assert.ok(snapshot.cpuSeries.every((value) => Number.isFinite(value)))
+  for (const series of [
+    snapshot.networkRxSeries,
+    snapshot.networkTxSeries,
+    snapshot.diskReadSeries,
+    snapshot.diskWriteSeries
+  ]) {
+    assert.equal(series.length, 180)
+    assert.ok(series.every((value) => value === null))
+  }
+})
+
+test('clearing host metrics drops cached history and stale in-flight samples', async () => {
+  const raw = [
+    '===STAT1===',
+    'cpu  1000 0 500 8500 0 0 0 0',
+    '===NET1===',
+    '  eth0: 1048576 0 0 0 0 0 0 0 1048576 0 0 0 0 0 0 0',
+    '===DISK1===',
+    '   8 0 sda 100 0 2000 0 100 0 4000 0 0 0 0',
+    '===STAT===',
+    'cpu  1300 0 600 9100 0 0 0 0',
+    '===MEM===',
+    'MemTotal: 10000 kB',
+    'MemAvailable: 6000 kB',
+    '===NET===',
+    '  eth0: 1363149 0 0 0 0 0 0 0 2254438 0 0 0 0 0 0 0',
+    '===DISK===',
+    '   8 0 sda 110 0 3229 0 110 0 4614 0 0 0 0'
+  ].join('\n')
+  const collector = new HostMetricsCollector()
+  const sshManager = {
+    execProbe: async () => ({ ok: true, stdout: raw })
+  }
+
+  const first = await collector.sampleHost(sshManager, SAMPLE_HOST)
+  assert.equal(first.ok, true)
+  assert.ok(collector.getCachedSnapshots()[SAMPLE_HOST.id])
+
+  collector.clearHost(SAMPLE_HOST.id)
+  assert.deepEqual(collector.getCachedSnapshots(), {})
+
+  const fresh = await collector.sampleHost(sshManager, SAMPLE_HOST)
+  assert.equal(fresh.ok, true)
+  assert.deepEqual(fresh.snapshot.cpuSeries, [40])
+  assert.deepEqual(fresh.snapshot.networkRxSeries, [1])
+  assert.deepEqual(fresh.snapshot.diskReadSeries, [2])
+
+  let release = () => {}
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  const delayedSshManager = {
+    execProbe: async () => {
+      await gate
+      return { ok: true, stdout: raw }
+    }
+  }
+  const pending = collector.sampleHost(delayedSshManager, SAMPLE_HOST)
+  collector.clearHost(SAMPLE_HOST.id)
+  release()
+  await pending
+
+  assert.deepEqual(collector.getCachedSnapshots(), {})
+})
+
 test('builds cold vs warm probe commands and formats uptime cleanly', () => {
   assert.ok(buildHostMetricsProbeCommand(true).includes('===STAT1==='))
   assert.ok(!buildHostMetricsProbeCommand(false).includes('===STAT1==='))
@@ -221,6 +356,73 @@ test('builds cold vs warm probe commands and formats uptime cleanly', () => {
   assert.equal(formatHostUptime(90), '1分钟')
   assert.equal(formatHostUptime(3 * 3600 + 25 * 60), '3小时 25分')
   assert.equal(formatHostUptime(5 * 86400 + 2 * 3600), '5天 2小时')
+})
+
+test('warm probes omit static sections and reuse cached static details', () => {
+  const dynamicOnly = buildHostMetricsProbeCommand(false, false)
+  assert.ok(!dynamicOnly.includes('===SYS==='))
+  assert.ok(!dynamicOnly.includes('===IP==='))
+  assert.ok(!dynamicOnly.includes('===DF==='))
+  assert.ok(dynamicOnly.includes('===STAT==='))
+  assert.ok(dynamicOnly.includes('===MEM==='))
+  assert.ok(dynamicOnly.includes('===NET==='))
+  assert.ok(dynamicOnly.includes('===DISK==='))
+  assert.ok(dynamicOnly.includes('===GPU==='))
+
+  const firstRaw = [
+    '===SYS===',
+    'Linux',
+    '6.8.0',
+    'x86_64',
+    'CST +0800',
+    'PRETTY_NAME="Ubuntu 24.04 LTS"',
+    '===IP===',
+    'eth0 inet 10.0.0.10/24',
+    '===STAT1===',
+    'cpu  1000 0 500 8500 0 0 0 0',
+    '===DF===',
+    '/dev/sda1 100 40 60 40% /',
+    '===STAT===',
+    'cpu  1300 0 600 9100 0 0 0 0',
+    '===MEM===',
+    'MemTotal: 10000 kB',
+    'MemAvailable: 6000 kB',
+    '===NET===',
+    '  eth0: 1048576 0 0 0 0 0 0 0 1048576 0 0 0 0 0 0 0',
+    '===DISK===',
+    '   8 0 sda 100 0 2000 0 100 0 4000 0 0 0 0'
+  ].join('\n')
+  const first = parseHostMetricsOutput(
+    firstRaw,
+    SAMPLE_HOST,
+    null,
+    1_700_000_000_000
+  )
+
+  const warmRaw = [
+    '===STAT===',
+    'cpu  1600 0 600 9400 0 0 0 0',
+    '===MEM===',
+    'MemTotal: 10000 kB',
+    'MemAvailable: 5000 kB',
+    '===NET===',
+    '  eth0: 2097152 0 0 0 0 0 0 0 1572864 0 0 0 0 0 0 0',
+    '===DISK===',
+    '   8 0 sda 110 0 2048 0 110 0 4096 0 0 0 0'
+  ].join('\n')
+  const second = parseHostMetricsOutput(
+    warmRaw,
+    SAMPLE_HOST,
+    first.nextCounters,
+    1_700_000_005_000,
+    { includeStaticInfo: false }
+  )
+
+  assert.equal(second.snapshot.osName, 'Ubuntu 24.04 LTS')
+  assert.equal(second.snapshot.kernel, '6.8.0')
+  assert.deepEqual(second.snapshot.ipAddresses, ['10.0.0.10'])
+  assert.equal(second.snapshot.diskPercent, 40)
+  assert.equal(second.nextCounters.staticSampledAtMs, 1_700_000_000_000)
 })
 
 test('parses multi-GPU devices with utilization, VRAM and top VRAM processes', () => {

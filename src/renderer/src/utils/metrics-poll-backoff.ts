@@ -1,5 +1,9 @@
-export const HOST_METRICS_POLL_INTERVAL_MS = 5_000
-export const HOST_METRICS_FAILURE_RETRY_MS = 30_000
+import {
+  HOST_METRICS_FAILURE_RETRY_MS,
+  HOST_METRICS_POLL_INTERVAL_MS
+} from '@shared/metrics'
+
+export { HOST_METRICS_FAILURE_RETRY_MS, HOST_METRICS_POLL_INTERVAL_MS }
 
 export interface HostMetricsBackoffState {
   consecutiveFailures: number

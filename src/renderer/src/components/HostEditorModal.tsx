@@ -9,7 +9,6 @@ import {
   type DragEvent as ReactDragEvent,
   type FormEvent
 } from 'react'
-import { createPortal } from 'react-dom'
 import { Eye, EyeOff, GripVertical } from 'lucide-react'
 import {
   buildTestHopsFromIds,
@@ -23,6 +22,7 @@ import {
   normalizeHostDefaultConnectionMode,
   normalizeHostNotes
 } from '@shared/host-utils'
+import { createHostDuplicateInput } from '@shared/host-copy'
 import { normalizeEntityNameKey } from '@shared/entity-names'
 import type {
   CreateHostInput,
@@ -53,8 +53,7 @@ import {
 } from './Icons'
 import { Select, type SelectOption } from './Select'
 import { StatusIcon } from './StatusIcon'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
+import { Modal } from './Modal'
 import { HostPickerModal } from './HostPickerModal'
 import { normalizeJumpHopSelection, reorderJumpHopIds } from '../utils/jump-chain-hops'
 import { isReducedMotion } from '../utils/motion'
@@ -67,6 +66,7 @@ const HIDDEN_SECRET_TEXT_STYLE = { WebkitTextSecurity: 'disc' } as CSSProperties
 interface HostEditorModalProps {
   open: boolean
   host: HostRecord | null
+  templateHost?: HostRecord | null
   allHosts: HostRecord[]
   folders: HostFolder[]
   defaultFolderId?: string | null
@@ -254,6 +254,7 @@ function StepOutcome({ step }: { step?: TestConnectionStepResult }) {
 export function HostEditorModal({
   open,
   host,
+  templateHost = null,
   allHosts,
   folders,
   defaultFolderId = null,
@@ -305,8 +306,9 @@ export function HostEditorModal({
   const latestDraftRef = useRef<HostDraftBuildResult | null>(null)
   const saveQueueRef = useRef<Promise<void>>(Promise.resolve())
   const saveTimerRef = useRef<number | null>(null)
-  const overlayZIndex = useOverlayZIndex(open)
-  const hydrationKey = open ? `${host?.id ?? 'new'}:${defaultFolderId ?? ''}` : 'closed'
+  const hydrationKey = open
+    ? `${host?.id ?? (templateHost ? `dup:${templateHost.id}` : 'new')}:${defaultFolderId ?? ''}`
+    : 'closed'
 
   const cancelHopAnimations = () => {
     for (const animation of hopAnimationsRef.current.values()) {
@@ -493,6 +495,40 @@ export function HostEditorModal({
         defaultConnectionMode: savedDefaultMode ?? 'auto'
       })
       savedSignatureRef.current = initialDraft.input ? JSON.stringify(initialDraft.input) : ''
+    } else if (templateHost) {
+      const duplicate = createHostDuplicateInput(templateHost, allHosts)
+      const nextAddrs = (duplicate.addresses ?? []).map((address) => ({ ...address }))
+      const nextAccs = (duplicate.accounts ?? []).map((account) => ({ ...account }))
+      const nextChains = (duplicate.jumpChains ?? []).map((chain) => ({
+        ...chain,
+        hopHostIds: [...chain.hopHostIds]
+      }))
+      const defAddr = nextAddrs.find((address) => address.isDefault) ?? nextAddrs[0]
+      const defAcc = nextAccs.find((account) => account.isDefault) ?? nextAccs[0]
+      const defaultJumpChain = nextChains.find((chain) => chain.isDefault) ?? nextChains[0]
+      setAlias(duplicate.alias)
+      setFolderId(duplicate.folderId ?? '')
+      setNotes(duplicate.notes ?? '')
+      setAddresses(nextAddrs)
+      setAccounts(nextAccs)
+      setKeyEditingIds(
+        new Set(
+          nextAccs
+            .filter((acc) => acc.authMethod === 'key' && !acc.privateKey?.trim())
+            .map((acc) => acc.id)
+        )
+      )
+      setJumpChains(nextChains)
+      setDefaultConnectionMode(duplicate.defaultConnectionMode ?? 'auto')
+      setAccountTestRouteId(
+        defaultJumpChain
+          ? `jump:${defaultJumpChain.id}`
+          : defAddr
+            ? `direct:${defAddr.id}`
+            : ''
+      )
+      setJumpTestAccountId(defAcc?.id ?? '')
+      savedSignatureRef.current = ''
     } else {
       const initAddrId = makeId('addr')
       const initAccId = makeId('acc')
@@ -513,21 +549,7 @@ export function HostEditorModal({
       savedSignatureRef.current = ''
     }
     setHydratedKey(hydrationKey)
-  }, [open, host?.id, defaultFolderId])
-
-  useDismissable({
-    open,
-    onDismiss: () => {
-      if (jumpPickerChainId) return
-      if (view === 'jump-chains') {
-        void handleBackToBasic()
-      } else {
-        void requestClose()
-      }
-    },
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
+  }, [open, host?.id, templateHost?.id, defaultFolderId])
 
   const hostById = useMemo(() => new Map(allHosts.map((h) => [h.id, h])), [allHosts])
   const effectiveDefaultJumpChain = useMemo(() => {
@@ -772,8 +794,6 @@ export function HostEditorModal({
     () => jumpChains.filter((c) => c.hopHostIds.length > 0).length,
     [jumpChains]
   )
-
-  if (!open || overlayZIndex === null) return null
 
   const clearAccountTest = (accountId: string) => {
     setAccTests((prev) => {
@@ -1443,23 +1463,24 @@ export function HostEditorModal({
     )
   }
 
-  return createPortal(
-    <div
-      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
-      style={{ zIndex: overlayZIndex }}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) void requestClose()
-      }}
-    >
-      <form
-        ref={formRef}
-        noValidate
+  return (
+    <>
+      <Modal
+        open={open}
+        onClose={() => {
+          if (jumpPickerChainId) return
+          if (view === 'jump-chains') {
+            void handleBackToBasic()
+          } else {
+            void requestClose()
+          }
+        }}
+        as="form"
         onSubmit={handleSubmit}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="host-editor-title"
-        className="flex max-h-[88dvh] w-full max-w-[660px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-        style={{ boxShadow: 'var(--shadow-popover)' }}
+        noValidate
+        panelRef={formRef}
+        ariaLabelledBy="host-editor-title"
+        className="flex max-h-[88dvh] max-w-[660px] flex-col overflow-hidden"
       >
         {view === 'basic' ? (
           <>
@@ -2604,7 +2625,7 @@ export function HostEditorModal({
             </div>
           </>
         )}
-      </form>
+      </Modal>
 
       <HostPickerModal
         open={Boolean(jumpPickerChain)}
@@ -2615,7 +2636,6 @@ export function HostEditorModal({
         onClose={() => setJumpPickerChainId(null)}
         onConfirm={handleConfirmJumpHosts}
       />
-    </div>,
-    document.body
+    </>
   )
 }

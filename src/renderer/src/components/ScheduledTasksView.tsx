@@ -1,6 +1,4 @@
 import { useMemo, useState } from 'react'
-import { createPortal } from 'react-dom'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import type {
   ApprovalPolicy,
   HostRecord,
@@ -12,8 +10,8 @@ import type {
   ScheduledTaskSchedule
 } from '@shared/types'
 import { formatScheduledRunAt, getLocalTimezone, getNextScheduledRunAt } from '@shared/scheduled-tasks'
-import { useDismissable } from '../hooks/useDismissable'
 import { ConfirmDialog } from './ConfirmDialog'
+import { Modal } from './Modal'
 import {
   ActivityRingIcon,
   CheckIcon,
@@ -185,7 +183,6 @@ export function ScheduledTasksView({
   onSave, onRun, onOpenThread, onOpenHostPicker
 }: ScheduledTasksViewProps) {
   const [draft, setDraft] = useState<Draft | null>(null)
-  const draftOverlayZIndex = useOverlayZIndex(draft !== null)
   const [saving, setSaving] = useState(false)
   const [runError, setRunError] = useState<string | null>(null)
   const [filter, setFilter] = useState<'all' | 'enabled' | 'running'>('all')
@@ -196,15 +193,6 @@ export function ScheduledTasksView({
     if (filter === 'running') return tasks.filter((task) => task.lastRunStatus === 'running')
     return tasks
   }, [filter, tasks])
-
-  useDismissable({
-    open: draft !== null,
-    onDismiss: () => {
-      if (!saving) setDraft(null)
-    },
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
 
   const saveDraft = async () => {
     if (!draft || !draft.name.trim() || !draft.prompt.trim()) return
@@ -345,25 +333,21 @@ export function ScheduledTasksView({
         })}
       </div>
       {runError && <div className="rounded-lg bg-[var(--status-err-bg)] px-3 py-2 text-[12.5px] text-[var(--status-err-ink)]">{runError}</div>}
-      {draft && draftOverlayZIndex !== null && createPortal(
-        <div
-          className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[1px]"
-          style={{ zIndex: draftOverlayZIndex }}
-          onMouseDown={(event) => {
-            if (event.target === event.currentTarget && !saving) setDraft(null)
+      {draft && (
+        <Modal
+          open
+          onClose={() => {
+            if (!saving) setDraft(null)
           }}
+          as="form"
+          onSubmit={(event) => {
+            event.preventDefault()
+            void saveDraft()
+          }}
+          ariaLabelledBy="scheduled-task-dialog-title"
+          overlayClassName="backdrop-blur-[1px]"
+          className="flex max-h-[min(820px,88dvh)] max-w-[860px] flex-col overflow-hidden"
         >
-          <form
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="scheduled-task-dialog-title"
-            onSubmit={(event) => {
-              event.preventDefault()
-              void saveDraft()
-            }}
-            className="flex max-h-[min(820px,88dvh)] w-full max-w-[860px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-            style={{ boxShadow: 'var(--shadow-popover)' }}
-          >
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-5 py-3.5">
               <div className="min-w-0">
                 <h2
@@ -562,9 +546,7 @@ export function ScheduledTasksView({
                 </button>
               </div>
             </div>
-          </form>
-        </div>,
-        document.body
+        </Modal>
       )}
       {visibleTasks.length === 0 ? (
         <div className="rounded-2xl border border-dashed border-[var(--border-hairline)] px-5 py-12 text-center text-[13.5px] text-[var(--ink-secondary)]">

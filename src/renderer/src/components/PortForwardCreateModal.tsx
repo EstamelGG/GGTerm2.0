@@ -1,5 +1,4 @@
 import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
-import { createPortal } from 'react-dom'
 import type { CreatePortForwardInput, PortForwardCreateResult } from '@shared/ipc'
 import { getDefaultHostAddress } from '@shared/host-utils'
 import {
@@ -8,9 +7,8 @@ import {
   normalizePortForwardInput
 } from '@shared/port-forward'
 import type { HostRecord, PortForwardDirection } from '@shared/types'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { ActivityRingIcon, CloseIcon, PortForwardIcon } from './Icons'
+import { Modal } from './Modal'
 import { Select } from './Select'
 
 interface PortForwardCreateModalProps {
@@ -83,16 +81,6 @@ export function PortForwardCreateModal({
   const hostFieldId = useId()
   const bindAddressId = useId()
   const targetHostId = useId()
-  const overlayZIndex = useOverlayZIndex(open)
-
-  useDismissable({
-    open,
-    onDismiss: () => {
-      if (!submitting) onClose()
-    },
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
 
   useEffect(() => {
     if (!open) return
@@ -156,8 +144,6 @@ export function PortForwardCreateModal({
       ? `本机 ${previewBind} → ${selectedHost?.alias ?? 'SSH 主机'} → ${previewTarget}`
       : `${selectedHost?.alias ?? 'SSH 主机'} ${previewBind} → 本机 ${previewTarget}`
 
-  if (!open || overlayZIndex === null) return null
-
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault()
     if (submitting) return
@@ -199,21 +185,15 @@ export function PortForwardCreateModal({
     }
   }
 
-  return createPortal(
-    <div
-      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4"
-      style={{ zIndex: overlayZIndex }}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !submitting) onClose()
+  return (
+    <Modal
+      open={open}
+      onClose={() => {
+        if (!submitting) onClose()
       }}
+      ariaLabelledBy={titleId}
+      className="flex max-h-[min(680px,90dvh)] max-w-[520px] flex-col overflow-hidden"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="flex max-h-[min(680px,90dvh)] w-full max-w-[520px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-        style={{ boxShadow: 'var(--shadow-popover)' }}
-      >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
@@ -415,8 +395,6 @@ export function PortForwardCreateModal({
             </button>
           </div>
         </form>
-      </div>
-    </div>,
-    document.body
+    </Modal>
   )
 }

@@ -6,7 +6,6 @@ import {
   useState,
   type FormEvent
 } from 'react'
-import { createPortal } from 'react-dom'
 import {
   AlertCircle,
   ChevronRight,
@@ -30,10 +29,9 @@ import {
   type SaveBrowserCredentialInput
 } from '@shared/browser-credentials'
 import type { BrowserClearCacheResult } from '@shared/ipc'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { ConfirmDialog } from './ConfirmDialog'
 import { CloseIcon } from './Icons'
+import { Modal } from './Modal'
 import { SectionHeader, SettingGroup, SettingRow, ToggleSwitch } from './SettingsPage'
 import { StatusIcon } from './StatusIcon'
 
@@ -219,7 +217,6 @@ export function BrowserPasswordManagerSettings({
   const usernameId = useId()
   const passwordId = useId()
   const dialogTitleId = useId()
-  const dialogPanelRef = useRef<HTMLDivElement>(null)
   const originInputRef = useRef<HTMLInputElement>(null)
   const usernameInputRef = useRef<HTMLInputElement>(null)
   const passwordInputRef = useRef<HTMLInputElement>(null)
@@ -282,7 +279,6 @@ export function BrowserPasswordManagerSettings({
       ? siteGroups.find((group) => group.origin === dialog.origin) ?? null
       : null
   const dialogOpen = dialog?.kind === 'create' || Boolean(activeSiteGroup)
-  const overlayZIndex = useOverlayZIndex(dialogOpen)
   const preparedOrigin = ensureHttpScheme(draftOrigin)
   const validation = validateBrowserCredentialInput({
     origin: preparedOrigin,
@@ -340,15 +336,6 @@ export function BrowserPasswordManagerSettings({
     if (saving || inlineSaving || deletingId) return
     resetDialogState()
   }
-
-  useDismissable({
-    open: dialogOpen,
-    onDismiss: closeDialog,
-    ignoreRefs: [dialogPanelRef],
-    closeOnOutsideClick: false,
-    closeOnEscape: !inlineEditingId,
-    restoreFocus: true
-  })
 
   const openCreateDialog = () => {
     resetCreateDraft()
@@ -647,24 +634,13 @@ export function BrowserPasswordManagerSettings({
         )}
       </div>
 
-      {dialogOpen &&
-        overlayZIndex !== null &&
-        createPortal(
-          <div
-            className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/35 p-4"
-            style={{ zIndex: overlayZIndex }}
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) closeDialog()
-            }}
-          >
-            <div
-              ref={dialogPanelRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby={dialogTitleId}
-              className="relative flex max-h-[min(720px,88dvh)] w-full max-w-[640px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-              style={{ boxShadow: 'var(--shadow-popover)' }}
-            >
+      <Modal
+        open={dialogOpen}
+        onClose={closeDialog}
+        closeOnEscape={!inlineEditingId}
+        ariaLabelledBy={dialogTitleId}
+        className="relative flex max-h-[min(720px,88dvh)] max-w-[640px] flex-col overflow-hidden"
+      >
               {dialog?.kind === 'create' ? (
                 <>
                   <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
@@ -1170,10 +1146,7 @@ export function BrowserPasswordManagerSettings({
                   <span className="min-w-0 break-words">{feedback.message}</span>
                 </div>
               )}
-            </div>
-          </div>,
-          document.body
-        )}
+      </Modal>
     </>
   )
 }

@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import {
   AlertCircle,
   FolderPlus,
@@ -31,8 +30,7 @@ import {
 } from './Icons'
 import { StatusIcon, type StatusIconStatus } from './StatusIcon'
 import { SectionHeader, SettingGroup, ToggleSwitch } from './SettingsPage'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
+import { Modal } from './Modal'
 
 interface ExtensionsSettingsProps {
   settings: AppSettings
@@ -356,21 +354,11 @@ export function ExtensionsSettings({
   const [skillEditor, setSkillEditor] = useState<SkillEditorState | null>(null)
   const [skillEditorBusy, setSkillEditorBusy] = useState(false)
   const [skillEditorError, setSkillEditorError] = useState<string | null>(null)
-  const skillEditorPanelRef = useRef<HTMLDivElement>(null)
-  const skillEditorOverlayZIndex = useOverlayZIndex(skillEditor !== null)
   const closeSkillEditor = () => {
     if (skillEditorBusy) return
     setSkillEditor(null)
     setSkillEditorError(null)
   }
-
-  useDismissable({
-    open: Boolean(skillEditor),
-    onDismiss: closeSkillEditor,
-    ignoreRefs: [skillEditorPanelRef],
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
 
   useEffect(() => {
     setGatewayDraft(settings.mcpGateway)
@@ -1637,24 +1625,14 @@ export function ExtensionsSettings({
           )}
         </div>
       </SettingGroup>
-      {skillEditor &&
-        skillEditorOverlayZIndex !== null &&
-        createPortal(
-          <div
-            className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4 backdrop-blur-[2px]"
-            style={{ zIndex: skillEditorOverlayZIndex }}
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) closeSkillEditor()
-            }}
-          >
-            <div
-              ref={skillEditorPanelRef}
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="skill-editor-title"
-              className="flex max-h-[min(88vh,760px)] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-              style={{ boxShadow: 'var(--shadow-popover)' }}
-            >
+      {skillEditor && (
+        <Modal
+          open
+          onClose={closeSkillEditor}
+          ariaLabelledBy="skill-editor-title"
+          overlayClassName="backdrop-blur-[2px]"
+          className="flex max-h-[min(88vh,760px)] max-w-[760px] flex-col overflow-hidden"
+        >
               <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-4">
                 <div className="min-w-0">
                   <h2
@@ -1764,10 +1742,8 @@ export function ExtensionsSettings({
                   </button>
                 </div>
               </div>
-            </div>
-          </div>,
-          document.body
-        )}
+        </Modal>
+      )}
     </>
   )
 }

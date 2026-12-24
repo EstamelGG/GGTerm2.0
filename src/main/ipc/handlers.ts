@@ -1782,6 +1782,7 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.HOST_DELETE, (_event, hostId: string) => {
     portForwardManager.closeForHost(hostId)
     const deleted = db.deleteHost(hostId)
+    metricsCollector.clearHost(hostId)
     if (deleted) {
       sshManager.closeShellSessionsForHost(hostId)
       sendDataChanged('all')
@@ -1872,6 +1873,12 @@ export function registerIpcHandlers(
       return { ok: false, error: `主机不存在：${hostId}` }
     }
     return metricsCollector.sampleHost(sshManager, host, { allHosts })
+  })
+
+  ipcMain.handle(IPC_CHANNELS.HOST_METRICS_CLEAR, (_event, hostId: string) => {
+    if (typeof hostId === 'string' && hostId) {
+      metricsCollector.clearHost(hostId)
+    }
   })
 
   ipcMain.handle(IPC_CHANNELS.PORT_FORWARD_LIST, () => portForwardManager.list())

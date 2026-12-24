@@ -585,6 +585,8 @@ export interface HostGpuDevice {
   processes: HostGpuProcess[]
 }
 
+export type HostMetricSeries = Array<number | null>
+
 export interface HostMetricSnapshot {
   hostId: string
   hostAlias: string
@@ -624,12 +626,12 @@ export interface HostMetricSnapshot {
   kernel?: string
   osName?: string
   arch?: string
-  cpuSeries: number[]
-  memorySeries: number[]
-  networkRxSeries?: number[]
-  networkTxSeries?: number[]
-  diskReadSeries?: number[]
-  diskWriteSeries?: number[]
+  cpuSeries: HostMetricSeries
+  memorySeries: HostMetricSeries
+  networkRxSeries?: HostMetricSeries
+  networkTxSeries?: HostMetricSeries
+  diskReadSeries?: HostMetricSeries
+  diskWriteSeries?: HostMetricSeries
 }
 
 export type ContextWindowSource =

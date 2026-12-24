@@ -1,10 +1,8 @@
 import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { createPortal } from 'react-dom'
 import { Check, Eye, EyeOff, Lock, ShieldAlert } from 'lucide-react'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { getBridge } from '../state/bridge'
 import { CloseIcon } from './Icons'
+import { Modal } from './Modal'
 
 interface HostAssetsExportDialogProps {
   open: boolean
@@ -33,21 +31,9 @@ export function HostAssetsExportDialog({
     folders?: number
     projects?: number
   } | null>(null)
-  const panelRef = useRef<HTMLDivElement>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
   const passwordId = useId()
   const confirmId = useId()
-  const overlayZIndex = useOverlayZIndex(open)
-
-  useDismissable({
-    open,
-    onDismiss: () => {
-      if (!exporting) onClose()
-    },
-    ignoreRefs: [panelRef],
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
 
   useEffect(() => {
     if (!open) return
@@ -62,8 +48,6 @@ export function HostAssetsExportDialog({
     }, 0)
     return () => window.clearTimeout(timer)
   }, [open])
-
-  if (!open || overlayZIndex === null) return null
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -101,22 +85,15 @@ export function HostAssetsExportDialog({
     }
   }
 
-  return createPortal(
-    <div
-      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4"
-      style={{ zIndex: overlayZIndex }}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget && !exporting) onClose()
+  return (
+    <Modal
+      open={open}
+      onClose={() => {
+        if (!exporting) onClose()
       }}
+      ariaLabelledBy="host-assets-export-title"
+      className="max-w-[440px] p-5"
     >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="host-assets-export-title"
-        className="w-full max-w-[440px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
-        style={{ boxShadow: 'var(--shadow-popover)' }}
-      >
         <div className="flex items-start justify-between gap-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
@@ -279,8 +256,6 @@ export function HostAssetsExportDialog({
             </div>
           </form>
         )}
-      </div>
-    </div>,
-    document.body
+    </Modal>
   )
 }

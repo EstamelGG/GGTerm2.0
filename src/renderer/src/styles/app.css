@@ -1194,12 +1194,12 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
 }
 
 .lightweight-dialog-overlay {
-  animation: ggterm-dialog-overlay-in 150ms ease-out both;
+  animation: ggterm-dialog-overlay-in 180ms ease-out both;
 }
 
 .lightweight-dialog-panel {
   transform-origin: center top;
-  animation: ggterm-dialog-panel-in 190ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation: ggterm-dialog-panel-in 230ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
 @keyframes ggterm-dialog-overlay-in {
@@ -1214,7 +1214,7 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
 @keyframes ggterm-dialog-panel-in {
   0% {
     opacity: 0;
-    transform: translateY(6px) scale(0.985);
+    transform: translateY(10px) scale(0.96);
   }
   100% {
     opacity: 1;

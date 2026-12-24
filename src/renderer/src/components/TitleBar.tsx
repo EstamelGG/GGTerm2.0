@@ -1,8 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import { ExternalLink } from 'lucide-react'
 import { getBridge } from '../state/bridge'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { appVersion, buildTime } from '../utils/app-metadata'
 import {
   BrandMarkIcon,
@@ -11,6 +9,7 @@ import {
   CloseIcon,
   SidebarToggleIcon
 } from './Icons'
+import { Modal } from './Modal'
 
 type MenuKey = 'file' | 'edit' | 'view' | 'help'
 
@@ -92,7 +91,6 @@ export function TitleBar({
   const [openMenu, setOpenMenu] = useState<MenuKey | null>(null)
   const [isMaximized, setIsMaximized] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
-  const aboutOverlayZIndex = useOverlayZIndex(aboutOpen)
   const menuBarRef = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
@@ -330,23 +328,12 @@ export function TitleBar({
         )}
       </header>
 
-      {aboutOpen &&
-        aboutOverlayZIndex !== null &&
-        createPortal(
-          <div
-            className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/25 p-4"
-            style={{ zIndex: aboutOverlayZIndex }}
-            onMouseDown={(event) => {
-              if (event.target === event.currentTarget) setAboutOpen(false)
-            }}
-          >
-            <div
-              role="dialog"
-              aria-modal="true"
-              aria-labelledby="about-title"
-              className="w-full max-w-[340px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5"
-              style={{ boxShadow: 'var(--shadow-popover)' }}
-            >
+      <Modal
+        open={aboutOpen}
+        onClose={() => setAboutOpen(false)}
+        ariaLabelledBy="about-title"
+        className="max-w-[340px] p-5"
+      >
             <div className="flex items-center justify-between gap-3">
               <div className="flex min-w-0 items-center gap-2.5">
                 <BrandMarkIcon size={24} />
@@ -389,10 +376,7 @@ export function TitleBar({
                 </a>
               </div>
             </div>
-            </div>
-          </div>,
-          document.body
-        )}
+      </Modal>
     </>
   )
 }

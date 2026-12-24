@@ -1,9 +1,6 @@
 import { useEffect, useId, useRef, useState, type DragEvent } from 'react'
-import { createPortal } from 'react-dom'
 import { Check, Eye, EyeOff, Upload } from 'lucide-react'
 import type { HostAssetsEncryptedImportResult } from '@shared/ipc'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { getBridge } from '../state/bridge'
 import {
   ActivityRingIcon,
@@ -11,6 +8,7 @@ import {
   CloseIcon,
   FileTextIcon
 } from './Icons'
+import { Modal } from './Modal'
 
 interface HostAssetsImportDialogProps {
   open: boolean
@@ -85,7 +83,6 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
   const [encryptedResult, setEncryptedResult] = useState<EncryptedImportSuccess | null>(null)
   const [warningsExpanded, setWarningsExpanded] = useState(false)
   const [isDropActive, setIsDropActive] = useState(false)
-  const panelRef = useRef<HTMLDivElement>(null)
   const closeButtonRef = useRef<HTMLButtonElement>(null)
   const completeButtonRef = useRef<HTMLButtonElement>(null)
   const encryptedPasswordRef = useRef<HTMLInputElement>(null)
@@ -94,7 +91,6 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
   const titleId = useId()
   const subtitleId = useId()
   const encryptedPasswordId = useId()
-  const overlayZIndex = useOverlayZIndex(open)
 
   const focusPassword = () => {
     window.setTimeout(() => {
@@ -252,14 +248,6 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
     void handleDroppedFile(files[0]!)
   }
 
-  useDismissable({
-    open,
-    onDismiss: closeDialog,
-    ignoreRefs: [panelRef],
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
-
   useEffect(() => {
     if (!open) {
       encryptedSeqRef.current += 1
@@ -284,30 +272,21 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
     encryptedFilePath && encryptedPassword.length > 0 && encryptedBusy === null
   )
 
-  if (!open || overlayZIndex === null) return null
-
-  return createPortal(
-    <div
-      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4"
-      style={{ zIndex: overlayZIndex }}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) closeDialog()
+  return (
+    <Modal
+      open={open}
+      onClose={closeDialog}
+      ariaLabelledBy={titleId}
+      ariaDescribedBy={subtitleId}
+      ariaBusy={encryptedBusy !== null}
+      className="flex max-h-[calc(100vh_-_2rem)] max-w-[560px] flex-col overflow-hidden"
+      panelProps={{
+        onDragEnter: handleDragEnter,
+        onDragOver: handleDragOver,
+        onDragLeave: handleDragLeave,
+        onDrop: handleDrop
       }}
     >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        aria-describedby={subtitleId}
-        aria-busy={encryptedBusy !== null}
-        className="flex max-h-[calc(100vh_-_2rem)] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-        style={{ boxShadow: 'var(--shadow-popover)' }}
-        onDragEnter={handleDragEnter}
-        onDragOver={handleDragOver}
-        onDragLeave={handleDragLeave}
-        onDrop={handleDrop}
-      >
         <div className="flex shrink-0 items-start justify-between gap-3 px-5 pb-3 pt-5">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
@@ -559,8 +538,6 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
             </div>
           )}
         </div>
-      </div>
-    </div>,
-    document.body
+    </Modal>
   )
 }

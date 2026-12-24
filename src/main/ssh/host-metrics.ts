@@ -2,14 +2,17 @@ import type {
   HostGpuDevice,
   HostGpuProcess,
   HostDiskPartition,
+  HostMetricSeries,
   HostMetricSnapshot,
   HostNetworkInterface,
   HostRecord
 } from '@shared/types'
+import {
+  HOST_METRICS_STATIC_REFRESH_MS,
+  HOST_METRICS_TREND_CAPACITY
+} from '@shared/metrics'
 import type { SshManager, SshSftpOptions } from './ssh-manager'
 
-// Five-second samples: 180 points cover the visible 15-minute trend window.
-const MAX_TREND_SERIES_POINTS = 180
 const COUNTER_FRESH_WINDOW_MS = 30_000
 const COLD_START_DELAY_SEC = 0.3
 const GPU_PROCESS_LIMIT = 5
@@ -21,6 +24,7 @@ interface CpuCounter {
 
 export interface PreviousHostCounters {
   sampledAtMs: number
+  staticSampledAtMs?: number
   cpuTotal?: number
   cpuIdle?: number
   cpuCoreCounters?: CpuCounter[]
@@ -28,16 +32,19 @@ export interface PreviousHostCounters {
   netTxBytes?: number
   diskReadSectors?: number
   diskWriteSectors?: number
-  cpuSeries: number[]
-  memorySeries: number[]
-  networkRxSeries: number[]
-  networkTxSeries: number[]
-  diskReadSeries: number[]
-  diskWriteSeries: number[]
+  cpuSeries: HostMetricSeries
+  memorySeries: HostMetricSeries
+  networkRxSeries: HostMetricSeries
+  networkTxSeries: HostMetricSeries
+  diskReadSeries: HostMetricSeries
+  diskWriteSeries: HostMetricSeries
   lastSnapshot?: HostMetricSnapshot
 }
 
-export function buildHostMetricsProbeCommand(coldStart: boolean): string {
+export function buildHostMetricsProbeCommand(
+  coldStart: boolean,
+  includeStaticInfo = true
+): string {
   const coldSnippet = coldStart
     ? [
         'echo "===STAT1==="; grep "^cpu" /proc/stat 2>/dev/null',
@@ -49,12 +56,16 @@ export function buildHostMetricsProbeCommand(coldStart: boolean): string {
 
   const body = [
     'LC_ALL=C',
-    'echo "===SYS==="; uname -s 2>/dev/null; uname -r 2>/dev/null; uname -m 2>/dev/null; date "+%Z %z" 2>/dev/null; grep "^PRETTY_NAME=" /etc/os-release 2>/dev/null | head -n 1',
-    'echo "===IP==="; if command -v ip >/dev/null 2>&1; then ip -o addr show scope global 2>/dev/null | awk "{print \\$2, \\$3, \\$4}"; else hostname -I 2>/dev/null; fi',
+    includeStaticInfo
+      ? 'echo "===SYS==="; uname -s 2>/dev/null; uname -r 2>/dev/null; uname -m 2>/dev/null; date "+%Z %z" 2>/dev/null; grep "^PRETTY_NAME=" /etc/os-release 2>/dev/null | head -n 1'
+      : '',
+    includeStaticInfo
+      ? 'echo "===IP==="; if command -v ip >/dev/null 2>&1; then ip -o addr show scope global 2>/dev/null | awk "{print \\$2, \\$3, \\$4}"; else hostname -I 2>/dev/null; fi'
+      : '',
     coldSnippet,
     'echo "===STAT==="; grep "^cpu" /proc/stat 2>/dev/null',
     'echo "===MEM==="; if [ -r /proc/meminfo ]; then grep -E "^(MemTotal|MemAvailable|MemFree|Buffers|Cached|SReclaimable):" /proc/meminfo; else sysctl -n hw.memsize 2>/dev/null; vm_stat 2>/dev/null; fi',
-    'echo "===DF==="; df -Pk 2>/dev/null',
+    includeStaticInfo ? 'echo "===DF==="; df -Pk 2>/dev/null' : '',
     'echo "===NET==="; cat /proc/net/dev 2>/dev/null',
     'echo "===DISK==="; cat /proc/diskstats 2>/dev/null',
     'echo "===LOAD==="; if [ -r /proc/loadavg ]; then cat /proc/loadavg; else sysctl -n vm.loadavg 2>/dev/null || uptime 2>/dev/null; fi',
@@ -686,8 +697,11 @@ export function parseHostMetricsOutput(
   rawOutput: string,
   host: Pick<HostRecord, 'id' | 'alias' | 'hostname'>,
   previous: PreviousHostCounters | null,
-  nowMs = Date.now()
+  nowMs = Date.now(),
+  options: { includeStaticInfo?: boolean } = {}
 ): { snapshot: HostMetricSnapshot; nextCounters: PreviousHostCounters } {
+  const includeStaticInfo = options.includeStaticInfo !== false
+  const previousSnapshot = previous?.lastSnapshot
   const sections = splitSections(rawOutput)
   const cpuNow = parseCpuStats(sections.STAT)
   const cpuColdPrev = parseCpuStats(sections.STAT1)
@@ -737,7 +751,8 @@ export function parseHostMetricsOutput(
     (hasFreshPrev && previous.netRxBytes !== undefined && previous.netTxBytes !== undefined
       ? { rx: previous.netRxBytes, tx: previous.netTxBytes }
       : null)
-  if (netNow && baseNet && elapsedSec > 0) {
+  const hasNetworkRate = Boolean(netNow && baseNet && elapsedSec > 0)
+  if (hasNetworkRate && netNow && baseNet) {
     networkRxMBps = roundRate(Math.max(0, netNow.rx - baseNet.rx) / elapsedSec / 1_048_576)
     networkTxMBps = roundRate(Math.max(0, netNow.tx - baseNet.tx) / elapsedSec / 1_048_576)
   }
@@ -761,33 +776,55 @@ export function parseHostMetricsOutput(
   }
 
   const memory = parseMemory(sections.MEM)
-  const disk = parseDiskPartitions(sections.DF)
+  const disk = includeStaticInfo
+    ? parseDiskPartitions(sections.DF)
+    : {
+        rootPercent: previousSnapshot?.diskPercent ?? 0,
+        partitions: previousSnapshot?.diskPartitions ?? []
+      }
   const loadAverage = parseLoadAverage(sections.LOAD)
   const uptime = parseUptime(sections.UPTIME, nowMs)
   const gpu = parseGpuStats(sections.GPU)
-  const sysInfo = parseSysInfo(sections.SYS)
-  const { interfaces: networkInterfaces, ipAddresses } = parseNetworkInterfaces(sections.IP)
+  const sysInfo = includeStaticInfo
+    ? parseSysInfo(sections.SYS)
+    : {
+        ...(previousSnapshot?.osName ? { osName: previousSnapshot.osName } : {}),
+        ...(previousSnapshot?.kernel ? { kernel: previousSnapshot.kernel } : {}),
+        ...(previousSnapshot?.arch ? { arch: previousSnapshot.arch } : {}),
+        ...(previousSnapshot?.timezone ? { timezone: previousSnapshot.timezone } : {})
+      }
+  const { interfaces: networkInterfaces, ipAddresses } = includeStaticInfo
+    ? parseNetworkInterfaces(sections.IP)
+    : {
+        interfaces: previousSnapshot?.networkInterfaces,
+        ipAddresses: previousSnapshot?.ipAddresses
+      }
 
-  const cpuSeries = [...(previous?.cpuSeries ?? []), cpuPercent].slice(
-    -MAX_TREND_SERIES_POINTS
+  const memorySample = memory.totalMB !== undefined ? memory.percent : null
+  const networkRxSample = hasNetworkRate ? networkRxMBps : null
+  const networkTxSample = hasNetworkRate ? networkTxMBps : null
+  const diskReadSample = diskReadMBps ?? null
+  const diskWriteSample = diskWriteMBps ?? null
+  const cpuSeries = [...(previous?.cpuSeries ?? []), computedCpu].slice(
+    -HOST_METRICS_TREND_CAPACITY
   )
-  const memorySeries = [...(previous?.memorySeries ?? []), memory.percent].slice(
-    -MAX_TREND_SERIES_POINTS
+  const memorySeries = [...(previous?.memorySeries ?? []), memorySample].slice(
+    -HOST_METRICS_TREND_CAPACITY
   )
-  const networkRxSeries = [...(previous?.networkRxSeries ?? []), networkRxMBps].slice(
-    -MAX_TREND_SERIES_POINTS
+  const networkRxSeries = [
+    ...(previous?.networkRxSeries ?? []),
+    networkRxSample
+  ].slice(-HOST_METRICS_TREND_CAPACITY)
+  const networkTxSeries = [
+    ...(previous?.networkTxSeries ?? []),
+    networkTxSample
+  ].slice(-HOST_METRICS_TREND_CAPACITY)
+  const diskReadSeries = [...(previous?.diskReadSeries ?? []), diskReadSample].slice(
+    -HOST_METRICS_TREND_CAPACITY
   )
-  const networkTxSeries = [...(previous?.networkTxSeries ?? []), networkTxMBps].slice(
-    -MAX_TREND_SERIES_POINTS
+  const diskWriteSeries = [...(previous?.diskWriteSeries ?? []), diskWriteSample].slice(
+    -HOST_METRICS_TREND_CAPACITY
   )
-  const diskReadSeries = [
-    ...(previous?.diskReadSeries ?? []),
-    diskReadMBps ?? 0
-  ].slice(-MAX_TREND_SERIES_POINTS)
-  const diskWriteSeries = [
-    ...(previous?.diskWriteSeries ?? []),
-    diskWriteMBps ?? 0
-  ].slice(-MAX_TREND_SERIES_POINTS)
 
   const snapshot: HostMetricSnapshot = {
     hostId: host.id,
@@ -829,6 +866,11 @@ export function parseHostMetricsOutput(
     snapshot,
     nextCounters: {
       sampledAtMs: nowMs,
+      ...(includeStaticInfo
+        ? { staticSampledAtMs: nowMs }
+        : previous?.staticSampledAtMs !== undefined
+          ? { staticSampledAtMs: previous.staticSampledAtMs }
+          : {}),
       ...(cpuNow.aggregate ? { cpuTotal: cpuNow.aggregate.total, cpuIdle: cpuNow.aggregate.idle } : {}),
       ...(cpuNow.cores.length > 0 ? { cpuCoreCounters: cpuNow.cores } : {}),
       ...(netNow ? { netRxBytes: netNow.rx, netTxBytes: netNow.tx } : {}),
@@ -846,10 +888,17 @@ export function parseHostMetricsOutput(
 
 export class HostMetricsCollector {
   private readonly countersByHost = new Map<string, PreviousHostCounters>()
+  private readonly generationByHost = new Map<string, number>()
   private readonly inflightByHost = new Map<
     string,
     Promise<{ ok: true; snapshot: HostMetricSnapshot } | { ok: false; error: string }>
   >()
+
+  clearHost(hostId: string): void {
+    this.generationByHost.set(hostId, (this.generationByHost.get(hostId) ?? 0) + 1)
+    this.countersByHost.delete(hostId)
+    this.inflightByHost.delete(hostId)
+  }
 
   getCachedSnapshots(): Record<string, HostMetricSnapshot> {
     const out: Record<string, HostMetricSnapshot> = {}
@@ -867,25 +916,42 @@ export class HostMetricsCollector {
     const existing = this.inflightByHost.get(host.id)
     if (existing) return existing
 
+    const generation = this.generationByHost.get(host.id) ?? 0
     const task = (async () => {
-      const prev = this.countersByHost.get(host.id) ?? null
-      const now = Date.now()
-      const coldStart = !prev || now - prev.sampledAtMs > COUNTER_FRESH_WINDOW_MS
-      const command = buildHostMetricsProbeCommand(coldStart)
-      const res = await sshManager.execProbe(host, command, {
-        ...options,
-        connectTimeoutMs: options.connectTimeoutMs ?? 20_000,
-        timeoutMs: 9_000
-      })
-      if (!res.ok) {
-        return { ok: false as const, error: res.error }
+      try {
+        const prev = this.countersByHost.get(host.id) ?? null
+        const now = Date.now()
+        const coldStart = !prev || now - prev.sampledAtMs > COUNTER_FRESH_WINDOW_MS
+        const includeStaticInfo =
+          coldStart ||
+          prev?.staticSampledAtMs === undefined ||
+          now - prev.staticSampledAtMs >= HOST_METRICS_STATIC_REFRESH_MS
+        const command = buildHostMetricsProbeCommand(coldStart, includeStaticInfo)
+        const res = await sshManager.execProbe(host, command, {
+          ...options,
+          connectTimeoutMs: options.connectTimeoutMs ?? 20_000,
+          timeoutMs: 9_000
+        })
+        if (!res.ok) {
+          return { ok: false as const, error: res.error }
+        }
+        const { snapshot, nextCounters } = parseHostMetricsOutput(
+          res.stdout,
+          host,
+          prev,
+          Date.now(),
+          { includeStaticInfo }
+        )
+        if ((this.generationByHost.get(host.id) ?? 0) === generation) {
+          this.countersByHost.set(host.id, nextCounters)
+        }
+        return { ok: true as const, snapshot }
+      } finally {
+        if ((this.generationByHost.get(host.id) ?? 0) === generation) {
+          this.inflightByHost.delete(host.id)
+        }
       }
-      const { snapshot, nextCounters } = parseHostMetricsOutput(res.stdout, host, prev, Date.now())
-      this.countersByHost.set(host.id, nextCounters)
-      return { ok: true as const, snapshot }
-    })().finally(() => {
-      this.inflightByHost.delete(host.id)
-    })
+    })()
 
     this.inflightByHost.set(host.id, task)
     return task

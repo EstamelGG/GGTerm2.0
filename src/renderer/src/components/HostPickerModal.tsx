@@ -1,5 +1,4 @@
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
 import type { HostFolder, HostRecord } from '@shared/types'
 import {
   CheckIcon,
@@ -11,8 +10,7 @@ import {
   SearchIcon
 } from './Icons'
 import { Collapse } from './Collapse'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
+import { Modal } from './Modal'
 
 interface HostPickerModalProps {
   open: boolean
@@ -84,7 +82,6 @@ export function HostPickerModal({
   const [query, setQuery] = useState('')
   const searchRef = useRef<HTMLInputElement>(null)
   const wasOpenRef = useRef(false)
-  const overlayZIndex = useOverlayZIndex(open)
 
   useEffect(() => {
     if (!open) {
@@ -109,13 +106,6 @@ export function HostPickerModal({
     )
     onConsumeNewlyCreatedHostId?.()
   }, [open, newlyCreatedHostId, onConsumeNewlyCreatedHostId])
-
-  useDismissable({
-    open: open && !hostEditorOpen,
-    onDismiss: onClose,
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
 
   const draftSet = useMemo(() => new Set(draftIds), [draftIds])
 
@@ -280,8 +270,6 @@ export function HostPickerModal({
     })
   }
 
-  if (!open || overlayZIndex === null) return null
-
   const currentScopeLabel =
     scope === 'all'
       ? '全部主机'
@@ -291,21 +279,14 @@ export function HostPickerModal({
           ? '未分组'
           : getFolderPath(folders, scope)
 
-  return createPortal(
-    <div
-      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-3 sm:p-5"
-      style={{ zIndex: overlayZIndex }}
-      onMouseDown={(e) => {
-        if (e.target === e.currentTarget) onClose()
-      }}
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      dismissible={!hostEditorOpen}
+      ariaLabelledBy="host-picker-title"
+      className="@container flex h-[min(580px,84dvh)] max-w-[760px] flex-col overflow-hidden"
     >
-      <div
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby="host-picker-title"
-        className="@container flex h-[min(580px,84dvh)] w-full max-w-[760px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-        style={{ boxShadow: 'var(--shadow-popover)' }}
-      >
         {/* Header & Search */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-4 py-2.5">
           <div className="flex min-w-0 items-center gap-2">
@@ -563,8 +544,6 @@ export function HostPickerModal({
             {confirmLabel} ({draftIds.length})
           </button>
         </div>
-      </div>
-    </div>,
-    document.body
+    </Modal>
   )
 }

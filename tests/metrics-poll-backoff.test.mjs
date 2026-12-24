@@ -1,11 +1,15 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import {
+import test, { after } from 'node:test'
+import { createModuleLoader } from './load-modules.mjs'
+
+const loader = await createModuleLoader()
+after(() => loader.close())
+const {
   canAttemptHostMetricsSample,
   HOST_METRICS_FAILURE_RETRY_MS,
   HOST_METRICS_POLL_INTERVAL_MS,
   recordHostMetricsFailure
-} from '../src/renderer/src/utils/metrics-poll-backoff.ts'
+} = await loader.load('/src/renderer/src/utils/metrics-poll-backoff.ts')
 
 test('metrics polling stays at 5s and backs off 30s after a failure', () => {
   assert.equal(HOST_METRICS_POLL_INTERVAL_MS, 5_000)

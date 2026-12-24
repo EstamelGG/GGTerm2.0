@@ -1,7 +1,7 @@
 import { resolve } from 'node:path'
 import { createServer } from 'vite'
 
-export async function loadModules(t) {
+export async function createModuleLoader() {
   const server = await createServer({
     configFile: false,
     ssr: { noExternal: ['electron'] },
@@ -15,6 +15,14 @@ export async function loadModules(t) {
     server: { middlewareMode: true, hmr: false, ws: false },
     optimizeDeps: { noDiscovery: true }
   })
-  t.after(() => server.close())
-  return path => server.ssrLoadModule(path)
+  return {
+    load: path => server.ssrLoadModule(path),
+    close: () => server.close()
+  }
+}
+
+export async function loadModules(t) {
+  const loader = await createModuleLoader()
+  t.after(() => loader.close())
+  return loader.load
 }

@@ -608,6 +608,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       error: '浏览器预览模式不支持 SSH 实时采样'
     }),
+    clearHostMetrics: async () => {},
     createFolder: async (input: CreateFolderInput) => {
       const name = input.name.trim()
       if (!name) throw new Error('目录名称不能为空')

@@ -5,7 +5,6 @@ import {
   useState,
   type FormEvent
 } from 'react'
-import { createPortal } from 'react-dom'
 import { Eye, EyeOff, KeyRound, Pencil, Plus, Trash2 } from 'lucide-react'
 import {
   validateBrowserCredentialInput,
@@ -14,9 +13,8 @@ import {
   type BrowserCredentialMutationResult,
   type SaveBrowserCredentialInput
 } from '@shared/browser-credentials'
-import { useDismissable } from '../hooks/useDismissable'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { CloseIcon } from './Icons'
+import { Modal } from './Modal'
 
 interface BrowserCredentialsModalProps {
   open: boolean
@@ -43,8 +41,6 @@ export function BrowserCredentialsModal({
   onDelete,
   onFill
 }: BrowserCredentialsModalProps) {
-  const overlayZIndex = useOverlayZIndex(open)
-  const panelRef = useRef<HTMLDivElement>(null)
   const usernameInputRef = useRef<HTMLInputElement>(null)
   const passwordInputRef = useRef<HTMLInputElement>(null)
   const titleId = useId()
@@ -61,14 +57,6 @@ export function BrowserCredentialsModal({
   const [deletingId, setDeletingId] = useState<string | null>(null)
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
-
-  useDismissable({
-    open,
-    onDismiss: onClose,
-    ignoreRefs: [panelRef],
-    closeOnOutsideClick: false,
-    restoreFocus: true
-  })
 
   const resetDraft = () => {
     setEditingId(null)
@@ -185,27 +173,16 @@ export function BrowserCredentialsModal({
     }
   }
 
-  if (!open || overlayZIndex === null) return null
-
   const busy = saving || Boolean(deletingId) || Boolean(fillingId)
   const isHttp = origin.startsWith('http://')
 
-  return createPortal(
-    <div
-      className="app-no-drag fixed inset-0 flex items-center justify-center bg-black/30 p-4"
-      style={{ zIndex: overlayZIndex }}
-      onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onClose()
-      }}
+  return (
+    <Modal
+      open={open}
+      onClose={onClose}
+      ariaLabelledBy={titleId}
+      className="flex max-h-[min(700px,88dvh)] max-w-[560px] flex-col overflow-hidden"
     >
-      <div
-        ref={panelRef}
-        role="dialog"
-        aria-modal="true"
-        aria-labelledby={titleId}
-        className="flex max-h-[min(700px,88dvh)] w-full max-w-[560px] flex-col overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-        style={{ boxShadow: 'var(--shadow-popover)' }}
-      >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
           <div className="min-w-0">
             <div className="flex items-center gap-2">
@@ -489,8 +466,6 @@ export function BrowserCredentialsModal({
             </form>
           </section>
         </div>
-      </div>
-    </div>,
-    document.body
+    </Modal>
   )
 }

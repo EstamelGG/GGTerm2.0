@@ -130,6 +130,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.HOST_TEST_CONNECTION, input),
   sampleHostMetrics: (hostId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOST_METRICS_SAMPLE, hostId),
+  clearHostMetrics: (hostId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.HOST_METRICS_CLEAR, hostId),
   createFolder: (input: CreateFolderInput) => ipcRenderer.invoke(IPC_CHANNELS.FOLDER_CREATE, input),
   deleteFolder: (folderId: string) => ipcRenderer.invoke(IPC_CHANNELS.FOLDER_DELETE, folderId),
   createThread: (options) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_CREATE, options),

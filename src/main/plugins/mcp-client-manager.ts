@@ -78,7 +78,7 @@ async function connectClient(config: McpServerConfig): Promise<MCPClient> {
       protocolVersionDiscovery: false,
       initializationOptions: { timeout: 15_000 },
       clientName: 'GGTerm2',
-      version: '2.0.0'
+      version: '2.0.1'
     })
   }
   return createMCPClient({
@@ -90,7 +90,7 @@ async function connectClient(config: McpServerConfig): Promise<MCPClient> {
     protocolVersionDiscovery: false,
     initializationOptions: { timeout: 15_000 },
     clientName: 'GGTerm2',
-    version: '2.0.0'
+    version: '2.0.1'
   })
 }
 
