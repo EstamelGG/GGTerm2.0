@@ -150,11 +150,18 @@ function readBundleId(appBundle) {
 
 function readExecutableName(appBundle) {
   const plistPath = join(appBundle, 'Contents', 'Info.plist')
-  return execFileSync(
-    '/usr/bin/plutil',
-    ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', plistPath],
-    { encoding: 'utf8' }
-  ).trim()
+  try {
+    return execFileSync(
+      '/usr/bin/plutil',
+      ['-extract', 'CFBundleExecutable', 'raw', '-o', '-', plistPath],
+      { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }
+    ).trim()
+  } catch {
+    const expectedName = basename(appBundle, '.app')
+    const executable = join(appBundle, 'Contents', 'MacOS', expectedName)
+    if (existsSync(executable)) return expectedName
+    throw new Error(`无法确定应用可执行文件：${appBundle}`)
+  }
 }
 
 function listExecutables(appBundle) {
