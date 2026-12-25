@@ -3,7 +3,11 @@ import { APICallError, type LanguageModel, type ModelMessage } from 'ai'
 import { createHash } from 'node:crypto'
 import { errorMessage } from '@shared/error-message'
 import { getApiKeyValidationError } from '@shared/api-key'
-import { getDefaultHostAccount, getDefaultHostAddress } from '@shared/host-utils'
+import {
+  getDefaultHostAccount,
+  getDefaultHostAddress,
+  LOCAL_EXECUTION_HOST_ID
+} from '@shared/host-utils'
 import { extractApiErrorMessage } from '@shared/model-discovery'
 import type {
   HostRecord,
@@ -15,7 +19,7 @@ import type {
 import { truncateText, type ModelImageAttachment } from './tool-runtime'
 
 export const EXECUTED_COMPUTATION_GUIDANCE =
-  'For exact calculations and rigorous deterministic processing—including arithmetic, numerical comparisons, statistics, unit or date conversions, and rule-based text or data handling such as counting, searching, regex matching, parsing, formatting, encoding/hashing, and batch cleanup—you MUST compute with code or commands via exec_command on the confirmed execution target and base the answer on the actual command output. Use whatever suitable runtime or shell is available and appropriate—for example Python, bash/sh tools such as awk/sed/jq, PowerShell, or cmd.exe—and prefer Python for complex math or multi-step text processing. Do not use mental arithmetic, numerical estimation, or unverified manual transformations for exact results, and never present code or a command you did not execute as if its output were calculated. Follow the hostId confirmation rule before execution; if no suitable runtime or command is available, explain that and ask for an acceptable alternative instead of silently falling back to mental calculation.'
+  `For exact calculations and rigorous deterministic processing—including arithmetic, numerical comparisons, statistics, unit or date conversions, and rule-based text or data handling such as counting, searching, regex matching, parsing, formatting, encoding/hashing, and batch cleanup—you MUST compute with code or commands via exec_command on the local machine (hostId "${LOCAL_EXECUTION_HOST_ID}") and base the answer on the actual command output. Never run calculation, scripting, parsing, formatting, or batch text-processing commands on remote hosts, even when the input data comes from a remote host; fetch or read only the required input data from the remote host first, then run the computation locally. For computation and deterministic processing tasks, local execution is explicitly required by this rule rather than assuming a remote target. Use whatever suitable local runtime or shell is available and appropriate—for example Python, bash/sh tools such as awk/sed/jq, PowerShell, or cmd.exe—and prefer Python for complex math or multi-step text processing. Do not use mental arithmetic, numerical estimation, or unverified manual transformations for exact results, and never present code or a command you did not execute as if its output were calculated. If no suitable local runtime or command is available, explain that and ask for an acceptable alternative instead of silently falling back to mental calculation or running the computation on a remote host.`
 
 export interface OpenAICompatibleModelConfig {
   baseURL: string
