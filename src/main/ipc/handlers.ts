@@ -45,6 +45,7 @@ import {
   type HostAssetsExportInput,
   type HostAssetsExportResult,
   type HostAssetsPickEncryptedResult,
+  type HostMetricsSampleInput,
   type LocalOpenRequestEvent,
   type MoveHostsToFolderInput,
   type PortForwardCloseResult,
@@ -1903,14 +1904,22 @@ export function registerIpcHandlers(
     }
   )
 
-  ipcMain.handle(IPC_CHANNELS.HOST_METRICS_SAMPLE, async (_event, hostId: string) => {
-    const allHosts = db.listHosts()
-    const host = allHosts.find((item) => item.id === hostId)
-    if (!host) {
-      return { ok: false, error: translate("主机不存在：{0}", { 0: hostId }) }
+  ipcMain.handle(
+    IPC_CHANNELS.HOST_METRICS_SAMPLE,
+    async (_event, hostId: string, options?: HostMetricsSampleInput) => {
+      const allHosts = db.listHosts()
+      const host = allHosts.find((item) => item.id === hostId)
+      if (!host) {
+        return { ok: false, error: translate("主机不存在：{0}", { 0: hostId }) }
+      }
+      return metricsCollector.sampleHost(
+        sshManager,
+        host,
+        { allHosts },
+        { compact: options?.compact === true }
+      )
     }
-    return metricsCollector.sampleHost(sshManager, host, { allHosts })
-  })
+  )
 
   ipcMain.handle(IPC_CHANNELS.HOST_METRICS_CLEAR, (_event, hostId: string) => {
     if (typeof hostId === 'string' && hostId) {

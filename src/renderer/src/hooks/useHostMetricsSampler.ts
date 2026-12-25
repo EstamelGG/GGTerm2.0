@@ -12,6 +12,7 @@ import {
 export interface HostMetricsSampleOptions {
   manual?: boolean
   force?: boolean
+  compact?: boolean
 }
 
 type HostMetricsBridge = Pick<
@@ -19,12 +20,18 @@ type HostMetricsBridge = Pick<
   'sampleHostMetrics' | 'clearHostMetrics'
 >
 
+interface InflightHostMetricsSample {
+  compact: boolean
+  promise: Promise<HostMetricsSampleResult>
+}
+
 export function useHostMetricsSampler(bridge: HostMetricsBridge) {
   const [snapshots, setSnapshots] = useState<Record<string, HostMetricSnapshot>>({})
   const [samplingHostIds, setSamplingHostIds] = useState<Set<string>>(() => new Set())
   const [errorsByHost, setErrorsByHost] = useState<Record<string, string>>({})
   const samplingHostIdsRef = useRef<Set<string>>(new Set())
-  const inflightRef = useRef<Map<string, Promise<HostMetricsSampleResult>>>(new Map())
+  const inflightRef = useRef<Map<string, InflightHostMetricsSample>>(new Map())
+  const requestedCompactRef = useRef<Map<string, boolean>>(new Map())
   const generationRef = useRef<Map<string, number>>(new Map())
   const backoffRef = useRef<Map<string, HostMetricsBackoffState>>(new Map())
   const lastSampleAtRef = useRef<Map<string, number>>(new Map())
@@ -39,6 +46,7 @@ export function useHostMetricsSampler(bridge: HostMetricsBridge) {
       generationRef.current.set(hostId, (generationRef.current.get(hostId) ?? 0) + 1)
       backoffRef.current.delete(hostId)
       lastSampleAtRef.current.delete(hostId)
+      requestedCompactRef.current.delete(hostId)
       samplingHostIdsRef.current.delete(hostId)
       inflightRef.current.delete(hostId)
       setSamplingHostIds((previous) => {
@@ -70,82 +78,105 @@ export function useHostMetricsSampler(bridge: HostMetricsBridge) {
 
   const sampleHost = useCallback(
     (hostId: string, options: HostMetricsSampleOptions = {}): Promise<HostMetricsSampleResult> => {
-      const existing = inflightRef.current.get(hostId)
-      if (existing) return existing
-
-      const now = Date.now()
-      if (!options.manual && !options.force) {
-        const lastSampleAt = lastSampleAtRef.current.get(hostId) ?? 0
-        if (now - lastSampleAt < HOST_METRICS_POLL_INTERVAL_MS - 250) {
-          return Promise.resolve({ ok: false, error: translate("未到采样时间") })
+      const compact = options.compact === true
+      requestedCompactRef.current.set(hostId, compact)
+      const start = (): Promise<HostMetricsSampleResult> => {
+        const existing = inflightRef.current.get(hostId)
+        if (existing) {
+          if (existing.compact === compact) return existing.promise
+          return existing.promise.catch(() => undefined).then(start)
         }
-      }
-      if (
-        !canAttemptHostMetricsSample(backoffRef.current.get(hostId), now, {
-          manual: options.manual
-        })
-      ) {
-        return Promise.resolve({ ok: false, error: translate("采样退避中") })
-      }
 
-      const generation = generationRef.current.get(hostId) ?? 0
-      lastSampleAtRef.current.set(hostId, now)
-      samplingHostIdsRef.current.add(hostId)
-      setSamplingHostIds(new Set(samplingHostIdsRef.current))
-
-      const task = (async (): Promise<HostMetricsSampleResult> => {
-        try {
-          const result = await bridge.sampleHostMetrics(hostId)
-          if ((generationRef.current.get(hostId) ?? 0) !== generation) {
-            return result
+        const now = Date.now()
+        if (!options.manual && !options.force) {
+          const lastSampleAt = lastSampleAtRef.current.get(hostId) ?? 0
+          if (now - lastSampleAt < HOST_METRICS_POLL_INTERVAL_MS - 250) {
+            return Promise.resolve({ ok: false, error: translate("未到采样时间") })
           }
-          if (result.ok && result.snapshot) {
-            backoffRef.current.delete(hostId)
-            setSnapshots((previous) => ({
-              ...previous,
-              [hostId]: result.snapshot!
-            }))
-          } else {
+        }
+        if (
+          !canAttemptHostMetricsSample(backoffRef.current.get(hostId), now, {
+            manual: options.manual
+          })
+        ) {
+          return Promise.resolve({ ok: false, error: translate("采样退避中") })
+        }
+
+        const generation = generationRef.current.get(hostId) ?? 0
+        lastSampleAtRef.current.set(hostId, now)
+        samplingHostIdsRef.current.add(hostId)
+        setSamplingHostIds(new Set(samplingHostIdsRef.current))
+
+        let task: Promise<HostMetricsSampleResult> | null = null
+        const promise = (async (): Promise<HostMetricsSampleResult> => {
+          try {
+            const result = await bridge.sampleHostMetrics(
+              hostId,
+              compact ? { compact: true } : undefined
+            )
+            if ((generationRef.current.get(hostId) ?? 0) !== generation) {
+              return result
+            }
+            if (requestedCompactRef.current.get(hostId) !== compact) {
+              return result
+            }
+            if (result.ok && result.snapshot) {
+              backoffRef.current.delete(hostId)
+              setSnapshots((previous) => ({
+                ...previous,
+                [hostId]: result.snapshot!
+              }))
+            } else {
+              backoffRef.current.set(
+                hostId,
+                recordHostMetricsFailure(
+                  backoffRef.current.get(hostId),
+                  Date.now()
+                )
+              )
+            }
+            setErrorsByHost((previous) => {
+              if (result.ok) {
+                if (!(hostId in previous)) return previous
+                const next = { ...previous }
+                delete next[hostId]
+                return next
+              }
+              return { ...previous, [hostId]: result.error || translate("采样失败") }
+            })
+            return result
+          } catch (error) {
+            if ((generationRef.current.get(hostId) ?? 0) !== generation) {
+              return { ok: false, error: error instanceof Error ? error.message : translate("采样失败") }
+            }
+            const message = error instanceof Error ? error.message : translate("采样失败")
+            if (requestedCompactRef.current.get(hostId) !== compact) {
+              return { ok: false, error: message }
+            }
             backoffRef.current.set(
               hostId,
-              recordHostMetricsFailure(
-                backoffRef.current.get(hostId),
-                Date.now()
-              )
+              recordHostMetricsFailure(backoffRef.current.get(hostId), Date.now())
             )
-          }
-          setErrorsByHost((previous) => {
-            if (result.ok) {
-              if (!(hostId in previous)) return previous
-              const next = { ...previous }
-              delete next[hostId]
-              return next
+            setErrorsByHost((previous) => ({ ...previous, [hostId]: message }))
+            return { ok: false, error: message }
+          } finally {
+            if (
+              task &&
+              inflightRef.current.get(hostId)?.promise === task &&
+              (generationRef.current.get(hostId) ?? 0) === generation
+            ) {
+              inflightRef.current.delete(hostId)
+              samplingHostIdsRef.current.delete(hostId)
+              setSamplingHostIds(new Set(samplingHostIdsRef.current))
             }
-            return { ...previous, [hostId]: result.error || translate("采样失败") }
-          })
-          return result
-        } catch (error) {
-          if ((generationRef.current.get(hostId) ?? 0) !== generation) {
-            return { ok: false, error: error instanceof Error ? error.message : translate("采样失败") }
           }
-          const message = error instanceof Error ? error.message : translate("采样失败")
-          backoffRef.current.set(
-            hostId,
-            recordHostMetricsFailure(backoffRef.current.get(hostId), Date.now())
-          )
-          setErrorsByHost((previous) => ({ ...previous, [hostId]: message }))
-          return { ok: false, error: message }
-        } finally {
-          if ((generationRef.current.get(hostId) ?? 0) === generation) {
-            inflightRef.current.delete(hostId)
-            samplingHostIdsRef.current.delete(hostId)
-            setSamplingHostIds(new Set(samplingHostIdsRef.current))
-          }
-        }
-      })()
+        })()
 
-      inflightRef.current.set(hostId, task)
-      return task
+        task = promise
+        inflightRef.current.set(hostId, { compact, promise })
+        return promise
+      }
+      return start()
     },
     [bridge]
   )

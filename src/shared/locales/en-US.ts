@@ -1544,6 +1544,12 @@ export const enUS: Record<string, string> = {
   '已移除主机': 'Host removed',
   '已引导当前任务': 'Guided current task',
   '已用': 'Used',
+  '精简模式': 'Compact',
+  '完整模式': 'Full',
+  '切换为精简模式，仅采集 CPU、内存、磁盘和基础系统信息':
+    'Switch to compact mode to collect only CPU, memory, disk, and basic system info',
+  '切换为完整模式，采集全部性能指标':
+    'Switch to full mode to collect all metrics',
   '已允许 {0} 使用密码管理器': 'Allowed password manager for {0}',
   '已运行命令': 'Ran command',
   '已暂停': 'Paused',

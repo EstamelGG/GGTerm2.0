@@ -567,6 +567,10 @@ export interface HostMetricsSampleResult {
   error?: string
 }
 
+export interface HostMetricsSampleInput {
+  compact?: boolean
+}
+
 export interface TestHostConnectionResult {
   ok: boolean
   totalMs: number
@@ -836,7 +840,10 @@ export interface GGTermBridgeAPI {
     input: HostAssetsEncryptedImportInput
   ) => Promise<HostAssetsEncryptedImportResult>
   testHostConnection: (input: TestHostConnectionInput) => Promise<TestHostConnectionResult>
-  sampleHostMetrics: (hostId: string) => Promise<HostMetricsSampleResult>
+  sampleHostMetrics: (
+    hostId: string,
+    options?: HostMetricsSampleInput
+  ) => Promise<HostMetricsSampleResult>
   clearHostMetrics: (hostId: string) => Promise<void>
   createFolder: (input: CreateFolderInput) => Promise<HostFolder>
   deleteFolder: (folderId: string) => Promise<{ deleted: boolean }>

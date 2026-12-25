@@ -15,6 +15,7 @@ import {
 } from '../Icons'
 import { CopyButton } from '../CopyButton'
 import { MetricRingGauge } from './MetricRingGauge'
+import { MetricCompactSummary } from './MetricCompactSummary'
 import { MetricTrendChart } from './MetricTrendChart'
 import {
   formatMemorySize,
@@ -41,6 +42,7 @@ export interface MetricHostCardProps {
   metricError?: string
   rowSpan: number
   removing: boolean
+  compact: boolean
   onSample: (hostId: string) => void
   onRemove: (hostId: string) => void
 }
@@ -52,6 +54,7 @@ export const MetricHostCard = memo(function MetricHostCard({
   metricError,
   rowSpan,
   removing,
+  compact,
   onSample,
   onRemove
 }: MetricHostCardProps) {
@@ -168,7 +171,7 @@ export const MetricHostCard = memo(function MetricHostCard({
             </span>
           </div>
 
-          {sysInfoRows.length > 0 && (
+          {!compact && sysInfoRows.length > 0 && (
             <div className="metric-inset mt-1.5 grid grid-cols-2 gap-x-2.5 gap-y-0.5 rounded-lg px-2 py-1.5 text-[10.5px] leading-snug">
               {sysInfoRows.map((row) => (
                 <CopyButton
@@ -207,6 +210,8 @@ export const MetricHostCard = memo(function MetricHostCard({
               {isSampling && <ActivityRingIcon size={12} />}
               <span>{isSampling ? translate("正在连接主机并采样指标...") : translate("暂无采样")}</span>
             </div>
+          ) : compact ? (
+            <MetricCompactSummary snapshot={snapshot} rootPart={rootPart} />
           ) : (
             <div className="metric-details-expand">
               <div>

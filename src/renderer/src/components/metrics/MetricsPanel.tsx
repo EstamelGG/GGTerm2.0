@@ -17,6 +17,16 @@ import type { HostMetricsSampleOptions } from '../../hooks/useHostMetricsSampler
 
 const METRIC_CARD_REMOVE_ANIMATION_MS = 220
 const MAX_CONCURRENT_METRIC_SAMPLES = 4
+const METRICS_COMPACT_MODE_STORAGE_KEY = 'ggterm2.metricsCompactMode.v1'
+
+function readMetricsCompactMode(): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    return window.localStorage.getItem(METRICS_COMPACT_MODE_STORAGE_KEY) === '1'
+  } catch {
+    return false
+  }
+}
 
 export function MetricsPanel({
   isOpen,
@@ -53,6 +63,7 @@ export function MetricsPanel({
   onClearHostMetrics?: (hostId: string) => void
 }) {
   const [metricsPaused, setMetricsPaused] = useState(false)
+  const [metricsCompactMode, setMetricsCompactMode] = useState(readMetricsCompactMode)
   const [metricHostPickerOpen, setMetricHostPickerOpen] = useState(false)
   const [visibleSamplingMetricHostIds, setVisibleSamplingMetricHostIds] = useState<
     Set<string>
@@ -61,6 +72,7 @@ export function MetricsPanel({
     () => new Set()
   )
   const removalTimersRef = useRef<Map<string, number>>(new Map())
+  const compactModeRef = useRef(metricsCompactMode)
 
   const visibleMetricHostIds = useMemo(
     () => visibleMetricHosts.map((host) => host.id),
@@ -203,9 +215,12 @@ export function MetricsPanel({
 
   const handleManualSample = useCallback(
     (hostId: string) => {
-      void onSampleHostMetrics?.(hostId, { manual: true })
+      void onSampleHostMetrics?.(hostId, {
+        manual: true,
+        compact: metricsCompactMode
+      })
     },
-    [onSampleHostMetrics]
+    [metricsCompactMode, onSampleHostMetrics]
   )
 
   useEffect(() => {
@@ -262,6 +277,8 @@ export function MetricsPanel({
     ) {
       return
     }
+    const modeChanged = compactModeRef.current !== metricsCompactMode
+    compactModeRef.current = metricsCompactMode
     const sampleViewportHosts = (force: boolean) => {
       if (document.hidden) return
       const queue = [...sampledViewportMetricHosts]
@@ -270,7 +287,10 @@ export function MetricsPanel({
         while (nextIndex < queue.length) {
           const host = queue[nextIndex]!
           nextIndex += 1
-          await onSampleHostMetrics(host.id, force ? { force: true } : undefined)
+          await onSampleHostMetrics(host.id, {
+            ...(force ? { force: true } : {}),
+            compact: metricsCompactMode
+          })
         }
       }
       const workerCount = Math.min(MAX_CONCURRENT_METRIC_SAMPLES, queue.length)
@@ -278,7 +298,7 @@ export function MetricsPanel({
         Array.from({ length: workerCount }, () => worker())
       )
     }
-    sampleViewportHosts(false)
+    sampleViewportHosts(modeChanged)
     const timer = window.setInterval(
       () => sampleViewportHosts(true),
       HOST_METRICS_POLL_INTERVAL_MS
@@ -286,6 +306,7 @@ export function MetricsPanel({
     return () => window.clearInterval(timer)
   }, [
     isOpen,
+    metricsCompactMode,
     metricsPaused,
     onSampleHostMetrics,
     sampledViewportMetricHostIdsKey,
@@ -331,6 +352,39 @@ export function MetricsPanel({
             </span>
           </span>
           <div className="flex items-center gap-1">
+            <button
+              type="button"
+              aria-pressed={metricsCompactMode}
+              onClick={() => {
+                setMetricsCompactMode((previous) => {
+                  const next = !previous
+                  try {
+                    window.localStorage.setItem(
+                      METRICS_COMPACT_MODE_STORAGE_KEY,
+                      next ? '1' : '0'
+                    )
+                  } catch {}
+                  return next
+                })
+              }}
+              aria-label={
+                metricsCompactMode
+                  ? translate("切换为完整模式，采集全部性能指标")
+                  : translate("切换为精简模式，仅采集 CPU、内存、磁盘和基础系统信息")
+              }
+              title={
+                metricsCompactMode
+                  ? translate("切换为完整模式，采集全部性能指标")
+                  : translate("切换为精简模式，仅采集 CPU、内存、磁盘和基础系统信息")
+              }
+              className={`rounded-md border px-1.5 py-0.5 text-[11.5px] font-medium transition-colors ${
+                metricsCompactMode
+                  ? 'border-[var(--accent)]/40 bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                  : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]'
+              }`}
+            >
+              {metricsCompactMode ? translate("完整模式") : translate("精简模式")}
+            </button>
             {visibleMetricHosts.length > 0 && (
               <>
                 <button
@@ -397,6 +451,7 @@ export function MetricsPanel({
             samplingHostIds={samplingHostIds}
             errorsByHost={errorsByHost}
             removingHostIds={removingMetricHostIds}
+            compact={metricsCompactMode}
             onSample={handleManualSample}
             onRemove={handleHideMetricHost}
           />

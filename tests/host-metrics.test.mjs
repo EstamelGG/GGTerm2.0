@@ -17,6 +17,77 @@ const SAMPLE_HOST = {
   hostname: '10.0.0.10'
 }
 
+const FULL_SAMPLE_RAW = [
+  '===SYS===',
+  'Linux',
+  '5.15.0-91-generic',
+  'x86_64',
+  'CST +0800',
+  'PRETTY_NAME="Ubuntu 22.04.4 LTS"',
+  '===IP===',
+  'eth0 inet 10.0.0.10/24',
+  'wg0 inet 10.66.66.1/24',
+  '===STAT1===',
+  'cpu  1000 0 500 8500 0 0 0 0 0 0',
+  'cpu0 500 0 250 4250 0 0 0 0 0 0',
+  'cpu1 500 0 250 4250 0 0 0 0 0 0',
+  '===NET1===',
+  '    lo: 10000 100 0 0 0 0 0 0 10000 100 0 0 0 0 0 0',
+  '  eth0: 1048576 100 0 0 0 0 0 0 2097152 100 0 0 0 0 0 0',
+  '===DISK1===',
+  '   8       0 sda 100 0 2000 0 100 0 4000 0 0 0 0',
+  '===STAT===',
+  'cpu  1300 0 600 9100 0 0 0 0 0 0',
+  'cpu0 700 0 300 4500 0 0 0 0 0 0',
+  'cpu1 600 0 300 4600 0 0 0 0 0 0',
+  '===MEM===',
+  'MemTotal:       16384000 kB',
+  'MemFree:         2048000 kB',
+  'MemAvailable:    4096000 kB',
+  'Buffers:          512000 kB',
+  'Cached:          1536000 kB',
+  'SReclaimable:     512000 kB',
+  '===DF===',
+  'Filesystem     1024-blocks      Used Available Capacity Mounted on',
+  'tmpfs              1638400       100   1638300       1% /run',
+  '/dev/sda1        104857600  65011712  39845888      62% /',
+  '/dev/sdb1        524288000 104857600 419430400      20% /maildata',
+  '===NET===',
+  '    lo: 20000 200 0 0 0 0 0 0 20000 200 0 0 0 0 0 0',
+  '  eth0: 1363149 120 0 0 0 0 0 0 2254438 110 0 0 0 0 0 0',
+  '===DISK===',
+  '   8       0 sda 110 0 3229 0 110 0 4614 0 0 0 0',
+  '===LOAD===',
+  '1.25 0.90 0.75 2/256 12345',
+  '===UPTIME===',
+  '1051200.50 4000000.00',
+  '===GPU===',
+  'NVIDIA RTX 4090, 64, 8192, 16384, 67, 210.4',
+  'NVIDIA RTX 4090, 36, 4096, 16384, 71, 149.6'
+].join('\n')
+
+const COMPACT_SAMPLE_RAW = [
+  '===STAT1===',
+  'cpu  1000 0 500 8500 0 0 0 0 0 0',
+  'cpu0 500 0 250 4250 0 0 0 0 0 0',
+  'cpu1 500 0 250 4250 0 0 0 0 0 0',
+  '===STAT===',
+  'cpu  1300 0 600 9100 0 0 0 0 0 0',
+  'cpu0 700 0 300 4500 0 0 0 0 0 0',
+  'cpu1 600 0 300 4600 0 0 0 0 0 0',
+  '===MEM===',
+  'MemTotal:       16384000 kB',
+  'MemFree:         2048000 kB',
+  'MemAvailable:    4096000 kB',
+  'Buffers:          512000 kB',
+  'Cached:          1536000 kB',
+  'SReclaimable:     512000 kB',
+  '===DF===',
+  'Filesystem     1024-blocks      Used Available Capacity Mounted on',
+  '/dev/sda1        104857600  65011712  39845888      62% /',
+  '/dev/sdb1        524288000 104857600 419430400      20% /maildata'
+].join('\n')
+
 test('parses Linux cold-start metrics including per-core CPU, memory breakdown, partitions, sysinfo, and GPU', () => {
   const raw = [
     '===SYS===',
@@ -526,5 +597,175 @@ test('parses unified-memory GPUs where nvidia-smi reports memory as N/A', () => 
   assert.deepEqual(
     snapshot.gpuProcesses?.map((proc) => [proc.gpuIndex, proc.pid, proc.memoryMB]),
     [[0, 3378, 53327]]
+  )
+})
+
+test('compact probes collect only CPU, memory, disk and no system details', () => {
+  const cold = buildHostMetricsProbeCommand(true, true, true)
+  for (const section of ['===STAT1===', '===STAT===', '===MEM===', '===DF===']) {
+    assert.ok(cold.includes(section), `expected compact probe to include ${section}`)
+  }
+  for (const section of [
+    '===SYS===',
+    '===IP===',
+    '===NET1===',
+    '===DISK1===',
+    '===NET===',
+    '===DISK===',
+    '===LOAD===',
+    '===UPTIME===',
+    '===GPU===',
+    'nvidia-smi'
+  ]) {
+    assert.ok(!cold.includes(section), `expected compact probe to omit ${section}`)
+  }
+
+  const warm = buildHostMetricsProbeCommand(false, false, true)
+  assert.ok(warm.includes('===STAT==='))
+  assert.ok(warm.includes('===MEM==='))
+  assert.ok(!warm.includes('===STAT1==='))
+  assert.ok(!warm.includes('===DF==='))
+  assert.ok(!warm.includes('===SYS==='))
+  assert.ok(!warm.includes('===NET==='))
+  assert.ok(!warm.includes('===DISK==='))
+  assert.ok(!warm.includes('===GPU==='))
+  assert.ok(!warm.includes('===UPTIME==='))
+})
+
+test('compact parsing keeps only CPU, memory and root disk metrics', () => {
+  const { snapshot, nextCounters } = parseHostMetricsOutput(
+    FULL_SAMPLE_RAW,
+    SAMPLE_HOST,
+    null,
+    1_700_000_000_000,
+    { compact: true }
+  )
+
+  assert.equal(snapshot.cpuPercent, 40)
+  assert.equal(snapshot.cpuCoreCount, 2)
+  assert.equal(snapshot.cpuCores, undefined)
+  assert.equal(snapshot.memoryPercent, 75)
+  assert.equal(snapshot.memoryUsedPercent, 75)
+  assert.equal(snapshot.memoryTotalMB, 16000)
+  assert.equal(snapshot.diskPercent, 62)
+  assert.deepEqual(
+    snapshot.diskPartitions?.map((partition) => partition.mount),
+    ['/']
+  )
+  assert.equal(snapshot.osName, undefined)
+  assert.equal(snapshot.kernel, undefined)
+  assert.equal(snapshot.arch, undefined)
+  assert.equal(snapshot.timezone, undefined)
+  assert.equal(snapshot.uptime, undefined)
+  assert.equal(snapshot.ipAddresses, undefined)
+  assert.equal(snapshot.networkInterfaces, undefined)
+  assert.equal(snapshot.networkMBps, 0)
+  assert.equal(snapshot.networkRxMBps, undefined)
+  assert.equal(snapshot.networkTxMBps, undefined)
+  assert.equal(snapshot.diskReadMBps, undefined)
+  assert.equal(snapshot.diskWriteMBps, undefined)
+  assert.equal(snapshot.gpuPercent, undefined)
+  assert.equal(snapshot.gpuDevices, undefined)
+  assert.equal(snapshot.loadAverage, undefined)
+  assert.equal(snapshot.networkRxSeries, undefined)
+  assert.equal(snapshot.networkTxSeries, undefined)
+  assert.equal(snapshot.diskReadSeries, undefined)
+  assert.equal(snapshot.diskWriteSeries, undefined)
+  assert.deepEqual(snapshot.cpuSeries, [40])
+  assert.deepEqual(snapshot.memorySeries, [75])
+  assert.equal(nextCounters.compact, true)
+  assert.equal(nextCounters.cpuCoreCounters, undefined)
+  assert.equal(nextCounters.netRxBytes, undefined)
+  assert.equal(nextCounters.diskReadSectors, undefined)
+})
+
+test('switches sampling modes with a cold-start probe and restores full metrics', async () => {
+  const commands = []
+  const sshManager = {
+    execProbe: async (_host, command) => {
+      commands.push(command)
+      return {
+        ok: true,
+        stdout: command.includes('===GPU===') ? FULL_SAMPLE_RAW : COMPACT_SAMPLE_RAW
+      }
+    }
+  }
+  const collector = new HostMetricsCollector()
+
+  const full = await collector.sampleHost(sshManager, SAMPLE_HOST)
+  assert.equal(full.ok, true)
+  assert.equal(full.snapshot.gpuPercent, 50)
+  assert.equal(full.snapshot.diskPartitions?.length, 2)
+  assert.equal(full.snapshot.osName, 'Ubuntu 22.04.4 LTS')
+  assert.equal(full.snapshot.uptime, '12天 4小时')
+
+  const compact = await collector.sampleHost(sshManager, SAMPLE_HOST, {}, { compact: true })
+  assert.equal(compact.ok, true)
+  assert.ok(commands[1].includes('===STAT1==='))
+  assert.ok(commands[1].includes('===DF==='))
+  assert.ok(!commands[1].includes('===SYS==='))
+  assert.ok(!commands[1].includes('===UPTIME==='))
+  assert.ok(!commands[1].includes('===GPU==='))
+  assert.equal(compact.snapshot.cpuPercent, 40)
+  assert.equal(compact.snapshot.memoryPercent, 75)
+  assert.equal(compact.snapshot.diskPercent, 62)
+  assert.deepEqual(
+    compact.snapshot.diskPartitions?.map((partition) => partition.mount),
+    ['/']
+  )
+  assert.equal(compact.snapshot.osName, undefined)
+  assert.equal(compact.snapshot.uptime, undefined)
+  assert.equal(compact.snapshot.gpuPercent, undefined)
+  assert.equal(compact.snapshot.networkInterfaces, undefined)
+
+  const restored = await collector.sampleHost(sshManager, SAMPLE_HOST)
+  assert.equal(restored.ok, true)
+  for (const section of ['===STAT1===', '===SYS===', '===IP===', '===NET===', '===DISK===', '===LOAD===', '===GPU===']) {
+    assert.ok(commands[2].includes(section), `expected full probe to include ${section}`)
+  }
+  assert.equal(restored.snapshot.osName, 'Ubuntu 22.04.4 LTS')
+  assert.equal(restored.snapshot.uptime, '12天 4小时')
+  assert.equal(restored.snapshot.gpuPercent, 50)
+  assert.equal(restored.snapshot.diskPartitions?.length, 2)
+  assert.equal(restored.snapshot.networkRxMBps, 1)
+  assert.equal(restored.snapshot.diskReadMBps, 2)
+})
+
+test('a mode change waits for the in-flight sample and then collects the requested mode', async () => {
+  const commands = []
+  let release = () => {}
+  const gate = new Promise((resolve) => {
+    release = resolve
+  })
+  let firstCall = true
+  const sshManager = {
+    execProbe: async (_host, command) => {
+      commands.push(command)
+      if (firstCall) {
+        firstCall = false
+        await gate
+        return { ok: true, stdout: FULL_SAMPLE_RAW }
+      }
+      return { ok: true, stdout: COMPACT_SAMPLE_RAW }
+    }
+  }
+  const collector = new HostMetricsCollector()
+
+  const fullPromise = collector.sampleHost(sshManager, SAMPLE_HOST)
+  const compactPromise = collector.sampleHost(sshManager, SAMPLE_HOST, {}, { compact: true })
+  release()
+  const [full, compact] = await Promise.all([fullPromise, compactPromise])
+
+  assert.equal(commands.length, 2)
+  assert.ok(commands[0].includes('===GPU==='))
+  assert.ok(!commands[1].includes('===GPU==='))
+  assert.ok(commands[1].includes('===STAT1==='))
+  assert.equal(full.ok, true)
+  assert.equal(full.snapshot.gpuPercent, 50)
+  assert.equal(compact.ok, true)
+  assert.equal(compact.snapshot.gpuPercent, undefined)
+  assert.deepEqual(
+    compact.snapshot.diskPartitions?.map((partition) => partition.mount),
+    ['/']
   )
 })

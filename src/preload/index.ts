@@ -28,6 +28,7 @@ import {
   type HostAssetsExportInput,
   type HostAssetsExportResult,
   type HostAssetsPickEncryptedResult,
+  type HostMetricsSampleInput,
   type MoveHostsToFolderInput,
   type PortForwardCloseResult,
   type PortForwardCreateResult,
@@ -142,8 +143,8 @@ const bridge: GGTermBridgeAPI = {
     ipcRenderer.invoke(IPC_CHANNELS.HOST_ASSETS_IMPORT_ENCRYPTED, input),
   testHostConnection: (input: TestHostConnectionInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOST_TEST_CONNECTION, input),
-  sampleHostMetrics: (hostId: string) =>
-    ipcRenderer.invoke(IPC_CHANNELS.HOST_METRICS_SAMPLE, hostId),
+  sampleHostMetrics: (hostId: string, options?: HostMetricsSampleInput) =>
+    ipcRenderer.invoke(IPC_CHANNELS.HOST_METRICS_SAMPLE, hostId, options),
   clearHostMetrics: (hostId: string) =>
     ipcRenderer.invoke(IPC_CHANNELS.HOST_METRICS_CLEAR, hostId),
   createFolder: (input: CreateFolderInput) => ipcRenderer.invoke(IPC_CHANNELS.FOLDER_CREATE, input),

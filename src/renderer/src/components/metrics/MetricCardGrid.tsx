@@ -8,6 +8,7 @@ export function MetricCardGrid({
   samplingHostIds,
   errorsByHost,
   removingHostIds,
+  compact,
   onSample,
   onRemove
 }: {
@@ -16,6 +17,7 @@ export function MetricCardGrid({
   samplingHostIds: ReadonlySet<string>
   errorsByHost: Record<string, string>
   removingHostIds: ReadonlySet<string>
+  compact: boolean
   onSample: (hostId: string) => void
   onRemove: (hostId: string) => void
 }) {
@@ -102,6 +104,7 @@ export function MetricCardGrid({
           metricError={errorsByHost[host.id]}
           rowSpan={rowSpans[host.id] ?? 1}
           removing={removingHostIds.has(host.id)}
+          compact={compact}
           onSample={onSample}
           onRemove={onRemove}
         />
