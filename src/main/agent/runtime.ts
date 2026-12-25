@@ -831,6 +831,7 @@ export class AgentRuntime {
     onAuditUpdate: (entry: AuditLogEntry) => void
     onDataChanged?: (scope: DataChangedScope) => void
     onOpenLocalPathRequest?: (request: LocalOpenRequestEvent) => void
+    onToolsPrepared?: (tools: ToolSet) => void
   }): ToolLoopAgent<never, ToolSet> {
     const executor = new AgentToolExecutor({
       db: this.db,
@@ -873,6 +874,7 @@ export class AgentRuntime {
       ...createAgentTools(executor),
       ...createExternalMcpTools(executor, params.mcpToolBindings ?? [])
     })
+    params.onToolsPrepared?.(tools)
     const maxSteps = params.maxSteps
     const projectContext = resolveThreadProjectPrompt(this.db, params.threadId)
     const projectScopeNotice = buildProjectScopeTransitionNotice(
@@ -1162,7 +1164,22 @@ export class AgentRuntime {
     }
     const parts: MessagePart[] = []
     const streamPartIds = new Map<string, string>()
-    const transcriptCollector = new ModelTranscriptCollector()
+    let preparedTools: ToolSet | undefined
+    const transcriptCollector = new ModelTranscriptCollector({
+      resolveToolOutput: ({ toolCallId, toolName, input, output }) => {
+        const definition = preparedTools?.[toolName] as
+          | {
+              toModelOutput?: (options: {
+                toolCallId: string
+                input: unknown
+                output: unknown
+              }) => unknown
+            }
+          | undefined
+        if (typeof definition?.toModelOutput !== 'function') return undefined
+        return definition.toModelOutput({ toolCallId, input, output })
+      }
+    })
     let errorText: string | null = null
     let debugHooks: ReturnType<typeof createModelDebugHooks> | null = null
 
@@ -1271,7 +1288,10 @@ export class AgentRuntime {
         upsertPart,
         onAuditUpdate: params.onAuditUpdate,
         onDataChanged: params.onDataChanged,
-        onOpenLocalPathRequest: params.onOpenLocalPathRequest
+        onOpenLocalPathRequest: params.onOpenLocalPathRequest,
+        onToolsPrepared: (tools) => {
+          preparedTools = tools
+        }
       })
 
       debugHooks = createModelDebugHooks({
@@ -1351,7 +1371,7 @@ export class AgentRuntime {
             transcriptCollector.addToolCall(chunk)
             break
           case 'tool-result':
-            transcriptCollector.addToolResult(chunk)
+            await transcriptCollector.addToolResult(chunk)
             break
           case 'tool-error':
             transcriptCollector.addToolError(chunk)

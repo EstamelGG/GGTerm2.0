@@ -14,9 +14,18 @@ const MAX_PERSISTED_TOOL_OUTPUT_CHARS = 24_000
 interface StepTranscript {
   content: Array<TextPart | ToolCallPart>
   textParts: Map<string, TextPart>
-  toolCalls: Array<{ toolCallId: string; toolName: string }>
+  toolCalls: Array<{ toolCallId: string; toolName: string; input: unknown }>
   results: Map<string, ToolResultPart>
 }
+
+type ToolResultOutput = ToolResultPart['output']
+
+type ToolOutputResolver = (result: {
+  toolCallId: string
+  toolName: string
+  input: unknown
+  output: unknown
+}) => unknown
 
 function createStepTranscript(): StepTranscript {
   return {
@@ -27,15 +36,47 @@ function createStepTranscript(): StepTranscript {
   }
 }
 
+function isToolResultOutput(value: unknown): value is ToolResultOutput {
+  if (!value || typeof value !== 'object') return false
+  const type = (value as { type?: unknown }).type
+  return (
+    type === 'text' ||
+    type === 'json' ||
+    type === 'error-text' ||
+    type === 'error-json' ||
+    type === 'execution-denied' ||
+    type === 'content'
+  )
+}
+
+function truncatePersistedText(value: string): string {
+  return value.length > MAX_PERSISTED_TOOL_OUTPUT_CHARS
+    ? `${value.slice(0, MAX_PERSISTED_TOOL_OUTPUT_CHARS)}\n...[已截断，共 ${value.length} 字符]`
+    : value
+}
+
+function normalizeToolResultOutput(output: ToolResultOutput): ToolResultOutput {
+  if (output.type === 'text' || output.type === 'error-text') {
+    const value = truncatePersistedText(output.value)
+    return value === output.value ? output : { ...output, value }
+  }
+  if (output.type === 'json' || output.type === 'error-json') {
+    let serialized: string
+    try {
+      serialized = JSON.stringify(output.value ?? null) ?? ''
+    } catch {
+      return output
+    }
+    if (serialized.length > MAX_PERSISTED_TOOL_OUTPUT_CHARS) {
+      return { type: 'text', value: truncatePersistedText(serialized) }
+    }
+  }
+  return output
+}
+
 function toToolResultOutput(output: unknown): ToolResultPart['output'] {
   if (typeof output === 'string') {
-    return {
-      type: 'text',
-      value:
-        output.length > MAX_PERSISTED_TOOL_OUTPUT_CHARS
-          ? `${output.slice(0, MAX_PERSISTED_TOOL_OUTPUT_CHARS)}\n...[已截断，共 ${output.length} 字符]`
-          : output
-    }
+    return { type: 'text', value: truncatePersistedText(output) }
   }
 
   let serialized: string
@@ -46,10 +87,7 @@ function toToolResultOutput(output: unknown): ToolResultPart['output'] {
   }
   if (!serialized) return { type: 'text', value: '' }
   if (serialized.length > MAX_PERSISTED_TOOL_OUTPUT_CHARS) {
-    return {
-      type: 'text',
-      value: `${serialized.slice(0, MAX_PERSISTED_TOOL_OUTPUT_CHARS)}\n...[已截断，共 ${serialized.length} 字符]`
-    }
+    return { type: 'text', value: truncatePersistedText(serialized) }
   }
   try {
     return { type: 'json', value: JSON.parse(serialized) }
@@ -62,6 +100,12 @@ export class ModelTranscriptCollector {
   private readonly messages: ModelMessage[] = []
   private step: StepTranscript | null = null
   private complete = true
+
+  constructor(
+    private readonly options: {
+      resolveToolOutput?: ToolOutputResolver
+    } = {}
+  ) {}
 
   private ensureStep(): StepTranscript {
     if (!this.step) this.step = createStepTranscript()
@@ -108,23 +152,42 @@ export class ModelTranscriptCollector {
     step.content.push(part)
     step.toolCalls.push({
       toolCallId: call.toolCallId,
-      toolName: call.toolName
+      toolName: call.toolName,
+      input: call.input ?? {}
     })
   }
 
-  addToolResult(result: {
+  async addToolResult(result: {
     toolCallId: string
     toolName: string
+    input?: unknown
     output: unknown
     preliminary?: boolean
-  }): void {
+  }): Promise<void> {
     if (result.preliminary) return
     const step = this.ensureStep()
+    const toolCall = step.toolCalls.find(
+      (item) => item.toolCallId === result.toolCallId
+    )
+    const resolved = this.options.resolveToolOutput
+      ? await this.options.resolveToolOutput({
+          toolCallId: result.toolCallId,
+          toolName: result.toolName,
+          input: result.input ?? toolCall?.input ?? {},
+          output: result.output
+        })
+      : undefined
+    const output =
+      resolved === undefined
+        ? toToolResultOutput(result.output)
+        : isToolResultOutput(resolved)
+          ? normalizeToolResultOutput(resolved)
+          : toToolResultOutput(resolved)
     step.results.set(result.toolCallId, {
       type: 'tool-result',
       toolCallId: result.toolCallId,
       toolName: result.toolName,
-      output: toToolResultOutput(result.output)
+      output
     })
   }
 

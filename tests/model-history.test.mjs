@@ -243,6 +243,85 @@ test('runtime captures structured assistant/tool messages from the stream', asyn
   assert.doesNotMatch(JSON.stringify(modelTranscript), /操作审批/)
 })
 
+test('runtime stores model-visible tool output in persisted transcripts', async t => {
+  const load = await loadModules(t)
+  const { app } = await load('electron')
+  app.getPath = () => '/tmp'
+  const { AgentRuntime } = await load('/src/main/agent/runtime.ts')
+  const runtime = new AgentRuntime({ getSettings: () => ({}) })
+  runtime.prepareModelMessages = async () => ({
+    messages: [],
+    estimatedTokens: 0
+  })
+  const rawOutput = {
+    ok: true,
+    delivery: 'file',
+    text: 'x'.repeat(5000),
+    outputFile: '/tmp/mcp-result.json',
+    outputChars: 5000
+  }
+  runtime.createAgent = (params) => {
+    params.onToolsPrepared?.({
+      mcp_eve_get_wallet_journal: {
+        toModelOutput: ({ output }) => ({
+          type: 'json',
+          value: {
+            ok: output.ok,
+            delivery: output.delivery,
+            outputFile: output.outputFile,
+            outputChars: output.outputChars
+          }
+        })
+      }
+    })
+    return {
+      stream: async () => ({
+        fullStream: (async function* () {
+          yield { type: 'start-step' }
+          yield {
+            type: 'tool-call',
+            toolCallId: 'call-mcp',
+            toolName: 'mcp_eve_get_wallet_journal',
+            input: { character: '2114667364' }
+          }
+          yield {
+            type: 'tool-result',
+            toolCallId: 'call-mcp',
+            toolName: 'mcp_eve_get_wallet_journal',
+            input: { character: '2114667364' },
+            output: rawOutput
+          }
+          yield { type: 'finish-step', usage: { inputTokens: 1, outputTokens: 1 } }
+        })()
+      })
+    }
+  }
+
+  const { modelTranscript } = await runtime.run({
+    ...basePrepareParams,
+    localDirs: ['/tmp'],
+    history: [],
+    abortSignal: new AbortController().signal
+  })
+
+  assert.ok(modelTranscript)
+  assert.deepEqual(modelTranscript[1].content[0], {
+    type: 'tool-result',
+    toolCallId: 'call-mcp',
+    toolName: 'mcp_eve_get_wallet_journal',
+    output: {
+      type: 'json',
+      value: {
+        ok: true,
+        delivery: 'file',
+        outputFile: '/tmp/mcp-result.json',
+        outputChars: 5000
+      }
+    }
+  })
+  assert.doesNotMatch(JSON.stringify(modelTranscript), /xxxxxxxxxx/)
+})
+
 test('database stores compressed model transcripts and copies them when forking', async t => {
   const load = await loadModules(t)
   const { GGTermDatabase } = await load('/src/main/db/database.ts')
