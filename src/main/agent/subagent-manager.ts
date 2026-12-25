@@ -48,8 +48,10 @@ import {
   describeAgentError,
   EXECUTED_COMPUTATION_GUIDANCE,
   formatAuthorizedHostLines,
-  resolveThreadProjectPrompt
+  resolveThreadProjectPrompt,
+  TOOL_DISCOVERY_GUIDANCE
 } from './llm-helpers'
+import { getActiveToolNames, prepareToolsForLoading } from './tool-loading'
 import { AgentToolExecutor, truncateText } from './tool-runtime'
 import { createAgentTools } from './tools'
 
@@ -73,7 +75,8 @@ Communication with the main agent:
 - Call report_to_parent with kind="result" (or finish with a concise structured final response) once your task is complete, including key evidence, command findings, and clear next steps.
 - The human user may interject directly as well; treat user interjections as high-priority guidance, but keep the main agent as your orchestrator and continue reporting progress, questions, and results to the main agent.
 Respect the active approval policy; mutations that require user approval will pause automatically.
-When enabled skills are listed in your runtime context, match by name/description, then call skill_read with the exact bracketed skillId to load the full SKILL.md before applying it; use its file parameter only for bundled references/scripts/assets that are actually needed. External MCP tools may be prefixed mcp_; inspect their descriptions and schemas before calling.
+When enabled skills are listed in your runtime context, match by name/description, then call skill_read with the exact bracketed skillId to load the full SKILL.md before applying it; use its file parameter only for bundled references/scripts/assets that are actually needed.
+${TOOL_DISCOVERY_GUIDANCE}
 ${RESOURCE_LINK_PROMPT_GUIDANCE}
 Reply in the user's language.`
 
@@ -823,10 +826,10 @@ export class SubAgentManager {
         }
       })
 
-      const subTools: ToolSet = {
+      const subTools: ToolSet = prepareToolsForLoading({
         ...baseTools,
         report_to_parent: reportToParentTool
-      }
+      })
 
       const subSystemPrompt = composeSystemPromptWithProject(
         SUBAGENT_SYSTEM_PROMPT,
@@ -842,6 +845,14 @@ export class SubAgentManager {
         tools: subTools,
         prepareStep: async ({ stepNumber, messages }) => {
           await this.waitWhilePaused(session, abortController.signal)
+          const activeTools = getActiveToolNames(subTools, {
+            hasAuthorizedHosts: subExecutor.listHostsForExecution().length > 0,
+            hasBrowserPages:
+              (subExecutor.deps.browserController?.listOpenPages(
+                browserOwnerKeyForSubAgent(session.run.threadId, session.run.id)
+              ).length ?? 0) > 0,
+            hasSubAgents: false
+          })
 
           const injected: ModelMessage[] = []
           if (session.pendingParentMessages.length > 0) {
@@ -869,8 +880,8 @@ export class SubAgentManager {
             }
           }
 
-          if (injected.length === 0) return undefined
-          return { messages: [...messages, ...injected] }
+          if (injected.length === 0) return { activeTools }
+          return { activeTools, messages: [...messages, ...injected] }
         }
       })
       const debugHooks = createModelDebugHooks({

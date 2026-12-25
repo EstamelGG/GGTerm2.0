@@ -2539,7 +2539,7 @@ export function createAgentTools(
 
   const execTools: ToolSet = {
     exec_command: tool({
-      description: `Execute a command on an authorized remote SSH host or on the local machine inside an authorized local directory. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" for local execution, or an authorized remote host ID for SSH; never omit hostId. Do not default to local execution when no target host was specified: ask the user to confirm the target host or local execution first. Local and remote execution follow the same active approval policy. Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Result semantics: ok only means the exec API returned a usable result; state is the process lifecycle, succeeded is true only for a normal exit with code 0 (false for non-zero exits or execution failures, null while running/unknown), and exitCode is the process status. Non-zero exit codes can be expected probe results; do not rewrite commands with "|| true" just to force exitCode 0—interpret output, exitCode and succeeded. Use tty: true for terminal UIs and sudo. For persistent Python use python3 -i with tty: false and write_stdin mode="code". Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.`,
+      description: `Execute a command on an authorized remote SSH host or on the local machine inside an authorized local directory. hostId is REQUIRED: pass "${LOCAL_EXECUTION_HOST_ID}" for local execution, or an authorized remote host ID for SSH; never omit hostId. Do not default to local execution when no target host was specified: ask the user to confirm the target host or local execution first. Local and remote execution follow the same active approval policy. Always provide a short one-line summary of the command purpose. Fast commands finishing within yieldMs return full output and exitCode directly. Slow or interactive commands still running after yieldMs automatically yield a live sessionId and partial output; continue them with write_stdin or stop them with close_exec_session. Result semantics: ok only means the exec API returned a usable result; state is the process lifecycle, succeeded is true only for a normal exit with code 0 (false for non-zero exits or execution failures, null while running/unknown), and exitCode is the process status. Non-zero exit codes can be expected probe results; do not rewrite commands with "|| true" just to force exitCode 0—interpret output, exitCode and succeeded. Use tty: true for terminal UIs and sudo. For persistent Python use python3 -i with tty: false and write_stdin mode="code". Use local Python/jq/yq/rg/awk or equivalent commands to inspect and query large structured files or outputFile payloads directly instead of catting or loading the whole payload into the model. Before running OS- or package-manager-specific commands on a remote host, confirm its OS and package manager; for local commands, only use syntax compatible with the local OS.`,
       inputSchema: z.object({
         command: z.string().min(1),
         summary: z
@@ -3046,7 +3046,7 @@ export function createAgentTools(
       }
     }),
     sftp_read: tool({
-      description: 'Read a remote file over SFTP. Text files return UTF-8 content; binary files return base64 when encoding is auto.',
+      description: 'Read a remote file over SFTP. Text files return UTF-8 content; binary files return base64 when encoding is auto. For large structured remote files (JSON, YAML, CSV, logs, etc.), prefer sftp_download to an authorized local path and query it locally with Python/jq/yq/rg instead of loading the whole file into context.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         path: z.string().min(1),
@@ -3172,7 +3172,7 @@ export function createAgentTools(
       }
     }),
     sftp_download: tool({
-      description: 'Download a remote file from an authorized host to an authorized local path over SFTP. Missing local parent directories are created.',
+      description: 'Download a remote file from an authorized host to an authorized local path over SFTP. Missing local parent directories are created. Use this for large structured remote files that should be inspected or queried locally with Python, jq, yq, rg, or similar tools.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         remotePath: z.string().min(1),
@@ -3340,7 +3340,7 @@ export function createAgentTools(
       }
     }),
     local_read_file: tool({
-      description: 'Read an authorized local file. Text files return content; binary files return base64 when encoding is auto. Paths outside authorized directories/files are rejected.',
+      description: 'Read an authorized local file. Text files return content; binary files return base64 when encoding is auto. Paths outside authorized directories/files are rejected. For large structured files (JSON, YAML, CSV, logs, configuration, etc.), prefer local exec_command with jq, yq, Python, or rg to inspect the schema or query only needed fields rather than reading the entire file into context.',
       inputSchema: z.object({
         path: z.string().min(1),
         baseDir: z.string().optional(),

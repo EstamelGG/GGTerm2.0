@@ -433,6 +433,11 @@ export class AgentToolExecutor {
     this.authorizedHosts.delete(hostId)
   }
 
+  authorizeLocalDirectory(dir: string): void {
+    const trimmed = dir.trim()
+    if (trimmed) this.extraLocalDirs.add(trimmed)
+  }
+
   isHostAuthorized(hostId: string): boolean {
     return (
       this.authorizedHosts.has(hostId) ||

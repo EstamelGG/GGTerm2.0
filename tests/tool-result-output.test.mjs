@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { readFileSync, rmSync } from 'node:fs'
 import test from 'node:test'
 import { loadModules } from './load-modules.mjs'
 
@@ -63,6 +64,55 @@ test('non-command tool results are captured as visible output without replacing 
   assert.equal(mcpAudit.outputSize, '{"jobs":[{"id":1}]}'.length)
   db.insertAuditLog(mcpAudit)
   assert.equal(db.getAuditLogOutput(mcpAudit.id), '{"jobs":[{"id":1}]}')
+
+  const largePayload = {
+    items: Array.from({ length: 200 }, (_, index) => ({
+      id: index,
+      name: `item-${index}`,
+      value: index * 7
+    }))
+  }
+  const largeText = JSON.stringify(largePayload)
+  assert.ok(largeText.length > 4_000)
+  const largeTools = createExternalMcpTools(executor, [
+    {
+      serverId: 'server-1',
+      serverName: 'eve',
+      name: 'get_large_history',
+      description: '查询大段历史记录',
+      readOnly: true,
+      callTool: async () => ({
+        content: [{ type: 'text', text: largeText }]
+      })
+    }
+  ])
+  const largeTool = largeTools.mcp_eve_get_large_history
+  const largeResult = await largeTool.execute(
+    {},
+    { toolCallId: 'mcp-large-history' }
+  )
+  assert.equal(largeResult.ok, true)
+  assert.equal(largeResult.outputFormat, 'json')
+  assert.equal(largeResult.outputChars, largeText.length)
+  assert.ok(largeResult.outputFile.endsWith('.json'))
+  assert.deepEqual(JSON.parse(readFileSync(largeResult.outputFile, 'utf8')), largePayload)
+  const largeAudit = audits
+    .filter((entry) => entry.toolCallId === 'mcp-large-history')
+    .at(-1)
+  assert.equal(largeAudit.output, largeText)
+  const modelOutput = await largeTool.toModelOutput({
+    toolCallId: 'mcp-large-history',
+    input: {},
+    output: largeResult
+  })
+  assert.equal(modelOutput.type, 'text')
+  assert.ok(modelOutput.value.length < largeText.length / 4)
+  const modelPayload = JSON.parse(modelOutput.value)
+  assert.equal(modelPayload.outputFile, largeResult.outputFile)
+  assert.equal(modelPayload.outputFormat, 'json')
+  assert.match(modelPayload.note, /Python|jq|bash/)
+  assert.ok(modelPayload.preview.length <= 700)
+  rmSync(largeResult.outputFile, { force: true })
 
   await executor.runGated({
     toolName: 'local_read_file',
