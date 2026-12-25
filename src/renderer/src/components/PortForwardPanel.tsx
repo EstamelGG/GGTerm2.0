@@ -469,26 +469,30 @@ export function PortForwardPanel({
                       </button>
                       <div className="min-w-0 flex-1">
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                          {starting ? (
-                            <ActivityRingIcon
-                              size={11}
-                              className="shrink-0 text-[var(--accent-link)]"
-                            />
-                          ) : failed ? (
-                            <AlertCircleIcon
-                              size={12}
-                              className="shrink-0 text-[var(--status-err-dot)]"
-                            />
-                          ) : (
-                            <span
-                              aria-hidden="true"
-                              className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                                active
-                                  ? 'bg-[var(--status-ok-dot)]'
-                                  : 'bg-[var(--border-control)]'
-                              }`}
-                            />
-                          )}
+                          <span
+                            aria-hidden="true"
+                            className="inline-flex h-4 w-4 shrink-0 items-center justify-center"
+                          >
+                            {starting ? (
+                              <ActivityRingIcon
+                                size={9}
+                                className="text-[var(--accent-link)]"
+                              />
+                            ) : failed ? (
+                              <AlertCircleIcon
+                                size={11}
+                                className="text-[var(--status-err-dot)]"
+                              />
+                            ) : (
+                              <span
+                                className={`h-1.5 w-1.5 rounded-full ${
+                                  active
+                                    ? 'bg-[var(--status-ok-dot)]'
+                                    : 'bg-[var(--border-control)]'
+                                }`}
+                              />
+                            )}
+                          </span>
                           {editing ? (
                             <input
                               autoFocus
