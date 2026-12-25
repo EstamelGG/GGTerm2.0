@@ -14,7 +14,6 @@ import type { HostFolder, HostRecord, PortForwardRecord } from '@shared/types'
 import { isReducedMotion } from '../utils/motion'
 import {
   ActivityRingIcon,
-  AlertCircleIcon,
   CheckIcon,
   EditPencilIcon,
   PlusIcon,
@@ -116,6 +115,7 @@ export function PortForwardPanel({
   const [editingName, setEditingName] = useState('')
   const [savingNameId, setSavingNameId] = useState<string | null>(null)
   const [actionError, setActionError] = useState<string | null>(null)
+  const [rowErrors, setRowErrors] = useState<Record<string, string>>({})
   const skipBlurSaveRef = useRef(false)
 
   const sortedForwards = useMemo(() => {
@@ -172,6 +172,12 @@ export function PortForwardPanel({
   ) => {
     if (togglingIds.has(forward.id) || closingIds.has(forward.id) || closingAll) return
     setActionError(null)
+    setRowErrors((previous) => {
+      if (!(forward.id in previous)) return previous
+      const next = { ...previous }
+      delete next[forward.id]
+      return next
+    })
     setTogglingIds((previous) => {
       const next = new Set(previous)
       next.add(forward.id)
@@ -180,12 +186,18 @@ export function PortForwardPanel({
     try {
       const result = await onSetEnabled(forward.id, enabled)
       if (!result.ok) {
-        setActionError(
-          result.error ?? (enabled ? translate("启用端口映射失败") : translate("停用端口映射失败"))
-        )
+        setRowErrors((previous) => ({
+          ...previous,
+          [forward.id]:
+            result.error ??
+            (enabled ? translate("启用端口映射失败") : translate("停用端口映射失败"))
+        }))
       }
     } catch {
-      setActionError(enabled ? translate("启用端口映射失败") : translate("停用端口映射失败"))
+      setRowErrors((previous) => ({
+        ...previous,
+        [forward.id]: enabled ? translate("启用端口映射失败") : translate("停用端口映射失败")
+      }))
     } finally {
       setTogglingIds((previous) => {
         const next = new Set(previous)
@@ -262,14 +274,15 @@ export function PortForwardPanel({
     setActionError(null)
     setClosingAll(true)
     try {
-      let firstError: string | null = null
       for (const forward of runningForwards) {
         const result = await onSetEnabled(forward.id, false)
-        if (!result.ok && !firstError) {
-          firstError = result.error ?? translate("停用端口映射失败")
+        if (!result.ok) {
+          setRowErrors((previous) => ({
+            ...previous,
+            [forward.id]: result.error ?? translate("停用端口映射失败")
+          }))
         }
       }
-      if (firstError) setActionError(firstError)
     } catch {
       setActionError(translate("停用端口映射失败"))
     } finally {
@@ -427,6 +440,8 @@ export function PortForwardPanel({
               const active = forward.status === 'active'
               const starting = forward.status === 'starting'
               const failed = forward.status === 'error'
+              const rowError = forward.error ?? rowErrors[forward.id]
+              const hasError = failed || Boolean(rowErrors[forward.id])
               const checked = active || starting
               const displayName = forward.name?.trim() || forward.hostAlias
               const toggleLabel = toggling
@@ -445,6 +460,7 @@ export function PortForwardPanel({
                 >
                   <div className="min-h-0 overflow-hidden">
                     <div
+                      title={rowError || undefined}
                       className={`rounded-xl border p-2.5 transition-colors ${
                         selected
                           ? 'border-[var(--accent)]/55 bg-[var(--bg-elevated)]'
@@ -471,6 +487,7 @@ export function PortForwardPanel({
                         <div className="flex min-w-0 flex-wrap items-center gap-1.5">
                           <span
                             aria-hidden="true"
+                            title={rowError || undefined}
                             className="inline-flex h-4 w-4 shrink-0 items-center justify-center"
                           >
                             {starting ? (
@@ -478,11 +495,8 @@ export function PortForwardPanel({
                                 size={9}
                                 className="text-[var(--accent-link)]"
                               />
-                            ) : failed ? (
-                              <AlertCircleIcon
-                                size={11}
-                                className="text-[var(--status-err-dot)]"
-                              />
+                            ) : hasError ? (
+                              <span className="h-1.5 w-1.5 rounded-full bg-[var(--status-err-dot)]" />
                             ) : (
                               <span
                                 className={`h-1.5 w-1.5 rounded-full ${
@@ -551,7 +565,7 @@ export function PortForwardPanel({
                           </span>
                         </div>
                         <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--ink-secondary)]">
-                          <span>{statusLabel(forward.status)}</span>
+                          <span>{statusLabel(hasError ? 'error' : forward.status)}</span>
                           {forward.name?.trim() && (
                             <>
                               <span aria-hidden="true">·</span>
@@ -562,11 +576,6 @@ export function PortForwardPanel({
                         <div className="mt-0.5 break-all font-mono text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
                           {describePortForwardEndpoint(forward)}
                         </div>
-                        {forward.error && (
-                          <p className="mt-1 text-[11.5px] leading-snug text-[var(--status-err-ink)]">
-                            {forward.error}
-                          </p>
-                        )}
                       </div>
                     </div>
                     <div className="flex shrink-0 items-center gap-1">
