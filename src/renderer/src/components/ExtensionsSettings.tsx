@@ -24,6 +24,7 @@ import type {
 } from '@shared/types'
 import {
   CheckIcon,
+  ChevronDownIcon,
   CloseIcon,
   CopyIcon,
   HostNodeIcon,
@@ -71,6 +72,10 @@ const TRANSPORT_LABELS: Record<McpTransport, string> = {
   sse: 'SSE',
   stdio: 'stdio'
 }
+
+const MCP_TOOL_TAG_HEIGHT = 24
+const MCP_TOOL_TAG_GAP = 6
+const MCP_TOOL_LIST_COLLAPSED_HEIGHT = MCP_TOOL_TAG_HEIGHT * 2 + MCP_TOOL_TAG_GAP
 
 function createGatewayScopeOptions() {
   return [
@@ -279,6 +284,75 @@ function AnimatedGatewayStatusLabel({
   )
 }
 
+function McpToolTags({
+  tools
+}: {
+  tools: NonNullable<McpServerConnectionTestResult['tools']>
+}) {
+  const [expanded, setExpanded] = useState(false)
+  const [overflowing, setOverflowing] = useState(false)
+  const listRef = useRef<HTMLDivElement>(null)
+
+  useEffect(() => {
+    setExpanded(false)
+  }, [tools])
+
+  useEffect(() => {
+    const node = listRef.current
+    if (!node) return
+    const sync = () => {
+      setOverflowing(node.scrollHeight > MCP_TOOL_LIST_COLLAPSED_HEIGHT + 1)
+    }
+    sync()
+    const observer = new ResizeObserver(sync)
+    observer.observe(node)
+    return () => observer.disconnect()
+  }, [tools])
+
+  if (tools.length === 0) return null
+
+  return (
+    <div className="mt-2">
+      <div
+        className="overflow-hidden"
+        style={
+          expanded
+            ? undefined
+            : { maxHeight: `${MCP_TOOL_LIST_COLLAPSED_HEIGHT}px` }
+        }
+      >
+        <div ref={listRef} className="flex flex-wrap gap-1.5">
+          {tools.map((tool, index) => (
+            <span
+              key={`${tool.name}-${index}`}
+              title={
+                tool.description ? `${tool.name}\n${tool.description}` : tool.name
+              }
+              className="inline-flex h-6 max-w-full items-center rounded-full bg-[var(--bg-subtle)] px-2 font-mono text-[11px] leading-none text-[var(--ink-secondary)]"
+            >
+              <span className="min-w-0 truncate">{tool.name}</span>
+            </span>
+          ))}
+        </div>
+      </div>
+      {overflowing && (
+        <button
+          type="button"
+          aria-expanded={expanded}
+          onClick={() => setExpanded((value) => !value)}
+          className="mt-1 inline-flex h-6 items-center gap-1 rounded-md px-1.5 text-[11px] text-[var(--accent-link)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+        >
+          {expanded ? translate("收起") : translate("展开其余")}
+          <ChevronDownIcon
+            size={11}
+            className={`transition-transform ${expanded ? 'rotate-180' : ''}`}
+          />
+        </button>
+      )}
+    </div>
+  )
+}
+
 function ResultBadge({
   result
 }: {
@@ -286,11 +360,14 @@ function ResultBadge({
 }) {
   if (result.ok) {
     return (
-      <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-[var(--status-ok-ink)]">
-        <StatusIcon status="success" size={13} />
-        <span>{translate("连接成功")}{result.tools ? (" " + translate("· {0} 个工具", { 0: result.tools.length })) : ''}
-          {result.serverInfo?.name ? ` · ${result.serverInfo.name}` : ''}
-        </span>
+      <div>
+        <div className="mt-2 flex items-center gap-1.5 text-[11.5px] text-[var(--status-ok-ink)]">
+          <StatusIcon status="success" size={13} />
+          <span>{translate("连接成功")}{result.tools ? (" " + translate("· {0} 个工具", { 0: result.tools.length })) : ''}
+            {result.serverInfo?.name ? ` · ${result.serverInfo.name}` : ''}
+          </span>
+        </div>
+        {result.tools && <McpToolTags tools={result.tools} />}
       </div>
     )
   }
