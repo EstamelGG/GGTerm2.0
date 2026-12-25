@@ -11,6 +11,7 @@ import {
   CheckIcon,
   ChevronRightIcon,
   CopyIcon,
+  DownloadIcon,
   EditPencilIcon,
   EyeIcon,
   FolderIcon,
@@ -36,6 +37,7 @@ interface ThreadContextMenuProps {
   onSetUnread: (threads: ThreadRecord[], unread: boolean) => void
   onMoveToProject: (threads: ThreadRecord[], projectId: string | null) => void
   onFork: (thread: ThreadRecord) => void
+  onExportThread: (thread: ThreadRecord) => void
   onCopyTitle: (thread: ThreadRecord) => void
   onCopyTranscript: (thread: ThreadRecord) => void
   onSetArchived: (threads: ThreadRecord[], archived: boolean) => void
@@ -51,6 +53,7 @@ export function ThreadContextMenu({
   onSetUnread,
   onMoveToProject,
   onFork,
+  onExportThread,
   onCopyTitle,
   onCopyTranscript,
   onSetArchived,
@@ -69,7 +72,7 @@ export function ThreadContextMenu({
       return
     }
     const menuW = 216
-    const menuH = (state.threads?.length ?? 1) > 1 ? 250 : 310
+    const menuH = (state.threads?.length ?? 1) > 1 ? 250 : 360
     const pad = 8
     const left = Math.min(Math.max(pad, state.x), window.innerWidth - menuW - pad)
     const top = Math.min(Math.max(pad, state.y), window.innerHeight - menuH - pad)
@@ -313,6 +316,20 @@ export function ThreadContextMenu({
           >
             <BranchForkIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
             <span>{translate("创建聊天分支")}</span>
+          </button>
+
+          <button
+            type="button"
+            role="menuitem"
+            onMouseEnter={() => setSubmenu(null)}
+            onClick={() => {
+              onClose()
+              onExportThread(thread)
+            }}
+            className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
+          >
+            <DownloadIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
+            <span>{translate("导出完整会话（JSON）")}</span>
           </button>
 
           {/* Copy submenu */}

@@ -296,6 +296,10 @@ export const enUS: Record<string, string> = {
     'The export contains sensitive host data such as addresses, accounts, passwords, and keys. A lost password cannot be recovered.',
   '导出主机资产': 'Export Host Assets',
   '导出主机资产失败': 'Failed to export host assets',
+  '导出会话': 'Export Conversation',
+  '导出完整会话（JSON）': 'Export Full Conversation (JSON)',
+  '导出会话失败': 'Failed to export conversation',
+  '会话已导出': 'Conversation exported',
   '导入加密资产文件失败': 'Failed to import encrypted asset file',
   '导入完成': 'Import Complete',
   '导入文件': 'Import File',
@@ -721,6 +725,8 @@ export const enUS: Record<string, string> = {
     'Importing encrypted host assets is not available in browser preview. Use the desktop app.',
   '浏览器预览模式不支持导出主机资产，请使用桌面端':
     'Exporting host assets is not available in browser preview. Use the desktop app.',
+  '浏览器预览模式不支持导出会话，请使用桌面端':
+    'Exporting conversations is not available in browser preview. Use the desktop app.',
   '浏览器预览模式不支持后台任务':
     'Background tasks are not supported in browser preview',
   '浏览器预览模式不支持启动真实终端，请在 Electron 桌面端使用。':

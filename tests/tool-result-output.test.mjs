@@ -51,6 +51,10 @@ test('non-command tool results are captured as visible output without replacing 
     { toolCallId: 'mcp-history' }
   )
   assert.equal(mcpResult.ok, true)
+  assert.equal(mcpResult.isError, false)
+  assert.equal(mcpResult.delivery, 'inline')
+  assert.equal(mcpResult.format, 'json')
+  assert.equal(mcpResult.outputFile, undefined)
   const mcpPart = parts.at(-1)
   assert.equal(mcpPart.resultSummary, '已调用 MCP 工具 get_history')
   assert.equal(mcpPart.liveOutput, '{"jobs":[{"id":1}]}')
@@ -64,6 +68,83 @@ test('non-command tool results are captured as visible output without replacing 
   assert.equal(mcpAudit.outputSize, '{"jobs":[{"id":1}]}'.length)
   db.insertAuditLog(mcpAudit)
   assert.equal(db.getAuditLogOutput(mcpAudit.id), '{"jobs":[{"id":1}]}')
+  const mcpModelOutput = await mcpTools.mcp_eve_get_history.toModelOutput({
+    toolCallId: 'mcp-history',
+    input: { character: 2112343155 },
+    output: mcpResult
+  })
+  assert.equal(mcpModelOutput.type, 'json')
+  assert.deepEqual(mcpModelOutput.value, {
+    ok: true,
+    isError: false,
+    delivery: 'inline',
+    format: 'json',
+    content: { jobs: [{ id: 1 }] }
+  })
+
+  const exactInline = 'x'.repeat(200)
+  const exactOverflow = 'y'.repeat(201)
+  const boundaryTools = createExternalMcpTools(executor, [
+    {
+      serverId: 'server-1',
+      serverName: 'eve',
+      name: 'exact_inline',
+      description: '返回 200 字',
+      readOnly: true,
+      callTool: async () => ({ content: [{ type: 'text', text: exactInline }] })
+    },
+    {
+      serverId: 'server-1',
+      serverName: 'eve',
+      name: 'exact_overflow',
+      description: '返回 201 字',
+      readOnly: true,
+      callTool: async () => ({ content: [{ type: 'text', text: exactOverflow }] })
+    }
+  ])
+  const exactInlineResult = await boundaryTools.mcp_eve_exact_inline.execute(
+    {},
+    { toolCallId: 'mcp-exact-inline' }
+  )
+  assert.equal(exactInlineResult.delivery, 'inline')
+  assert.equal(exactInlineResult.outputFile, undefined)
+  assert.equal(exactInlineResult.text, exactInline)
+  const exactInlineModelOutput =
+    await boundaryTools.mcp_eve_exact_inline.toModelOutput({
+      toolCallId: 'mcp-exact-inline',
+      input: {},
+      output: exactInlineResult
+    })
+  assert.deepEqual(exactInlineModelOutput.value, {
+    ok: true,
+    isError: false,
+    delivery: 'inline',
+    format: 'text',
+    content: exactInline
+  })
+  const exactOverflowResult = await boundaryTools.mcp_eve_exact_overflow.execute(
+    {},
+    { toolCallId: 'mcp-exact-overflow' }
+  )
+  assert.equal(exactOverflowResult.delivery, 'file')
+  assert.ok(exactOverflowResult.outputFile.endsWith('.txt'))
+  assert.equal(readFileSync(exactOverflowResult.outputFile, 'utf8'), exactOverflow)
+  const exactOverflowModelOutput =
+    await boundaryTools.mcp_eve_exact_overflow.toModelOutput({
+      toolCallId: 'mcp-exact-overflow',
+      input: {},
+      output: exactOverflowResult
+    })
+  assert.equal(exactOverflowModelOutput.type, 'json')
+  assert.equal(exactOverflowModelOutput.value.delivery, 'file')
+  assert.equal(exactOverflowModelOutput.value.format, 'text')
+  assert.equal(exactOverflowModelOutput.value.outputChars, 201)
+  assert.equal(
+    exactOverflowModelOutput.value.outputFile,
+    exactOverflowResult.outputFile
+  )
+  assert.equal(exactOverflowModelOutput.value.content, undefined)
+  rmSync(exactOverflowResult.outputFile, { force: true })
 
   const largePayload = {
     items: Array.from({ length: 200 }, (_, index) => ({
@@ -92,7 +173,8 @@ test('non-command tool results are captured as visible output without replacing 
     { toolCallId: 'mcp-large-history' }
   )
   assert.equal(largeResult.ok, true)
-  assert.equal(largeResult.outputFormat, 'json')
+  assert.equal(largeResult.delivery, 'file')
+  assert.equal(largeResult.format, 'json')
   assert.equal(largeResult.outputChars, largeText.length)
   assert.ok(largeResult.outputFile.endsWith('.json'))
   assert.deepEqual(JSON.parse(readFileSync(largeResult.outputFile, 'utf8')), largePayload)
@@ -105,13 +187,18 @@ test('non-command tool results are captured as visible output without replacing 
     input: {},
     output: largeResult
   })
-  assert.equal(modelOutput.type, 'text')
-  assert.ok(modelOutput.value.length < largeText.length / 4)
-  const modelPayload = JSON.parse(modelOutput.value)
+  assert.equal(modelOutput.type, 'json')
+  const modelPayload = modelOutput.value
+  assert.equal(modelPayload.ok, true)
+  assert.equal(modelPayload.isError, false)
+  assert.equal(modelPayload.delivery, 'file')
+  assert.equal(modelPayload.format, 'json')
   assert.equal(modelPayload.outputFile, largeResult.outputFile)
-  assert.equal(modelPayload.outputFormat, 'json')
+  assert.equal(modelPayload.outputChars, largeText.length)
+  assert.equal(modelPayload.preview, undefined)
+  assert.equal(modelPayload.content, undefined)
   assert.match(modelPayload.note, /Python|jq|bash/)
-  assert.ok(modelPayload.preview.length <= 700)
+  assert.ok(JSON.stringify(modelPayload).length < largeText.length / 4)
   rmSync(largeResult.outputFile, { force: true })
 
   await executor.runGated({

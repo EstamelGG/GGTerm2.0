@@ -45,6 +45,7 @@ import type {
   ShellWriteInput,
   TestHostConnectionInput,
   TestHostConnectionResult,
+  ThreadExportResult,
   UpdateThreadPatch,
   UserChoiceResponseInput,
   UserChoiceResponseResult
@@ -739,6 +740,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       }
       return { thread: forkedThread, messages: forkedMsgs }
     },
+    exportThread: async (): Promise<ThreadExportResult> => ({
+      ok: false,
+      error: translate("浏览器预览模式不支持导出会话，请使用桌面端")
+    }),
     deleteThread: async (threadId: string) => {
       const nextMsgs = { ...state.messagesByThread }
       delete nextMsgs[threadId]

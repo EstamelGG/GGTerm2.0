@@ -102,6 +102,7 @@ interface LeftSidebarProps {
   onSetThreadsUnread: (threadIds: string[], unread: boolean) => void
   onMoveThreadsToProject: (threadIds: string[], projectId: string | null) => void
   onForkThread: (threadId: string) => void
+  onExportThread: (threadId: string) => void
   onCopyThreadTitle: (threadId: string) => void
   onCopyThreadTranscript: (threadId: string) => void
   onSetThreadsArchived: (threadIds: string[], archived: boolean) => void
@@ -183,6 +184,7 @@ export function LeftSidebar({
   onSetThreadsUnread,
   onMoveThreadsToProject,
   onForkThread,
+  onExportThread,
   onCopyThreadTitle,
   onCopyThreadTranscript,
   onSetThreadsArchived,
@@ -1942,6 +1944,10 @@ export function LeftSidebar({
             onFork={(t) => {
               clearSelection()
               onForkThread(t.id)
+            }}
+            onExportThread={(t) => {
+              clearSelection()
+              onExportThread(t.id)
             }}
             onCopyTitle={(t) => {
               clearSelection()

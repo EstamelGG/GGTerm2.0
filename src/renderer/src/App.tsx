@@ -2199,6 +2199,17 @@ export function App() {
     void navigator.clipboard?.writeText(lines.join('\n').trim())
   }
 
+  const handleExportThread = async (threadId: string) => {
+    try {
+      const result = await bridge.exportThread(threadId)
+      if (!result.ok && !result.canceled) {
+        console.error(result.error || translate("导出会话失败"))
+      }
+    } catch (error) {
+      console.error(translate("导出会话失败"), error)
+    }
+  }
+
   const handleSetThreadsArchived = async (threadIds: string[], isArchived: boolean) => {
     if (threadIds.length === 0) return
     const idSet = new Set(threadIds)
@@ -2898,6 +2909,7 @@ export function App() {
               onSetThreadsUnread={(ids, unread) => void handleSetThreadsUnread(ids, unread)}
               onMoveThreadsToProject={(ids, pid) => void handleMoveThreadsToProject(ids, pid)}
               onForkThread={(id) => void handleForkThread(id)}
+              onExportThread={(id) => void handleExportThread(id)}
               onCopyThreadTitle={handleCopyThreadTitle}
               onCopyThreadTranscript={handleCopyThreadTranscript}
               onSetThreadsArchived={(ids, archived) => void handleSetThreadsArchived(ids, archived)}

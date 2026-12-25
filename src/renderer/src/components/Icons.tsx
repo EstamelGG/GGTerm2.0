@@ -456,6 +456,16 @@ export function FileTextIcon(props: IconProps) {
   )
 }
 
+export function DownloadIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <path d="M9 3.25V11" />
+      <path d="M6 8.25L9 11.25L12 8.25" />
+      <path d="M3.75 12.75V14A1.75 1.75 0 0 0 5.5 15.75H12.5A1.75 1.75 0 0 0 14.25 14V12.75" />
+    </BaseIcon>
+  )
+}
+
 export function FileImageIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

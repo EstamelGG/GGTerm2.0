@@ -44,6 +44,7 @@ import {
   type ShellWriteInput,
   type SubAgentUserMessageInput,
   type TestHostConnectionInput,
+  type ThreadExportResult,
   type UpdateAgentApprovalPolicyInput,
   type UpdateThreadPatch,
   type UserChoiceResponseInput,
@@ -153,6 +154,8 @@ const bridge: GGTermBridgeAPI = {
   updateThread: (threadId: string, patch: UpdateThreadPatch) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_UPDATE, threadId, patch),
   forkThread: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_FORK, threadId),
+  exportThread: (threadId: string): Promise<ThreadExportResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.THREAD_EXPORT, threadId),
   deleteThread: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_DELETE, threadId),
   moveThreadsToProject: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_MOVE_TO_PROJECT, input),

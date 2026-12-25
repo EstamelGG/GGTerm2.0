@@ -1,4 +1,10 @@
-import { jsonSchema, tool, type JSONSchema7, type ToolSet } from 'ai'
+import {
+  jsonSchema,
+  tool,
+  type JSONSchema7,
+  type JSONValue,
+  type ToolSet
+} from 'ai'
 import type { CallToolResult } from '@ai-sdk/mcp'
 import { randomUUID } from 'node:crypto'
 import { mkdirSync, writeFileSync } from 'node:fs'
@@ -11,8 +17,7 @@ import { translate } from '@shared/i18n'
 
 const MAX_MCP_RESULT_CHARS = 24_000
 const MAX_MCP_FILE_CHARS = 32_000_000
-const MCP_OUTPUT_FILE_THRESHOLD_CHARS = 4_000
-const MCP_OUTPUT_PREVIEW_CHARS = 600
+const MCP_INLINE_MAX_CHARS = 200
 
 function sanitizeToolSegment(value: string): string {
   const normalized = value
@@ -93,27 +98,31 @@ function formatMcpResult(
   return truncateText(sections.join('\n\n'), maxChars)
 }
 
-function isJsonText(text: string): boolean {
+function parseMcpText(text: string): {
+  format: 'json' | 'text'
+  value: JSONValue
+} {
   const trimmed = text.trim()
-  if (!trimmed || (trimmed[0] !== '{' && trimmed[0] !== '[')) return false
-  try {
-    JSON.parse(trimmed)
-    return true
-  } catch {
-    return false
+  if (trimmed && (trimmed[0] === '{' || trimmed[0] === '[')) {
+    try {
+      return { format: 'json', value: JSON.parse(trimmed) as JSONValue }
+    } catch {
+      // Fall through to plain text when the MCP response is not valid JSON.
+    }
   }
+  return { format: 'text', value: text }
 }
 
 function persistMcpOutput(
   executor: AgentToolExecutor,
   binding: McpToolBinding,
   text: string,
-  json: boolean
+  format: 'json' | 'text'
 ): string {
   const dir = join(getSessionTmpRoot(executor.deps.threadId), 'mcp-results')
   mkdirSync(dir, { recursive: true, mode: 0o700 })
   executor.authorizeLocalDirectory(dir)
-  const fileName = `${sanitizeToolSegment(binding.serverName)}-${sanitizeToolSegment(binding.name)}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.${json ? 'json' : 'txt'}`
+  const fileName = `${sanitizeToolSegment(binding.serverName)}-${sanitizeToolSegment(binding.name)}-${Date.now().toString(36)}-${randomUUID().slice(0, 8)}.${format === 'json' ? 'json' : 'txt'}`
   const filePath = join(dir, fileName)
   writeFileSync(filePath, text, { encoding: 'utf8', mode: 0o600 })
   return filePath
@@ -162,18 +171,21 @@ export function createExternalMcpTools(
           execute: async () => {
             const result = await binding.callTool(args)
             const text = formatMcpResult(result, MAX_MCP_FILE_CHARS)
-            const json = isJsonText(text)
+            const parsed = parseMcpText(text)
+            const persist = text.length > MCP_INLINE_MAX_CHARS
             const outputFile =
-              text.length >= MCP_OUTPUT_FILE_THRESHOLD_CHARS
-                ? persistMcpOutput(executor, binding, text, json)
+              persist
+                ? persistMcpOutput(executor, binding, text, parsed.format)
                 : undefined
             return {
               ok: !result.isError,
+              isError: result.isError === true,
+              delivery: persist ? ('file' as const) : ('inline' as const),
+              format: parsed.format,
               text,
               ...(outputFile
                 ? {
                     outputFile,
-                    outputFormat: json ? 'json' : 'text',
                     outputChars: text.length
                   }
                 : {}),
@@ -198,6 +210,8 @@ export function createExternalMcpTools(
           outputFile?: string
           outputFormat?: string
           outputChars?: number
+          delivery?: 'inline' | 'file'
+          format?: 'json' | 'text'
         }
         const text =
           typeof value.text === 'string'
@@ -205,23 +219,39 @@ export function createExternalMcpTools(
             : typeof value.error === 'string'
               ? value.error
               : ''
-        if (typeof value.outputFile === 'string') {
+        const parsed = parseMcpText(text)
+        const format =
+          value.format ?? value.outputFormat ?? parsed.format
+        const isError = value.isError === true
+        if (value.delivery === 'file' && typeof value.outputFile === 'string') {
           return {
-            type: 'text' as const,
-            value: JSON.stringify({
+            type: 'json' as const,
+            value: {
               ok: value.ok === true,
-              ...(value.isError ? { isError: true } : {}),
+              isError,
+              delivery: 'file',
+              format,
               outputFile: value.outputFile,
-              outputFormat: value.outputFormat ?? 'text',
               outputChars: value.outputChars ?? text.length,
-              preview: truncateText(text, MCP_OUTPUT_PREVIEW_CHARS),
-              note: translate("完整 MCP 结果已保存到本机会话临时文件。请使用本机 exec_command 执行 Python、jq 或 bash 读取并解析该文件的结构和数据，再精确检索或聚合；不要凭预览手工抄写、猜测或复述完整数据。")
-            })
+              note: translate("完整 MCP 结果已保存到本机会话临时文件。请使用本机 exec_command 执行 Python、jq 或 bash 读取该路径后再解析和计算；不要手抄、猜测或从上下文重建数据。")
+            }
           }
         }
         return {
-          type: 'text' as const,
-          value: value.ok === false ? text || translate("MCP 工具调用失败") : text
+          type: 'json' as const,
+          value: {
+            ok: value.ok === true,
+            isError,
+            delivery: 'inline',
+            format,
+            content: text
+              ? parsed.format === 'json'
+                ? parsed.value
+                : text
+              : value.ok === false
+                ? translate("MCP 工具调用失败")
+                : ''
+          }
         }
       }
     })

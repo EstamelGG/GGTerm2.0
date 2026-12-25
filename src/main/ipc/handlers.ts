@@ -70,6 +70,7 @@ import {
   type SubAgentUserMessageInput,
   type SubAgentUserMessageResult,
   type TestHostConnectionInput,
+  type ThreadExportResult,
   type UpdateAgentApprovalPolicyInput,
   type UpdateThreadPatch,
   type UserChoiceResponseInput,
@@ -155,6 +156,10 @@ import { BrowserCredentialStore } from '../browser/browser-credentials'
 import { clearBrowserCache, type BrowserDownloadTracker } from '../browser/browser-session'
 import type { GGTermDatabase } from '../db/database'
 import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
+import {
+  buildThreadExportBundle,
+  buildThreadExportFileName
+} from '../thread-export'
 import {
   createEncryptedHostAssetsFile,
   HOST_ASSETS_EXPORT_VERSION
@@ -2051,6 +2056,89 @@ export function registerIpcHandlers(
     sendDataChanged('threads')
     return forked
   })
+
+  ipcMain.handle(
+    IPC_CHANNELS.THREAD_EXPORT,
+    async (_event, threadId: string): Promise<ThreadExportResult> => {
+      const normalizedId = typeof threadId === 'string' ? threadId.trim() : ''
+      const thread = normalizedId
+        ? db.listThreads().find((item) => item.id === normalizedId)
+        : null
+      if (!thread) {
+        return {
+          ok: false,
+          error: translate("会话不存在：{0}", { 0: normalizedId || 'unknown' })
+        }
+      }
+
+      const options: Electron.SaveDialogOptions = {
+        title: translate("导出会话"),
+        defaultPath: join(
+          app.getPath('documents'),
+          buildThreadExportFileName(thread.title, thread.id)
+        ),
+        filters: [{ name: 'JSON', extensions: ['json'] }]
+      }
+      const win = getWindow()
+      const result = win
+        ? await dialog.showSaveDialog(win, options)
+        : await dialog.showSaveDialog(options)
+      if (result.canceled || !result.filePath) {
+        return { ok: false, canceled: true }
+      }
+
+      const bundle = buildThreadExportBundle(
+        db,
+        normalizedId,
+        {
+          appVersion: app.getVersion(),
+          platform: process.platform,
+          arch: process.arch,
+          electronVersion: process.versions.electron,
+          nodeVersion: process.versions.node
+        },
+        { pendingMessages: turns.pending(normalizedId) }
+      )
+      if (!bundle) {
+        return {
+          ok: false,
+          error: translate("会话不存在：{0}", { 0: normalizedId })
+        }
+      }
+
+      try {
+        const json = JSON.stringify(bundle, null, 2)
+        await writeFile(result.filePath, json, 'utf8')
+        if (Notification.isSupported()) {
+          new Notification({
+            title: `GGTerm2 · ${translate("会话已导出")}`,
+            body: result.filePath
+          }).show()
+        }
+        return {
+          ok: true,
+          filePath: result.filePath,
+          bytes: Buffer.byteLength(json, 'utf8'),
+          messageCount: bundle.messages.length,
+          auditLogCount: bundle.auditLogs.length,
+          subAgentCount: bundle.subAgents.length,
+          aiDebugRoundCount: bundle.aiDebugRounds.length
+        }
+      } catch (error) {
+        const message = translate("写入导出文件失败：{0}", {
+          0: errorMessage(error)
+        })
+        if (win && !win.isDestroyed()) {
+          await dialog.showMessageBox(win, {
+            type: 'error',
+            title: translate("导出会话失败"),
+            message
+          })
+        }
+        return { ok: false, error: message }
+      }
+    }
+  )
 
   ipcMain.handle(IPC_CHANNELS.THREAD_DELETE, (_event, threadId: string) => {
     const deleted = db.deleteThread(threadId)

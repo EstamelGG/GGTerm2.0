@@ -107,6 +107,7 @@ export const IPC_CHANNELS = {
   THREAD_UPDATE: 'ggterm:thread:update',
   THREAD_TITLE_UPDATED: 'ggterm:thread:title-updated',
   THREAD_FORK: 'ggterm:thread:fork',
+  THREAD_EXPORT: 'ggterm:thread:export',
   THREAD_DELETE: 'ggterm:thread:delete',
   THREAD_MOVE_TO_PROJECT: 'ggterm:thread:move-to-project',
   THREAD_SEND_MESSAGE: 'ggterm:thread:send-message',
@@ -596,6 +597,18 @@ export interface UpdateThreadPatch {
   isArchived?: boolean
 }
 
+export interface ThreadExportResult {
+  ok: boolean
+  canceled?: boolean
+  filePath?: string
+  bytes?: number
+  messageCount?: number
+  auditLogCount?: number
+  subAgentCount?: number
+  aiDebugRoundCount?: number
+  error?: string
+}
+
 export interface MoveThreadsToProjectInput {
   threadIds: string[]
   projectId: string | null
@@ -852,6 +865,7 @@ export interface GGTermBridgeAPI {
   createThread: (options: CreateThreadInput) => Promise<ThreadRecord>
   updateThread: (threadId: string, patch: UpdateThreadPatch) => Promise<ThreadRecord | null>
   forkThread: (threadId: string) => Promise<{ thread: ThreadRecord; messages: ChatMessage[] } | null>
+  exportThread: (threadId: string) => Promise<ThreadExportResult>
   deleteThread: (threadId: string) => Promise<{ deleted: boolean }>
   moveThreadsToProject: (
     input: MoveThreadsToProjectInput
