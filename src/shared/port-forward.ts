@@ -2,6 +2,14 @@ import { translate } from './i18n'
 import type { PortForwardDirection, PortForwardRecord } from './types'
 
 export const DEFAULT_PORT_FORWARD_BIND_ADDRESS = '127.0.0.1'
+export const PORT_FORWARD_NAME_MAX_LENGTH = 100
+
+export function normalizePortForwardName(value?: string | null): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  return trimmed.slice(0, PORT_FORWARD_NAME_MAX_LENGTH)
+}
 
 export interface PortForwardInputLike {
   hostId: string

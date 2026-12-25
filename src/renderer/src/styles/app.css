@@ -1153,6 +1153,45 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   animation: ggterm-metric-card-leave 220ms cubic-bezier(0.4, 0, 1, 1) both;
 }
 
+.port-forward-card-layout {
+  display: grid;
+  grid-template-rows: 1fr;
+  transform-origin: center top;
+}
+
+.port-forward-card-enter {
+  animation: ggterm-port-forward-card-enter 260ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.port-forward-card-leave {
+  pointer-events: none;
+  animation: ggterm-port-forward-card-leave 220ms cubic-bezier(0.4, 0, 1, 1) both;
+}
+
+@keyframes ggterm-port-forward-card-enter {
+  0% {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.985);
+  }
+  100% {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+}
+
+@keyframes ggterm-port-forward-card-leave {
+  0% {
+    grid-template-rows: 1fr;
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
+  100% {
+    grid-template-rows: 0fr;
+    opacity: 0;
+    transform: translateY(-4px) scale(0.985);
+  }
+}
+
 @keyframes ggterm-metric-card-enter {
   0% {
     opacity: 0;
@@ -1403,6 +1442,8 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   .conversation-card-enter,
   .metric-card-enter,
   .metric-card-leave,
+  .port-forward-card-enter,
+  .port-forward-card-leave,
   .lightweight-text-enter,
   .lightweight-dialog-overlay,
   .lightweight-dialog-panel,
@@ -1440,6 +1481,8 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
 :root[data-reduce-motion='true'] .conversation-card-enter,
 :root[data-reduce-motion='true'] .metric-card-enter,
 :root[data-reduce-motion='true'] .metric-card-leave,
+:root[data-reduce-motion='true'] .port-forward-card-enter,
+:root[data-reduce-motion='true'] .port-forward-card-leave,
 :root[data-reduce-motion='true'] .lightweight-text-enter,
 :root[data-reduce-motion='true'] .lightweight-dialog-overlay,
 :root[data-reduce-motion='true'] .lightweight-dialog-panel,

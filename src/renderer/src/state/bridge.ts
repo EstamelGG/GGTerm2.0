@@ -76,7 +76,10 @@ import { discoverAvailableModels } from '@shared/model-discovery'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { modelChangesForEdit, recordModelChange } from '@shared/model-selection'
 import { normalizeReasoningEffort } from '@shared/reasoning-effort'
-import { normalizePortForwardInput } from '@shared/port-forward'
+import {
+  normalizePortForwardInput,
+  normalizePortForwardName
+} from '@shared/port-forward'
 import {
   getProjectScopeChanges,
   mergeResourceScopes,
@@ -1360,8 +1363,10 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         }
       }
       const now = Date.now()
+      const name = normalizePortForwardName(input.name)
       const forward: PortForwardRecord = {
         id: `pf-${Math.random().toString(36).slice(2, 10)}`,
+        ...(name ? { name } : {}),
         direction: value.direction,
         hostId: host.id,
         hostAlias: host.alias,
@@ -1432,6 +1437,26 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       webPortForwards = webPortForwards.filter((item) => item.id !== forwardId)
       emitPortForwardUpdate({ type: 'remove', id: forwardId })
       return { ok: true }
+    },
+    renamePortForward: async (
+      forwardId: string,
+      name: string
+    ): Promise<PortForwardCreateResult> => {
+      const current = webPortForwards.find((item) => item.id === forwardId)
+      if (!current) return { ok: false, error: translate("端口映射不存在") }
+      const normalized = normalizePortForwardName(name)
+      let updated: PortForwardRecord
+      if (normalized) {
+        updated = { ...current, name: normalized }
+      } else {
+        const { name: _removed, ...rest } = current
+        updated = rest
+      }
+      webPortForwards = webPortForwards.map((item) =>
+        item.id === forwardId ? updated : item
+      )
+      emitPortForwardUpdate({ type: 'upsert', forward: structuredClone(updated) })
+      return { ok: true, forward: structuredClone(updated) }
     },
     onPortForwardUpdate: (listener) => {
       portForwardListeners.add(listener)

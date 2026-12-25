@@ -505,7 +505,9 @@ export function HostPickerModal({
                                 }`}
                               >
                                 {isSingle ? (
-                                  <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-ink)]" />
+                                  checked && (
+                                    <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent-ink)]" />
+                                  )
                                 ) : (
                                   <CheckIcon size={10} />
                                 )}

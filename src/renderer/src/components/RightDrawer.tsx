@@ -513,6 +513,18 @@ export function RightDrawer({
     []
   )
 
+  const handleRenamePortForward = useCallback(
+    async (forwardId: string, name: string): Promise<PortForwardCreateResult> => {
+      const result = await getBridge().renamePortForward(forwardId, name)
+      if (result.ok && result.forward) {
+        setPortForwardsError(null)
+        upsertPortForward(result.forward)
+      }
+      return result
+    },
+    [upsertPortForward]
+  )
+
   useEffect(() => {
     let active = true
     setPortForwardsLoading(true)
@@ -1941,6 +1953,7 @@ export function RightDrawer({
             onCreate={handleCreatePortForward}
             onSetEnabled={handleSetPortForwardEnabled}
             onCloseForward={handleClosePortForward}
+            onRenameForward={handleRenamePortForward}
             onRefresh={refreshPortForwards}
           />
         )}

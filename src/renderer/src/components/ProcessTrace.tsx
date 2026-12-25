@@ -144,7 +144,12 @@ const EXACT_TOOL_CATEGORY_GROUPS: ReadonlyArray<{
   },
   {
     category: 'network',
-    tools: ['list_port_forwards', 'create_port_forward', 'close_port_forward']
+    tools: [
+      'list_port_forwards',
+      'create_port_forward',
+      'update_port_forward',
+      'close_port_forward'
+    ]
   },
   {
     category: 'permission',

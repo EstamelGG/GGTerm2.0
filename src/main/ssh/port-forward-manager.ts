@@ -5,6 +5,7 @@ import type { Client, ClientChannel } from 'ssh2'
 import { errorMessage } from '@shared/error-message'
 import {
   normalizePortForwardInput,
+  normalizePortForwardName,
   type NormalizedPortForwardInput
 } from '@shared/port-forward'
 import type {
@@ -156,9 +157,11 @@ export class PortForwardManager {
     }
 
     const id = `pf-${randomUUID().slice(0, 8)}`
+    const name = normalizePortForwardName(input.name)
     const managed: ManagedPortForward = {
       record: {
         id,
+        ...(name ? { name } : {}),
         direction: value.direction,
         hostId: host.id,
         hostAlias: host.alias,
@@ -184,6 +187,20 @@ export class PortForwardManager {
     this.forwards.set(id, managed)
     this.emit({ type: 'upsert', forward: { ...managed.record } })
     return this.startRule(managed, true)
+  }
+
+  rename(forwardId: string, name: string): PortForwardCreateResult {
+    const managed = this.forwards.get(forwardId)
+    if (!managed) return { ok: false, error: translate("端口映射不存在") }
+    const normalized = normalizePortForwardName(name)
+    if (normalized) {
+      managed.record = { ...managed.record, name: normalized }
+    } else {
+      const { name: _removed, ...rest } = managed.record
+      managed.record = rest
+    }
+    this.emit({ type: 'upsert', forward: { ...managed.record } })
+    return { ok: true, forward: { ...managed.record } }
   }
 
   async setEnabled(

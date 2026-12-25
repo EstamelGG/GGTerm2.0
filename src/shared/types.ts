@@ -72,6 +72,7 @@ export type PortForwardStatus = 'starting' | 'active' | 'stopped' | 'error'
 
 export interface PortForwardRecord {
   id: string
+  name?: string
   direction: PortForwardDirection
   hostId: string
   hostAlias: string

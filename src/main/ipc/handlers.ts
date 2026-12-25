@@ -1983,6 +1983,19 @@ export function registerIpcHandlers(
     }
   )
 
+  ipcMain.handle(
+    IPC_CHANNELS.PORT_FORWARD_RENAME,
+    (_event, forwardId: string, name: string): PortForwardCreateResult => {
+      if (typeof forwardId !== 'string' || !forwardId.trim()) {
+        return { ok: false, error: translate("映射 ID 无效") }
+      }
+      if (typeof name !== 'string') {
+        return { ok: false, error: translate("端口映射名称无效") }
+      }
+      return portForwardManager.rename(forwardId, name)
+    }
+  )
+
   ipcMain.handle(IPC_CHANNELS.FOLDER_CREATE, (_event, input: CreateFolderInput): HostFolder => {
     const folder = createFolderRecord(`folder-${randomUUID().slice(0, 8)}`, input)
     const created = db.insertFolder(folder)

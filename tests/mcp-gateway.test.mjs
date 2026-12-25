@@ -62,6 +62,7 @@ function createHarness() {
     execUnified: [],
     listExecSessions: [],
     createForward: [],
+    renameForward: [],
     closeForward: []
   }
   const forwards = [
@@ -164,6 +165,16 @@ function createHarness() {
     close: (forwardId) => {
       calls.closeForward.push(forwardId)
       return forwardId === 'pf-active' || forwardId === 'pf-new'
+    },
+    rename: (forwardId, name) => {
+      calls.renameForward.push({ forwardId, name })
+      const forward = forwards.find((item) => item.id === forwardId)
+      if (!forward) return { ok: false, error: '端口映射不存在' }
+      const trimmed = name.trim()
+      const next = { ...forward }
+      if (trimmed) next.name = trimmed
+      else delete next.name
+      return { ok: true, forward: next }
     }
   }
   const gateway = new McpGatewayServer(db, sshManager, portForwardManager)
@@ -178,6 +189,7 @@ test('MCP Gateway registers the first-priority SSH and port-forward tools', () =
   for (const name of [
     'list_port_forwards',
     'create_port_forward',
+    'update_port_forward',
     'close_port_forward',
     'sftp_write',
     'sftp_mkdir',
@@ -207,6 +219,7 @@ test('port forward tools list active rules, create tunnels and close them', asyn
 
   const created = await call('create_port_forward', {
     hostId: HOST.id,
+    name: '数据库隧道',
     direction: 'local',
     bindPort: 5432,
     targetHost: '127.0.0.1',
@@ -217,8 +230,26 @@ test('port forward tools list active rules, create tunnels and close them', asyn
   assert.equal(created.data.ok, true)
   assert.equal(calls.createForward.length, 1)
   assert.equal(calls.createForward[0].input.bindPort, 5432)
+  assert.equal(calls.createForward[0].input.name, '数据库隧道')
   assert.equal(calls.createForward[0].connectTimeoutMs, 12_000)
   assert.equal(calls.createForward[0].allHosts.length, 1)
+
+  const updated = await call('update_port_forward', {
+    forwardId: 'pf-active',
+    name: '改名后的隧道'
+  })
+  assert.equal(updated.isError, false)
+  assert.equal(updated.data.ok, true)
+  assert.equal(updated.data.forward.name, '改名后的隧道')
+  assert.equal(calls.renameForward[0].forwardId, 'pf-active')
+  assert.equal(calls.renameForward[0].name, '改名后的隧道')
+
+  const updatedMissing = await call('update_port_forward', {
+    forwardId: 'pf-missing',
+    name: 'x'
+  })
+  assert.equal(updatedMissing.isError, false)
+  assert.equal(updatedMissing.data.ok, false)
 
   const closed = await call('close_port_forward', { forwardId: 'pf-active' })
   assert.equal(closed.isError, false)

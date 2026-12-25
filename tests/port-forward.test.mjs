@@ -183,6 +183,7 @@ test('port forward panel shows add button and per-rule switches without inline f
       forwards: [
         {
           id: 'pf-1',
+          name: 'Confluence + Nessus 反代',
           direction: 'local',
           hostId: host.id,
           hostAlias: host.alias,
@@ -198,11 +199,16 @@ test('port forward panel shows add button and per-rule switches without inline f
       onCreate: async () => ({ ok: true }),
       onSetEnabled: async () => ({ ok: true }),
       onCloseForward: async () => ({ ok: true }),
+      onRenameForward: async () => ({ ok: true }),
       onRefresh: () => {}
     })
   )
 
-  assert.match(html, /添加转发规则/)
+  assert.match(html, /新增转发/)
+  assert.match(html, /全部关闭/)
+  assert.match(html, /删除/)
+  assert.match(html, /Confluence \+ Nessus 反代/)
+  assert.match(html, /role="checkbox"/)
   assert.match(html, /role="switch"/)
   assert.match(html, /aria-checked="false"/)
   assert.match(html, /已停用/)
@@ -239,6 +245,7 @@ test('port forward manager creates local forwarding, forwards TCP, and cleans up
     host,
     {
       hostId: host.id,
+      name: '  初始名称  ',
       direction: 'local',
       bindPort: localPort,
       targetHost: '127.0.0.1',
@@ -248,6 +255,7 @@ test('port forward manager creates local forwarding, forwards TCP, and cleans up
   )
   assert.equal(created.ok, true)
   assert.equal(created.forward.status, 'active')
+  assert.equal(created.forward.name, '初始名称')
   assert.equal(created.forward.bindPort, localPort)
   assert.deepEqual(
     events.map((event) => event.type),
@@ -268,6 +276,15 @@ test('port forward manager creates local forwarding, forwards TCP, and cleans up
   )
   assert.equal(duplicate.ok, false)
   assert.match(duplicate.error, /已有活动映射/)
+
+  const renamed = manager.rename(created.forward.id, '  测试隧道  ')
+  assert.equal(renamed.ok, true)
+  assert.equal(renamed.forward.name, '测试隧道')
+  assert.equal(manager.get(created.forward.id)?.name, '测试隧道')
+  const cleared = manager.rename(created.forward.id, '   ')
+  assert.equal(cleared.ok, true)
+  assert.equal(cleared.forward.name, undefined)
+  assert.equal(manager.get(created.forward.id)?.name, undefined)
 
   const clientSocket = net.connect({ host: '127.0.0.1', port: localPort })
   const echoed = waitForData(clientSocket, 'ping-through-forward')
@@ -571,11 +588,13 @@ test('agent can list, create, and close port forwards on an authorized host', as
   const tools = createAgentTools(executor)
   assert.ok(tools.list_port_forwards)
   assert.ok(tools.create_port_forward)
+  assert.ok(tools.update_port_forward)
   assert.ok(tools.close_port_forward)
 
   const created = await tools.create_port_forward.execute(
     {
       hostId: host.id,
+      name: '远程测试映射',
       direction: 'remote',
       bindAddress: '127.0.0.1',
       bindPort: 19003,
@@ -588,6 +607,7 @@ test('agent can list, create, and close port forwards on an authorized host', as
   assert.equal(created.ok, true)
   assert.equal(created.forward.status, 'active')
   assert.equal(created.forward.hostId, host.id)
+  assert.equal(created.forward.name, '远程测试映射')
 
   const listed = await tools.list_port_forwards.execute(
     { hostId: host.id },
@@ -596,6 +616,18 @@ test('agent can list, create, and close port forwards on an authorized host', as
   assert.equal(listed.ok, true)
   assert.equal(listed.total, 1)
   assert.equal(listed.forwards[0].id, created.forward.id)
+  assert.equal(listed.forwards[0].name, '远程测试映射')
+
+  const updated = await tools.update_port_forward.execute(
+    {
+      forwardId: created.forward.id,
+      name: '新的用途说明',
+      reason: '编辑映射名称'
+    },
+    { toolCallId: 'pf-update' }
+  )
+  assert.equal(updated.ok, true)
+  assert.equal(updated.forward.name, '新的用途说明')
 
   const closed = await tools.close_port_forward.execute(
     { forwardId: created.forward.id, reason: '测试停止映射' },

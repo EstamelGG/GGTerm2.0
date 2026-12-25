@@ -4,6 +4,7 @@ import type { CreatePortForwardInput, PortForwardCreateResult } from '@shared/ip
 import { getDefaultHostAddress } from '@shared/host-utils'
 import {
   DEFAULT_PORT_FORWARD_BIND_ADDRESS,
+  PORT_FORWARD_NAME_MAX_LENGTH,
   formatPortForwardEndpoint,
   normalizePortForwardInput
 } from '@shared/port-forward'
@@ -80,6 +81,7 @@ export function PortForwardCreateModal({
   onClose,
   onCreate
 }: PortForwardCreateModalProps) {
+  const [name, setName] = useState('')
   const [hostId, setHostId] = useState('')
   const [hostPickerOpen, setHostPickerOpen] = useState(false)
   const [direction, setDirection] = useState<PortForwardDirection>('local')
@@ -107,6 +109,7 @@ export function PortForwardCreateModal({
           ? hosts[0]!.id
           : ''
     setHostId(initialHostId)
+    setName('')
     setDirection('local')
     setBindAddress(DEFAULT_PORT_FORWARD_BIND_ADDRESS)
     setBindPort('')
@@ -169,7 +172,11 @@ export function PortForwardCreateModal({
     }
     setSubmitting(true)
     try {
-      const result = await onCreate(normalized.value)
+      const trimmedName = name.trim()
+      const result = await onCreate({
+        ...normalized.value,
+        ...(trimmedName ? { name: trimmedName } : {})
+      })
       if (!result.ok) {
         setFormError(result.error ?? translate("创建端口映射失败"))
         return
@@ -221,6 +228,24 @@ export function PortForwardCreateModal({
 
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 space-y-3 overflow-y-auto px-4 py-3.5">
+            <div>
+              <label
+                htmlFor="port-forward-name"
+                className="mb-1.5 block text-[11.5px] font-medium text-[var(--ink-secondary)]"
+              >{translate("名称（可选）")}</label>
+              <input
+                id="port-forward-name"
+                type="text"
+                value={name}
+                onChange={(event) => setName(event.target.value)}
+                maxLength={PORT_FORWARD_NAME_MAX_LENGTH}
+                placeholder={translate("例如：Confluence + Nessus 反代")}
+                spellCheck={false}
+                autoComplete="off"
+                className={FIELD_CLASS}
+              />
+            </div>
+
             <div>
               <label
                 htmlFor={hostFieldId}

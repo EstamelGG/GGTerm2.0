@@ -1084,9 +1084,15 @@ export class McpGatewayServer {
       {
         title: 'Create port forward',
         description:
-          'Create a TCP port forwarding mapping on an SSH host. direction="local" listens on this computer and forwards through the SSH host to targetHost:targetPort as seen from that host (ssh -L). direction="remote" makes the SSH host listen on bindAddress:bindPort and forward incoming connections to targetHost:targetPort reachable from this computer (ssh -R). Use 127.0.0.1 for bindAddress unless the user explicitly wants LAN exposure. The mapping stays active until closed or the app exits.',
+          'Create a TCP port forwarding mapping on an SSH host. direction="local" listens on this computer and forwards through the SSH host to targetHost:targetPort as seen from that host (ssh -L). direction="remote" makes the SSH host listen on bindAddress:bindPort and forward incoming connections to targetHost:targetPort reachable from this computer (ssh -R). Use 127.0.0.1 for bindAddress unless the user explicitly wants LAN exposure. Optionally set a short name describing what the mapping is used for. The mapping stays active until closed or the app exits.',
         inputSchema: {
           hostId: z.string().min(1).describe('SSH host ID that carries the tunnel.'),
+          name: z
+            .string()
+            .trim()
+            .max(100)
+            .optional()
+            .describe('Optional short rule name describing what this forwarding is used for.'),
           direction: z
             .enum(['local', 'remote'])
             .describe('local = local listener to remote target; remote = remote listener to local target.'),
@@ -1121,6 +1127,7 @@ export class McpGatewayServer {
             host,
             {
               hostId: host.id,
+              ...(input.name?.trim() ? { name: input.name.trim() } : {}),
               direction: input.direction,
               ...(input.bindAddress ? { bindAddress: input.bindAddress } : {}),
               bindPort: input.bindPort,
@@ -1135,6 +1142,34 @@ export class McpGatewayServer {
             input.connectTimeoutMs
           )
           return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'update_port_forward',
+      {
+        title: 'Update port forward name',
+        description:
+          'Update the display name/description of an existing TCP port forwarding mapping. Pass an empty name to clear it. This does not restart or interrupt the tunnel.',
+        inputSchema: {
+          forwardId: z.string().min(1),
+          name: z
+            .string()
+            .trim()
+            .max(100)
+            .describe('New rule name describing what the mapping is used for. Pass an empty string to clear the name.')
+        },
+        annotations: { readOnlyHint: false }
+      },
+      async (input) => {
+        try {
+          if (!portForwardManager) {
+            return errorResult(translate("当前运行环境未启用端口转发管理"))
+          }
+          return jsonResult(portForwardManager.rename(input.forwardId, input.name))
         } catch (error) {
           return errorResult(error)
         }

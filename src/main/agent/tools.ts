@@ -5274,13 +5274,19 @@ export function createAgentTools(
     }),
     create_port_forward: tool({
       description:
-        'Create a TCP port forwarding mapping on an authorized SSH host. direction="local" listens on this computer and forwards connections through the SSH host to targetHost:targetPort as seen from that host (ssh -L). direction="remote" makes the SSH host listen on bindAddress:bindPort and forward incoming connections to targetHost:targetPort reachable from this computer (ssh -R). Use 127.0.0.1 for bindAddress unless the user explicitly wants LAN exposure. The mapping stays active until closed or the app exits.',
+        'Create a TCP port forwarding mapping on an authorized SSH host. direction="local" listens on this computer and forwards connections through the SSH host to targetHost:targetPort as seen from that host (ssh -L). direction="remote" makes the SSH host listen on bindAddress:bindPort and forward incoming connections to targetHost:targetPort reachable from this computer (ssh -R). Use 127.0.0.1 for bindAddress unless the user explicitly wants LAN exposure. Optionally set a short name describing what the mapping is used for. The mapping stays active until closed or the app exits.',
       inputSchema: z.object({
         hostId: z
           .string()
           .trim()
           .min(1)
           .describe('Authorized SSH host ID that carries the tunnel.'),
+        name: z
+          .string()
+          .trim()
+          .max(100)
+          .optional()
+          .describe('Optional short rule name describing what this forwarding is used for.'),
         direction: z
           .enum(['local', 'remote'])
           .describe('local = local listener to remote target; remote = remote listener to local target.'),
@@ -5339,6 +5345,7 @@ export function createAgentTools(
               host,
               {
                 ...value,
+                ...(input.name?.trim() ? { name: input.name.trim() } : {}),
                 ...(input.addressId ? { addressId: input.addressId } : {}),
                 ...(input.accountId ? { accountId: input.accountId } : {}),
                 ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
@@ -5352,6 +5359,52 @@ export function createAgentTools(
             result.ok && 'forward' in result && result.forward
               ? `已创建端口映射 ${describePortForward(result.forward)}`
               : '创建端口映射失败'
+        })
+      }
+    }),
+    update_port_forward: tool({
+      description:
+        'Update the display name/description of an existing TCP port forwarding mapping. Pass an empty name to clear it. This does not restart or interrupt the tunnel.',
+      inputSchema: z.object({
+        forwardId: z.string().min(1),
+        name: z
+          .string()
+          .trim()
+          .max(100)
+          .describe('New rule name describing what the mapping is used for. Pass an empty string to clear the name.'),
+        reason: z.string().min(1)
+      }),
+      execute: async (input, { toolCallId, abortSignal }) => {
+        const manager = executor.deps.portForwardManager
+        if (!manager) {
+          return { ok: false, error: '当前运行环境未启用端口转发管理' } satisfies ToolFailure
+        }
+        const forward = manager.get(input.forwardId)
+        if (!forward) {
+          return { ok: false, error: `端口映射不存在或已停止：${input.forwardId}` } satisfies ToolFailure
+        }
+        const host = requireAuthorizedHost(executor, forward.hostId)
+        if (isFailure(host)) return host
+        const nextName = input.name.trim()
+        return executor.runGated({
+          toolName: 'update_port_forward',
+          toolCallId,
+          abortSignal,
+          action: nextName
+            ? `编辑端口映射名称：${describePortForward(forward)}`
+            : `清除端口映射名称：${describePortForward(forward)}`,
+          summary: describePortForward(forward),
+          reason: input.reason,
+          category: 'mutation',
+          hostId: forward.hostId,
+          hostAlias: forward.hostAlias,
+          execute: async () => manager.rename(forward.id, nextName),
+          summarize: (result) =>
+            result.ok
+              ? nextName
+                ? `已更新端口映射名称：${nextName}`
+                : '已清除端口映射名称'
+              : '更新端口映射名称失败'
         })
       }
     }),
