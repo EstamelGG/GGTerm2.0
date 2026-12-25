@@ -161,3 +161,61 @@ test('composer prediction picks a fast model only on the same endpoint and uses 
   )
   assert.equal(resolveFastReasoningEffortForModel({}), 'default')
 })
+
+test('composer prediction prioritizes recent user intent and allows goal changes', async (t) => {
+  const load = await loadModules(t)
+  const {
+    buildComposerPredictionHistory,
+    selectComposerPredictionUserIntent,
+    buildComposerPredictionPrompt
+  } = await load('/src/main/agent/composer-prediction.ts')
+
+  const messages = [
+    { role: 'user', content: '旧目标：把整套集群迁移到新机房，先盘点所有节点' },
+    { role: 'assistant', content: '已盘点 20 个节点，是否继续迁移？' },
+    { role: 'user', content: '先暂停迁移，改成排查当前集群的磁盘告警' },
+    { role: 'assistant', content: '已定位到两台节点的 /var 分区接近满，我先清理日志还是扩容？' }
+  ]
+
+  const recent = selectComposerPredictionUserIntent(messages)
+  assert.equal(recent.length, 2)
+  assert.equal(recent.at(-1), '先暂停迁移，改成排查当前集群的磁盘告警')
+
+  const history = buildComposerPredictionHistory(messages)
+  const { instructions, prompt } = buildComposerPredictionPrompt({
+    contextLabel: '测试会话',
+    recentUserMessages: recent,
+    latestAssistantMessage: history.at(-1)?.content ?? '',
+    earlierTranscript: history
+      .slice(0, -1)
+      .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${message.content}`)
+      .join('\n\n'),
+    closingPrompt: '我先清理日志还是扩容？'
+  })
+
+  assert.match(prompt, /用户最近的消息/)
+  assert.match(prompt, /Agent 上一步最终回答/)
+  assert.match(prompt, /以最新消息为准/)
+  assert.match(prompt, /先暂停迁移，改成排查当前集群的磁盘告警/)
+  assert.match(prompt, /我先清理日志还是扩容/)
+  assert.match(instructions, /CURRENT intent/i)
+  assert.match(instructions, /Never resurrect an abandoned goal/i)
+  assert.match(instructions, /drifted to an old goal/i)
+})
+
+test('composer prediction keeps the latest user message within a larger budget', async (t) => {
+  const load = await loadModules(t)
+  const { buildComposerPredictionHistory } = await load('/src/main/agent/composer-prediction.ts')
+
+  const latestUser = `目标开头：${'甲'.repeat(1500)}MIDDLE${'乙'.repeat(2000)}目标结尾`
+  const history = buildComposerPredictionHistory([
+    { role: 'user', content: latestUser },
+    { role: 'assistant', content: '收到，开始处理。' }
+  ])
+
+  const userMessage = history.find((message) => message.role === 'user')
+  assert.ok(userMessage)
+  assert.ok(userMessage.content.length > 2000)
+  assert.match(userMessage.content, /^目标开头/)
+  assert.match(userMessage.content, /目标结尾$/)
+})

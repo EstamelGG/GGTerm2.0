@@ -194,6 +194,28 @@ CREATE TABLE IF NOT EXISTS exec_sessions (
 CREATE INDEX IF NOT EXISTS idx_exec_sessions_created
   ON exec_sessions(created_at DESC);
 
+CREATE TABLE IF NOT EXISTS port_forwards (
+  id TEXT PRIMARY KEY,
+  name TEXT,
+  direction TEXT NOT NULL,
+  host_id TEXT NOT NULL,
+  host_alias TEXT NOT NULL,
+  bind_address TEXT NOT NULL,
+  bind_port INTEGER NOT NULL,
+  target_host TEXT NOT NULL,
+  target_port INTEGER NOT NULL,
+  address_id TEXT,
+  account_id TEXT,
+  jump_chain_id TEXT,
+  direct INTEGER,
+  enabled INTEGER NOT NULL DEFAULT 1,
+  created_at INTEGER NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_port_forwards_created
+  ON port_forwards(created_at ASC);
+
 CREATE TABLE IF NOT EXISTS app_settings (
   key TEXT PRIMARY KEY,
   value_json TEXT NOT NULL,

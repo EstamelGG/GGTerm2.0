@@ -64,8 +64,12 @@ let mcpGateway: McpGatewayServer | null = null
 let isQuitting = false
 const sshManager = new SshManager()
 const localShellManager = new LocalShellManager()
-const portForwardManager = new PortForwardManager((host, options) =>
-  sshManager.openDedicatedClient(host, options, options.timeoutMs)
+const portForwardManager = new PortForwardManager(
+  (host, options) => sshManager.openDedicatedClient(host, options, options.timeoutMs),
+  {
+    save: (rule) => db?.savePortForward(rule),
+    delete: (forwardId) => db?.deletePortForward(forwardId)
+  }
 )
 const repaintTimers = new WeakMap<BrowserWindow, ReturnType<typeof setTimeout>>()
 
@@ -542,6 +546,10 @@ app.whenReady().then(async () => {
       mainWindow.webContents.send(IPC_CHANNELS.PORT_FORWARD_UPDATE, event)
     }
   })
+  const savedForwards = db.listPortForwards()
+  if (savedForwards.length > 0) {
+    portForwardManager.restore(savedForwards, db.listHosts())
+  }
   void mcpGateway.restart(db.getSettings().mcpGateway)
   app.on('certificate-error', (event, _contents, url, _error, _certificate, callback) => {
     if (browserController?.shouldTrustCertificate(url)) {

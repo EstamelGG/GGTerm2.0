@@ -637,3 +637,127 @@ test('agent can list, create, and close port forwards on an authorized host', as
   assert.equal(manager.list().length, 0)
   assert.equal(client.unforwarded, true)
 })
+
+test('persists port forward rules in the encrypted database', async (t) => {
+  const load = await loadModules(t)
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const db = new GGTermDatabase(':memory:')
+  t.after(() => db.close())
+
+  const rule = {
+    id: 'pf-saved',
+    name: '数据库隧道',
+    direction: 'local',
+    hostId: 'host-1',
+    hostAlias: '测试主机',
+    bindAddress: '127.0.0.1',
+    bindPort: 5432,
+    targetHost: '10.0.0.5',
+    targetPort: 5432,
+    addressId: 'addr-1',
+    accountId: 'acc-1',
+    jumpChainId: 'jump-1',
+    direct: false,
+    enabled: true,
+    createdAt: 100,
+    updatedAt: 200
+  }
+  db.savePortForward(rule)
+  assert.deepEqual(db.listPortForwards(), [rule])
+
+  db.savePortForward({ ...rule, name: undefined, enabled: false, updatedAt: 300 })
+  const updated = db.listPortForwards()[0]
+  assert.equal(updated.name, undefined)
+  assert.equal(updated.enabled, false)
+  assert.equal(updated.updatedAt, 300)
+  assert.equal(updated.addressId, 'addr-1')
+  assert.equal(updated.direct, false)
+
+  db.savePortForward({ ...rule, id: 'pf-other-host', hostId: 'host-2', name: '另一条' })
+  db.deletePortForward('pf-saved')
+  assert.deepEqual(
+    db.listPortForwards().map((item) => item.id),
+    ['pf-other-host']
+  )
+  db.deletePortForwardsForHost('host-2')
+  assert.deepEqual(db.listPortForwards(), [])
+})
+
+test('restores persisted port forwards on restart and keeps enabled rules active', async (t) => {
+  const load = await loadModules(t)
+  const { PortForwardManager } = await load('/src/main/ssh/port-forward-manager.ts')
+
+  const records = new Map()
+  const persistence = {
+    save: (rule) => records.set(rule.id, structuredClone(rule)),
+    delete: (forwardId) => records.delete(forwardId)
+  }
+  const host = { id: 'host-1', alias: '测试主机' }
+  const makeClient = () => {
+    const client = new FakeSshClient()
+    return {
+      ok: true,
+      client,
+      close: () => {
+        client.closed = true
+      }
+    }
+  }
+
+  const manager = new PortForwardManager(async () => makeClient(), persistence)
+  const active = await manager.create(
+    host,
+    {
+      hostId: host.id,
+      name: '启用规则',
+      direction: 'remote',
+      bindPort: 19004,
+      targetHost: '127.0.0.1',
+      targetPort: 3000
+    },
+    [host]
+  )
+  const stopped = await manager.create(
+    host,
+    {
+      hostId: host.id,
+      name: '停用规则',
+      direction: 'remote',
+      bindPort: 19005,
+      targetHost: '127.0.0.1',
+      targetPort: 3000
+    },
+    [host]
+  )
+  assert.equal(active.ok, true)
+  assert.equal(stopped.ok, true)
+  await manager.setEnabled(stopped.forward.id, false)
+  manager.rename(active.forward.id, '改名后的规则')
+
+  assert.equal(records.size, 2)
+  assert.equal(records.get(active.forward.id).enabled, true)
+  assert.equal(records.get(active.forward.id).name, '改名后的规则')
+  assert.equal(records.get(stopped.forward.id).enabled, false)
+
+  manager.disposeAll()
+  assert.equal(records.size, 2)
+
+  const restored = new PortForwardManager(async () => makeClient(), persistence)
+  t.after(() => restored.disposeAll())
+  restored.restore(Array.from(records.values()), [host])
+
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (restored.get(active.forward.id)?.status === 'active') break
+    await new Promise((resolve) => setTimeout(resolve, 5))
+  }
+
+  assert.equal(restored.list().length, 2)
+  const restoredActive = restored.get(active.forward.id)
+  assert.equal(restoredActive?.name, '改名后的规则')
+  assert.equal(restoredActive?.status, 'active')
+  assert.equal(restored.get(stopped.forward.id)?.status, 'stopped')
+
+  restored.close(stopped.forward.id)
+  restored.close(active.forward.id)
+  assert.equal(records.size, 0)
+})

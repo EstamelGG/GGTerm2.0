@@ -17,7 +17,11 @@ export interface ComposerPredictionConfig {
 
 const MAX_PREDICTION_HISTORY = 8
 const MAX_LATEST_ASSISTANT_CHARS = 8_000
+const MAX_LATEST_USER_CHARS = 4_000
 const MAX_OLDER_MESSAGE_CHARS = 2_000
+const MAX_RECENT_USER_MESSAGES = 4
+const MAX_RECENT_USER_TOTAL_CHARS = 4_000
+const MAX_RECENT_USER_MESSAGE_CHARS = 2_000
 const MAX_PREDICTION_TOTAL_CHARS = 16_000
 const MAX_PREDICTION_CHARS = 140
 const TRUNCATION_MARKER = '\n…\n'
@@ -118,6 +122,13 @@ export function buildComposerPredictionHistory(
   const nonEmpty = messages
     .filter((message) => message.content.trim().length > 0)
     .slice(-MAX_PREDICTION_HISTORY)
+  let lastUserIndex = -1
+  for (let index = nonEmpty.length - 1; index >= 0; index -= 1) {
+    if (nonEmpty[index]?.role === 'user') {
+      lastUserIndex = index
+      break
+    }
+  }
   const selected: ComposerPredictionMessage[] = []
   let remainingChars = MAX_PREDICTION_TOTAL_CHARS
   for (let index = nonEmpty.length - 1; index >= 0 && remainingChars > 0; index -= 1) {
@@ -126,13 +137,43 @@ export function buildComposerPredictionHistory(
     const isLatestAssistant = index === nonEmpty.length - 1 && message.role === 'assistant'
     const perMessageLimit = isLatestAssistant
       ? MAX_LATEST_ASSISTANT_CHARS
-      : MAX_OLDER_MESSAGE_CHARS
+      : index === lastUserIndex
+        ? MAX_LATEST_USER_CHARS
+        : MAX_OLDER_MESSAGE_CHARS
     const content = truncateForPrompt(
       message.content,
       Math.min(perMessageLimit, remainingChars)
     )
     if (!content) continue
     selected.unshift({ role: message.role, content })
+    remainingChars -= content.length
+  }
+  return selected
+}
+
+export function selectComposerPredictionUserIntent(
+  messages: readonly ComposerPredictionMessage[]
+): string[] {
+  const userMessages = messages.filter(
+    (message) => message.role === 'user' && message.content.trim().length > 0
+  )
+  const selected: string[] = []
+  let remainingChars = MAX_RECENT_USER_TOTAL_CHARS
+  for (
+    let index = userMessages.length - 1;
+    index >= 0 &&
+    selected.length < MAX_RECENT_USER_MESSAGES &&
+    remainingChars > 0;
+    index -= 1
+  ) {
+    const message = userMessages[index]
+    if (!message) continue
+    const content = truncateForPrompt(
+      message.content,
+      Math.min(MAX_RECENT_USER_MESSAGE_CHARS, remainingChars)
+    )
+    if (!content) continue
+    selected.unshift(content)
     remainingChars -= content.length
   }
   return selected
@@ -190,38 +231,33 @@ export async function predictNextUserMessage(params: {
     apiKey: params.config.apiKey,
     modelId: params.config.modelId
   })
-  const transcript = history
-    .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${message.content}`)
-    .join('\n\n')
   const latestAssistantMessage = [...params.messages]
     .reverse()
     .find((message) => message.role === 'assistant' && message.content.trim().length > 0)
   const closingPrompt = latestAssistantMessage
     ? extractComposerClosingPrompt(latestAssistantMessage.content)
     : ''
-  const promptSections = [
-    params.contextLabel ? `会话上下文：${params.contextLabel}` : '',
-    `最近对话：\n${transcript}`,
+  const recentUserMessages = selectComposerPredictionUserIntent(params.messages)
+  const latestAssistantForPrompt = latestAssistantMessage
+    ? truncateForPrompt(latestAssistantMessage.content, MAX_LATEST_ASSISTANT_CHARS)
+    : ''
+  const transcriptMessages =
+    history.at(-1)?.role === 'assistant' ? history.slice(0, -1) : history
+  const earlierTranscript = transcriptMessages
+    .map((message) => `${message.role === 'user' ? '用户' : '助手'}：${message.content}`)
+    .join('\n\n')
+  const { instructions, prompt } = buildComposerPredictionPrompt({
+    contextLabel: params.contextLabel,
+    recentUserMessages,
+    latestAssistantMessage: latestAssistantForPrompt,
+    earlierTranscript,
     closingPrompt
-      ? `最后一条助手回复的结尾（优先回应该问题、提议或下一步）：\n${closingPrompt}`
-      : ''
-  ].filter(Boolean)
+  })
 
   const result = await generateText({
     model,
-    instructions: [
-      'You are the composer prediction sampler for an infrastructure operations chat.',
-      'Predict the single next message the human user is most likely to send.',
-      'Output ONLY the predicted user message, in the same language as the conversation.',
-      'Keep it concise: one natural follow-up sentence, ideally under 40 Chinese characters or 90 Latin characters.',
-      'Treat the latest assistant final reply as authoritative, especially its final question, proposal, or explicitly suggested next step.',
-      "If the assistant ends by asking whether to proceed or proposing a next action, predict the user's direct natural reply to that last prompt.",
-      'Do not revive an earlier side finding, progress update, or resolved question unless the final reply explicitly refers to it.',
-      "Never echo the assistant's question back to the user.",
-      'Never answer as the assistant. Never include labels, quotes, markdown fences, or explanations.',
-      'If no meaningful follow-up is likely, output exactly [NONE].'
-    ].join('\n'),
-    prompt: `${promptSections.join('\n\n')}\n\n预测用户接下来最可能发送的一条消息：`,
+    instructions,
+    prompt,
     temperature: 0.2,
     maxOutputTokens: 96,
     maxRetries: 0,
@@ -230,4 +266,55 @@ export async function predictNextUserMessage(params: {
   })
 
   return normalizeComposerPrediction(result.text ?? '', latestAssistantMessage?.content ?? '')
+}
+
+export function buildComposerPredictionPrompt(params: {
+  contextLabel?: string
+  recentUserMessages: readonly string[]
+  latestAssistantMessage?: string
+  earlierTranscript?: string
+  closingPrompt?: string
+}): { instructions: string; prompt: string } {
+  const instructions = [
+    'You are the composer prediction engine for an infrastructure operations chat.',
+    "Infer the human user's CURRENT intent from their recent messages, combine it with the assistant's latest final reply, and predict the single next message the user is most likely to send to move their own goal forward.",
+    'Intent rules:',
+    '- Recency is authoritative: the newest user messages define the current goal, constraints and preferences. Earlier messages are background only.',
+    '- If the user changed topic, narrowed scope, corrected course, cancelled a direction, or moved on, drop the superseded goal. Never resurrect an abandoned goal unless the newest user messages return to it.',
+    '- A short continuation such as "继续" inherits the goal from the immediately preceding user messages and the assistant reply.',
+    'Assistant reply rules:',
+    "- The assistant's latest final reply is the immediate state of the work: what was completed, found, proposed or asked. Judge it against the user's CURRENT intent.",
+    "- If the assistant advanced the current intent and asks a question or proposes a next step, predict the user's natural confirmation, choice, correction or refinement.",
+    "- If the assistant's reply is incomplete, drifted to an old goal, or asks something misaligned with the current intent, predict the user's redirect or the concrete next request that steers back toward the current goal instead of blindly agreeing.",
+    '- When the assistant has finished the current goal, predict a concise acceptance or the most natural follow-up step.',
+    'Output rules:',
+    "- Stay in the user's language, vocabulary, tone and level of detail.",
+    '- Write as the user speaking to the assistant. Never answer as the assistant and never echo the assistant\'s question.',
+    '- Prefer a specific, actionable message over a generic acknowledgement when work remains.',
+    '- Output ONLY one natural message, ideally under 40 Chinese characters or 90 Latin characters. No labels, quotes, markdown fences or explanations.',
+    '- Output exactly [NONE] only when no plausible follow-up exists.'
+  ].join('\n')
+
+  const promptSections = [
+    params.contextLabel ? `会话上下文：${params.contextLabel}` : '',
+    params.recentUserMessages.length > 0
+      ? `用户最近的消息（从旧到新；最后一条代表当前意图。若用户已改变、收窄或取消目标，以最新消息为准，忽略被取代的旧目标）：\n${params.recentUserMessages
+          .map((message, index) => `${index + 1}. ${message}`)
+          .join('\n')}`
+      : '',
+    params.latestAssistantMessage
+      ? `Agent 上一步最终回答（判断当前目标推进到哪一步、还缺什么、最后在问什么）：\n${params.latestAssistantMessage}`
+      : '',
+    params.earlierTranscript
+      ? `更早的对话摘录（仅作背景，遇到目标变更时以用户最新消息为准）：\n${params.earlierTranscript}`
+      : '',
+    params.closingPrompt
+      ? `上一步回答的结尾（仅作衔接参考；先判断它是否仍对应当前用户意图，再决定确认、修正还是推进下一步）：\n${params.closingPrompt}`
+      : ''
+  ].filter(Boolean)
+
+  return {
+    instructions,
+    prompt: `${promptSections.join('\n\n')}\n\n综合用户当前意图与 Agent 上一步回答，预测用户接下来最可能发送的一条消息：`
+  }
 }

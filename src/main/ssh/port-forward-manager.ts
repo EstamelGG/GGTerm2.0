@@ -14,7 +14,12 @@ import type {
   PortForwardUpdateEvent
 } from '@shared/ipc'
 import type { SshFailureDetail, SshSecretOverride } from '@shared/ssh-errors'
-import type { HostRecord, PortForwardDirection, PortForwardRecord } from '@shared/types'
+import type {
+  HostRecord,
+  PortForwardDirection,
+  PortForwardPersistedRule,
+  PortForwardRecord
+} from '@shared/types'
 
 export interface ForwardConnectionOptions {
   addressId?: string
@@ -33,6 +38,11 @@ export type OpenDedicatedForwardClient = (
   | { ok: true; client: Client; close: () => void }
   | { ok: false; error: string; failure?: SshFailureDetail }
 >
+
+export interface PortForwardPersistence {
+  save(rule: PortForwardPersistedRule): void
+  delete(forwardId: string): void
+}
 
 interface ForwardRun {
   cancelled: boolean
@@ -82,7 +92,10 @@ export class PortForwardManager {
   private readonly forwards = new Map<string, ManagedPortForward>()
   private readonly listeners = new Set<(event: PortForwardUpdateEvent) => void>()
 
-  constructor(private readonly openClient: OpenDedicatedForwardClient) {}
+  constructor(
+    private readonly openClient: OpenDedicatedForwardClient,
+    private readonly persistence?: PortForwardPersistence
+  ) {}
 
   subscribe(listener: (event: PortForwardUpdateEvent) => void): () => void {
     this.listeners.add(listener)
@@ -106,6 +119,79 @@ export class PortForwardManager {
   get(forwardId: string): PortForwardRecord | null {
     const item = this.forwards.get(forwardId)
     return item ? { ...item.record } : null
+  }
+
+  private persistRecord(managed: ManagedPortForward): void {
+    if (!this.persistence) return
+    const record = managed.record
+    this.persistence.save({
+      id: record.id,
+      ...(record.name ? { name: record.name } : {}),
+      direction: record.direction,
+      hostId: record.hostId,
+      hostAlias: record.hostAlias,
+      bindAddress: record.bindAddress,
+      bindPort: record.bindPort,
+      targetHost: record.targetHost,
+      targetPort: record.targetPort,
+      ...(managed.addressId ? { addressId: managed.addressId } : {}),
+      ...(managed.accountId ? { accountId: managed.accountId } : {}),
+      ...(managed.jumpChainId ? { jumpChainId: managed.jumpChainId } : {}),
+      ...(managed.direct !== undefined ? { direct: managed.direct } : {}),
+      enabled: record.status !== 'stopped',
+      createdAt: record.createdAt,
+      updatedAt: Date.now()
+    })
+  }
+
+  restore(rules: PortForwardPersistedRule[], hosts: HostRecord[]): void {
+    const hostById = new Map(hosts.map((host) => [host.id, host]))
+    for (const rule of rules) {
+      if (this.forwards.has(rule.id)) continue
+      const host = hostById.get(rule.hostId)
+      const normalized = normalizePortForwardInput({
+        hostId: rule.hostId,
+        direction: rule.direction,
+        bindAddress: rule.bindAddress,
+        bindPort: rule.bindPort,
+        targetHost: rule.targetHost,
+        targetPort: rule.targetPort
+      })
+      if (!host || !normalized.ok) {
+        this.persistence?.delete(rule.id)
+        continue
+      }
+      const managed: ManagedPortForward = {
+        record: {
+          id: rule.id,
+          ...(rule.name ? { name: rule.name } : {}),
+          direction: normalized.value.direction,
+          hostId: rule.hostId,
+          hostAlias: host.alias,
+          bindAddress: normalized.value.bindAddress,
+          bindPort: normalized.value.bindPort,
+          targetHost: normalized.value.targetHost,
+          targetPort: normalized.value.targetPort,
+          status: rule.enabled ? 'starting' : 'stopped',
+          createdAt: rule.createdAt
+        },
+        input: normalized.value,
+        host,
+        allHosts: hosts,
+        ...(rule.addressId ? { addressId: rule.addressId } : {}),
+        ...(rule.accountId ? { accountId: rule.accountId } : {}),
+        ...(rule.jumpChainId ? { jumpChainId: rule.jumpChainId } : {}),
+        ...(rule.direct !== undefined ? { direct: rule.direct } : {}),
+        run: null,
+        generation: 0
+      }
+      this.forwards.set(rule.id, managed)
+      this.persistRecord(managed)
+      this.emit({ type: 'upsert', forward: { ...managed.record } })
+      if (rule.enabled) {
+        void this.startRule(managed, false)
+      }
+    }
   }
 
   private findDuplicate(
@@ -185,6 +271,7 @@ export class PortForwardManager {
       generation: 0
     }
     this.forwards.set(id, managed)
+    this.persistRecord(managed)
     this.emit({ type: 'upsert', forward: { ...managed.record } })
     return this.startRule(managed, true)
   }
@@ -199,6 +286,7 @@ export class PortForwardManager {
       const { name: _removed, ...rest } = managed.record
       managed.record = rest
     }
+    this.persistRecord(managed)
     this.emit({ type: 'upsert', forward: { ...managed.record } })
     return { ok: true, forward: { ...managed.record } }
   }
@@ -237,6 +325,7 @@ export class PortForwardManager {
       status: 'starting',
       error: undefined
     }
+    this.persistRecord(managed)
     this.emit({ type: 'upsert', forward: { ...managed.record } })
     return this.startRule(managed, false)
   }
@@ -251,6 +340,7 @@ export class PortForwardManager {
     }
     if (managed.record.status !== 'stopped' || managed.record.error !== undefined) {
       managed.record = { ...managed.record, status: 'stopped', error: undefined }
+      this.persistRecord(managed)
       this.emit({ type: 'upsert', forward: { ...managed.record } })
     }
   }
@@ -289,9 +379,11 @@ export class PortForwardManager {
         : translate("无法连接 SSH 主机 {0}：{1}", { 0: managed.host.alias, 1: opened.error })
       if (removeOnFailure) {
         this.forwards.delete(managed.record.id)
+        this.persistence?.delete(managed.record.id)
         this.emit({ type: 'remove', id: managed.record.id })
       } else {
         managed.record = { ...managed.record, status: 'error', error: message }
+        this.persistRecord(managed)
         this.emit({ type: 'upsert', forward: { ...managed.record } })
       }
       return {
@@ -384,9 +476,11 @@ export class PortForwardManager {
       cleanupResources()
       if (removeOnFailure) {
         this.forwards.delete(managed.record.id)
+        this.persistence?.delete(managed.record.id)
         this.emit({ type: 'remove', id: managed.record.id })
       } else {
         managed.record = { ...managed.record, status: 'error', error: message }
+        this.persistRecord(managed)
         this.emit({ type: 'upsert', forward: { ...managed.record } })
       }
       return { ok: false, error: message }
@@ -398,6 +492,7 @@ export class PortForwardManager {
       managed.run = null
       cleanupResources()
       managed.record = { ...managed.record, status: 'error', error: message }
+      this.persistRecord(managed)
       this.emit({ type: 'upsert', forward: { ...managed.record } })
     }
 
@@ -589,6 +684,7 @@ export class PortForwardManager {
       error: undefined,
       startedAt: Date.now()
     }
+    this.persistRecord(managed)
     this.emit({ type: 'upsert', forward: { ...managed.record } })
     return { ok: true, forward: { ...managed.record } }
   }
@@ -604,6 +700,7 @@ export class PortForwardManager {
       run.closeResources()
     }
     this.forwards.delete(forwardId)
+    this.persistence?.delete(forwardId)
     this.emit({ type: 'remove', id: forwardId })
     return true
   }

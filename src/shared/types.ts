@@ -86,6 +86,25 @@ export interface PortForwardRecord {
   startedAt?: number
 }
 
+export interface PortForwardPersistedRule {
+  id: string
+  name?: string
+  direction: PortForwardDirection
+  hostId: string
+  hostAlias: string
+  bindAddress: string
+  bindPort: number
+  targetHost: string
+  targetPort: number
+  addressId?: string
+  accountId?: string
+  jumpChainId?: string
+  direct?: boolean
+  enabled: boolean
+  createdAt: number
+  updatedAt: number
+}
+
 export type ViewLoadState = 'ready' | 'loading' | 'error'
 
 export interface HostFolder {

@@ -20,6 +20,7 @@ import type {
   HostRecord,
   JumpChain,
   MessagePart,
+  PortForwardPersistedRule,
   ProjectRecord,
   ResourceScope,
   SubAgentMessage,
@@ -136,6 +137,11 @@ const ENCRYPTED_STRING_COLUMNS: ReadonlyArray<{
     table: 'exec_sessions',
     idColumn: 'session_id',
     columns: ['host_alias', 'command', 'cwd', 'transcript']
+  },
+  {
+    table: 'port_forwards',
+    idColumn: 'id',
+    columns: ['name', 'host_alias', 'bind_address', 'target_host']
   },
   { table: 'messages', idColumn: 'id', columns: ['parts_json'] },
   {
@@ -3226,5 +3232,114 @@ export class GGTermDatabase {
         estimatedTokens,
         Date.now()
       )
+  }
+
+  listPortForwards(): PortForwardPersistedRule[] {
+    const rows = this.db
+      .prepare(
+        `SELECT id, name, direction, host_id, host_alias, bind_address, bind_port,
+                target_host, target_port, address_id, account_id, jump_chain_id,
+                direct, enabled, created_at, updated_at
+         FROM port_forwards
+         ORDER BY created_at ASC`
+      )
+      .all() as Array<Record<string, unknown>>
+    return rows.map((row) => {
+      const name =
+        typeof row.name === 'string' && row.name
+          ? this.decString('port_forwards', 'name', row.name)
+          : undefined
+      return {
+        id: String(row.id),
+        ...(name ? { name } : {}),
+        direction: row.direction === 'remote' ? 'remote' : 'local',
+        hostId: String(row.host_id),
+        hostAlias: this.decString(
+          'port_forwards',
+          'host_alias',
+          String(row.host_alias ?? '')
+        ),
+        bindAddress: this.decString(
+          'port_forwards',
+          'bind_address',
+          String(row.bind_address ?? '')
+        ),
+        bindPort: Number(row.bind_port),
+        targetHost: this.decString(
+          'port_forwards',
+          'target_host',
+          String(row.target_host ?? '')
+        ),
+        targetPort: Number(row.target_port),
+        ...(typeof row.address_id === 'string' && row.address_id
+          ? { addressId: row.address_id }
+          : {}),
+        ...(typeof row.account_id === 'string' && row.account_id
+          ? { accountId: row.account_id }
+          : {}),
+        ...(typeof row.jump_chain_id === 'string' && row.jump_chain_id
+          ? { jumpChainId: row.jump_chain_id }
+          : {}),
+        ...(row.direct === null || row.direct === undefined
+          ? {}
+          : { direct: Boolean(Number(row.direct)) }),
+        enabled: Boolean(Number(row.enabled)),
+        createdAt: Number(row.created_at),
+        updatedAt: Number(row.updated_at)
+      }
+    })
+  }
+
+  savePortForward(rule: PortForwardPersistedRule): void {
+    this.db
+      .prepare(
+        `INSERT INTO port_forwards (
+           id, name, direction, host_id, host_alias, bind_address, bind_port,
+           target_host, target_port, address_id, account_id, jump_chain_id,
+           direct, enabled, created_at, updated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           name = excluded.name,
+           direction = excluded.direction,
+           host_id = excluded.host_id,
+           host_alias = excluded.host_alias,
+           bind_address = excluded.bind_address,
+           bind_port = excluded.bind_port,
+           target_host = excluded.target_host,
+           target_port = excluded.target_port,
+           address_id = excluded.address_id,
+           account_id = excluded.account_id,
+           jump_chain_id = excluded.jump_chain_id,
+           direct = excluded.direct,
+           enabled = excluded.enabled,
+           created_at = excluded.created_at,
+           updated_at = excluded.updated_at`
+      )
+      .run(
+        rule.id,
+        rule.name ? this.encString('port_forwards', 'name', rule.name) : null,
+        rule.direction,
+        rule.hostId,
+        this.encString('port_forwards', 'host_alias', rule.hostAlias),
+        this.encString('port_forwards', 'bind_address', rule.bindAddress),
+        rule.bindPort,
+        this.encString('port_forwards', 'target_host', rule.targetHost),
+        rule.targetPort,
+        rule.addressId ?? null,
+        rule.accountId ?? null,
+        rule.jumpChainId ?? null,
+        rule.direct === undefined ? null : rule.direct ? 1 : 0,
+        rule.enabled ? 1 : 0,
+        rule.createdAt,
+        rule.updatedAt
+      )
+  }
+
+  deletePortForward(forwardId: string): void {
+    this.db.prepare('DELETE FROM port_forwards WHERE id = ?').run(forwardId)
+  }
+
+  deletePortForwardsForHost(hostId: string): void {
+    this.db.prepare('DELETE FROM port_forwards WHERE host_id = ?').run(hostId)
   }
 }
