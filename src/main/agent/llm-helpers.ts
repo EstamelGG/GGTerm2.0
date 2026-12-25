@@ -14,6 +14,9 @@ import type {
 } from '@shared/types'
 import { truncateText, type ModelImageAttachment } from './tool-runtime'
 
+export const EXECUTED_COMPUTATION_GUIDANCE =
+  'For exact calculations and rigorous deterministic processing—including arithmetic, numerical comparisons, statistics, unit or date conversions, and rule-based text or data handling such as counting, searching, regex matching, parsing, formatting, encoding/hashing, and batch cleanup—you MUST compute with code or commands via exec_command on the confirmed execution target and base the answer on the actual command output. Use whatever suitable runtime or shell is available and appropriate—for example Python, bash/sh tools such as awk/sed/jq, PowerShell, or cmd.exe—and prefer Python for complex math or multi-step text processing. Do not use mental arithmetic, numerical estimation, or unverified manual transformations for exact results, and never present code or a command you did not execute as if its output were calculated. Follow the hostId confirmation rule before execution; if no suitable runtime or command is available, explain that and ask for an acceptable alternative instead of silently falling back to mental calculation.'
+
 export interface OpenAICompatibleModelConfig {
   baseURL: string
   apiKey: string
