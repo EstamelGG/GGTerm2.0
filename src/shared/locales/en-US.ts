@@ -357,6 +357,8 @@ export const enUS: Record<string, string> = {
   '端口': 'Port',
   '端口映射不存在': 'Port forward not found',
   '端口映射不存在或已停止': 'Port forward not found or stopped',
+  '当前运行环境未启用端口转发管理':
+    'Port forwarding is not enabled in this runtime',
   '端口转发': 'Port Forwarding',
   '对话滚动条': 'Chat scrollbar',
   '对话内容': 'Chat content',

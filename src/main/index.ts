@@ -522,7 +522,7 @@ app.whenReady().then(async () => {
     mcpClientManager,
     portForwardManager
   )
-  mcpGateway = new McpGatewayServer(db, sshManager)
+  mcpGateway = new McpGatewayServer(db, sshManager, portForwardManager)
 
   registerIpcHandlers(
     db,

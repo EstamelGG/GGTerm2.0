@@ -4,7 +4,15 @@ import os from 'node:os'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js'
 import { z } from 'zod'
-import { buildFolderPath, describeHostForAgent } from '@shared/host-utils'
+import {
+  buildFolderPath,
+  buildTestHopFromHost,
+  describeHostForAgent,
+  getHostAccounts,
+  getHostAddresses,
+  getHostJumpChains,
+  resolveHostConnectionTarget
+} from '@shared/host-utils'
 import { nonEmptyErrorMessage } from '@shared/error-message'
 import { translate } from '@shared/i18n'
 import type {
@@ -14,11 +22,58 @@ import type {
 } from '@shared/types'
 import type { GGTermDatabase } from '../db/database'
 import { SHELL_INPUT_MODES } from '../shell/shell-input'
-import type { SshManager } from '../ssh/ssh-manager'
+import type { PortForwardManager } from '../ssh/port-forward-manager'
+import type { SshManager, SshSftpOptions } from '../ssh/ssh-manager'
 import { getEnabledSkills, readSkillContent } from './skills'
 
 const GATEWAY_PATH = '/mcp'
 const MAX_GATEWAY_OUTPUT_CHARS = 24_000
+const GATEWAY_EXEC_OWNER_ID = 'mcp-gateway'
+
+const gatewayRemoteTargetSchema = {
+  addressId: z.string().min(1).optional().describe('Optional address ID override'),
+  accountId: z.string().min(1).optional().describe('Optional account ID override'),
+  jumpChainId: z
+    .string()
+    .min(1)
+    .optional()
+    .describe('Optional jump chain ID override. Omit to use the host default jump chain.'),
+  direct: z
+    .boolean()
+    .optional()
+    .describe('Force a direct connection and bypass the default jump chain.'),
+  connectTimeoutMs: z
+    .number()
+    .int()
+    .min(1_000)
+    .max(60_000)
+    .optional()
+    .describe('Total connection budget in milliseconds, including retries.')
+}
+
+interface GatewayRemoteTargetInput {
+  addressId?: string
+  accountId?: string
+  jumpChainId?: string
+  direct?: boolean
+  connectTimeoutMs?: number
+}
+
+function buildGatewaySftpOptions(
+  input: GatewayRemoteTargetInput,
+  allHosts: HostRecord[]
+): SshSftpOptions {
+  return {
+    ...(input.addressId ? { addressId: input.addressId } : {}),
+    ...(input.accountId ? { accountId: input.accountId } : {}),
+    ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
+    ...(input.direct !== undefined ? { direct: input.direct } : {}),
+    ...(input.connectTimeoutMs !== undefined
+      ? { connectTimeoutMs: input.connectTimeoutMs }
+      : {}),
+    allHosts
+  }
+}
 
 interface GatewaySession {
   transport: StreamableHTTPServerTransport
@@ -135,7 +190,8 @@ export class McpGatewayServer {
 
   constructor(
     private readonly db: GGTermDatabase,
-    private readonly sshManager: SshManager
+    private readonly sshManager: SshManager,
+    private readonly portForwardManager?: PortForwardManager
   ) {}
 
   getStatus(): McpGatewayStatus {
@@ -384,6 +440,7 @@ export class McpGatewayServer {
     const server = new McpServer({ name: 'ggterm', version: '2.0.3' })
     const db = this.db
     const sshManager = this.sshManager
+    const portForwardManager = this.portForwardManager
 
     server.registerTool(
       'list_hosts',
@@ -585,6 +642,7 @@ export class McpGatewayServer {
             connectTimeoutMs: input.connectTimeoutMs,
             execTimeoutMs: input.execTimeoutMs,
             maxChars: MAX_GATEWAY_OUTPUT_CHARS,
+            ownerThreadId: GATEWAY_EXEC_OWNER_ID,
             allHosts
           })
           return jsonResult(result)
@@ -642,6 +700,113 @@ export class McpGatewayServer {
         try {
           const closed = sshManager.closeExecSession(input.sessionId)
           return jsonResult({ ok: closed, sessionId: input.sessionId })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'list_exec_sessions',
+      {
+        title: 'List remote command sessions',
+        description:
+          'List active remote command sessions started through this MCP Gateway. Use the returned sessionId with remote_session_input or close_remote_session.',
+        inputSchema: {},
+        annotations: { readOnlyHint: true }
+      },
+      async () => {
+        try {
+          const sessions = sshManager
+            .listExecSessions(GATEWAY_EXEC_OWNER_ID)
+            .map((session) => ({
+              sessionId: session.sessionId,
+              kind: session.kind,
+              hostId: session.hostId,
+              hostAlias: session.hostAlias,
+              command: session.command,
+              cwd: session.cwd,
+              tty: session.tty,
+              ...(session.backgroundTask ? { backgroundTask: true } : {}),
+              ...(session.label ? { label: session.label } : {}),
+              running: session.running,
+              createdAt: session.createdAt,
+              lastActivityAt: session.lastActivityAt
+            }))
+          return jsonResult({ ok: true, sessions })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'test_host_connection',
+      {
+        title: 'Test host connection',
+        description:
+          'Test SSH connectivity and authentication for a configured host, optionally using a specific address, account, or jump chain. Connection attempts use safe retries within timeoutMs/connectTimeoutMs.',
+        inputSchema: {
+          hostId: z.string().min(1),
+          ...gatewayRemoteTargetSchema,
+          timeoutMs: z
+            .number()
+            .int()
+            .min(1_000)
+            .max(60_000)
+            .optional()
+            .describe('Connection budget in milliseconds, including safe retries.')
+        },
+        annotations: { readOnlyHint: true }
+      },
+      async (input) => {
+        try {
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
+          if (
+            input.addressId &&
+            !getHostAddresses(host).some((address) => address.id === input.addressId)
+          ) {
+            return errorResult(translate("地址不存在：{0}", { 0: input.addressId }))
+          }
+          if (
+            input.accountId &&
+            !getHostAccounts(host).some((account) => account.id === input.accountId)
+          ) {
+            return errorResult(translate("账号不存在：{0}", { 0: input.accountId }))
+          }
+          if (
+            input.jumpChainId &&
+            !getHostJumpChains(host).some((chain) => chain.id === input.jumpChainId)
+          ) {
+            return errorResult(translate("跳板链不存在：{0}", { 0: input.jumpChainId }))
+          }
+          const target = resolveHostConnectionTarget(host, {
+            addressId: input.addressId,
+            accountId: input.accountId,
+            jumpChainId: input.jumpChainId,
+            direct: input.direct
+          })
+          const hostById = new Map(allHosts.map((item) => [item.id, item]))
+          const hopHostIds = target.jumpChain?.hopHostIds ?? []
+          const missingHopIds = hopHostIds.filter((hostId) => !hostById.has(hostId))
+          if (missingHopIds.length > 0) {
+            return errorResult(
+              translate("跳板链所需的跳板主机不存在：{0}", {
+                0: missingHopIds.join('、')
+              })
+            )
+          }
+          const result = await sshManager.testConnection({
+            target: buildTestHopFromHost(host, {
+              address: target.address,
+              account: target.account
+            }),
+            hops: hopHostIds.map((hostId) => buildTestHopFromHost(hostById.get(hostId)!)),
+            timeoutMs: input.connectTimeoutMs ?? input.timeoutMs
+          })
+          return jsonResult(result)
         } catch (error) {
           return errorResult(error)
         }
@@ -707,6 +872,136 @@ export class McpGatewayServer {
     )
 
     server.registerTool(
+      'sftp_write',
+      {
+        title: 'Write remote file',
+        description: 'Write text or base64-decoded content to a remote file over SFTP.',
+        inputSchema: {
+          hostId: z.string().min(1),
+          path: z.string().min(1),
+          content: z.string(),
+          encoding: z.enum(['utf8', 'base64']).optional(),
+          ...gatewayRemoteTargetSchema
+        },
+        annotations: { readOnlyHint: false }
+      },
+      async (input) => {
+        try {
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
+          const result = await sshManager.writeFile(
+            host,
+            input.path,
+            input.content,
+            input.encoding ?? 'utf8',
+            buildGatewaySftpOptions(input, allHosts)
+          )
+          return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'sftp_mkdir',
+      {
+        title: 'Create remote directory',
+        description: 'Create a directory on a remote host over SFTP.',
+        inputSchema: {
+          hostId: z.string().min(1),
+          path: z.string().min(1),
+          recursive: z.boolean().optional().describe('Create missing parent directories. Default true.'),
+          ...gatewayRemoteTargetSchema
+        },
+        annotations: { readOnlyHint: false }
+      },
+      async (input) => {
+        try {
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
+          const result = await sshManager.mkdir(
+            host,
+            input.path,
+            input.recursive ?? true,
+            buildGatewaySftpOptions(input, allHosts)
+          )
+          return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'sftp_rename',
+      {
+        title: 'Rename remote path',
+        description: 'Rename or move a remote file or directory over SFTP.',
+        inputSchema: {
+          hostId: z.string().min(1),
+          fromPath: z.string().min(1),
+          toPath: z.string().min(1),
+          ...gatewayRemoteTargetSchema
+        },
+        annotations: { readOnlyHint: false }
+      },
+      async (input) => {
+        try {
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
+          const result = await sshManager.renamePath(
+            host,
+            input.fromPath,
+            input.toPath,
+            buildGatewaySftpOptions(input, allHosts)
+          )
+          return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'sftp_remove',
+      {
+        title: 'Remove remote path',
+        description:
+          'Remove a remote file or directory over SFTP. Set recursive=true to remove a non-empty directory.',
+        inputSchema: {
+          hostId: z.string().min(1),
+          path: z.string().min(1),
+          recursive: z
+            .boolean()
+            .optional()
+            .describe('Recursively remove a non-empty directory. Default false.'),
+          ...gatewayRemoteTargetSchema
+        },
+        annotations: { readOnlyHint: false, destructiveHint: true }
+      },
+      async (input) => {
+        try {
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
+          const result = await sshManager.removePath(
+            host,
+            input.path,
+            input.recursive ?? false,
+            buildGatewaySftpOptions(input, allHosts)
+          )
+          return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
       'list_skills',
       {
         title: 'List enabled skills',
@@ -747,6 +1042,125 @@ export class McpGatewayServer {
         try {
           const result = await readSkillContent(db.getSettings(), input.name, input.file)
           return result.ok ? jsonResult(result) : errorResult(result.error ?? translate("读取技能失败"))
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'list_port_forwards',
+      {
+        title: 'List port forwards',
+        description:
+          'List active or failed TCP port forwarding mappings in GGTerm2. Pass hostId to filter a specific host.',
+        inputSchema: {
+          hostId: z.string().min(1).optional()
+        },
+        annotations: { readOnlyHint: true }
+      },
+      async (input) => {
+        try {
+          if (!portForwardManager) {
+            return errorResult(translate("当前运行环境未启用端口转发管理"))
+          }
+          if (input.hostId) {
+            const host = findHost(db.listHosts(), input.hostId)
+            if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
+          }
+          const forwards = portForwardManager
+            .list()
+            .filter((item) => item.status !== 'stopped')
+            .filter((item) => !input.hostId || item.hostId === input.hostId)
+          return jsonResult({ ok: true, total: forwards.length, forwards })
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'create_port_forward',
+      {
+        title: 'Create port forward',
+        description:
+          'Create a TCP port forwarding mapping on an SSH host. direction="local" listens on this computer and forwards through the SSH host to targetHost:targetPort as seen from that host (ssh -L). direction="remote" makes the SSH host listen on bindAddress:bindPort and forward incoming connections to targetHost:targetPort reachable from this computer (ssh -R). Use 127.0.0.1 for bindAddress unless the user explicitly wants LAN exposure. The mapping stays active until closed or the app exits.',
+        inputSchema: {
+          hostId: z.string().min(1).describe('SSH host ID that carries the tunnel.'),
+          direction: z
+            .enum(['local', 'remote'])
+            .describe('local = local listener to remote target; remote = remote listener to local target.'),
+          bindAddress: z
+            .string()
+            .trim()
+            .min(1)
+            .max(255)
+            .optional()
+            .describe('Listener address (default 127.0.0.1). Use 0.0.0.0 only when explicitly requested.'),
+          bindPort: z.number().int().min(1).max(65535).describe('Listener port.'),
+          targetHost: z
+            .string()
+            .trim()
+            .min(1)
+            .max(255)
+            .describe('Target host resolved from the side that receives the forwarded connection.'),
+          targetPort: z.number().int().min(1).max(65535).describe('Target port.'),
+          ...gatewayRemoteTargetSchema
+        },
+        annotations: { readOnlyHint: false }
+      },
+      async (input) => {
+        try {
+          if (!portForwardManager) {
+            return errorResult(translate("当前运行环境未启用端口转发管理"))
+          }
+          const allHosts = db.listHosts()
+          const host = findHost(allHosts, input.hostId)
+          if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
+          const result = await portForwardManager.create(
+            host,
+            {
+              hostId: host.id,
+              direction: input.direction,
+              ...(input.bindAddress ? { bindAddress: input.bindAddress } : {}),
+              bindPort: input.bindPort,
+              targetHost: input.targetHost,
+              targetPort: input.targetPort,
+              ...(input.addressId ? { addressId: input.addressId } : {}),
+              ...(input.accountId ? { accountId: input.accountId } : {}),
+              ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
+              ...(input.direct !== undefined ? { direct: input.direct } : {})
+            },
+            allHosts,
+            input.connectTimeoutMs
+          )
+          return jsonResult(result)
+        } catch (error) {
+          return errorResult(error)
+        }
+      }
+    )
+
+    server.registerTool(
+      'close_port_forward',
+      {
+        title: 'Close port forward',
+        description:
+          'Stop and remove a TCP port forwarding mapping created in GGTerm2. Requires the mapping ID returned by list_port_forwards or create_port_forward.',
+        inputSchema: {
+          forwardId: z.string().min(1)
+        },
+        annotations: { readOnlyHint: false }
+      },
+      async (input) => {
+        try {
+          if (!portForwardManager) {
+            return errorResult(translate("当前运行环境未启用端口转发管理"))
+          }
+          if (!portForwardManager.close(input.forwardId)) {
+            return errorResult(translate("端口映射不存在或已停止"))
+          }
+          return jsonResult({ ok: true, forwardId: input.forwardId })
         } catch (error) {
           return errorResult(error)
         }
