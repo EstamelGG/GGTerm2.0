@@ -43,6 +43,7 @@ import type { McpClientManager } from '../plugins/mcp-client-manager'
 
 const MAX_SUMMARY_CHARS = 800
 const MAX_LIVE_OUTPUT_CHARS = 12_000
+const MAX_AUDIT_TOOL_OUTPUT_CHARS = 1_000_000
 const LIVE_OUTPUT_FLUSH_MS = 180
 const MAX_AUDIT_PREVIEW_CHARS = 240
 
@@ -206,17 +207,21 @@ function sanitizeDisplayValue(
   }
 }
 
-function formatToolResultOutputForUi(result: unknown): string | null {
+function formatToolResultOutput(
+  result: unknown,
+  maxChars: number,
+  includeFailure = false
+): string | null {
   if (typeof result === 'string') {
-    return result.trim() ? truncateText(result, MAX_LIVE_OUTPUT_CHARS) : null
+    return result.trim() ? truncateText(result, maxChars) : null
   }
   if (!result || typeof result !== 'object' || Array.isArray(result)) return null
   const record = result as Record<string, unknown>
-  if (record.ok === false) return null
+  if (record.ok === false && !includeFailure) return null
   for (const key of ['text', 'content', 'formatted', 'snapshot'] as const) {
     const value = record[key]
     if (typeof value === 'string' && value.trim()) {
-      return truncateText(value, MAX_LIVE_OUTPUT_CHARS)
+      return truncateText(value, maxChars)
     }
   }
   const output = [record.stdout, record.output]
@@ -225,7 +230,10 @@ function formatToolResultOutputForUi(result: unknown): string | null {
   const stderr =
     typeof record.stderr === 'string' && record.stderr.trim() ? record.stderr : ''
   if (output || stderr) {
-    return truncateText([output, stderr].filter(Boolean).join('\n'), MAX_LIVE_OUTPUT_CHARS)
+    return truncateText([output, stderr].filter(Boolean).join('\n'), maxChars)
+  }
+  if (typeof record.error === 'string' && record.error.trim()) {
+    return truncateText(record.error, maxChars)
   }
   if ('state' in record && 'running' in record) return null
   const displayRecord: Record<string, unknown> = {}
@@ -245,11 +253,19 @@ function formatToolResultOutputForUi(result: unknown): string | null {
   try {
     const json = JSON.stringify(displayRecord, null, 2)
     return json && json !== '{}'
-      ? truncateText(json, MAX_LIVE_OUTPUT_CHARS)
+      ? truncateText(json, maxChars)
       : null
   } catch {
     return null
   }
+}
+
+function formatToolResultOutputForUi(result: unknown): string | null {
+  return formatToolResultOutput(result, MAX_LIVE_OUTPUT_CHARS)
+}
+
+function formatToolResultOutputForAudit(result: unknown): string | null {
+  return formatToolResultOutput(result, MAX_AUDIT_TOOL_OUTPUT_CHARS, true)
 }
 
 interface ResultOutcome {
@@ -1118,6 +1134,7 @@ export class AgentToolExecutor {
     const summaryForUi = truncateText(rawSummary, MAX_SUMMARY_CHARS)
     const partOutput =
       liveOutput || (toolOk ? formatToolResultOutputForUi(result) : '')
+    const auditResultOutput = formatToolResultOutputForAudit(result) ?? rawSummary
     const auditOutput: AuditOutputDetails = collectedOutput
       ? {
           preview: rawSummary,
@@ -1126,7 +1143,8 @@ export class AgentToolExecutor {
         }
       : {
           preview: rawSummary,
-          output: rawSummary
+          output: auditResultOutput,
+          size: auditResultOutput.length
         }
 
     if (existingSessionAudit) {

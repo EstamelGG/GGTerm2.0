@@ -12,6 +12,7 @@ test('non-command tool results are captured as visible output without replacing 
   const db = new GGTermDatabase(':memory:')
   t.after(() => db.close())
   const parts = []
+  const audits = []
   const executor = new AgentToolExecutor({
     db,
     sshManager: {},
@@ -28,6 +29,7 @@ test('non-command tool results are captured as visible output without replacing 
     initialHosts: [],
     userGoal: '检查工具输出',
     upsertPart: (part) => parts.push(part),
+    onAuditUpdate: (entry) => audits.push(entry),
     onDataChanged: () => {}
   })
 
@@ -51,6 +53,16 @@ test('non-command tool results are captured as visible output without replacing 
   const mcpPart = parts.at(-1)
   assert.equal(mcpPart.resultSummary, '已调用 MCP 工具 get_history')
   assert.equal(mcpPart.liveOutput, '{"jobs":[{"id":1}]}')
+  const mcpAudit = audits
+    .filter((entry) => entry.toolCallId === 'mcp-history')
+    .at(-1)
+  assert.ok(mcpAudit)
+  assert.equal(mcpAudit.status, 'completed')
+  assert.equal(mcpAudit.outputPreview, '已调用 MCP 工具 get_history')
+  assert.equal(mcpAudit.output, '{"jobs":[{"id":1}]}')
+  assert.equal(mcpAudit.outputSize, '{"jobs":[{"id":1}]}'.length)
+  db.insertAuditLog(mcpAudit)
+  assert.equal(db.getAuditLogOutput(mcpAudit.id), '{"jobs":[{"id":1}]}')
 
   await executor.runGated({
     toolName: 'local_read_file',
