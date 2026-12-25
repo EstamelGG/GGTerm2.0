@@ -526,6 +526,35 @@ export function ModelChipIcon(props: IconProps) {
   )
 }
 
+export function CpuIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <rect x="4.25" y="4.25" width="9.5" height="9.5" rx="1.75" />
+      <rect x="7" y="7" width="4" height="4" rx="0.75" />
+      <path d="M6.5 2.5V4.25M9 2.5V4.25M11.5 2.5V4.25M6.5 13.75V15.5M9 13.75V15.5M11.5 13.75V15.5M2.5 6.5H4.25M2.5 9H4.25M2.5 11.5H4.25M13.75 6.5H15.5M13.75 9H15.5M13.75 11.5H15.5" />
+    </BaseIcon>
+  )
+}
+
+export function MemoryIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <rect x="2.5" y="5" width="13" height="8" rx="1.6" />
+      <path d="M5.25 7.5H7M8.25 7.5H9.75M11 7.5H12.75M5.25 10.25H12.75M5 13V15M8 13V15M11 13V15M14 13V15" />
+    </BaseIcon>
+  )
+}
+
+export function DiskIcon(props: IconProps) {
+  return (
+    <BaseIcon {...props}>
+      <rect x="2.5" y="5" width="13" height="8" rx="2" />
+      <path d="M2.75 10.75H15.25" />
+      <circle cx="12.5" cy="11.15" r="0.55" fill="currentColor" stroke="none" />
+    </BaseIcon>
+  )
+}
+
 export function PaperclipIcon(props: IconProps) {
   return (
     <BaseIcon {...props}>

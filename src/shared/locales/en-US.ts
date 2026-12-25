@@ -1546,6 +1546,11 @@ export const enUS: Record<string, string> = {
   '已用': 'Used',
   '精简模式': 'Compact',
   '完整模式': 'Full',
+  '硬盘': 'Disk',
+  'CPU：{0}%': 'CPU: {0}%',
+  '内存：已用{0}%，缓存{1}%，可用{2}%': 'Memory: used {0}%, cached {1}%, available {2}%',
+  '内存：已用{0}%，可用{1}%': 'Memory: used {0}%, available {1}%',
+  '硬盘：已用{0}%': 'Disk: used {0}%',
   '切换为精简模式，仅采集 CPU、内存、磁盘和基础系统信息':
     'Switch to compact mode to collect only CPU, memory, disk, and basic system info',
   '切换为完整模式，采集全部性能指标':
