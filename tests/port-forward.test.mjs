@@ -178,6 +178,7 @@ test('port forward panel shows add button and per-rule switches without inline f
   const html = renderToStaticMarkup(
     React.createElement(PortForwardPanel, {
       hosts: [host],
+      folders: [],
       preferredHostIds: [],
       forwards: [
         {

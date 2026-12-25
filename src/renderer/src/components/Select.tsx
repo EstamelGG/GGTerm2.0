@@ -160,7 +160,7 @@ export function Select({
     if (restoreFocus) {
       requestAnimationFrame(() => {
         if (!document.hasFocus()) return
-        triggerRef.current?.focus()
+        triggerRef.current?.focus({ preventScroll: true })
       })
     }
   }, [])

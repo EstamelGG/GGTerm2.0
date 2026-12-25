@@ -182,7 +182,7 @@ export function BrowserCredentialsModal({
       open={open}
       onClose={onClose}
       ariaLabelledBy={titleId}
-      className="flex max-h-[min(700px,88dvh)] max-w-[560px] flex-col overflow-hidden"
+      className="flex max-h-[min(700px,88dvh)] max-w-[560px] flex-col overflow-clip"
     >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
           <div className="min-w-0">

@@ -1682,7 +1682,7 @@ export function RightDrawer({
             ref={drawerScrollRef}
             className={`drawer-tab-scroll relative z-10 h-full min-h-0 bg-[var(--bg-canvas)] ${
               activeTab?.kind === 'audit'
-                ? 'overflow-hidden'
+                ? 'overflow-clip'
                 : 'overflow-y-auto'
             } ${
               drawerTabAnimating &&
@@ -1932,6 +1932,7 @@ export function RightDrawer({
         {activeTab?.kind === 'port-forward' && (
           <PortForwardPanel
             hosts={allHosts}
+            folders={folders}
             preferredHostIds={portForwardPreferredHostIds}
             defaultHostId={defaultPortForwardHostId}
             forwards={portForwards}

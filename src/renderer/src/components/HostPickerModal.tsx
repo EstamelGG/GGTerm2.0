@@ -19,6 +19,7 @@ interface HostPickerModalProps {
   hosts: HostRecord[]
   folders: HostFolder[]
   initialSelectedHostIds: string[]
+  preferredHostIds?: readonly string[]
   title?: string
   selectionMode?: 'single' | 'multi'
   confirmLabel?: string
@@ -64,6 +65,7 @@ export function HostPickerModal({
   hosts,
   folders,
   initialSelectedHostIds,
+  preferredHostIds = [],
   title = translate("选择主机"),
   selectionMode = 'multi',
   confirmLabel = translate("确定"),
@@ -98,7 +100,7 @@ export function HostPickerModal({
     setQuery('')
     setTimeout(() => {
       if (!document.hasFocus()) return
-      searchRef.current?.focus()
+      searchRef.current?.focus({ preventScroll: true })
     }, 0)
   }, [open, initialSelectedHostIds])
 
@@ -130,9 +132,19 @@ export function HostPickerModal({
       scope !== 'all' && scope !== 'selected' && scope !== 'ungrouped'
         ? getDescendantIds(folders, scope)
         : null
+    const preferredRank = new Map(preferredHostIds.map((hostId, index) => [hostId, index]))
 
     return [...hosts]
-      .sort((a, b) => b.lastUsedAt - a.lastUsedAt)
+      .sort((a, b) => {
+        const aRank = preferredRank.get(a.id)
+        const bRank = preferredRank.get(b.id)
+        if (aRank !== undefined || bRank !== undefined) {
+          if (aRank === undefined) return 1
+          if (bRank === undefined) return -1
+          if (aRank !== bRank) return aRank - bRank
+        }
+        return b.lastUsedAt - a.lastUsedAt
+      })
       .filter((h) => {
         if (scope === 'selected' && !draftSet.has(h.id)) return false
         if (scope === 'ungrouped' && h.folderId !== null) return false
@@ -145,7 +157,7 @@ export function HostPickerModal({
           getFolderPath(folders, h.folderId).toLowerCase().includes(q)
         )
       })
-  }, [hosts, folders, scope, query, draftSet, language])
+  }, [hosts, folders, scope, query, draftSet, preferredHostIds, language])
 
   const allVisibleSelected =
     filteredHosts.length > 0 && filteredHosts.every((h) => draftSet.has(h.id))
@@ -288,7 +300,7 @@ export function HostPickerModal({
       onClose={onClose}
       dismissible={!hostEditorOpen}
       ariaLabelledBy="host-picker-title"
-      className="@container flex h-[min(580px,84dvh)] max-w-[760px] flex-col overflow-hidden"
+      className="@container flex h-[min(580px,84dvh)] max-w-[760px] flex-col overflow-clip"
     >
         {/* Header & Search */}
         <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-4 py-2.5">
@@ -341,7 +353,7 @@ export function HostPickerModal({
         </div>
 
         {/* Two-pane folder tree + host checklist */}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden @[520px]:flex-row">
+        <div className="flex min-h-0 flex-1 flex-col overflow-clip @[520px]:flex-row">
           <aside
             aria-label={translate("按文件夹筛选主机")}
             className="flex max-h-40 shrink-0 flex-col border-b border-[var(--border-panel)] bg-[var(--bg-sidebar)]/60 p-2.5 select-none @[520px]:max-h-none @[520px]:w-[228px] @[520px]:border-b-0 @[520px]:border-r"
@@ -400,7 +412,7 @@ export function HostPickerModal({
             </div>
           </aside>
 
-          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
             <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-3 text-[13px]">
               {isSingle ? (
                 <div className="inline-flex min-w-0 items-center gap-2 text-[var(--ink-secondary)]">
@@ -412,7 +424,7 @@ export function HostPickerModal({
                   </span>
                 </div>
               ) : (
-                <label className="inline-flex min-w-0 cursor-pointer items-center gap-2 text-[var(--ink-secondary)]">
+                <label className="relative inline-flex min-w-0 cursor-pointer items-center gap-2 text-[var(--ink-secondary)]">
                   <input
                     type="checkbox"
                     className="peer sr-only"
@@ -471,7 +483,7 @@ export function HostPickerModal({
                           return (
                             <label
                               key={host.id}
-                              className={`flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-hover)] ${
+                              className={`relative flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-hover)] ${
                                 checked ? 'bg-[var(--bg-active)]' : ''
                               }`}
                             >

@@ -279,7 +279,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
       ariaLabelledBy={titleId}
       ariaDescribedBy={subtitleId}
       ariaBusy={encryptedBusy !== null}
-      className="flex max-h-[calc(100vh_-_2rem)] max-w-[560px] flex-col overflow-hidden"
+      className="flex max-h-[calc(100vh_-_2rem)] max-w-[560px] flex-col overflow-clip"
       panelProps={{
         onDragEnter: handleDragEnter,
         onDragOver: handleDragOver,

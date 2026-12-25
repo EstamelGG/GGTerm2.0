@@ -1507,7 +1507,7 @@ export function BrowserPane({
             ref={libraryPanelRef}
             role="dialog"
             aria-label={translate("浏览器历史、收藏与下载")}
-            className="absolute right-2 top-[40px] z-40 flex flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
+            className="absolute right-2 top-[40px] z-40 flex flex-col overflow-clip rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
             style={{
               width: 'min(360px, calc(100% - 16px))',
               maxHeight: 'min(460px, calc(100% - 52px))',
@@ -1789,7 +1789,7 @@ export function BrowserPane({
         <div
           role="listbox"
           aria-label={translate("填入已保存的网站账号")}
-          className="absolute z-[38] flex flex-col overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
+          className="absolute z-[38] flex flex-col overflow-clip rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-primary)]"
           style={{
             left: autofillPlacement.left,
             top: autofillPlacement.top,

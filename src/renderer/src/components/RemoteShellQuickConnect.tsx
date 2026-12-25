@@ -245,6 +245,7 @@ export function RemoteShellQuickConnect({
         hosts={hosts}
         folders={folders}
         initialSelectedHostIds={[]}
+        preferredHostIds={preferredHostIds}
         title={translate("选择要连接的主机")}
         selectionMode="single"
         confirmLabel={translate("连接")}

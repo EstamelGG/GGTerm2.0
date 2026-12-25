@@ -385,7 +385,7 @@
     color: var(--ink-primary);
     font-family: var(--font-family-ui);
     -webkit-font-smoothing: antialiased;
-    overflow: hidden;
+    overflow: clip;
   }
 
   :root[data-glass='true'],

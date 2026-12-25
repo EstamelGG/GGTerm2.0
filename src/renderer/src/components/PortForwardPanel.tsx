@@ -9,7 +9,7 @@ import {
   describePortForwardDirection,
   describePortForwardEndpoint
 } from '@shared/port-forward'
-import type { HostRecord, PortForwardRecord } from '@shared/types'
+import type { HostFolder, HostRecord, PortForwardRecord } from '@shared/types'
 import {
   ActivityRingIcon,
   AlertCircleIcon,
@@ -22,6 +22,7 @@ import { PortForwardCreateModal } from './PortForwardCreateModal'
 
 interface PortForwardPanelProps {
   hosts: HostRecord[]
+  folders: HostFolder[]
   preferredHostIds: readonly string[]
   defaultHostId?: string | null
   forwards: PortForwardRecord[]
@@ -85,6 +86,7 @@ function statusLabel(status: PortForwardRecord['status']): string {
 
 export function PortForwardPanel({
   hosts,
+  folders,
   preferredHostIds,
   defaultHostId = null,
   forwards,
@@ -329,6 +331,7 @@ export function PortForwardPanel({
       <PortForwardCreateModal
         open={createOpen}
         hosts={hosts}
+        folders={folders}
         preferredHostIds={preferredHostIds}
         defaultHostId={defaultHostId}
         onClose={() => setCreateOpen(false)}

@@ -1571,7 +1571,7 @@ export function ExtensionsSettings({
           onClose={closeSkillEditor}
           ariaLabelledBy="skill-editor-title"
           overlayClassName="backdrop-blur-[2px]"
-          className="flex max-h-[min(88vh,760px)] max-w-[760px] flex-col overflow-hidden"
+          className="flex max-h-[min(88vh,760px)] max-w-[760px] flex-col overflow-clip"
         >
               <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-hairline)] px-5 py-4">
                 <div className="min-w-0">

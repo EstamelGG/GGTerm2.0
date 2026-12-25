@@ -2289,7 +2289,7 @@ export function CenterStage({
               role="listbox"
               aria-label={translate("斜杠指令")}
               onMouseDown={(e) => e.preventDefault()}
-              className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+              className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-clip rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
               style={{ boxShadow: 'var(--shadow-popover)' }}
             >
               <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
@@ -2355,7 +2355,7 @@ export function CenterStage({
               role="listbox"
               aria-label={translate("@ 引用主机、目录或文件")}
               onMouseDown={(e) => e.preventDefault()}
-              className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
+              className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-clip rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
               style={{ boxShadow: 'var(--shadow-popover)' }}
             >
               <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">

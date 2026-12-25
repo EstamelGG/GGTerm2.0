@@ -381,7 +381,7 @@ export class McpGatewayServer {
   }
 
   private createMcpServer(): McpServer {
-    const server = new McpServer({ name: 'ggterm', version: '2.0.2' })
+    const server = new McpServer({ name: 'ggterm', version: '2.0.3' })
     const db = this.db
     const sshManager = this.sshManager
 

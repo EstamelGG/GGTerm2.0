@@ -359,7 +359,7 @@ export function ScheduledTasksView({
           }}
           ariaLabelledBy="scheduled-task-dialog-title"
           overlayClassName="backdrop-blur-[1px]"
-          className="flex max-h-[min(820px,88dvh)] max-w-[860px] flex-col overflow-hidden"
+          className="flex max-h-[min(820px,88dvh)] max-w-[860px] flex-col overflow-clip"
         >
             <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-5 py-3.5">
               <div className="min-w-0">

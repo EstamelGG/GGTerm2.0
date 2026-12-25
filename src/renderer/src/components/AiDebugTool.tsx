@@ -533,7 +533,7 @@ export function AiDebugTool({
         open={open}
         onClose={() => setOpen(false)}
         ariaLabel={translate("AI 调试")}
-        className="@container flex h-[min(760px,88dvh)] max-w-[1040px] flex-col overflow-hidden"
+        className="@container flex h-[min(760px,88dvh)] max-w-[1040px] flex-col overflow-clip"
         panelProps={{ id: dialogId }}
       >
               <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">

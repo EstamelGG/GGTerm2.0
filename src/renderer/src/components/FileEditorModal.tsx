@@ -229,7 +229,7 @@ export function FileEditorModal({
         onClose={requestClose}
         ariaLabel={translate("{0}文件查看器：{1}", { 0: isRemote ? translate("远程") : translate("本地"), 1: fileName })}
         overlayClassName="backdrop-blur-[2px]"
-        className="@container flex h-[min(86vh,820px)] max-w-[1080px] flex-col overflow-hidden"
+        className="@container flex h-[min(86vh,820px)] max-w-[1080px] flex-col overflow-clip"
       >
           <div className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
             <div className="flex min-w-0 items-center gap-2.5">

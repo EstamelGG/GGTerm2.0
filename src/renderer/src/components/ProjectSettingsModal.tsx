@@ -421,7 +421,7 @@ export function ProjectSettingsModal({
           onClose()
         }}
         ariaLabelledBy="project-settings-title"
-        className="@container flex h-[min(580px,86dvh)] max-w-[600px] flex-col overflow-hidden"
+        className="@container flex h-[min(580px,86dvh)] max-w-[600px] flex-col overflow-clip"
       >
         <div className="flex shrink-0 items-center justify-between px-5 pb-3 pt-4">
           <h2
@@ -1013,7 +1013,7 @@ export function ProjectSettingsModal({
           open
           onClose={cancelCustomCommandEdit}
           ariaLabelledBy="project-command-dialog-title"
-          className="@container flex max-h-[min(600px,88dvh)] max-w-[520px] flex-col overflow-hidden"
+          className="@container flex max-h-[min(600px,88dvh)] max-w-[520px] flex-col overflow-clip"
         >
               <div className="flex shrink-0 items-center justify-between px-5 pb-3 pt-4">
                 <h2

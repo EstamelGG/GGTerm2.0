@@ -1483,7 +1483,7 @@ export function HostEditorModal({
         noValidate
         panelRef={formRef}
         ariaLabelledBy="host-editor-title"
-        className="flex max-h-[88dvh] max-w-[660px] flex-col overflow-hidden"
+        className="flex max-h-[88dvh] max-w-[660px] flex-col overflow-clip"
       >
         {view === 'basic' ? (
           <>

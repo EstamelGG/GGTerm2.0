@@ -622,7 +622,7 @@ export function BrowserPasswordManagerSettings({
         onClose={closeDialog}
         closeOnEscape={!inlineEditingId}
         ariaLabelledBy={dialogTitleId}
-        className="relative flex max-h-[min(720px,88dvh)] max-w-[640px] flex-col overflow-hidden"
+        className="relative flex max-h-[min(720px,88dvh)] max-w-[640px] flex-col overflow-clip"
       >
               {dialog?.kind === 'create' ? (
                 <>

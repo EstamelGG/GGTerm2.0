@@ -1,5 +1,5 @@
 import { translate } from '@shared/i18n'
-import { useEffect, useId, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useId, useState, type FormEvent } from 'react'
 import type { CreatePortForwardInput, PortForwardCreateResult } from '@shared/ipc'
 import { getDefaultHostAddress } from '@shared/host-utils'
 import {
@@ -7,14 +7,21 @@ import {
   formatPortForwardEndpoint,
   normalizePortForwardInput
 } from '@shared/port-forward'
-import type { HostRecord, PortForwardDirection } from '@shared/types'
-import { ActivityRingIcon, CloseIcon, PortForwardIcon } from './Icons'
+import type { HostFolder, HostRecord, PortForwardDirection } from '@shared/types'
+import {
+  ActivityRingIcon,
+  ChevronDownIcon,
+  CloseIcon,
+  HostNodeIcon,
+  PortForwardIcon
+} from './Icons'
+import { HostPickerModal } from './HostPickerModal'
 import { Modal } from './Modal'
-import { Select } from './Select'
 
 interface PortForwardCreateModalProps {
   open: boolean
   hosts: HostRecord[]
+  folders: HostFolder[]
   preferredHostIds: readonly string[]
   defaultHostId?: string | null
   onClose: () => void
@@ -67,12 +74,14 @@ function RequiredMark() {
 export function PortForwardCreateModal({
   open,
   hosts,
+  folders,
   preferredHostIds,
   defaultHostId = null,
   onClose,
   onCreate
 }: PortForwardCreateModalProps) {
   const [hostId, setHostId] = useState('')
+  const [hostPickerOpen, setHostPickerOpen] = useState(false)
   const [direction, setDirection] = useState<PortForwardDirection>('local')
   const [bindAddress, setBindAddress] = useState(DEFAULT_PORT_FORWARD_BIND_ADDRESS)
   const [bindPort, setBindPort] = useState('')
@@ -86,7 +95,10 @@ export function PortForwardCreateModal({
   const targetHostId = useId()
 
   useEffect(() => {
-    if (!open) return
+    if (!open) {
+      setHostPickerOpen(false)
+      return
+    }
     const availableIds = new Set(hosts.map((host) => host.id))
     const initialHostId =
       defaultHostId && availableIds.has(defaultHostId)
@@ -102,27 +114,8 @@ export function PortForwardCreateModal({
     setTargetPort('')
     setSubmitting(false)
     setFormError(null)
+    setHostPickerOpen(false)
   }, [open])
-
-  const hostOptions = useMemo(() => {
-    const preferred = new Set(preferredHostIds)
-    return [...hosts]
-      .sort((left, right) => {
-        const leftRank = preferred.has(left.id) ? 0 : 1
-        const rightRank = preferred.has(right.id) ? 0 : 1
-        if (leftRank !== rightRank) return leftRank - rightRank
-        return left.alias.localeCompare(right.alias, 'zh-CN')
-      })
-      .map((host) => {
-        const address = getDefaultHostAddress(host)
-        return {
-          value: host.id,
-          label: host.alias,
-          triggerLabel: host.alias,
-          sublabel: `${address.hostname}:${address.port}`
-        }
-      })
-  }, [hosts, preferredHostIds])
 
   const selectedHostId = hosts.some((host) => host.id === hostId)
     ? hostId
@@ -130,6 +123,7 @@ export function PortForwardCreateModal({
       ? hosts[0]!.id
       : ''
   const selectedHost = hosts.find((host) => host.id === selectedHostId) ?? null
+  const selectedHostAddress = selectedHost ? getDefaultHostAddress(selectedHost) : null
   const bindAddressMissing = !bindAddress.trim()
   const bindPortInvalid = !isValidPortText(bindPort)
   const targetHostMissing = !targetHost.trim()
@@ -189,14 +183,18 @@ export function PortForwardCreateModal({
   }
 
   return (
-    <Modal
-      open={open}
-      onClose={() => {
-        if (!submitting) onClose()
-      }}
-      ariaLabelledBy={titleId}
-      className="flex max-h-[min(680px,90dvh)] max-w-[520px] flex-col overflow-hidden"
-    >
+    <>
+      <Modal
+        open={open}
+        onClose={() => {
+          if (!submitting) {
+            setHostPickerOpen(false)
+            onClose()
+          }
+        }}
+        ariaLabelledBy={titleId}
+        className="@container flex max-h-[min(680px,90dvh)] max-w-[520px] flex-col overflow-clip"
+      >
         <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
           <div className="flex min-w-0 items-center gap-2.5">
             <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
@@ -229,21 +227,41 @@ export function PortForwardCreateModal({
                 className="mb-1.5 block text-[11.5px] font-medium text-[var(--ink-secondary)]"
               >{translate("SSH 主机")}<RequiredMark />
               </label>
-              <Select
+              <button
+                type="button"
                 id={hostFieldId}
-                ariaLabel={translate("选择端口转发主机")}
-                value={selectedHostId}
-                options={hostOptions}
-                placeholder={translate("选择主机")}
-                onChange={setHostId}
-                size="sm"
-                variant="elevated"
-                className="w-full"
-                minMenuWidth={260}
-                menuLayout="stacked"
-                ariaRequired
-                invalid={!selectedHost}
-              />
+                aria-label={translate("选择端口转发主机")}
+                aria-haspopup="dialog"
+                aria-required="true"
+                aria-invalid={!selectedHost || undefined}
+                onClick={() => setHostPickerOpen(true)}
+                className={`${FIELD_CLASS} flex items-center justify-between gap-2 text-left ${
+                  !selectedHost ? 'field-invalid' : ''
+                }`}
+              >
+                <span className="flex min-w-0 flex-1 items-center gap-2">
+                  <HostNodeIcon
+                    size={13}
+                    className="shrink-0 text-[var(--ink-secondary)]"
+                  />
+                  <span
+                    className={`min-w-0 flex-1 truncate ${
+                      selectedHost ? '' : 'text-[var(--ink-secondary)]'
+                    }`}
+                  >
+                    {selectedHost?.alias ?? translate("选择主机")}
+                  </span>
+                </span>
+                {selectedHostAddress && (
+                  <span className="hidden max-w-[45%] shrink-0 truncate font-mono text-[11.5px] text-[var(--ink-secondary)] @[400px]:block">
+                    {selectedHostAddress.hostname}:{selectedHostAddress.port}
+                  </span>
+                )}
+                <ChevronDownIcon
+                  size={12}
+                  className="shrink-0 text-[var(--ink-secondary)]"
+                />
+              </button>
             </div>
 
             <div>
@@ -388,6 +406,21 @@ export function PortForwardCreateModal({
             </button>
           </div>
         </form>
-    </Modal>
+      </Modal>
+
+      <HostPickerModal
+        open={open && hostPickerOpen}
+        hosts={hosts}
+        folders={folders}
+        initialSelectedHostIds={selectedHostId ? [selectedHostId] : []}
+        preferredHostIds={preferredHostIds}
+        selectionMode="single"
+        onClose={() => setHostPickerOpen(false)}
+        onConfirm={(hostIds) => {
+          setHostId(hostIds[0] ?? '')
+          setHostPickerOpen(false)
+        }}
+      />
+    </>
   )
 }

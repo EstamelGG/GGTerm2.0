@@ -38,22 +38,16 @@ export function Collapse({
     }
   }, [open])
 
-  useEffect(() => {
-    const el = containerRef.current
-    if (el) {
-      el.inert = !open
-    }
-  }, [open])
-
   const innerOverflow = allowOverflowWhenOpen && open && settledOpen
     ? 'overflow-visible'
-    : 'overflow-hidden'
+    : 'overflow-clip'
   const motionStyle = { transitionDuration: `${durationMs}ms` }
 
   return (
     <div
       ref={containerRef}
       aria-hidden={!open}
+      inert={!open}
       onTransitionEnd={(e) => {
         if (e.target === e.currentTarget && e.propertyName === 'grid-template-rows') {
           if (open) {
