@@ -181,7 +181,7 @@ function applyDrawerTabOpen(
   }
 
   const activeIsNewTab = prev.tabs.find((tab) => tab.id === prev.activeTabId)?.kind === 'new-tab'
-  if (activeIsNewTab) {
+  if (activeIsNewTab && !options?.background) {
     const nextId = createId()
     return {
       activeTabId: nextId,
@@ -335,10 +335,10 @@ export function useDrawerTabs({ activeNav, sessionKey }: UseDrawerTabsOptions) {
   const openAgentBrowserTab = useCallback(
     (
       targetSessionKey: string,
-      options: { url: string; title?: string },
+      options: { tabId: string; url: string; title?: string },
       behavior?: { reveal?: boolean }
     ): string => {
-      const nextId = createTabId('browser')
+      const nextId = options.tabId
       if (behavior?.reveal && targetSessionKey === sessionKey) {
         openTabInStack('session', 'browser', {
           tabId: nextId,

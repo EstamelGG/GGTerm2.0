@@ -36,6 +36,7 @@ const config = defineConfig({
       rollupOptions: {
         input: {
           index: resolve('src/preload/index.ts'),
+          'browser-dialog': resolve('src/preload/browser-dialog.ts'),
           'webview-guard': resolve('src/preload/webview-guard.ts')
         },
         output: {

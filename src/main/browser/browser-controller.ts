@@ -24,7 +24,6 @@ import {
   type AgentCursorRect,
   type AgentCursorUpdate
 } from './virtual-cursor'
-import { isAllowedBrowserPopupUrl } from './browser-popup-policy'
 import {
   assignMissingAccessibilityRefs,
   buildAccessibilitySnapshot,
@@ -812,8 +811,22 @@ export class BrowserController {
     return false
   }
 
-  hasPendingAgentOpen(): boolean {
-    return this.pendingOpen !== null || this.pendingAgentControls.length > 0
+  // A hidden guest and the visible page share a host window. Only the page the
+  // user is interacting with may create a native popup, picker or save sheet.
+  interactiveWindow(contents: WebContents): BrowserWindow | null {
+    if (!contents || contents.isDestroyed() || !contents.isFocused()) return null
+    let win: BrowserWindow | null
+    if (contents.getType() === 'webview') {
+      const active = this.activeTabId ? this.views.get(this.activeTabId) : undefined
+      if (active?.webContentsId !== contents.id || this.agentControlByTab.has(active.tabId)) {
+        return null
+      }
+      win = this.getWindow()
+    } else {
+      win = BrowserWindow.fromWebContents(contents)
+    }
+    return win && !win.isDestroyed() && win.isVisible() && !win.isMinimized() && win.isFocused()
+      ? win : null
   }
 
   releaseAgentControlForTab(tabId: string): boolean {
@@ -915,14 +928,13 @@ export class BrowserController {
       if (agentControl) this.broadcastAgentControl(input.tabId, agentControl)
       return { ok: true, ...(agentControl ? { agentControl } : {}) }
     }
-    this.attachWindowOpenHandler(contents)
     try {
       contents.setBackgroundThrottling(false)
     } catch {
       // Background throttling preferences may be unavailable on older Electron builds.
     }
     const pending = this.pendingOpen
-    if (pending) {
+    if (pending && pending.requestId === input.tabId) {
       this.pendingOpen = null
       clearTimeout(pending.timer)
       if (pending.ownerKey) {
@@ -957,51 +969,6 @@ export class BrowserController {
     if (this.views.has(tabId)) this.activeTabId = tabId
   }
 
-  private attachWindowOpenHandler(contents: WebContents): void {
-    try {
-      contents.setWindowOpenHandler(({ url }) => {
-        if (!isAllowedBrowserPopupUrl(url)) {
-          return { action: 'deny' }
-        }
-        const ownerWindow = BrowserWindow.fromWebContents(contents)
-        const parentWindow =
-          ownerWindow && !ownerWindow.isDestroyed() ? ownerWindow : this.getWindow()
-        return {
-          action: 'allow',
-          overrideBrowserWindowOptions: {
-            ...(parentWindow && !parentWindow.isDestroyed() ? { parent: parentWindow } : {}),
-            width: 540,
-            height: 760,
-            minWidth: 360,
-            minHeight: 420,
-            show: true,
-            autoHideMenuBar: true,
-            backgroundColor: '#ffffff',
-            webPreferences: {
-              contextIsolation: true,
-              nodeIntegration: false,
-              sandbox: true,
-              webSecurity: true
-            }
-          }
-        }
-      })
-      contents.on('did-create-window', (window) => {
-        this.configurePopupWindow(window)
-      })
-    } catch {
-      // Guest webContents may already be attached or destroyed.
-    }
-  }
-
-  private configurePopupWindow(window: BrowserWindow): void {
-    const contents = window.webContents
-    this.attachWindowOpenHandler(contents)
-    contents.on('will-navigate', (event, url) => {
-      if (!isAllowedBrowserPopupUrl(url)) event.preventDefault()
-    })
-  }
-
   private getActiveWebContents(): WebContents | null {
     const activeTabId = this.getActiveTabId()
     return activeTabId ? this.getContentsForTab(activeTabId) : null
@@ -1019,7 +986,9 @@ export class BrowserController {
     const sessionKey = ownerKey ? sessionKeyFromBrowserOwnerKey(ownerKey) : null
 
     return new Promise<{ tabId: string; contents: WebContents }>((resolve, reject) => {
-      const requestId = randomUUID().slice(0, 8)
+      // The renderer uses this exact ID for registration. Concurrent manual
+      // tabs must never consume an Agent request or inherit its lock.
+      const requestId = `tab-${randomUUID()}-browser`
       const timer = setTimeout(() => {
         if (this.pendingOpen?.requestId === requestId) {
           this.pendingOpen = null
@@ -1039,7 +1008,7 @@ export class BrowserController {
         requestId,
         url,
         ...(sessionKey ? { sessionKey } : {}),
-        ...(reveal ? { reveal: true } : {})
+        ...(reveal && win.isFocused() ? { reveal: true } : {})
       })
     })
   }
@@ -1050,7 +1019,7 @@ export class BrowserController {
     highlight = true
   ): void {
     const win = this.getWindow()
-    if (!win || win.isDestroyed()) return
+    if (!win || win.isDestroyed() || !win.isFocused()) return
     const sessionKey = ownerKey ? sessionKeyFromBrowserOwnerKey(ownerKey) : null
     win.webContents.send(IPC_CHANNELS.BROWSER_REVEAL_REQUEST, {
       tabId,

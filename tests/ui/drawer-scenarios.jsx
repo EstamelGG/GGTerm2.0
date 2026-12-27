@@ -4,6 +4,7 @@ import '@renderer/styles/app.css'
 import { translate, setLanguage } from '@shared/i18n'
 import { createHostRecord } from '@shared/records'
 import { RightDrawer } from '@renderer/components/RightDrawer'
+import { useDrawerTabs } from '@renderer/hooks/useDrawerTabs'
 import { LocalFileActionsProvider } from '@renderer/components/LocalFileActions'
 import { inViewport, viewportWidth } from './viewport'
 
@@ -293,6 +294,30 @@ async function readonlyTerminal(previewOnly = false) {
   assert(all('.terminal-tab-strip [role=tab]').length === 1, 'close readonly terminal')
 }
 
+function agentBrowserTabs() {
+  let drawer
+  function Fixture() {
+    drawer = useDrawerTabs({ activeNav: 'chat', sessionKey: 'one' })
+    return <input id="draft" />
+  }
+  flushSync(() => root.render(<Fixture />))
+  const draft = get('#draft')
+  draft.focus()
+  const initial = drawer.activeTabId
+  const open = (tabId, reveal) => flushSync(() => drawer.openAgentBrowserTab(
+    'one', { tabId, url: 'https://example.invalid/' }, { reveal }
+  ))
+  open('background', false)
+  assert(!drawer.drawerOpen && drawer.activeTabId === initial && drawer.hasUnseenTab,
+    'a background tab must leave the launcher selected')
+  assert(drawer.allBrowserTabs[0].tab.id === 'background', 'register using the request ID')
+  open('visible', true)
+  assert(drawer.drawerOpen && drawer.activeTabId === 'visible', 'explicit foreground reveal')
+  open('another', false)
+  assert(drawer.activeTabId === 'visible' && document.activeElement === draft,
+    'new background page must not change the selected tab or keyboard focus')
+}
+
 await inViewport(async () => {
   html.dataset.reduceMotion = 'true'
   html.dataset.theme = viewportWidth < 400 ? 'dark' : 'light'
@@ -302,6 +327,7 @@ await inViewport(async () => {
   if (preview === 'menu') return readonlyTerminal(true)
   if (preview === 'forward') return portForward()
   if (preview) return show(preview)
+  agentBrowserTabs()
   for (const language of ['en-US', 'zh-CN']) {
     html.lang = language
     setLanguage(language)

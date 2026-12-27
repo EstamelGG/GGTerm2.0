@@ -278,7 +278,7 @@ export function ChatMessageView({
     const isCopied = copiedId === msg.id
     return (
       <div
-        className={`history-item group flex flex-col items-end gap-1.5 pb-4 @[480px]:pb-5 ${
+        className={`history-item flex flex-col items-end gap-1.5 pb-4 @[480px]:pb-5 ${
           entering ? 'user-message-enter' : ''
         }`}
       >
@@ -300,9 +300,7 @@ export function ChatMessageView({
                       ? translate("编辑并重新发送")
                       : translate("当前不可编辑")
                 }
-                className={isEditingThisMessage
-                  ? 'text-[var(--accent-link)]'
-                  : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}
+                className={`message-action ${isEditingThisMessage ? 'text-[var(--accent-link)]' : ''}`}
               >
                 <EditPencilIcon size={11} />
               </IconButton>
@@ -312,9 +310,7 @@ export function ChatMessageView({
                 onClick={() => handleCopyCommand(msg.id, text)}
                 aria-label={isCopied ? translate("已复制消息") : translate("复制消息")}
                 title={isCopied ? translate("已复制") : translate("复制")}
-                className={isCopied
-                  ? 'text-[var(--accent-link)]'
-                  : 'opacity-0 group-hover:opacity-100 focus-visible:opacity-100'}
+                className={`message-action ${isCopied ? 'text-[var(--accent-link)]' : ''}`}
               >
                 {isCopied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
               </IconButton>
@@ -342,7 +338,7 @@ export function ChatMessageView({
     : null
   return (
     <article
-      className="history-item group min-w-0 select-text space-y-3 pb-4 @[480px]:pb-5"
+      className="history-item min-w-0 select-text space-y-3 pb-4 @[480px]:pb-5"
     >
       <TaskActivity
         message={msg}
@@ -421,9 +417,7 @@ export function ChatMessageView({
               onClick={() => handleCopyCommand(msg.id, assistantText)}
               aria-label={isAssistantCopied ? translate("已复制回复") : translate("复制回复")}
               title={isAssistantCopied ? translate("已复制") : translate("复制回复")}
-              className={isAssistantCopied
-                ? 'text-[var(--accent-link)]'
-                : 'opacity-60 group-hover:opacity-100 focus-visible:opacity-100'}
+              className={`message-action ${isAssistantCopied ? 'text-[var(--accent-link)]' : ''}`}
             >
               {isAssistantCopied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
               <span>{isAssistantCopied ? translate("已复制") : translate("复制")}</span>

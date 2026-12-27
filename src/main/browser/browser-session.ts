@@ -2,7 +2,7 @@ import { translate } from '@shared/i18n'
 import { randomUUID } from 'node:crypto'
 import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
-import { app, session } from 'electron'
+import { app, session, type BrowserWindow, type WebContents } from 'electron'
 import { BROWSER_SESSION_PARTITION } from '@shared/browser-url'
 import type { BrowserDownloadEntry, BrowserDownloadState } from '@shared/ipc'
 import { configureBrowserWebAuthn } from './browser-webauthn'
@@ -98,24 +98,26 @@ export class BrowserDownloadTracker {
   }
 }
 
-export function configureBrowserSession(options?: {
+export function configureBrowserSession(options: {
+  dialogPreload: string
+  interactiveWindow: (contents: WebContents) => BrowserWindow | null
   shouldTrustCertificateHost?: (hostname: string) => boolean
 }): BrowserDownloadTracker {
   const tracker = new BrowserDownloadTracker()
   const browserSession = session.fromPartition(BROWSER_SESSION_PARTITION)
-  configureBrowserWebAuthn(browserSession)
-  if (options?.shouldTrustCertificateHost) {
+  browserSession.registerPreloadScript({
+    type: 'frame',
+    filePath: options.dialogPreload
+  })
+  configureBrowserWebAuthn(browserSession, options.interactiveWindow)
+  if (options.shouldTrustCertificateHost) {
     browserSession.setCertificateVerifyProc((request, callback) => {
       if (options.shouldTrustCertificateHost?.(request.hostname)) callback(0)
       else callback(-3)
     })
   }
-  browserSession.on('will-download', (_event, item) => {
+  browserSession.on('will-download', (event, item, contents) => {
     const suggestedFilename = path.basename(item.getFilename()) || 'download'
-    item.setSaveDialogOptions({
-      title: translate("保存文件"),
-      defaultPath: path.join(app.getPath('downloads'), suggestedFilename)
-    })
 
     const id = randomUUID()
     const createdAt = Date.now()
@@ -164,6 +166,17 @@ export function configureBrowserSession(options?: {
       }
     }
 
+    if (!options.interactiveWindow(contents)) {
+      // A background action cannot choose a path or silently write a file.
+      const cancelled = buildEntry('cancelled')
+      event.preventDefault()
+      tracker.upsert(cancelled, { persist: true })
+      return
+    }
+    item.setSaveDialogOptions({
+      title: translate("保存文件"),
+      defaultPath: path.join(app.getPath('downloads'), suggestedFilename)
+    })
     tracker.upsert(buildEntry('progressing'), { persist: true })
 
     item.on('updated', (_updateEvent, state) => {

@@ -32,4 +32,7 @@ jobs:
         if: runner.os == 'macOS'
         run: pnpm test:ui
       - run: pnpm build
+      - name: Check background browser windows in Electron
+        if: runner.os == 'macOS'
+        run: node tests/check-browser-focus.mjs
       - run: node tests/check-query-worker.mjs

@@ -126,9 +126,24 @@ function visible(node, label) {
 }
 
 async function messageActions() {
+  const hiddenAction = label => {
+    const node = button(label)
+    assert(node && getComputedStyle(node).opacity === '0' &&
+      getComputedStyle(node).pointerEvents === 'none', 'idle message action ' + label)
+  }
+  await show('messages', { isSending: true })
+  assert(button('编辑上一条消息').disabled, 'editing disabled while sending')
+  hiddenAction('编辑上一条消息')
   await show('messages')
   const composer = get('#composer-input')
   const pre = get('pre')
+  for (const label of ['编辑上一条消息', '复制消息', '复制回复']) {
+    hiddenAction(label)
+    const node = button(label)
+    node.focus()
+    assert(node.matches(':focus-visible') && getComputedStyle(node).opacity === '1', 'keyboard access ' + label)
+    composer.focus()
+  }
   assert(get('article h1')?.textContent === 'Disk usage' && get('article h2'), 'markdown heading levels')
   assert(pre?.scrollWidth > pre?.clientWidth && pre.tabIndex === 0, 'long code scrolls within a focusable block')
   if (!narrow) {
@@ -153,7 +168,11 @@ async function messageActions() {
   await expectCopy('复制失败', code)
   await expectCopy('复制表格', 'Host\tUsage\tLast check\nGateway\t53%\t11:30')
   await expectCopy('复制消息', question)
+  composer.focus()
+  hiddenAction('已复制消息')
   await expectCopy('复制回复', sample)
+  composer.focus()
+  hiddenAction('已复制回复')
   denyCopy = true
   click(button('复制消息'))
   await pause()
@@ -163,6 +182,7 @@ async function messageActions() {
   input(composer, 'saved draft')
   click(button('编辑上一条消息'))
   assert(composer.value === question, 'restore last question')
+  hiddenAction('正在编辑上一条消息')
   click(button('取消编辑'))
   assert(composer.value === 'saved draft', 'restore prior draft')
   click(button('编辑上一条消息'))

@@ -1,6 +1,14 @@
 import { translate } from '@shared/i18n'
 import { execFileSync } from 'node:child_process'
-import { BrowserWindow, app, dialog, type Session } from 'electron'
+import {
+  app,
+  dialog,
+  webContents,
+  type BrowserWindow,
+  type Session,
+  type WebContents,
+  type WebFrameMain
+} from 'electron'
 import {
   formatWebAuthnAccountLabel,
   resolveMacWebAuthnKeychainGroup
@@ -75,7 +83,8 @@ function macAppHasBrowserPasskeyEntitlement(): boolean {
 }
 
 async function chooseWebAuthnAccount(
-  details: WebAuthnAccountDetails
+  details: WebAuthnAccountDetails,
+  parentWindow: BrowserWindow
 ): Promise<string | null> {
   const accounts = details.accounts.filter(
     (account) => typeof account.credentialId === 'string' && account.credentialId.length > 0
@@ -83,10 +92,6 @@ async function chooseWebAuthnAccount(
   if (accounts.length === 0) return null
   if (accounts.length === 1) return accounts[0]!.credentialId
 
-  const parentWindow =
-    BrowserWindow.getFocusedWindow() ??
-    BrowserWindow.getAllWindows().find((window) => !window.isDestroyed()) ??
-    null
   const options = {
     type: 'question' as const,
     title: translate("选择通行密钥"),
@@ -97,13 +102,14 @@ async function chooseWebAuthnAccount(
     cancelId: accounts.length,
     noLink: true
   }
-  const result = parentWindow
-    ? await dialog.showMessageBox(parentWindow, options)
-    : await dialog.showMessageBox(options)
+  const result = await dialog.showMessageBox(parentWindow, options)
   return accounts[result.response]?.credentialId ?? null
 }
 
-export function configureBrowserWebAuthn(browserSession: Session): void {
+export function configureBrowserWebAuthn(
+  browserSession: Session,
+  interactiveWindow: (contents: WebContents) => BrowserWindow | null
+): void {
   if (process.platform !== 'darwin') return
 
   const platformPasskeys = macAppHasBrowserPasskeyEntitlement()
@@ -127,8 +133,14 @@ export function configureBrowserWebAuthn(browserSession: Session): void {
     }
   }
 
+  const windowForFrame = (frame: WebFrameMain | null) => {
+    const contents = frame && webContents.fromFrame(frame)
+    return contents && interactiveWindow(contents)
+  }
   browserSession.on('select-webauthn-account', (_event, details, callback) => {
-    void chooseWebAuthnAccount(details).then(
+    const parent = windowForFrame(details.frame)
+    if (!parent) return callback(null)
+    void chooseWebAuthnAccount(details, parent).then(
       (credentialId) => callback(credentialId),
       () => callback(null)
     )
@@ -136,6 +148,7 @@ export function configureBrowserWebAuthn(browserSession: Session): void {
 
   if (platformPasskeys) {
     browserSession.on('select-webauthn-authenticator', (event, callback) => {
+      if (!windowForFrame(event.frame)) return callback(null)
       callback(
         event.authenticators.includes('platformPasskeys')
           ? 'platformPasskeys'

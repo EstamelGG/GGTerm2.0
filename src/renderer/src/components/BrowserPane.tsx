@@ -237,7 +237,6 @@ export function BrowserPane({
   const libraryButtonRef = useRef<HTMLButtonElement>(null)
   const libraryPanelRef = useRef<HTMLDivElement>(null)
   const credentialRequestSeqRef = useRef(0)
-  const credentialDialogOpenRef = useRef(false)
   const credentialsRef = useRef<BrowserCredential[]>([])
   const suppressAutofillUntilRef = useRef(0)
   const activeOriginRef = useRef<string | null>(null)
@@ -262,7 +261,6 @@ export function BrowserPane({
   onAgentControlSyncRef.current = onAgentControlSync
   isActiveRef.current = isActive
   sessionKeyRef.current = sessionKey
-  credentialDialogOpenRef.current = credentialDialogOpen
   credentialsRef.current = credentials
   const agentLocked = agentControlled || agentControl !== null
   agentLockedRef.current = agentLocked
@@ -359,24 +357,7 @@ export function BrowserPane({
     })
   }, [bridge, isElectronRuntime, sessionKey, tabId])
 
-  useEffect(() => {
-    const syncWebviewInert = () => {
-      const webview = webviewRef.current
-      if (!webview) return
-      const shouldBlockFocus =
-        credentialDialogOpen || shouldRelinquishBrowserViewFocus(isActive, agentLocked)
-      webview.inert = shouldBlockFocus
-      if (shouldBlockFocus) {
-        try {
-          webview.blur()
-        } catch {
-          // Ignore focus errors while the guest is attaching or detaching.
-        }
-      }
-    }
-    syncWebviewInert()
-  }, [agentLocked, credentialDialogOpen, isActive])
-
+  const webviewInert = credentialDialogOpen || shouldRelinquishBrowserViewFocus(isActive, agentLocked)
   useEffect(() => {
     if (!isElectronRuntime || !isActive || !registeredRef.current) return
     bridge.activateBrowserView(tabId)
@@ -407,25 +388,10 @@ export function BrowserPane({
     const initialUrl = normalizeBrowserUrl(desiredUrlRef.current) ?? desiredUrlRef.current
     if (!initialUrl) return
 
-    const shouldRelinquishFocus = () =>
-      credentialDialogOpenRef.current ||
-      shouldRelinquishBrowserViewFocus(isActiveRef.current, agentLockedRef.current)
-    const blurIfNeeded = () => {
-      const relinquish = shouldRelinquishFocus()
-      webview.inert = relinquish
-      if (!relinquish) return
-      try {
-        webview.blur()
-      } catch {
-        // Ignore focus cleanup while the guest is attaching or unmounting.
-      }
-    }
-
     currentUrlRef.current = initialUrl
     const webview = document.createElement('webview') as unknown as WebviewElement
     webview.className = 'h-full w-full border-0 bg-white'
     webview.tabIndex = -1
-    webview.inert = shouldRelinquishFocus()
     webview.setAttribute('partition', BROWSER_SESSION_PARTITION)
     webview.setAttribute(
       'webpreferences',
@@ -575,7 +541,6 @@ export function BrowserPane({
 
     const handleStopLoading = () => {
       if (disposed) return
-      blurIfNeeded()
       setIsLoading(false)
       syncHistoryState()
     }
@@ -599,20 +564,6 @@ export function BrowserPane({
           ? translate("页面加载失败：{0}", { 0: detail.errorDescription })
           : translate("页面加载失败（错误 {0}）", { 0: detail.errorCode ?? translate("未知") })
       )
-    }
-
-    const handleFocus = (event: Event) => {
-      const previousTarget = (event as FocusEvent).relatedTarget
-      blurIfNeeded()
-      if (
-        shouldRelinquishFocus() &&
-        previousTarget instanceof HTMLElement &&
-        previousTarget !== (webview as unknown as HTMLElement) &&
-        document.contains(previousTarget) &&
-        document.hasFocus()
-      ) {
-        previousTarget.focus({ preventScroll: true })
-      }
     }
 
     const handleIpcMessage = (event: Event) => {
@@ -732,7 +683,6 @@ export function BrowserPane({
 
     const handleDomReady = () => {
       if (disposed) return
-      blurIfNeeded()
       tryRegisterView()
       syncHistoryState()
 
@@ -764,12 +714,10 @@ export function BrowserPane({
     webview.addEventListener('page-title-updated', handleTitleUpdated)
     webview.addEventListener('page-favicon-updated', handleFaviconUpdated)
     webview.addEventListener('did-fail-load', handleFailLoad)
-    webview.addEventListener('focus', handleFocus)
     webview.addEventListener('ipc-message', handleIpcMessage)
 
     container.replaceChildren(webview)
     webviewRef.current = webview
-    blurIfNeeded()
 
     // Register guest webContents as soon as Electron attaches it, without waiting for remote dom-ready.
     let pollAttempts = 0
@@ -793,7 +741,6 @@ export function BrowserPane({
       webview.removeEventListener('page-title-updated', handleTitleUpdated)
       webview.removeEventListener('page-favicon-updated', handleFaviconUpdated)
       webview.removeEventListener('did-fail-load', handleFailLoad)
-      webview.removeEventListener('focus', handleFocus)
       webview.removeEventListener('ipc-message', handleIpcMessage)
       if (registered || webviewRef.current === webview) {
         registeredRef.current = false
@@ -2012,7 +1959,7 @@ export function BrowserPane({
         </div>
       ) : isElectronRuntime ? (
         <div className="relative min-h-0 flex-1 bg-[var(--bg-canvas)]">
-          <div ref={containerRef} className="browser-page-frame h-full w-full" />
+          <div ref={containerRef} inert={webviewInert} className="browser-page-frame h-full w-full" />
           {certificateError && (
             <div className="absolute inset-0 z-20 flex items-center justify-center overflow-y-auto bg-[var(--bg-canvas)] p-5">
               <div className="w-full max-w-[420px] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-5">

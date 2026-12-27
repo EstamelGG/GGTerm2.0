@@ -735,7 +735,7 @@ export function App() {
         activeNavRef.current === 'chat'
       const tabId = openAgentBrowserTab(
         targetSessionKey,
-        { url: request.url, title: formatBrowserTabTitle(request.url) },
+        { tabId: request.requestId, url: request.url, title: formatBrowserTabTitle(request.url) },
         { reveal }
       )
       if (reveal) {

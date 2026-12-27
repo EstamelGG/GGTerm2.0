@@ -12,7 +12,8 @@ import {
   nativeTheme,
   net,
   powerMonitor,
-  shell
+  shell,
+  type WebContents
 } from 'electron'
 import { IPC_CHANNELS } from '@shared/ipc'
 import { resolveBrowserShortcut } from '@shared/browser-shortcuts'
@@ -24,6 +25,7 @@ import { AgentRuntime } from './agent/runtime'
 import { SubAgentManager } from './agent/subagent-manager'
 import { BrowserController } from './browser/browser-controller'
 import { configureBrowserSession } from './browser/browser-session'
+import { installBrowserWindowPolicy } from './browser/browser-popup-policy'
 import { GGTermDatabase } from './db/database'
 import { registerIpcHandlers } from './ipc/handlers'
 import { LocalShellManager } from './local/local-shell-manager'
@@ -141,6 +143,10 @@ function supportsWindowsAcrylic(): boolean {
   return Number.isFinite(build) && build >= 22621
 }
 
+function interactiveBrowserWindow(contents: WebContents): BrowserWindow | null {
+  return browserController?.interactiveWindow(contents) ?? null
+}
+
 function createMainWindow(
   appearance: Pick<AppSettings, 'theme' | 'themePreset' | 'language'>
 ): BrowserWindow {
@@ -188,7 +194,7 @@ function createMainWindow(
     }
   })
 
-  win.on('ready-to-show', () => {
+  win.once('ready-to-show', () => {
     win.show()
     scheduleWindowRepaint(win, 'ready-to-show')
   })
@@ -206,39 +212,16 @@ function createMainWindow(
   })
 
   win.webContents.setWindowOpenHandler(({ url }) => {
-    void shell.openExternal(url)
+    if (win.isFocused()) void shell.openExternal(url)
     return { action: 'deny' }
   })
 
-  win.webContents.on('will-attach-webview', (_event, webPreferences) => {
-    webPreferences.preload = join(__dirname, '../preload/webview-guard.cjs')
-  })
-
+  installBrowserWindowPolicy(
+    win.webContents,
+    join(__dirname, '../preload/webview-guard.cjs'),
+    interactiveBrowserWindow
+  )
   win.webContents.on('did-attach-webview', (_event, guestContents) => {
-    // Defense-in-depth alongside webview-guard preload: neutralize window.focus()
-    // after navigation and blur the guest if it steals focus while locked or unfocused.
-    const neutralizeWindowFocus = () => {
-      if (guestContents.isDestroyed()) return
-      void guestContents
-        .executeJavaScript('window.focus = () => {};', false)
-        .catch(() => {})
-    }
-    const blurIfUnfocusedOrLocked = () => {
-      if (win.isDestroyed() || guestContents.isDestroyed()) return
-      const shouldBlockFocus =
-        !win.isFocused() ||
-        Boolean(browserController?.isContentsAgentLocked(guestContents.id)) ||
-        Boolean(browserController?.hasPendingAgentOpen())
-      if (shouldBlockFocus) {
-        win.blurWebView()
-      }
-    }
-    guestContents.on('dom-ready', () => {
-      neutralizeWindowFocus()
-      blurIfUnfocusedOrLocked()
-    })
-    guestContents.on('did-finish-load', blurIfUnfocusedOrLocked)
-    guestContents.on('focus', blurIfUnfocusedOrLocked)
     guestContents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return
       if (browserController?.isContentsAgentLocked(guestContents.id)) return
@@ -410,6 +393,8 @@ app.whenReady().then(async () => {
   }
 
   const browserDownloads = configureBrowserSession({
+    dialogPreload: join(__dirname, '../preload/browser-dialog.cjs'),
+    interactiveWindow: interactiveBrowserWindow,
     shouldTrustCertificateHost: (hostname) =>
       browserController?.shouldTrustCertificateHost(hostname) ?? false
   })

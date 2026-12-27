@@ -1368,6 +1368,12 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   }
 }
 
+/* Keep timestamps stationary even when a message action is disabled or just copied. */
+.history-item:not(:hover) .message-action:not(:enabled:focus-visible) {
+  opacity: 0;
+  pointer-events: none;
+}
+
 .scroll-bottom-button-enter {
   animation: ggterm-scroll-bottom-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
