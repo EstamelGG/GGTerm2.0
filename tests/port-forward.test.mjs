@@ -1,6 +1,9 @@
 import assert from 'node:assert/strict'
 import { EventEmitter } from 'node:events'
+import { mkdtempSync, rmSync } from 'node:fs'
 import net from 'node:net'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { loadModules } from './load-modules.mjs'
@@ -760,4 +763,130 @@ test('restores persisted port forwards on restart and keeps enabled rules active
   restored.close(stopped.forward.id)
   restored.close(active.forward.id)
   assert.equal(records.size, 0)
+})
+
+test('agent forwards keep the approved target and jump accounts after restart and re-enable', async t => {
+  const load = await loadModules(t)
+  const { PortForwardManager } = await load('/src/main/ssh/port-forward-manager.ts')
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
+  const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
+  const { createAgentTools } = await load('/src/main/agent/tools.ts')
+  const { getDefaultHostAccount, resolveHostConnectionTarget } = await load('/src/shared/host-utils.ts')
+  const { createHostRecord } = await load('/src/shared/records.ts')
+  const db = new GGTermDatabase(':memory:')
+  t.after(() => db.close())
+  for (const id of ['jump', 'target']) {
+    db.insertHost(createHostRecord(id, {
+      alias: id, hostname: id + '.invalid', port: 22, username: 'primary', authMethod: 'password',
+      accounts: ['primary', 'limited'].map((name, i) => ({
+        id: name, username: name, isDefault: i === 0, password: 'test-marker', authMethod: 'password'
+      })),
+      jumpChains: id === 'target' ? [{ id: 'chain', isDefault: true, hopHostIds: ['jump'] }] : []
+    }))
+  }
+  const hosts = db.listHosts()
+  const opened = []
+  function newManager() {
+    const manager = new PortForwardManager(async (host, opts) => {
+      const { account, jumpChain } = resolveHostConnectionTarget(host, opts)
+      opened.push([account.id, ...(jumpChain?.hopHostIds ?? []).map(id =>
+        getDefaultHostAccount(opts.allHosts.find(h => h.id === id)).id)])
+      return { ok: true, client: new FakeSshClient(), close() {} }
+    }, { save: rule => db.savePortForward(rule), delete: id => db.deletePortForward(id) })
+    t.after(() => manager.disposeAll())
+    return manager
+  }
+  const initial = newManager()
+  const executor = new AgentToolExecutor({
+    threadId: 'demo', messageId: 'turn', initialHosts: hosts, db,
+    hostAccountScope: { target: ['limited'], jump: ['limited'] }, portForwardManager: initial,
+    localDirs: [], localFiles: [], approvalGate: new ApprovalGate(), approvalPolicy: 'full-auto',
+    userGoal: 'test', upsertPart() {}
+  })
+  const tool = createAgentTools(executor).create_port_forward
+  const result = await tool.execute(tool.inputSchema.parse({
+    hostId: 'target', direction: 'remote', bindPort: 8080, targetHost: 'localhost', targetPort: 9090, reason: 'test'
+  }), { toolCallId: 'create' })
+  assert.equal(result.ok, true, result.error)
+  const id = result.forward.id
+  const expected = ['limited', 'limited']
+  assert.deepEqual(opened, [expected])
+  initial.disposeAll()
+  const restored = newManager()
+  restored.restore(db.listPortForwards(), hosts)
+  await new Promise(resolve => setImmediate(resolve))
+  assert.deepEqual(opened, [expected, expected])
+  assert.equal(restored.get(id).status, 'active')
+  assert.doesNotMatch(JSON.stringify(db.listPortForwards()), /test-marker/)
+  await restored.setEnabled(id, false)
+  const target = hosts.find(h => h.id === 'target')
+  assert.equal((await restored.setEnabled(id, true, target, hosts)).ok, true)
+  assert.deepEqual(opened[2], expected)
+  await restored.setEnabled(id, false)
+  for (const change of ['target', 'jump', 'chain', 'hop-address']) {
+    const edited = structuredClone(hosts)
+    if (change === 'chain') edited.find(h => h.id === 'target').jumpChains[0].hopHostIds = []
+    else if (change === 'hop-address') edited.find(h => h.id === 'jump').addresses = [{ id: 'replacement' }]
+    else edited.find(h => h.id === change).accounts = edited.find(h => h.id === change).accounts.slice(0, 1)
+    const retry = await restored.setEnabled(id, true, edited.find(h => h.id === 'target'), edited)
+    assert.equal(retry.ok, false, change)
+    assert.equal(restored.get(id).status, 'error')
+    await restored.setEnabled(id, false)
+  }
+  const override = await restored.create(target, {
+    hostId: target.id, direction: 'remote', bindPort: 8079, targetHost: 'localhost', targetPort: 9090,
+    accountId: 'limited'
+  }, hosts, undefined, { hostId: target.id, username: 'primary', password: 'test-marker' })
+  assert.equal(override.ok, false)
+  assert.equal(opened.length, 3)
+  assert.equal(db.listPortForwards()[0].enabled, false)
+})
+
+test('legacy forwards migrate only when the account is unambiguous and corrupt routes stay blocked', async t => {
+  const load = await loadModules(t)
+  const { PortForwardManager } = await load('/src/main/ssh/port-forward-manager.ts')
+  const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const dir = mkdtempSync(join(tmpdir(), 'ggterm-forward-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  const open = () => new GGTermDatabase(join(dir, 'workspace.db'), { encryptionKey: Buffer.alloc(32, 1) })
+  const old = open()
+  const host = { id: 'target', alias: 'web', accounts: [{ id: 'limited' }, { id: 'primary' }] }
+  for (const [index, id] of ['ambiguous', 'explicit', 'stopped', 'corrupt'].entries()) {
+    old.savePortForward({
+      id, hostId: host.id, hostAlias: host.alias, direction: 'remote', bindAddress: '127.0.0.1',
+      bindPort: 8100 + index, targetHost: 'localhost', targetPort: 9090,
+      enabled: id !== 'stopped', createdAt: 1, updatedAt: 1,
+      ...(id === 'ambiguous' ? {} : { accountId: 'primary' })
+    })
+  }
+  old.db.exec('ALTER TABLE port_forwards DROP COLUMN hop_targets_json')
+  old.close()
+  const db = open()
+  t.after(() => db.close())
+  assert.ok(db.listPortForwards().every(rule => !('hopTargets' in rule)))
+  db.db.prepare('UPDATE port_forwards SET hop_targets_json = ? WHERE id = ?').run('[', 'corrupt')
+  const opened = []
+  const manager = new PortForwardManager(async (_, opts) => {
+    opened.push([opts.accountId, opts.addressId, opts.direct])
+    return { ok: true, client: new FakeSshClient(), close() {} }
+  }, { save: rule => db.savePortForward(rule), delete: id => db.deletePortForward(id) })
+  t.after(() => manager.disposeAll())
+  manager.restore(db.listPortForwards(), [host])
+  await new Promise(resolve => setImmediate(resolve))
+  assert.equal(manager.get('stopped').status, 'stopped')
+  assert.equal(manager.get('explicit').status, 'active')
+  assert.deepEqual(db.listPortForwards().find(rule => rule.id === 'explicit').hopTargets, [])
+  const edited = { ...host, accounts: [host.accounts[1]], jumpChains: [{ id: 'new', isDefault: true, hopHostIds: ['new-hop'] }] }
+  for (const id of ['ambiguous', 'corrupt']) {
+    assert.equal(manager.get(id).status, 'error')
+    assert.equal((await manager.setEnabled(id, true, edited, [edited])).ok, false)
+    assert.equal(db.listPortForwards().find(rule => rule.id === id).hopTargets, null)
+  }
+  await manager.setEnabled('explicit', false)
+  assert.ok((await manager.setEnabled('explicit', true, edited, [edited])).ok)
+  await manager.setEnabled('explicit', false)
+  edited.addresses = [{ id: 'replacement' }]
+  assert.equal((await manager.setEnabled('explicit', true, edited, [edited])).ok, false)
+  assert.deepEqual(opened, Array(2).fill(['primary', 'target-addr-default', true]))
 })

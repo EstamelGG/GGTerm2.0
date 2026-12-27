@@ -1,5 +1,6 @@
 import { translate } from '@shared/i18n'
 import { StringDecoder } from 'node:string_decoder'
+import type { CapturedOutput } from './types'
 
 const ANSI_PATTERN =
   // eslint-disable-next-line no-control-regex
@@ -29,6 +30,7 @@ export type ShellBufferChannel = 'terminal' | 'agent'
 export class ShellSessionBuffer {
   private terminalBuffer = ''
   private agentBuffer = ''
+  private agentTruncated = false
   private closed = false
   private readonly decoder = new StringDecoder('utf8')
   private readonly terminalWaiters = new Set<() => void>()
@@ -58,6 +60,7 @@ export class ShellSessionBuffer {
     if (this.maxAgentChars > 0) {
       this.agentBuffer += text
       if (this.agentBuffer.length > this.maxAgentChars) {
+        this.agentTruncated = true
         this.agentBuffer = this.agentBuffer.slice(this.agentBuffer.length - this.maxAgentChars)
       }
       this.notifyWaiters('agent')
@@ -99,16 +102,26 @@ export class ShellSessionBuffer {
 
   /** Sanitized output for the Agent tool surface (no cursor-control sequences). */
   take(maxChars = 12_000): string {
-    if (!this.agentBuffer) return ''
+    return this.takeAgentOutput(maxChars).output
+  }
+
+  takeAgentOutput(maxChars = 12_000): CapturedOutput {
+    // Sanitizing ANSI output can conceal an earlier buffer eviction.
+    const truncated = this.agentTruncated
     const sanitized = sanitizeTerminalOutput(this.agentBuffer)
     this.agentBuffer = ''
-    if (!sanitized) return ''
+    this.agentTruncated = false
     const limit = Math.max(200, maxChars)
     if (sanitized.length > limit) {
       const dropped = sanitized.length - limit
-      return translate("...[已截断较早的 {0} 个字符]\n{1}", { 0: dropped, 1: sanitized.slice(-limit) })
+      return {
+        output: translate("...[已截断较早的 {0} 个字符]\n{1}", {
+          0: dropped, 1: sanitized.slice(-limit)
+        }),
+        truncated: true
+      }
     }
-    return sanitized
+    return truncated ? { output: sanitized, truncated } : { output: sanitized }
   }
 
   async readRaw(waitMs = 0, maxChars = 200_000): Promise<{ output: string; closed: boolean }> {

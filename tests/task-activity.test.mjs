@@ -273,6 +273,14 @@ test('host config and other built-in operations use dedicated categories and ico
     }
   })
 
+  const pin = entry('set_asset_pinned')
+  assert.equal(getProcessCategory(pin), 'workspace')
+  pin.part.hostId = 'web'
+  assert.equal(getProcessCategory(pin), 'host')
+  assert.equal(getProcessCategory(entry('toggle_host_pin')), 'host')
+  assert.equal(getProcessCategory(entry('toggle_project_pin')), 'workspace')
+  assert.equal(getProcessCategory(entry('local_reveal_path')), 'read')
+  assert.equal(getProcessCategory(entry('local_open_path')), 'read')
   assert.equal(getProcessCategory(entry('list_hosts')), 'host')
   assert.equal(getProcessCategory(entry('get_host_details')), 'host')
   assert.equal(getProcessCategory(entry('test_host_connection')), 'host')

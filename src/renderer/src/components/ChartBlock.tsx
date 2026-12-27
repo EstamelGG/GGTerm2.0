@@ -2,24 +2,19 @@ import { translate } from '@shared/i18n'
 import { useLocaleSubscription } from '../i18n'
 import {
   memo,
-  useCallback,
-  useEffect,
   useId,
   useMemo,
-  useRef,
   useState,
   type PointerEvent as ReactPointerEvent
 } from 'react'
-import { createPortal } from 'react-dom'
 import type { MessagePart } from '@shared/types'
 import {
   chartToneColor,
   computeNiceScale,
   formatChartNumber
 } from '@shared/chart'
-import { isReducedMotion } from '../utils/motion'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
-import { ChartIcon, CloseIcon, ExpandIcon } from './Icons'
+import { FigureCard } from './FigureCard'
+import { ChartIcon } from './Icons'
 
 type ChartPart = Extract<MessagePart, { type: 'chart' }>
 type CartesianPart = Extract<ChartPart, { kind: 'line' | 'area' | 'bar' }>
@@ -182,7 +177,7 @@ function CartesianChart({ part }: { part: CartesianPart }) {
 
   return (
     <div>
-      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ink-secondary)]">
+      <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1 ui-figure-legend text-[var(--ink-secondary)]">
         {seriesColors.map(({ series: item, color }) => (
           <span key={item.name} className="inline-flex items-center gap-1.5">
             <span
@@ -239,7 +234,7 @@ function CartesianChart({ part }: { part: CartesianPart }) {
                   x={PLOT_LEFT - 8}
                   y={y + 3.5}
                   textAnchor="end"
-                  fontSize="10.5"
+                  className="ui-chart-tick"
                   fill="var(--ink-secondary)"
                 >
                   {formatChartNumber(tick)}
@@ -289,7 +284,7 @@ function CartesianChart({ part }: { part: CartesianPart }) {
                 x={x}
                 y={PLOT_BOTTOM + 20}
                 textAnchor="middle"
-                fontSize="10.5"
+                className="ui-chart-tick"
                 fill="var(--ink-secondary)"
               >
                 {shortenLabel(categories[index] ?? '')}
@@ -345,7 +340,7 @@ function CartesianChart({ part }: { part: CartesianPart }) {
 
         {activeIndex !== null && (
           <div
-            className="pointer-events-none absolute top-1 z-10 min-w-[120px] max-w-[240px] -translate-x-1/2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-2 text-[11px] leading-snug"
+            className="pointer-events-none absolute top-1 z-10 min-w-[120px] max-w-[240px] -translate-x-1/2 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-2 ui-figure-tooltip leading-snug"
             style={{ left: `${tooltipLeftPct}%`, boxShadow: 'var(--shadow-popover)' }}
           >
             <div className="mb-1 truncate font-medium text-[var(--ink-primary)]">
@@ -647,8 +642,7 @@ function PieChart({ part }: { part: PiePart }) {
                   x={PIE_CENTER_X}
                   y={PIE_CENTER_Y - 4}
                   textAnchor="middle"
-                  fontSize="16"
-                  fontWeight="600"
+                  className="ui-chart-value"
                   fill="var(--ink-primary)"
                 >
                   {formatValueWithUnit(active ? active.slice.value : total, part.unit)}
@@ -657,7 +651,7 @@ function PieChart({ part }: { part: PiePart }) {
                   x={PIE_CENTER_X}
                   y={PIE_CENTER_Y + 15}
                   textAnchor="middle"
-                  fontSize="10.5"
+                  className="ui-chart-label"
                   fill="var(--ink-secondary)"
                 >
                   {shortenLabel(active ? active.slice.label : translate("总计"), 14)}
@@ -673,7 +667,7 @@ function PieChart({ part }: { part: PiePart }) {
               key={`${slice.label}-${index}`}
               onMouseEnter={() => setActiveIndex(index)}
               onMouseLeave={() => setActiveIndex(null)}
-              className={`flex min-w-0 items-baseline justify-between gap-2 rounded-md px-1.5 py-1 text-[11.5px] transition-colors ${
+              className={`flex min-w-0 items-baseline justify-between gap-2 rounded-md px-1.5 py-1 ui-figure-note transition-colors ${
                 activeIndex === index ? 'bg-[var(--bg-hover)]' : ''
               }`}
             >
@@ -687,7 +681,7 @@ function PieChart({ part }: { part: PiePart }) {
               </span>
               <span className="shrink-0 font-mono tabular-nums text-[var(--ink-primary)]">
                 {formatValueWithUnit(slice.value, part.unit)}
-                <span className="ml-1.5 text-[10.5px] text-[var(--ink-secondary)]">
+                <span className="ml-1.5 ui-figure-percentage text-[var(--ink-secondary)]">
                   {percent.toFixed(1)}%
                 </span>
               </span>
@@ -707,169 +701,36 @@ function ChartBlockComponent({
   displayMode?: 'inline' | 'modal'
 }) {
   useLocaleSubscription()
-  const isModal = displayMode === 'modal'
-  const [fullscreen, setFullscreen] = useState(false)
-  const [fullscreenClosing, setFullscreenClosing] = useState(false)
-  const fullscreenCloseTimerRef = useRef<number | null>(null)
   const pie = isPiePart(part)
   const statsLabel = pie
     ? translate("{0} 个分片{1}", { 0: part.slices.length, 1: part.unit ? ` · ${part.unit}` : '' })
     : translate("{0} 个系列 · {1} 个数据点{2}", { 0: part.series.length, 1: part.categories.length, 2: part.unit ? ` · ${part.unit}` : '' })
   const title = part.title || getChartKindLabel(part.kind)
-  const fullscreenHost =
-    !isModal && fullscreen && typeof document !== 'undefined'
-      ? document.querySelector<HTMLElement>('[data-chat-fullscreen-host]')
-      : null
-  const overlayZIndex = useOverlayZIndex(
-    !isModal && fullscreen && !fullscreenHost && typeof document !== 'undefined'
-  )
-
-  const openFullscreen = useCallback(() => {
-    if (fullscreenCloseTimerRef.current !== null) {
-      window.clearTimeout(fullscreenCloseTimerRef.current)
-      fullscreenCloseTimerRef.current = null
-    }
-    setFullscreenClosing(false)
-    setFullscreen(true)
-  }, [])
-
-  const closeFullscreen = useCallback(() => {
-    if (!fullscreen || fullscreenClosing) return
-    setFullscreenClosing(true)
-    if (fullscreenCloseTimerRef.current !== null) {
-      window.clearTimeout(fullscreenCloseTimerRef.current)
-    }
-    fullscreenCloseTimerRef.current = window.setTimeout(() => {
-      fullscreenCloseTimerRef.current = null
-      setFullscreen(false)
-      setFullscreenClosing(false)
-    }, isReducedMotion() ? 0 : 180)
-  }, [fullscreen, fullscreenClosing])
-
-  useEffect(() => {
-    if (!fullscreen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeFullscreen()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [closeFullscreen, fullscreen])
-
-  useEffect(
-    () => () => {
-      if (fullscreenCloseTimerRef.current !== null) {
-        window.clearTimeout(fullscreenCloseTimerRef.current)
-      }
-    },
-    []
-  )
+  const label = part.title ? translate("图表：{0}", { 0: part.title }) : translate("数据图表")
+  const graphic = pie ? <PieChart part={part} /> : <CartesianChart part={part} />
+  if (displayMode === 'modal') {
+    return <section aria-label={label} className="bg-[var(--bg-canvas)]">{graphic}</section>
+  }
 
   return (
-    <>
-      <section
-        aria-label={part.title ? translate("图表：{0}", { 0: part.title }) : translate("数据图表")}
-        className={
-          isModal
-            ? 'bg-[var(--bg-canvas)]'
-            : 'overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[var(--shadow-inline-card)]'
-        }
-      >
-        {!isModal && (
-          <header className="flex items-start gap-2.5 border-b border-[var(--border-hairline)] px-3.5 py-2.5">
-            <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-link)]">
-              <ChartIcon size={15} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <h3 className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
-                  {title}
-                </h3>
-                <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                  {getChartKindLabel(part.kind)}
-                </span>
-                <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                  {statsLabel}
-                </span>
-              </div>
-              {part.caption && (
-                <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                  {part.caption}
-                </p>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={openFullscreen}
-              aria-label={translate("全屏查看图表")}
-              title={translate("全屏查看")}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <ExpandIcon size={13} />
-            </button>
-          </header>
-        )}
-
-        <div className={isModal ? '' : 'bg-[var(--bg-canvas)] px-3.5 py-3'}>
-          {pie ? <PieChart part={part} /> : <CartesianChart part={part} />}
+    <FigureCard
+      label={label}
+      title={title}
+      caption={part.caption}
+      icon={ChartIcon}
+      category={getChartKindLabel(part.kind)}
+      summary={statsLabel}
+      expandLabel={translate("全屏查看图表")}
+      fullscreenLabel={part.title ? translate("全屏查看图表：{0}", { 0: part.title }) : translate("全屏查看图表")}
+      closeLabel={translate("关闭全屏图表")}
+      fullscreenContent={
+        <div className="mx-auto w-full max-w-[1100px]">
+          <ChartBlock part={part} displayMode="modal" />
         </div>
-      </section>
-
-      {!isModal &&
-        fullscreen &&
-        (fullscreenHost || overlayZIndex !== null) &&
-        createPortal(
-          <div
-            className={`topology-fullscreen-layer app-no-drag inset-0 isolate flex flex-col bg-[var(--bg-canvas)] ${
-              fullscreenHost ? 'absolute z-[100]' : 'fixed'
-            } ${fullscreenClosing ? 'topology-fullscreen-exit' : 'topology-fullscreen-enter'}`}
-            style={fullscreenHost ? undefined : { zIndex: overlayZIndex ?? undefined }}
-            role="dialog"
-            aria-modal="true"
-            aria-label={part.title ? translate("全屏查看图表：{0}", { 0: part.title }) : translate("全屏查看图表")}
-          >
-            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3">
-              <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
-                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-link)]">
-                  <ChartIcon size={16} />
-                </span>
-                <div className="min-w-0">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <h2 className="truncate text-[15px] font-semibold text-[var(--ink-primary)]">
-                      {title}
-                    </h2>
-                    <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                      {getChartKindLabel(part.kind)}
-                    </span>
-                    <span className="hidden shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)] sm:inline">
-                      {statsLabel}
-                    </span>
-                  </div>
-                  {part.caption && (
-                    <p className="mt-0.5 truncate text-[12px] text-[var(--ink-secondary)]">
-                      {part.caption}
-                    </p>
-                  )}
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={closeFullscreen}
-                aria-label={translate("关闭全屏图表")}
-                title={translate("关闭全屏 (Esc)")}
-                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-              >
-                <CloseIcon size={15} />
-              </button>
-            </header>
-            <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)] p-6">
-              <div className="mx-auto w-full max-w-[1100px]">
-                <ChartBlock part={part} displayMode="modal" />
-              </div>
-            </div>
-          </div>,
-          fullscreenHost ?? document.body
-        )}
-    </>
+      }
+    >
+      <div className="bg-[var(--bg-canvas)] px-3.5 py-3">{graphic}</div>
+    </FigureCard>
   )
 }
 

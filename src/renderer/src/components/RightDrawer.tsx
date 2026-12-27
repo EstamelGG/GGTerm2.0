@@ -12,7 +12,6 @@ import {
   type UIEvent
 } from 'react'
 import { Minimize2 } from 'lucide-react'
-import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import type {
   AuditLogEntry,
   BackgroundTaskSummary,
@@ -35,32 +34,22 @@ import type {
 import {
   ActivityRingIcon,
   BackgroundTasksIcon,
-  CheckIcon,
   ChevronLeftIcon,
-  ChevronRightIcon,
   CloseIcon,
-  CommandTraceIcon,
-  CopyIcon,
   DrawerToggleIcon,
   ExpandIcon,
-  FolderIcon,
   GlobeIcon,
-  MetricsPulseIcon,
   PlusIcon,
   PortForwardIcon,
-  SearchIcon,
-  SubAgentGlyph,
   SubAgentTreeIcon,
   TerminalPromptIcon,
   VirtualCursorIcon
 } from './Icons'
 import { HoverAutoScroll, HoverScrollText } from './HoverScroll'
-import { Collapse } from './Collapse'
 import {
   DrawerTabContextMenu,
   type DrawerTabContextMenuState
 } from './DrawerTabContextMenu'
-import { formatBrowserTabTitle, normalizeBrowserUrl } from '@shared/browser-url'
 import type { BrowserFavorite, BrowserHistoryEntry } from '../utils/browser-library'
 import { Select } from './Select'
 import type { PersistedBrowserTabEntry } from '../hooks/useDrawerTabs'
@@ -77,9 +66,6 @@ import {
 } from './BackgroundTasksPanel'
 import { AnchoredConfirmBubble } from './AnchoredConfirmBubble'
 import { TerminalPanel } from './TerminalPanel'
-import { AuditStatusIcon, getAuditStatusMeta } from './AuditStatusMarker'
-import { formatCommandDuration } from '../utils/format-duration'
-import { formatHostAlias } from '../utils/host-alias'
 import {
   countLocalTerminalSessions,
   countVisibleTerminalSessions,
@@ -98,17 +84,15 @@ import {
   DRAWER_TAB_DRAG_MIME,
   type DrawerTabDropPosition
 } from '../utils/drawer-tabs'
+import { DrawerLauncher, DRAWER_TOOL_ICON_CLASS } from './DrawerLauncher'
+import { DrawerAuditRow, getAuditOutputKey, type AuditOutputState } from './DrawerAuditRow'
+import { Button, IconButton } from './Button'
+import { SettingChoices } from './SettingsControls'
+import { handleTabKey } from './TabContextMenu'
 
 const BrowserPane = lazy(() =>
   import('./BrowserPane').then((m) => ({ default: m.BrowserPane }))
 )
-interface AuditOutputState {
-  key: string
-  status: 'loading' | 'ready' | 'error'
-  content?: string
-  error?: string
-}
-
 type DrawerPaneMotion = 'idle' | 'forward' | 'back'
 
 type ExitingSubAgentPane =
@@ -123,10 +107,6 @@ export interface AuditFocusRequest {
 export interface MetricHostRevealRequest {
   hostIds: string[]
   nonce: number
-}
-
-function getAuditOutputKey(entry: AuditLogEntry): string {
-  return `${entry.status}:${entry.sessionId ?? ''}:${entry.durationMs ?? ''}:${entry.outputSize ?? ''}`
 }
 
 interface RightDrawerProps {
@@ -221,46 +201,6 @@ interface RightDrawerProps {
   projectId?: string | null
   projectHostIds?: string[]
   onAddHostToProject?: (hostId: string) => Promise<void> | void
-}
-
-function createSessionTiles(): Array<{
-  kind: Exclude<DrawerTabKind, 'new-tab'>
-  title: string
-  Icon: typeof TerminalPromptIcon
-}> {
-  return [
-    { kind: 'terminal', title: translate("终端"), Icon: TerminalPromptIcon },
-    { kind: 'background-tasks', title: translate("后台任务"), Icon: BackgroundTasksIcon },
-    { kind: 'subagents', title: translate("子代理"), Icon: SubAgentTreeIcon },
-    { kind: 'files', title: translate("资源目录"), Icon: FolderIcon },
-    { kind: 'browser', title: translate("网页"), Icon: GlobeIcon },
-    { kind: 'port-forward', title: translate("端口转发"), Icon: PortForwardIcon },
-    { kind: 'metrics', title: translate("性能卡片"), Icon: MetricsPulseIcon }
-  ]
-}
-
-function createAssetTiles(): Array<{
-  kind: Exclude<DrawerTabKind, 'new-tab'>
-  title: string
-  Icon: typeof TerminalPromptIcon
-}> {
-  return [
-    { kind: 'terminal', title: translate("终端"), Icon: TerminalPromptIcon },
-    { kind: 'port-forward', title: translate("端口转发"), Icon: PortForwardIcon },
-    { kind: 'metrics', title: translate("性能卡片"), Icon: MetricsPulseIcon },
-    { kind: 'audit', title: translate("Agent 命令记录"), Icon: CommandTraceIcon }
-  ]
-}
-
-const DRAWER_TOOL_ICON_CLASS: Record<Exclude<DrawerTabKind, 'new-tab'>, string> = {
-  subagents: 'text-[var(--icon-subagent)]',
-  terminal: 'text-[var(--icon-remote-shell)]',
-  files: 'text-[var(--icon-folder)]',
-  browser: 'text-[var(--icon-browser)]',
-  'port-forward': 'text-[var(--icon-port-forward)]',
-  metrics: 'text-[var(--icon-metrics)]',
-  audit: 'text-[var(--icon-audit)]',
-  'background-tasks': 'text-[var(--accent)]'
 }
 
 const TAB_DEFAULT_WIDTH = 152
@@ -389,7 +329,6 @@ export function RightDrawer({
     'all'
   )
   const [expandedAuditIds, setExpandedAuditIds] = useState<Record<string, boolean>>({})
-  const [copiedAuditId, setCopiedAuditId] = useState<string | null>(null)
   const [auditOutputs, setAuditOutputs] = useState<Record<string, AuditOutputState>>({})
   const now = useNow(30_000)
   useSyncExternalStore(
@@ -414,7 +353,6 @@ export function RightDrawer({
     anchor?: HTMLElement | null
   } | null>(null)
   const closeTimersRef = useRef<number[]>([])
-  const copiedAuditResetTimerRef = useRef<number | null>(null)
   const loadingAuditOutputIdsRef = useRef<Set<string>>(new Set())
   const [drawerAuditEntries, setDrawerAuditEntries] = useState<AuditLogEntry[]>([])
   const [drawerAuditTotal, setDrawerAuditTotal] = useState(0)
@@ -857,9 +795,6 @@ export function RightDrawer({
     return () => {
       for (const timer of closeTimersRef.current) window.clearTimeout(timer)
       closeTimersRef.current = []
-      if (copiedAuditResetTimerRef.current !== null) {
-        window.clearTimeout(copiedAuditResetTimerRef.current)
-      }
     }
   }, [])
 
@@ -871,7 +806,7 @@ export function RightDrawer({
     const observer = new ResizeObserver(updateWidth)
     observer.observe(scrollEl)
     return () => observer.disconnect()
-  }, [])
+  }, [focusedSubAgent?.id, focusedBackgroundTask?.sessionId])
 
   useEffect(() => {
     if (tabContextMenu && !tabs.some((tab) => tab.id === tabContextMenu.tab.id)) {
@@ -921,6 +856,9 @@ export function RightDrawer({
     if (!item) return
 
     const revealActiveTab = () => {
+      // Do not undo keyboard focus on an inactive tab during the delayed reveal.
+      const focused = document.activeElement
+      if (focused?.closest('[role="menu"]') || tabsScrollRef.current?.contains(focused)) return
       item.scrollIntoView({
         behavior: isReducedMotion() ? 'instant' : 'smooth',
         inline: 'nearest',
@@ -950,18 +888,6 @@ export function RightDrawer({
       setAuditHostFilter('all')
     }
   }, [scopedHosts, auditHostFilter])
-
-  const handleCopyAuditCommand = (id: string, command: string) => {
-    void navigator.clipboard?.writeText(command)
-    setCopiedAuditId(id)
-    if (copiedAuditResetTimerRef.current !== null) {
-      window.clearTimeout(copiedAuditResetTimerRef.current)
-    }
-    copiedAuditResetTimerRef.current = window.setTimeout(() => {
-      copiedAuditResetTimerRef.current = null
-      setCopiedAuditId((prev) => (prev === id ? null : prev))
-    }, 1500)
-  }
 
   const metricHosts = allHosts
   const {
@@ -1146,36 +1072,6 @@ export function RightDrawer({
     }
   }, [auditFocusRequest, activeTab?.kind, mergedDrawerAuditLogs])
 
-  const searchResults = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase()
-    if (!q) return null
-    return {
-      dirs: resourceDirs.filter((dir) => dir.toLowerCase().includes(q)),
-      files: resourceFiles.filter((file) => file.toLowerCase().includes(q)),
-      hosts: resourceHosts.filter(
-        (h) => h.alias.toLowerCase().includes(q) || h.hostname.toLowerCase().includes(q)
-      ),
-      subAgents: subAgents.filter(
-        (s) => s.title.toLowerCase().includes(q) || s.hostAlias.toLowerCase().includes(q)
-      ),
-      audits: mergedDrawerAuditLogs.filter(
-        (a) =>
-          a.command.toLowerCase().includes(q) ||
-          a.summary.toLowerCase().includes(q) ||
-          a.hostAlias.toLowerCase().includes(q)
-      )
-    }
-  }, [
-    searchQuery,
-    contextMode,
-    resourceDirs,
-    resourceFiles,
-    resourceHosts,
-    subAgents,
-    mergedDrawerAuditLogs
-  ])
-
-  const launcherTiles = contextMode === 'asset' ? createAssetTiles() : createSessionTiles()
   const portForwardPreferredHostIds =
     contextMode === 'asset'
       ? selectedAssetHost
@@ -1305,31 +1201,19 @@ export function RightDrawer({
       <header className={`app-drag-region flex shrink-0 items-center justify-between gap-1 border-b border-[var(--border-panel)] px-2 ${
         integratedTitleBar ? 'h-10' : 'h-11'
       } ${integratedTitleBar && isFullscreen ? 'mac-pane-title' : ''}`}>
-        {focusedSubAgent ? (
+        {focusedSubAgent || focusedBackgroundTask ? (
           <div className="flex min-w-0 flex-1 items-center">
-            <button
-              type="button"
-              onClick={() => onCloseSubAgentConversation?.()}
-              aria-label={translate("返回之前的标签页")}
-              title={translate("返回")}
-              className="app-no-drag inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            <Button
+              compact
+              variant="ghost"
+              onClick={focusedSubAgent ? onCloseSubAgentConversation : handleCloseBackgroundTask}
+              aria-label={focusedSubAgent ? translate("返回之前的标签页") : translate("返回后台任务")}
+              title={focusedSubAgent ? translate("返回") : translate("返回后台任务")}
+              className="app-no-drag"
             >
               <ChevronLeftIcon size={13} />
               <span>{translate("返回")}</span>
-            </button>
-          </div>
-        ) : focusedBackgroundTask ? (
-          <div className="flex min-w-0 flex-1 items-center">
-            <button
-              type="button"
-              onClick={handleCloseBackgroundTask}
-              aria-label={translate("返回后台任务")}
-              title={translate("返回后台任务")}
-              className="app-no-drag inline-flex h-7 shrink-0 items-center gap-1 rounded-md px-1.5 text-[13px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <ChevronLeftIcon size={13} />
-              <span>{translate("返回")}</span>
-            </button>
+            </Button>
           </div>
         ) : (
         <div className="flex min-w-0 flex-1 items-center gap-0.5">
@@ -1364,17 +1248,8 @@ export function RightDrawer({
                   ref={isSelected ? activeTabRef : null}
                   data-drawer-tab-item={tab.id}
                   data-drawer-tab-id={tab.id}
-                  role="tab"
-                  tabIndex={isClosing ? -1 : 0}
-                  aria-selected={isSelected}
                   draggable={canDrag}
                   onClick={() => {
-                    if (!isClosing) onSelectTab(tab.id)
-                  }}
-                  onKeyDown={(event) => {
-                    if (event.target !== event.currentTarget) return
-                    if (event.key !== 'Enter' && event.key !== ' ') return
-                    event.preventDefault()
                     if (!isClosing) onSelectTab(tab.id)
                   }}
                   onDragStart={(event) => {
@@ -1432,7 +1307,7 @@ export function RightDrawer({
                   onContextMenu={(event) => {
                     event.preventDefault()
                     event.stopPropagation()
-                    setTabContextMenu({ tab, x: event.clientX, y: event.clientY })
+                    setTabContextMenu({ tab, anchor: event.currentTarget, x: event.clientX, y: event.clientY })
                   }}
                   style={{
                     width: isClosing ? 0 : computedTabWidth,
@@ -1446,7 +1321,7 @@ export function RightDrawer({
                     transition:
                       'width 180ms cubic-bezier(0.22, 1, 0.36, 1), margin-right 180ms cubic-bezier(0.22, 1, 0.36, 1), padding 180ms cubic-bezier(0.22, 1, 0.36, 1), opacity 130ms ease, background-color 150ms ease, color 150ms ease'
                   }}
-                  className={`app-no-drag group relative flex cursor-pointer items-center gap-1 overflow-hidden rounded-lg px-2 py-1 text-[13px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 ${
+                  className={`app-no-drag group relative flex cursor-pointer items-center gap-1 overflow-hidden rounded-lg px-2 py-1 ui-tab-label outline-none transition-colors has-[:focus-visible]:ring-2 has-[:focus-visible]:ring-[var(--accent)]/40 ${
                     isSelected
                       ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
                       : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
@@ -1460,7 +1335,20 @@ export function RightDrawer({
                       }`}
                     />
                   )}
-                  <div className="flex min-w-0 flex-1 items-center gap-1 text-left">
+                  <div
+                    role="tab"
+                    tabIndex={isClosing ? -1 : 0}
+                    aria-selected={isSelected}
+                    aria-disabled={isClosing}
+                    aria-haspopup="menu"
+                    onKeyDown={(event) => {
+                      if (isClosing) return
+                      handleTabKey(event, () => onSelectTab(tab.id), (x, y) => {
+                        setTabContextMenu({ tab, anchor: event.currentTarget, x, y })
+                      })
+                    }}
+                    className="flex min-w-0 flex-1 items-center gap-1 text-left outline-none"
+                  >
                     {tab.kind === 'new-tab' && <PlusIcon size={12} />}
                     {tab.kind === 'subagents' && (
                       <SubAgentTreeIcon
@@ -1501,6 +1389,7 @@ export function RightDrawer({
                   </div>
                   <button
                     type="button"
+                    disabled={isClosing}
                     onClick={(event) => {
                       event.stopPropagation()
                       requestCloseTabs(
@@ -1519,51 +1408,46 @@ export function RightDrawer({
             })}
           </HoverAutoScroll>
 
-          <button
-            type="button"
+          <IconButton
             onClick={onAddNewTab}
             aria-label={translate("新标签页")}
             title={translate("新标签页")}
-            className="app-no-drag inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+            className="app-no-drag"
           >
             <PlusIcon size={13} />
-          </button>
+          </IconButton>
         </div>
         )}
 
         <div className="app-no-drag flex shrink-0 items-center gap-0.5">
           {isFullscreen ? (
-            <button
-              type="button"
+            <Button
+              compact
+              variant="subtle"
               onClick={onToggleFullscreen}
               aria-label={translate("退出全屏视图")}
               title={translate("退出全屏视图")}
-              className="inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--bg-subtle)] px-3 text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
             >
               <Minimize2 size={14} strokeWidth={1.9} />
               <span>{translate("退出全屏视图")}</span>
-            </button>
+            </Button>
           ) : (
-            <button
-              type="button"
+            <IconButton
               onClick={onToggleFullscreen}
               aria-label={translate("全屏")}
               title={translate("全屏")}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <ExpandIcon size={13} />
-            </button>
+            </IconButton>
           )}
           {!isFullscreen && (
-            <button
-              type="button"
+            <IconButton
               onClick={onCollapseDrawer}
               aria-label={translate("收起右侧面板")}
               title={translate("收起")}
-              className="inline-flex h-7 w-7 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
             >
               <DrawerToggleIcon size={14} />
-            </button>
+            </IconButton>
           )}
         </div>
       </header>
@@ -1717,173 +1601,30 @@ export function RightDrawer({
           </div>
         )}
         {activeTab?.kind === 'new-tab' && (
-          <div className="mx-auto flex h-full max-w-[380px] flex-col justify-center px-5 pb-12">
-            <form
-              className="relative"
-              onSubmit={(e) => {
-                e.preventDefault()
-                if (contextMode !== 'session') return
-                const normalized = normalizeBrowserUrl(searchQuery)
-                if (normalized) {
-                  setSearchQuery('')
-                  onOpenToolInTab('browser', {
-                    url: normalized,
-                    title: formatBrowserTabTitle(normalized)
-                  })
-                }
-              }}
-            >
-              <label htmlFor="drawer-quick-search" className="sr-only">
-                {contextMode === 'session' ? translate("搜索或输入网址") : translate("搜索")}
-              </label>
-              <SearchIcon
-                size={14}
-                className="pointer-events-none absolute left-3.5 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
-              />
-              <input
-                id="drawer-quick-search"
-                type="search"
-                value={searchQuery}
-                onChange={(e) => setSearchQuery(e.target.value)}
-                placeholder={contextMode === 'session' ? translate("搜索或输入网址") : translate("搜索")}
-                className="w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] py-2 pl-9 pr-3.5 text-[14px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
-              />
-            </form>
-
-            {searchResults ? (
-              <div className="mt-4 divide-y divide-[var(--border-hairline)]">
-                {searchResults.dirs.length === 0 &&
-                searchResults.files.length === 0 &&
-                searchResults.hosts.length === 0 &&
-                searchResults.subAgents.length === 0 &&
-                searchResults.audits.length === 0 ? (
-                  <p className="py-4 text-center text-[13.5px] text-[var(--ink-secondary)]">{translate("无匹配结果")}</p>
-                ) : (
-                  <>
-                    {searchResults.dirs.map((dir) => (
-                      <button
-                        key={dir}
-                        type="button"
-                        onClick={() => onOpenToolInTab('files')}
-                        className="flex w-full items-center justify-between py-2 text-left text-[13.5px]"
-                      >
-                        <span className="truncate font-mono text-[var(--ink-primary)]">{dir}</span>
-                        <span className="shrink-0 text-[var(--ink-secondary)]">{translate("目录")}</span>
-                      </button>
-                    ))}
-                    {searchResults.files.map((file) => (
-                      <button
-                        key={file}
-                        type="button"
-                        onClick={() => onOpenToolInTab('files')}
-                        className="flex w-full items-center justify-between py-2 text-left text-[13.5px]"
-                      >
-                        <span className="truncate font-mono text-[var(--ink-primary)]">{file}</span>
-                        <span className="shrink-0 text-[var(--ink-secondary)]">{translate("文件")}</span>
-                      </button>
-                    ))}
-                    {searchResults.hosts.map((host) => (
-                      <button
-                        key={host.id}
-                        type="button"
-                        onClick={() =>
-                          openTerminalRequest({
-                            terminalMode: 'remote',
-                            hostId: host.id,
-                            title: host.alias
-                          })
-                        }
-                        className="flex w-full items-center justify-between py-2 text-left text-[13.5px]"
-                      >
-                        <span className="font-mono text-[var(--ink-primary)]">{host.alias}</span>
-                        <span className="text-[var(--ink-secondary)]">Shell</span>
-                      </button>
-                    ))}
-                    {searchResults.subAgents.map((run, idx) => (
-                      <button
-                        key={run.id}
-                        type="button"
-                        onClick={() => onOpenSubAgentConversation?.(run.id)}
-                        className="flex w-full min-w-0 items-center justify-between gap-2 overflow-hidden py-2 text-left text-[13.5px]"
-                      >
-                        <span className="inline-flex min-w-0 flex-1 items-center gap-2 text-[var(--ink-primary)]">
-                          <SubAgentGlyph variant={idx} size={13} />
-                          <span className="truncate">{run.title}</span>
-                        </span>
-                        <span className="shrink-0 text-[var(--ink-secondary)]">
-                          {translate(SUB_AGENT_STATUS_LABELS[run.status])}
-                        </span>
-                      </button>
-                    ))}
-                    {searchResults.audits.slice(0, 4).map((audit) => (
-                      <button
-                        key={audit.id}
-                        type="button"
-                        onClick={() => {
-                          setAuditHostFilter('all')
-                          setExpandedAuditIds((prev) => ({ ...prev, [audit.id]: true }))
-                          onOpenToolInTab('audit')
-                        }}
-                        className="block w-full py-2 text-left"
-                      >
-                        <div className="truncate font-mono text-[13px] text-[var(--ink-primary)]">
-                          {audit.command}
-                        </div>
-                        <div className="text-[12.5px] text-[var(--ink-secondary)]">
-                          {formatHostAlias(audit.hostAlias)} · {audit.summary}
-                        </div>
-                      </button>
-                    ))}
-                  </>
-                )}
-              </div>
-            ) : (
-              <div className="mt-5">
-                <div
-                  className={`grid gap-2 ${
-                    contextMode === 'asset'
-                      ? launcherTiles.length > 3
-                        ? 'grid-cols-2'
-                        : 'grid-cols-3'
-                      : 'grid-cols-2'
-                  }`}
-                >
-                  {launcherTiles.map(({ kind, title, Icon }) => {
-                    const count = tileCounts[kind]
-                    return (
-                      <button
-                        key={kind}
-                        type="button"
-                        onClick={() => onOpenToolInTab(kind)}
-                        className="flex flex-col items-start gap-2.5 rounded-2xl bg-[var(--bg-subtle)] p-3.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
-                      >
-                        <div className="flex w-full items-center justify-between">
-                          <Icon
-                            size={15}
-                            className={DRAWER_TOOL_ICON_CLASS[kind]}
-                          />
-                          {count !== undefined && (
-                            <span
-                              className={`font-mono text-[12px] tabular-nums ${
-                                count === 0
-                                  ? 'text-[var(--ink-secondary)]'
-                                  : 'font-semibold text-[var(--accent)]'
-                              }`}
-                            >
-                              {count}
-                            </span>
-                          )}
-                        </div>
-                        <span className="whitespace-nowrap text-[13.5px] font-medium text-[var(--ink-primary)]">
-                          {title}
-                        </span>
-                      </button>
-                    )
-                  })}
-                </div>
-              </div>
-            )}
-          </div>
+          <DrawerLauncher
+            contextMode={contextMode}
+            searchQuery={searchQuery}
+            setSearchQuery={setSearchQuery}
+            resourceDirs={resourceDirs}
+            resourceFiles={resourceFiles}
+            resourceHosts={resourceHosts}
+            subAgents={subAgents}
+            mergedDrawerAuditLogs={mergedDrawerAuditLogs}
+            tileCounts={tileCounts}
+            onOpenToolInTab={onOpenToolInTab}
+            onOpenSubAgentConversation={onOpenSubAgentConversation}
+            onOpenTerminal={(host) => openTerminalRequest({
+              terminalMode: 'remote',
+              hostId: host.id,
+              title: host.alias
+            })}
+            onOpenAudit={(id) => {
+              setAuditHostFilter('all')
+              setAuditCategoryFilter('all')
+              setExpandedAuditIds((prev) => ({ ...prev, [id]: true }))
+              onOpenToolInTab('audit')
+            }}
+          />
         )}
 
         {activeTab?.kind === 'terminal' && (
@@ -2000,36 +1741,23 @@ export function RightDrawer({
                   onChange={setAuditHostFilter}
                   size="xs"
                   variant="canvas"
-                  className="h-7 min-w-0 flex-1 rounded-md text-[12.5px]"
+                  className="h-7 min-w-0 flex-1 rounded-md"
                   minMenuWidth={160}
                 />
               </div>
             )}
 
-            <div className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
-              <div className="inline-flex shrink-0 rounded-md bg-[var(--bg-subtle)] p-0.5 text-[12.5px]">
-                {(
-                  [
-                    ['all', translate("全部")],
-                    ['readonly', translate("只读")],
-                    ['mutation', translate("变更")]
-                  ] as const
-                ).map(([val, label]) => (
-                  <button
-                    key={val}
-                    type="button"
-                    onClick={() => setAuditCategoryFilter(val)}
-                    aria-pressed={auditCategoryFilter === val}
-                    className={`whitespace-nowrap rounded px-2 py-0.5 transition-colors ${
-                      auditCategoryFilter === val
-                        ? 'bg-[var(--bg-active)] font-medium text-[var(--ink-primary)]'
-                        : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
-                    }`}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
+            <div data-density="dense" className="flex items-center gap-1.5 border-b border-[var(--border-panel)] px-3 py-2">
+              <SettingChoices
+                label={translate("Agent 命令记录")}
+                value={auditCategoryFilter}
+                options={[
+                  { value: 'all', label: translate("全部") },
+                  { value: 'readonly', label: translate("只读") },
+                  { value: 'mutation', label: translate("变更") }
+                ] as const}
+                onChange={({ value }) => setAuditCategoryFilter(value)}
+              />
             </div>
 
             <div
@@ -2037,189 +1765,52 @@ export function RightDrawer({
               className="min-h-0 flex-1 overflow-y-auto"
             >
             {drawerAuditError && (
-              <div className="mx-3 mt-3 flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-2 text-[12px] text-[var(--status-err-ink)]">
-                <span>{translate("读取命令记录失败：")}{drawerAuditError}</span>
-                <button
-                  type="button"
+              <div className="mx-3 mt-3 flex items-center justify-between gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-2 ui-feedback text-[var(--status-err-ink)]">
+                <span className="min-w-0 [overflow-wrap:anywhere]">{translate("读取命令记录失败：")}{drawerAuditError}</span>
+                <Button
+                  compact
+                  variant="danger"
                   onClick={() => setDrawerAuditReloadNonce((value) => value + 1)}
-                  className="shrink-0 font-medium"
-                >{translate("重试")}</button>
+                >
+                  {translate("重试")}
+                </Button>
               </div>
             )}
             {drawerAuditLoading && filteredAudits.length === 0 ? (
-              <div className="flex items-center justify-center gap-2 p-8 text-[13px] text-[var(--ink-secondary)]">
+              <div className="flex items-center justify-center gap-2 p-8 ui-status-label text-[var(--ink-secondary)]">
                 <ActivityRingIcon size={11} />
                 <span>{translate("正在加载 Agent 命令记录…")}</span>
               </div>
             ) : filteredAudits.length === 0 ? (
-              <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
+              <div className="p-8 text-center ui-help-text text-[var(--ink-secondary)]">
                 {drawerAuditError ? translate("暂时无法读取 Agent 命令记录") : translate("暂无 Agent 命令记录")}
               </div>
             ) : (
               <div className="divide-y divide-[var(--border-hairline)]">
-                {filteredAudits.map((entry) => {
-                  const isPending = entry.status === 'pending'
-                  const isRunning = entry.status === 'running'
-                  const isExpanded = isPending || Boolean(expandedAuditIds[entry.id])
-                  const outputKey = getAuditOutputKey(entry)
-                  const outputState = auditOutputs[entry.id]
-                  const hasCurrentOutput = outputState?.key === outputKey
-                  const fullOutput =
-                    hasCurrentOutput && outputState?.status === 'ready'
-                      ? outputState.content ?? ''
-                      : undefined
-                  const isLoadingOutput =
-                    !isPending &&
-                    !isRunning &&
-                    (!hasCurrentOutput || outputState?.status === 'loading')
-                  const outputError =
-                    !isPending &&
-                    !isRunning &&
-                    hasCurrentOutput &&
-                    outputState?.status === 'error'
-                      ? outputState.error ?? translate("无法读取完整输出")
-                      : null
-                  const displayOutput =
-                    fullOutput !== undefined ? fullOutput || entry.outputPreview : entry.outputPreview
-                  const backgroundSessionId = entry.sessionId
-                  const isBackgroundSession = backgroundSessionId !== undefined
-                  const statusMeta = getAuditStatusMeta(entry)
-
-                  return (
-                    <div
-                      key={entry.id}
-                      data-audit-entry-id={entry.id}
-                      className="px-3.5 py-2.5"
-                    >
-                      <button
-                        type="button"
-                        aria-expanded={isExpanded}
-                        onClick={() => {
-                          const nextExpanded = !isExpanded
-                          setExpandedAuditIds((prev) => ({
-                            ...prev,
-                            [entry.id]: nextExpanded
-                          }))
-                          if (nextExpanded && !isPending) void loadAuditOutput(entry)
-                        }}
-                        className="flex w-full items-start justify-between gap-2 text-left"
-                      >
-                        <div className="flex min-w-0 flex-1 items-start gap-1.5">
-                          <ChevronRightIcon
-                            size={12}
-                            className={`mt-1 shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                              isExpanded ? 'rotate-90' : ''
-                            }`}
-                          />
-                          <div className="min-w-0 flex-1">
-                            <div className="truncate text-[13.5px] font-medium text-[var(--ink-primary)]">
-                              {entry.summary}
-                            </div>
-                            <div className="mt-0.5 flex min-w-0 items-center gap-2 text-[12.5px] text-[var(--ink-secondary)]">
-                              <span className="shrink-0 whitespace-nowrap tabular-nums">
-                                {entry.timestamp}
-                              </span>
-                              <span
-                                className="min-w-0 flex-1 truncate font-mono"
-                                title={formatHostAlias(entry.hostAlias)}
-                              >
-                                {formatHostAlias(entry.hostAlias)}
-                              </span>
-                            </div>
-                          </div>
-                        </div>
-                        <div className="flex shrink-0 flex-col items-end gap-1">
-                          <span
-                            className="inline-flex items-center gap-1 whitespace-nowrap text-[12.5px]"
-                            style={{ color: statusMeta.color }}
-                            title={statusMeta.label}
-                          >
-                            <AuditStatusIcon entry={entry} size={15} />
-                            <span>{statusMeta.label}</span>
-                          </span>
-                          {entry.durationMs !== undefined && entry.durationMs > 0 && (
-                            <span className="whitespace-nowrap text-[12.5px] tabular-nums text-[var(--ink-secondary)]">
-                              {isBackgroundSession ? (translate("等待") + " ") : ''}
-                              {formatCommandDuration(entry.durationMs)}
-                            </span>
-                          )}
-                        </div>
-                      </button>
-
-                      <Collapse open={isExpanded}>
-                        <div className="ml-4 mt-2 space-y-2 rounded-lg bg-[var(--bg-subtle)] p-2.5 text-[12.5px]">
-                          <div className="flex min-w-0 items-start justify-between gap-2">
-                            <code className="min-w-0 flex-1 overflow-x-auto whitespace-nowrap font-mono text-[var(--ink-primary)]">
-                              $ {entry.command}
-                            </code>
-                            <button
-                              type="button"
-                              onClick={() => handleCopyAuditCommand(entry.id, entry.command)}
-                              aria-label={translate("复制命令")}
-                              className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                            >
-                              {copiedAuditId === entry.id ? (
-                                <CheckIcon size={11} />
-                              ) : (
-                                <CopyIcon size={11} />
-                              )}
-                            </button>
-                          </div>
-                          {isLoadingOutput && (
-                            <div className="inline-flex items-center gap-1 text-[11.5px] text-[var(--ink-secondary)]">
-                              <ActivityRingIcon size={9} />
-                              <span>{translate("正在加载完整输出...")}</span>
-                            </div>
-                          )}
-                          {outputError && (
-                            <div className="text-[11.5px] text-[var(--status-err-ink)]">{translate("完整输出读取失败：")}{outputError}
-                            </div>
-                          )}
-                          {displayOutput && (
-                            <pre className="max-h-[360px] overflow-auto whitespace-pre-wrap break-words rounded-md bg-[var(--bg-canvas)] px-2 py-1.5 font-mono text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-                              {displayOutput}
-                            </pre>
-                          )}
-                          {isPending && (
-                            <div className="pt-1 text-[12px] text-[var(--status-warn-text)]">{translate("请在输入框上方的审批卡中处理")}</div>
-                          )}
-                          {isRunning && (
-                            <div className="inline-flex items-center gap-1 pt-1 text-[11.5px] text-[var(--ink-secondary)]">
-                              <ActivityRingIcon size={9} />
-                              <span>{translate("命令正在执行中...")}</span>
-                            </div>
-                          )}
-                          {backgroundSessionId && (
-                            <button
-                              type="button"
-                              onClick={() =>
-                                openTerminalRequest({
-                                  terminalMode: 'readonly',
-                                  execSessionId: backgroundSessionId
-                                })
-                              }
-                              className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-[12px] text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
-                            >
-                              <TerminalPromptIcon size={11} />
-                              <span>{translate("在终端查看")}</span>
-                            </button>
-                          )}
-                        </div>
-                      </Collapse>
-                    </div>
-                  )
-                })}
+                {filteredAudits.map((entry) => (
+                  <DrawerAuditRow
+                    key={entry.id}
+                    entry={entry}
+                    expanded={Boolean(expandedAuditIds[entry.id])}
+                    outputState={auditOutputs[entry.id]}
+                    onExpand={(expanded) => {
+                      setExpandedAuditIds((prev) => ({ ...prev, [entry.id]: expanded }))
+                      if (expanded && entry.status !== 'pending') void loadAuditOutput(entry)
+                    }}
+                    onViewTerminal={(execSessionId) => openTerminalRequest({ terminalMode: 'readonly', execSessionId })}
+                  />
+                ))}
               </div>
             )}
             {drawerAuditHasMore && (
               <div className="flex justify-center px-3 py-3">
-                <button
-                  type="button"
+                <Button
+                  compact
+                  variant="outline"
                   onClick={() => void loadMoreDrawerAuditLogs()}
-                  disabled={drawerAuditLoadingMore}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-60"
+                  loading={drawerAuditLoadingMore}
+                  className="max-w-full"
                 >
-                  {drawerAuditLoadingMore && <ActivityRingIcon size={9} />}
                   <span>
                     {drawerAuditLoadingMore
                       ? translate("正在加载…")
@@ -2228,7 +1819,7 @@ export function RightDrawer({
                           filteredAudits.length
                         ) })}
                   </span>
-                </button>
+                </Button>
               </div>
             )}
             </div>

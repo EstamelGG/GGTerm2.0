@@ -1,7 +1,6 @@
 import { translate } from '@shared/i18n'
 import { useLocaleSubscription } from '../i18n'
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { memo, useEffect, useId, useMemo, useState } from 'react'
 import type {
   MessagePart,
   TopologyGroupTone,
@@ -15,14 +14,12 @@ import {
   topologyLayoutKey,
   type RenderedTopologyLayout
 } from '../utils/topology-layout'
-import { isReducedMotion } from '../utils/motion'
-import { useOverlayZIndex } from '../hooks/useOverlayLayer'
+import { Button, IconButton } from './Button'
+import { FigureCard } from './FigureCard'
 import {
   AuditShieldIcon,
   CloudIcon,
-  CloseIcon,
   DatabaseIcon,
-  ExpandIcon,
   GlobeIcon,
   HostNodeIcon,
   MetricsPulseIcon,
@@ -145,10 +142,7 @@ function TopologyDiagramComponent({
   useLocaleSubscription()
   const isModal = displayMode === 'modal'
   const markerUid = useId().replace(/[^a-zA-Z0-9_-]/g, '')
-  const [fullscreen, setFullscreen] = useState(false)
-  const [fullscreenClosing, setFullscreenClosing] = useState(false)
   const [fullscreenZoom, setFullscreenZoom] = useState(1)
-  const fullscreenCloseTimerRef = useRef<number | null>(null)
   const groups = useMemo(() => part.groups ?? [], [part.groups])
   const fallbackLayout = useMemo(
     () => buildLocalTopologyRender(part.nodes, part.edges, groups),
@@ -231,98 +225,12 @@ function TopologyDiagramComponent({
     }
     return statuses
   }, [part.nodes, part.edges])
-  const fullscreenHost =
-    !isModal && fullscreen && typeof document !== 'undefined'
-      ? document.querySelector<HTMLElement>('[data-chat-fullscreen-host]')
-      : null
-  const overlayZIndex = useOverlayZIndex(
-    !isModal && fullscreen && !fullscreenHost && typeof document !== 'undefined'
-  )
-
-  const openFullscreen = useCallback(() => {
-    if (fullscreenCloseTimerRef.current !== null) {
-      window.clearTimeout(fullscreenCloseTimerRef.current)
-      fullscreenCloseTimerRef.current = null
-    }
-    setFullscreenClosing(false)
-    setFullscreenZoom(1)
-    setFullscreen(true)
-  }, [])
-
-  const closeFullscreen = useCallback(() => {
-    if (!fullscreen || fullscreenClosing) return
-    setFullscreenClosing(true)
-    if (fullscreenCloseTimerRef.current !== null) {
-      window.clearTimeout(fullscreenCloseTimerRef.current)
-    }
-    fullscreenCloseTimerRef.current = window.setTimeout(() => {
-      fullscreenCloseTimerRef.current = null
-      setFullscreen(false)
-      setFullscreenClosing(false)
-    }, isReducedMotion() ? 0 : 180)
-  }, [fullscreen, fullscreenClosing])
-
-  useEffect(() => {
-    if (!fullscreen) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') closeFullscreen()
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [closeFullscreen, fullscreen])
-
-  useEffect(
-    () => () => {
-      if (fullscreenCloseTimerRef.current !== null) {
-        window.clearTimeout(fullscreenCloseTimerRef.current)
-      }
-    },
-    []
-  )
 
   if (layout.nodes.length === 0) return null
 
-  return (
+  const label = part.title ? translate("拓扑图：{0}", { 0: part.title }) : translate("拓扑图")
+  const graphic = (
     <>
-      <section
-        aria-label={part.title ? translate("拓扑图：{0}", { 0: part.title }) : translate("拓扑图")}
-        className={
-          isModal
-            ? 'bg-[var(--bg-canvas)]'
-            : 'overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-[var(--shadow-inline-card)]'
-        }
-      >
-        {!isModal && (
-          <header className="flex items-start gap-2.5 border-b border-[var(--border-hairline)] px-3.5 py-2.5">
-            <span className="mt-0.5 inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-link)]">
-              <TopologyIcon size={15} />
-            </span>
-            <div className="min-w-0 flex-1">
-              <div className="flex min-w-0 flex-wrap items-center gap-1.5">
-                <h3 className="truncate text-[13px] font-semibold text-[var(--ink-primary)]">
-                  {part.title || translate("拓扑图")}
-                </h3>
-                <span className="rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                  {translate("{0} 节点 · {1} 连接", { 0: part.nodes.length, 1: part.edges.length })}</span>
-              </div>
-              {part.caption && (
-                <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                  {part.caption}
-                </p>
-              )}
-            </div>
-            <button
-              type="button"
-              onClick={openFullscreen}
-              aria-label={translate("全屏查看拓扑图")}
-              title={translate("全屏查看")}
-              className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >
-              <ExpandIcon size={13} />
-            </button>
-          </header>
-        )}
-
         <div
           className={isModal ? '' : 'overflow-auto bg-[var(--bg-canvas)]'}
           style={isModal ? undefined : { maxHeight: 540 }}
@@ -349,7 +257,7 @@ function TopologyDiagramComponent({
                   }`}
                   style={{ left: x, top: y, width, height }}
                 >
-                  <span className="absolute left-2.5 top-1.5 max-w-[calc(100%-20px)] truncate text-[10.5px] font-medium">
+                  <span className="absolute left-2.5 top-1.5 max-w-[calc(100%-20px)] truncate ui-diagram-group">
                     {group.label}
                   </span>
                 </div>
@@ -426,9 +334,9 @@ function TopologyDiagramComponent({
                               y={labelY}
                               textAnchor="middle"
                               dominantBaseline="central"
+                              className="ui-diagram-edge"
                               style={{
                                 fill: 'var(--ink-secondary)',
-                                fontSize: '10.5px',
                                 fontFamily: 'var(--font-family-ui)'
                               }}
                             >
@@ -453,10 +361,9 @@ function TopologyDiagramComponent({
                               y={labelY}
                               textAnchor="middle"
                               dominantBaseline="central"
+                              className="ui-diagram-index"
                               style={{
                                 fill: EDGE_STATUS_COLORS[status],
-                                fontSize: '9.5px',
-                                fontWeight: 600,
                                 fontFamily: 'var(--font-family-ui)'
                               }}
                             >
@@ -506,11 +413,11 @@ function TopologyDiagramComponent({
                       <NodeIcon size={15} />
                     </span>
                     <div className="flex min-w-0 flex-1 flex-col justify-center gap-0.5">
-                      <div className="line-clamp-2 break-words text-[12px] font-semibold leading-[1.25] text-[var(--ink-primary)]">
+                      <div className="line-clamp-2 break-words ui-diagram-node text-[var(--ink-primary)]">
                         {node.label}
                       </div>
                       {node.detail && (
-                        <div className="truncate font-mono text-[10px] leading-[1.25] text-[var(--ink-secondary)]">
+                        <div className="truncate font-mono ui-diagram-detail text-[var(--ink-secondary)]">
                           {node.detail}
                         </div>
                       )}
@@ -532,7 +439,7 @@ function TopologyDiagramComponent({
           <footer className="border-t border-[var(--border-hairline)] px-3.5 py-2.5">
           {edgeNotes.length > 0 && (
             <div>
-              <div className="mb-1.5 text-[11px] font-medium text-[var(--ink-secondary)]">{translate("链路说明")}</div>
+              <div className="mb-1.5 ui-figure-note-title text-[var(--ink-secondary)]">{translate("链路说明")}</div>
               <div className="space-y-1.5">
                 {edgeNotes.map(({ edge, index, sourceLabel, targetLabel, label }) => {
                   const status = edge.status ?? 'neutral'
@@ -546,10 +453,10 @@ function TopologyDiagramComponent({
                   return (
                     <div
                       key={edge.id ?? `${edge.from}-${edge.to}-${index}`}
-                      className="flex items-start gap-2 text-[11.5px] leading-snug"
+                      className="flex items-start gap-2 ui-figure-note leading-snug"
                     >
                       <span
-                        className="mt-[1px] inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border text-[9.5px] font-semibold"
+                        className="mt-[1px] inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border ui-diagram-index"
                         style={{ borderColor: color, color }}
                       >
                         {index + 1}
@@ -568,7 +475,7 @@ function TopologyDiagramComponent({
           )}
           {statusSet.size > 0 && (
             <div
-              className={`flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[var(--ink-secondary)] ${
+              className={`flex flex-wrap items-center gap-x-3 gap-y-1 ui-figure-legend text-[var(--ink-secondary)] ${
                 edgeNotes.length > 0
                   ? 'mt-2 border-t border-[var(--border-hairline)] pt-2'
                   : ''
@@ -587,100 +494,66 @@ function TopologyDiagramComponent({
           )}
         </footer>
       )}
-      </section>
-      {!isModal &&
-        fullscreen &&
-        (fullscreenHost || overlayZIndex !== null) &&
-        createPortal(
-          <div
-            className={`topology-fullscreen-layer app-no-drag inset-0 isolate flex flex-col bg-[var(--bg-canvas)] ${
-              fullscreenHost ? 'absolute z-[100]' : 'fixed'
-            } ${fullscreenClosing ? 'topology-fullscreen-exit' : 'topology-fullscreen-enter'}`}
-            style={fullscreenHost ? undefined : { zIndex: overlayZIndex ?? undefined }}
-            role="dialog"
-            aria-modal="true"
-            aria-label={part.title ? translate("全屏查看拓扑图：{0}", { 0: part.title }) : translate("全屏查看拓扑图")}
-          >
-            <header className="flex shrink-0 items-center justify-between gap-3 border-b border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-3">
-              <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-hidden">
-                <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-link)]">
-                  <TopologyIcon size={16} />
-                </span>
-                <div className="min-w-0">
-                  <div className="flex min-w-0 items-center gap-1.5">
-                    <h2 className="truncate text-[15px] font-semibold text-[var(--ink-primary)]">
-                      {part.title || translate("拓扑图")}
-                    </h2>
-                    <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] text-[var(--ink-secondary)]">
-                      {translate("{0} 节点 · {1} 连接", { 0: part.nodes.length, 1: part.edges.length })}</span>
-                  </div>
-                  {part.caption && (
-                    <p className="mt-0.5 truncate text-[12px] text-[var(--ink-secondary)]">
-                      {part.caption}
-                    </p>
-                  )}
-                </div>
-              </div>
-              <div className="relative z-10 flex shrink-0 items-center gap-1">
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFullscreenZoom((value) => Math.max(0.5, Math.round((value - 0.25) * 100) / 100))
-                  }
-                  disabled={fullscreenZoom <= 0.5}
-                  aria-label={translate("缩小拓扑图")}
-                  title={translate("缩小")}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-35"
-                >
-                  −
-                </button>
-                <button
-                  type="button"
-                  onClick={() => setFullscreenZoom(1)}
-                  aria-label={translate("重置缩放")}
-                  title={translate("重置缩放")}
-                  className="inline-flex h-8 min-w-12 items-center justify-center rounded-lg px-2 font-mono text-[11.5px] tabular-nums text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  {Math.round(fullscreenZoom * 100)}%
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    setFullscreenZoom((value) => Math.min(2.5, Math.round((value + 0.25) * 100) / 100))
-                  }
-                  disabled={fullscreenZoom >= 2.5}
-                  aria-label={translate("放大拓扑图")}
-                  title={translate("放大")}
-                  className="inline-flex h-8 w-8 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-35"
-                >
-                  +
-                </button>
-                <span
-                  aria-hidden="true"
-                  className="mx-1 h-5 w-px shrink-0 bg-[var(--border-hairline)]"
-                />
-                <button
-                  type="button"
-                  onClick={closeFullscreen}
-                  aria-label={translate("关闭全屏拓扑图")}
-                  title={translate("关闭全屏 (Esc)")}
-                  className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <CloseIcon size={15} />
-                </button>
-              </div>
-            </header>
-            <div className="min-h-0 flex-1 overflow-auto bg-[var(--bg-canvas)] p-6">
-              <div className="flex min-h-full w-max min-w-full items-center justify-center">
-                <div className="shrink-0">
-                  <TopologyDiagram part={part} displayMode="modal" scale={fullscreenZoom} />
-                </div>
-              </div>
-            </div>
-          </div>,
-          fullscreenHost ?? document.body
-        )}
     </>
+  )
+  if (isModal) {
+    return <section aria-label={label} className="bg-[var(--bg-canvas)]">{graphic}</section>
+  }
+
+  return (
+    <FigureCard
+      label={label}
+      title={part.title || translate("拓扑图")}
+      caption={part.caption}
+      icon={TopologyIcon}
+      summary={translate("{0} 节点 · {1} 连接", { 0: part.nodes.length, 1: part.edges.length })}
+      expandLabel={translate("全屏查看拓扑图")}
+      fullscreenLabel={part.title ? translate("全屏查看拓扑图：{0}", { 0: part.title }) : translate("全屏查看拓扑图")}
+      closeLabel={translate("关闭全屏拓扑图")}
+      onExpand={() => setFullscreenZoom(1)}
+      actions={
+        <>
+          <IconButton
+            className="min-h-8 min-w-8"
+            onClick={() => setFullscreenZoom((value) => Math.max(0.5, value - 0.25))}
+            disabled={fullscreenZoom <= 0.5}
+            aria-label={translate("缩小拓扑图")}
+            title={translate("缩小")}
+          >
+            −
+          </IconButton>
+          <Button
+            compact
+            variant="ghost"
+            onClick={() => setFullscreenZoom(1)}
+            aria-label={translate("重置缩放")}
+            title={translate("重置缩放")}
+            className="min-w-12 font-mono tabular-nums"
+          >
+            {Math.round(fullscreenZoom * 100)}%
+          </Button>
+          <IconButton
+            className="min-h-8 min-w-8"
+            onClick={() => setFullscreenZoom((value) => Math.min(2.5, value + 0.25))}
+            disabled={fullscreenZoom >= 2.5}
+            aria-label={translate("放大拓扑图")}
+            title={translate("放大")}
+          >
+            +
+          </IconButton>
+          <span aria-hidden="true" className="mx-1 h-5 w-px shrink-0 bg-[var(--border-hairline)]" />
+        </>
+      }
+      fullscreenContent={
+        <div className="flex min-h-full w-max min-w-full items-center justify-center">
+          <div className="shrink-0">
+            <TopologyDiagram part={part} displayMode="modal" scale={fullscreenZoom} />
+          </div>
+        </div>
+      }
+    >
+      {graphic}
+    </FigureCard>
   )
 }
 

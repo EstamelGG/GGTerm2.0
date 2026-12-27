@@ -15,6 +15,7 @@ import { ConfirmDialog } from './ConfirmDialog'
 import { Modal } from './Modal'
 import {
   ActivityRingIcon,
+  AlertCircleIcon,
   CheckIcon,
   ClockTaskIcon,
   CloseIcon,
@@ -584,20 +585,26 @@ export function ScheduledTasksView({
                       <button
                         type="button"
                         onClick={() => onOpenThread(task.lastRunThreadId!)}
-                        title={translate("打开最近一次执行会话")}
+                        title={task.lastRunError || translate("打开最近一次执行会话")}
                         className="inline-flex shrink-0 items-center gap-1 rounded-full bg-[var(--accent-soft-bg)] px-2 py-0.5 text-[11px] font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-80"
                       >
-                        {task.lastRunStatus === 'completed' ? (
-                          <CheckIcon size={10} />
-                        ) : (
-                          <ActivityRingIcon size={10} />
-                        )}{translate("查看最近一次执行")}</button>
+                        {task.lastRunStatus === 'completed' ? <CheckIcon size={10} />
+                          : task.lastRunStatus === 'running' ? <ActivityRingIcon size={10} />
+                          : <AlertCircleIcon size={10} />}
+                        {task.lastRunStatus === 'failed' ? translate("执行失败")
+                          : task.lastRunStatus === 'interrupted' ? translate("已中断")
+                          : task.lastRunStatus === 'cancelled' ? translate("已取消")
+                          : translate("查看最近一次执行")}
+                      </button>
                     )}
                   </div>
                   <p className="mt-1 line-clamp-2 text-[13px] text-[var(--ink-secondary)]">
                     {task.prompt}
                   </p>
                   <div className="mt-2 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11.5px] text-[var(--ink-secondary)]">
+                    {task.lastRunError && (
+                      <span className="ui-feedback text-[var(--status-err-ink)]">{task.lastRunError}</span>
+                    )}
                     <span>{scheduleLabel(task.schedule)}</span>
                     <span>{translate("下次执行：")}{formatScheduledRunAt(task.nextRunAt, task.schedule.timezone)}
                     </span>

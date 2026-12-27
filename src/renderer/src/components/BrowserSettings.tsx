@@ -14,7 +14,6 @@ import {
   EyeOff,
   Globe2,
   KeyRound,
-  Loader2,
   Pencil,
   Plus,
   RefreshCw,
@@ -31,10 +30,36 @@ import {
 } from '@shared/browser-credentials'
 import type { BrowserClearCacheResult } from '@shared/ipc'
 import { ConfirmDialog } from './ConfirmDialog'
-import { CloseIcon } from './Icons'
+import { Button, IconButton } from './Button'
 import { Modal } from './Modal'
-import { SectionHeader, SettingGroup, SettingRow, ToggleSwitch } from './SettingsPage'
+import { SectionHeader, SettingGroup, SettingRow, ToggleSwitch } from './SettingsControls'
 import { StatusIcon } from './StatusIcon'
+
+function PasswordVisibilityButton({
+  revealed,
+  onToggle,
+  disabled,
+  'aria-label': label
+}: {
+  revealed: boolean
+  onToggle: () => void
+  disabled?: boolean
+  'aria-label'?: string
+}) {
+  const title = revealed ? translate("隐藏密码") : translate("显示密码明文")
+  return (
+    <IconButton
+      disabled={disabled}
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onToggle}
+      title={title}
+      aria-label={label ?? title}
+      className="absolute right-0.5 top-1/2 -translate-y-1/2"
+    >
+      {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
+    </IconButton>
+  )
+}
 
 interface BrowserGeneralSettingsProps {
   historyCount: number
@@ -95,7 +120,7 @@ function FeedbackBanner({ feedback }: { feedback: FeedbackMessage }) {
   return (
     <div
       role={feedback.tone === 'error' ? 'alert' : 'status'}
-      className={`mt-4 flex items-start gap-2 rounded-xl border px-3 py-2.5 text-[12px] leading-relaxed ${
+      className={`mt-4 flex items-start gap-2 rounded-xl border px-3 py-2.5 ui-feedback ${
         feedback.tone === 'error'
           ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
           : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
@@ -163,30 +188,31 @@ export function BrowserGeneralSettings({
               : translate("当前没有可清除的访问记录。")
           }
         >
-          <button
-            type="button"
+          <Button
+            compact
+            variant="danger"
             disabled={historyCount === 0}
             onClick={() => {
               setFeedback(null)
               setConfirmHistoryOpen(true)
             }}
-            className="inline-flex h-8 items-center rounded-full border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] font-medium text-[var(--status-err-ink)] transition-colors hover:bg-[var(--status-err-bg-hover)] disabled:cursor-not-allowed disabled:opacity-40"
-          >{translate("清除访问记录")}</button>
+          >
+            {translate("清除访问记录")}
+          </Button>
         </SettingRow>
 
         <SettingRow
           title={translate("清除缓存")}
           description={translate("清除内置浏览器缓存的网页资源，不会删除 Cookie、登录状态、收藏夹或已保存密码。")}
         >
-          <button
-            type="button"
-            disabled={clearingCache}
+          <Button
+            compact
+            variant="outline"
+            loading={clearingCache}
             onClick={() => void handleCacheClear()}
-            className="inline-flex h-8 items-center gap-1.5 rounded-full border border-[var(--border-control)] bg-[var(--bg-elevated)] px-3.5 text-[12.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:cursor-wait disabled:opacity-50"
           >
-            {clearingCache && <Loader2 size={13} className="animate-spin" />}
             {clearingCache ? translate("正在清除…") : translate("清除缓存")}
-          </button>
+          </Button>
         </SettingRow>
       </SettingGroup>
 
@@ -215,7 +241,6 @@ export function BrowserPasswordManagerSettings({
   const originId = useId()
   const usernameId = useId()
   const passwordId = useId()
-  const dialogTitleId = useId()
   const originInputRef = useRef<HTMLInputElement>(null)
   const usernameInputRef = useRef<HTMLInputElement>(null)
   const passwordInputRef = useRef<HTMLInputElement>(null)
@@ -516,27 +541,28 @@ export function BrowserPasswordManagerSettings({
       />
 
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <button
-          type="button"
+        <Button
+          compact
+          variant="outline"
           data-setting-name="添加网站"
           data-setting-title
           onClick={openCreateDialog}
-          className="inline-flex h-10 items-center gap-2 rounded-full border border-[var(--accent)] px-5 text-[13.5px] font-medium text-[var(--accent-link)] transition-colors hover:bg-[var(--accent-soft-bg)]"
         >
-          <Plus size={15} />{translate("添加")}</button>
-        <div className="flex items-center gap-2 text-[12px] text-[var(--ink-secondary)]">
+          <Plus size={15} />
+          {translate("添加")}
+        </Button>
+        <div className="flex items-center gap-2 ui-count text-[var(--ink-secondary)]">
           <span>
-            {siteGroups.length}{(" " + translate("个网站 ·") + " ")}{credentials.length}{(" " + translate("个账号"))}</span>
-          <button
-            type="button"
+            {translate("{count} 个网站", { count: siteGroups.length })} · {translate("{count} 个账号", { count: credentials.length })}
+          </span>
+          <IconButton
             onClick={() => void refreshCredentials()}
             disabled={loading}
             aria-label={translate("刷新已保存的密码")}
             title={translate("刷新已保存的密码")}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
           >
             <RefreshCw size={12} className={loading ? 'animate-spin' : undefined} />
-          </button>
+          </IconButton>
         </div>
       </div>
 
@@ -546,33 +572,38 @@ export function BrowserPasswordManagerSettings({
         {loadError && (
           <div
             role="alert"
-            className="mb-3 flex items-start gap-2 rounded-xl border border-[var(--field-err-border)] bg-[var(--status-err-bg)] px-3 py-2.5 text-[12px] text-[var(--status-err-ink)]"
+            className="mb-3 flex items-start gap-2 rounded-xl border border-[var(--field-err-border)] bg-[var(--status-err-bg)] px-3 py-2.5 ui-feedback text-[var(--status-err-ink)]"
           >
             <AlertCircle size={14} className="mt-0.5 shrink-0" />
             <span className="min-w-0 flex-1 break-words">{loadError}</span>
-            <button
-              type="button"
+            <Button
+              compact
+              variant="ghost"
               onClick={() => void refreshCredentials()}
-              className="shrink-0 font-medium underline-offset-2 hover:underline"
-            >{translate("重试")}</button>
+            >
+              {translate("重试")}
+            </Button>
           </div>
         )}
 
         {loading && credentials.length === 0 ? (
-          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-8 text-center text-[12px] text-[var(--ink-secondary)]">{translate("正在读取已保存的密码…")}</div>
+          <div className="rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-4 py-8 text-center ui-status-label text-[var(--ink-secondary)]">{translate("正在读取已保存的密码…")}</div>
         ) : credentials.length === 0 ? (
           <div className="rounded-2xl border border-dashed border-[var(--border-control)] bg-[var(--bg-elevated)] px-4 py-9 text-center">
             <span className="mx-auto inline-flex h-10 w-10 items-center justify-center rounded-xl bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
               <KeyRound size={18} />
             </span>
-            <p className="mt-3 text-[13.5px] font-medium text-[var(--ink-primary)]">{translate("尚未保存任何网站密码")}</p>
-            <p className="mx-auto mt-1 max-w-[360px] text-[12px] leading-relaxed text-[var(--ink-secondary)]">{translate("添加网站、账号和密码后，可在内置浏览器中自动填充；也可在浏览网页时保存登录信息。")}</p>
-            <button
-              type="button"
+            <p className="mt-3 ui-card-title text-[var(--ink-primary)]">{translate("尚未保存任何网站密码")}</p>
+            <p className="mx-auto mt-1 max-w-[360px] ui-help-text text-[var(--ink-secondary)]">{translate("添加网站、账号和密码后，可在内置浏览器中自动填充；也可在浏览网页时保存登录信息。")}</p>
+            <Button
+              compact
+              variant="primary"
               onClick={openCreateDialog}
-              className="mt-4 inline-flex h-8 items-center gap-1.5 rounded-full bg-[var(--btn-solid-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
+              className="mt-4"
             >
-              <Plus size={13} />{translate("添加第一个网站")}</button>
+              <Plus size={13} />
+              {translate("添加第一个网站")}
+            </Button>
           </div>
         ) : (
           <div className="overflow-hidden rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]">
@@ -595,17 +626,18 @@ export function BrowserPasswordManagerSettings({
                     </span>
                     <span className="flex min-w-0 flex-1 flex-wrap items-baseline gap-x-3 gap-y-1">
                       <span
-                        className="min-w-0 truncate text-[14px] font-medium text-[var(--ink-primary)]"
+                        className="min-w-0 truncate ui-item-title text-[var(--ink-primary)]"
                         title={group.origin}
                       >
                         {siteLabel}
                       </span>
                       {group.credentials.length > 1 && (
-                        <span className="shrink-0 text-[12.5px] text-[var(--ink-secondary)]">
-                          {group.credentials.length}{(" " + translate("个账号"))}</span>
+                        <span className="shrink-0 ui-count text-[var(--ink-secondary)]">
+                          {translate("{count} 个账号", { count: group.credentials.length })}
+                        </span>
                       )}
                       {!enabled && (
-                        <span className="shrink-0 rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 text-[10.5px] font-medium text-[var(--status-warn-ink)]">{translate("已停用")}</span>
+                        <span className="shrink-0 rounded-full bg-[var(--status-warn-bg)] px-2 py-0.5 ui-status-label text-[var(--status-warn-ink)]">{translate("已停用")}</span>
                       )}
                     </span>
                     <ChevronRight size={16} className="shrink-0 text-[var(--ink-secondary)]" />
@@ -621,492 +653,418 @@ export function BrowserPasswordManagerSettings({
         open={dialogOpen}
         onClose={closeDialog}
         closeOnEscape={!inlineEditingId}
-        ariaLabelledBy={dialogTitleId}
+        sectioned
+        dismissible={!saving && !inlineSaving && !deletingId}
+        title={dialog?.kind === 'create'
+          ? translate("添加网站账号密码")
+          : activeSiteGroup ? formatCredentialSiteLabel(activeSiteGroup.origin) : undefined}
+        closeLabel={dialog?.kind === 'create' ? translate("关闭添加网站弹窗") : translate("关闭网站凭据弹窗")}
+        titleAside={dialog?.kind === 'create' ? (
+          <p className="ui-help-text mt-1 w-full text-[var(--ink-secondary)]">
+            {translate("网站支持 http:// 或 https://，未填写协议时默认使用 https://。")}
+          </p>
+        ) : activeSiteGroup && (
+          <p className="ui-metadata mt-1 w-full truncate font-mono text-[var(--ink-secondary)]" title={activeSiteGroup.origin}>
+            {activeSiteGroup.origin}
+          </p>
+        )}
         className="relative flex max-h-[min(720px,88dvh)] max-w-[640px] flex-col overflow-clip"
       >
-              {dialog?.kind === 'create' ? (
-                <>
-                  <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <KeyRound size={15} className="shrink-0 text-[var(--accent-link)]" />
-                        <h2
-                          id={dialogTitleId}
-                          className="text-[15.5px] font-semibold leading-snug text-[var(--ink-primary)]"
-                        >{translate("添加网站账号密码")}</h2>
-                      </div>
-                      <p className="mt-1 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("网站支持 http:// 或 https://，未填写协议时默认使用 https://。")}</p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={resetDialogState}
-                      disabled={saving}
-                      aria-label={translate("关闭添加网站弹窗")}
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                    >
-                      <CloseIcon size={14} />
-                    </button>
+        {dialog?.kind === 'create' ? (
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+            <form onSubmit={handleCreateSubmit} autoComplete="off">
+              <div className="flex min-h-4 items-baseline gap-2">
+                <label
+                  htmlFor={originId}
+                  className="ui-field-label text-[var(--ink-secondary)]"
+                >{translate("网站")}</label>
+                {originError && (
+                  <span
+                    role="alert"
+                    className="ui-feedback text-[var(--status-err-ink)]"
+                  >
+                    {originError}
+                  </span>
+                )}
+              </div>
+              <div className="relative mt-1">
+                <Globe2
+                  size={13}
+                  className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
+                />
+                <input
+                  ref={originInputRef}
+                  id={originId}
+                  type="text"
+                  value={draftOrigin}
+                  onChange={(event) => {
+                    setDraftOrigin(event.target.value)
+                    setTouched((previous) => ({ ...previous, origin: true }))
+                    if (formError) setFormError(null)
+                  }}
+                  disabled={saving}
+                  spellCheck={false}
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  placeholder="https://example.com"
+                  className={`h-9 w-full rounded-lg border bg-[var(--bg-canvas)] pl-8 pr-2.5 font-mono ui-field-value text-[var(--ink-primary)] outline-none transition-colors placeholder:text-[var(--ink-secondary)]/65 focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60 ${
+                    originError
+                      ? 'border-[var(--status-err-dot)] focus:border-[var(--status-err-dot)]'
+                      : 'border-[var(--border-control)] focus:border-[var(--accent)]'
+                  }`}
+                />
+              </div>
+
+              <div className="mt-3 grid gap-3 sm:grid-cols-2">
+                <div>
+                  <div className="flex min-h-4 items-baseline gap-2">
+                    <label
+                      htmlFor={usernameId}
+                      className="ui-field-label text-[var(--ink-secondary)]"
+                    >{translate("账号")}</label>
+                    {usernameError && (
+                      <span
+                        role="alert"
+                        className="ui-feedback text-[var(--status-err-ink)]"
+                      >
+                        {usernameError}
+                      </span>
+                    )}
                   </div>
+                  <input
+                    ref={usernameInputRef}
+                    id={usernameId}
+                    type="text"
+                    value={draftUsername}
+                    onChange={(event) => {
+                      setDraftUsername(event.target.value)
+                      setTouched((previous) => ({ ...previous, username: true }))
+                      if (formError) setFormError(null)
+                    }}
+                    disabled={saving}
+                    autoComplete="off"
+                    autoCapitalize="off"
+                    autoCorrect="off"
+                    spellCheck={false}
+                    data-lpignore="true"
+                    data-1p-ignore="true"
+                    placeholder={translate("用户名或邮箱")}
+                    className={`mt-1 h-9 w-full rounded-lg border bg-[var(--bg-canvas)] px-2.5 font-mono ui-field-value text-[var(--ink-primary)] outline-none transition-colors placeholder:text-[var(--ink-secondary)]/65 focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60 ${
+                      usernameError
+                        ? 'border-[var(--status-err-dot)] focus:border-[var(--status-err-dot)]'
+                        : 'border-[var(--border-control)] focus:border-[var(--accent)]'
+                    }`}
+                  />
+                </div>
 
-                  <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-                    <form onSubmit={handleCreateSubmit} autoComplete="off">
-                      <div className="flex min-h-4 items-baseline gap-2">
-                        <label
-                          htmlFor={originId}
-                          className="text-[12px] font-medium text-[var(--ink-secondary)]"
-                        >{translate("网站")}</label>
-                        {originError && (
-                          <span
-                            role="alert"
-                            className="text-[11.5px] text-[var(--status-err-ink)]"
-                          >
-                            {originError}
-                          </span>
-                        )}
-                      </div>
-                      <div className="relative mt-1">
-                        <Globe2
-                          size={13}
-                          className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
-                        />
-                        <input
-                          ref={originInputRef}
-                          id={originId}
-                          type="text"
-                          value={draftOrigin}
-                          onChange={(event) => {
-                            setDraftOrigin(event.target.value)
-                            setTouched((previous) => ({ ...previous, origin: true }))
-                            if (formError) setFormError(null)
-                          }}
-                          disabled={saving}
-                          spellCheck={false}
-                          autoCapitalize="off"
-                          autoCorrect="off"
-                          placeholder="https://example.com"
-                          className={`h-9 w-full rounded-lg border bg-[var(--bg-canvas)] pl-8 pr-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] outline-none transition-colors placeholder:text-[var(--ink-secondary)]/65 focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60 ${
-                            originError
-                              ? 'border-[var(--status-err-dot)] focus:border-[var(--status-err-dot)]'
-                              : 'border-[var(--border-control)] focus:border-[var(--accent)]'
-                          }`}
-                        />
-                      </div>
+                <div>
+                  <div className="flex min-h-4 items-baseline gap-2">
+                    <label
+                      htmlFor={passwordId}
+                      className="ui-field-label text-[var(--ink-secondary)]"
+                    >{translate("密码")}</label>
+                    {passwordError && (
+                      <span
+                        role="alert"
+                        className="ui-feedback text-[var(--status-err-ink)]"
+                      >
+                        {passwordError}
+                      </span>
+                    )}
+                  </div>
+                  <div className="relative mt-1">
+                    <input
+                      ref={passwordInputRef}
+                      id={passwordId}
+                      type={showDraftPassword ? 'text' : 'password'}
+                      value={draftPassword}
+                      onChange={(event) => {
+                        setDraftPassword(event.target.value)
+                        setTouched((previous) => ({ ...previous, password: true }))
+                        if (formError) setFormError(null)
+                      }}
+                      disabled={saving}
+                      autoComplete="off"
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      spellCheck={false}
+                      data-lpignore="true"
+                      data-1p-ignore="true"
+                      placeholder={translate("输入密码")}
+                      className={`h-9 w-full rounded-lg border bg-[var(--bg-canvas)] py-0 pl-2.5 pr-9 font-mono ui-field-value text-[var(--ink-primary)] outline-none transition-colors placeholder:text-[var(--ink-secondary)]/65 focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60 ${
+                        passwordError
+                          ? 'border-[var(--status-err-dot)] focus:border-[var(--status-err-dot)]'
+                          : 'border-[var(--border-control)] focus:border-[var(--accent)]'
+                      }`}
+                    />
+                    <PasswordVisibilityButton
+                      revealed={showDraftPassword}
+                      onToggle={() => setShowDraftPassword((current) => !current)}
+                      disabled={saving}
+                      aria-label={
+                        showDraftPassword
+                          ? translate("隐藏正在编辑的密码")
+                          : translate("显示正在编辑的密码")
+                      }
+                    />
+                  </div>
+                </div>
+              </div>
 
-                      <div className="mt-3 grid gap-3 sm:grid-cols-2">
-                        <div>
-                          <div className="flex min-h-4 items-baseline gap-2">
-                            <label
-                              htmlFor={usernameId}
-                              className="text-[12px] font-medium text-[var(--ink-secondary)]"
-                            >{translate("账号")}</label>
-                            {usernameError && (
-                              <span
-                                role="alert"
-                                className="text-[11.5px] text-[var(--status-err-ink)]"
-                              >
-                                {usernameError}
-                              </span>
-                            )}
+              {formError && (
+                <p
+                  role="alert"
+                  className="mt-3 flex items-start gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-2 ui-feedback text-[var(--status-err-ink)]"
+                >
+                  <AlertCircle size={13} className="mt-0.5 shrink-0" />
+                  <span className="min-w-0 break-words">{formError}</span>
+                </p>
+              )}
+
+              <div className="mt-4 flex items-center justify-end gap-2">
+                <Button
+                  compact
+                  variant="ghost"
+                  onClick={resetDialogState}
+                  disabled={saving}
+                >
+                  {translate("取消")}
+                </Button>
+                <Button
+                  compact
+                  variant="primary"
+                  type="submit"
+                  loading={saving}
+                >
+                  {!saving && <Plus size={12} />}
+                  {saving ? translate("保存中…") : translate("保存账号")}
+                </Button>
+              </div>
+            </form>
+          </div>
+        ) : activeSiteGroup ? (
+          <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
+            <div className="flex flex-col gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="min-w-0">
+                <div className="ui-field-label text-[var(--ink-primary)]">{translate("允许此网站使用密码管理器")}</div>
+                <p className="mt-0.5 ui-help-text text-[var(--ink-secondary)]">
+                  {!disabledOrigins.includes(activeSiteGroup.origin)
+                    ? translate("允许自动填充密码，并在登录后提示保存账号。")
+                    : translate("已停用：不会在此网站提示保存密码或自动填充。")}
+                </p>
+              </div>
+              <div className="flex shrink-0 items-center gap-2 self-start sm:self-center">
+                <span className="ui-status-label text-[var(--ink-secondary)]">
+                  {!disabledOrigins.includes(activeSiteGroup.origin)
+                    ? translate("允许使用")
+                    : translate("已停用")}
+                </span>
+                <ToggleSwitch
+                  checked={!disabledOrigins.includes(activeSiteGroup.origin)}
+                  disabled={Boolean(savingSiteOrigin)}
+                  onChange={(next) =>
+                    void handleToggleSite(activeSiteGroup.origin, next)
+                  }
+                  label={translate("{0} 允许使用密码管理器", { 0: activeSiteGroup.origin })}
+                />
+              </div>
+            </div>
+
+            <div className="mt-3 space-y-2">
+              {activeSiteGroup.credentials.map((credential) => {
+                const revealed = revealedIds.has(credential.id)
+                const editing = inlineEditingId === credential.id
+                const confirmingDelete = confirmDeleteId === credential.id
+                return (
+                  <div
+                    key={credential.id}
+                    className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5"
+                  >
+                    {editing ? (
+                      <form
+                        onSubmit={handleInlineSubmit}
+                        autoComplete="off"
+                        aria-label={translate("编辑 {0} 的账号密码", { 0: credential.username })}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Escape' || inlineSaving) return
+                          event.preventDefault()
+                          event.stopPropagation()
+                          resetInlineEdit()
+                        }}
+                      >
+                        <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
+                          <div className="grid min-w-0 flex-1 gap-2.5 sm:grid-cols-2">
+                            <div>
+                              <span className="mb-1 block ui-field-label text-[var(--ink-secondary)]">{translate("账号")}</span>
+                              <input
+                                ref={inlineUsernameRef}
+                                type="text"
+                                value={inlineUsername}
+                                onChange={(event) => {
+                                  setInlineUsername(event.target.value)
+                                  if (inlineError) setInlineError(null)
+                                }}
+                                disabled={inlineSaving}
+                                autoComplete="off"
+                                autoCapitalize="off"
+                                autoCorrect="off"
+                                spellCheck={false}
+                                data-lpignore="true"
+                                data-1p-ignore="true"
+                                aria-label={translate("编辑账号")}
+                                className="h-8 w-full rounded-lg border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 font-mono ui-field-value text-[var(--ink-primary)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60"
+                              />
+                            </div>
+                            <div>
+                              <span className="mb-1 block ui-field-label text-[var(--ink-secondary)]">{translate("密码")}</span>
+                              <div className="relative">
+                                <input
+                                  ref={inlinePasswordRef}
+                                  type={showInlinePassword ? 'text' : 'password'}
+                                  value={inlinePassword}
+                                  onChange={(event) => {
+                                    setInlinePassword(event.target.value)
+                                    if (inlineError) setInlineError(null)
+                                  }}
+                                  disabled={inlineSaving}
+                                  autoComplete="off"
+                                  autoCapitalize="off"
+                                  autoCorrect="off"
+                                  spellCheck={false}
+                                  data-lpignore="true"
+                                  data-1p-ignore="true"
+                                  aria-label={translate("编辑密码")}
+                                  className="h-8 w-full rounded-lg border border-[var(--border-control)] bg-[var(--bg-elevated)] py-0 pl-2.5 pr-8 font-mono ui-field-value text-[var(--ink-primary)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60"
+                                />
+                                <PasswordVisibilityButton
+                                  revealed={showInlinePassword}
+                                  onToggle={() =>
+                                    setShowInlinePassword((current) => !current)
+                                  }
+                                  disabled={inlineSaving}
+                                />
+                              </div>
+                            </div>
                           </div>
-                          <input
-                            ref={usernameInputRef}
-                            id={usernameId}
-                            type="text"
-                            value={draftUsername}
-                            onChange={(event) => {
-                              setDraftUsername(event.target.value)
-                              setTouched((previous) => ({ ...previous, username: true }))
-                              if (formError) setFormError(null)
-                            }}
-                            disabled={saving}
-                            autoComplete="off"
-                            autoCapitalize="off"
-                            autoCorrect="off"
-                            spellCheck={false}
-                            data-lpignore="true"
-                            data-1p-ignore="true"
-                            placeholder={translate("用户名或邮箱")}
-                            className={`mt-1 h-9 w-full rounded-lg border bg-[var(--bg-canvas)] px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] outline-none transition-colors placeholder:text-[var(--ink-secondary)]/65 focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60 ${
-                              usernameError
-                                ? 'border-[var(--status-err-dot)] focus:border-[var(--status-err-dot)]'
-                                : 'border-[var(--border-control)] focus:border-[var(--accent)]'
-                            }`}
-                          />
+                          <div className="flex shrink-0 items-center justify-end gap-1">
+                            <Button
+                              compact
+                              variant="ghost"
+                              disabled={inlineSaving}
+                              onClick={resetInlineEdit}
+                            >
+                              {translate("取消")}
+                            </Button>
+                            <Button
+                              compact
+                              variant="primary"
+                              type="submit"
+                              loading={inlineSaving}
+                            >
+                              {inlineSaving ? translate("保存中…") : translate("保存")}
+                            </Button>
+                          </div>
                         </div>
-
-                        <div>
-                          <div className="flex min-h-4 items-baseline gap-2">
-                            <label
-                              htmlFor={passwordId}
-                              className="text-[12px] font-medium text-[var(--ink-secondary)]"
-                            >{translate("密码")}</label>
-                            {passwordError && (
-                              <span
-                                role="alert"
-                                className="text-[11.5px] text-[var(--status-err-ink)]"
-                              >
-                                {passwordError}
-                              </span>
-                            )}
+                        {inlineError && (
+                          <p
+                            role="alert"
+                            className="mt-2 flex items-start gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-2 ui-feedback text-[var(--status-err-ink)]"
+                          >
+                            <AlertCircle size={12} className="mt-0.5 shrink-0" />
+                            <span className="min-w-0 break-words">{inlineError}</span>
+                          </p>
+                        )}
+                      </form>
+                    ) : (
+                      <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
+                        <div className="min-w-0 flex-1">
+                          <div
+                            className="truncate font-mono ui-item-title text-[var(--ink-primary)]"
+                            title={credential.username}
+                          >
+                            {credential.username}
                           </div>
-                          <div className="relative mt-1">
+                          <div className="relative mt-1.5 max-w-[380px]">
                             <input
-                              ref={passwordInputRef}
-                              id={passwordId}
-                              type={showDraftPassword ? 'text' : 'password'}
-                              value={draftPassword}
-                              onChange={(event) => {
-                                setDraftPassword(event.target.value)
-                                setTouched((previous) => ({ ...previous, password: true }))
-                                if (formError) setFormError(null)
-                              }}
-                              disabled={saving}
+                              type={revealed ? 'text' : 'password'}
+                              value={credential.password}
+                              readOnly
+                              aria-label={translate("{0} 的密码", { 0: credential.username })}
                               autoComplete="off"
-                              autoCapitalize="off"
-                              autoCorrect="off"
-                              spellCheck={false}
                               data-lpignore="true"
                               data-1p-ignore="true"
-                              placeholder={translate("输入密码")}
-                              className={`h-9 w-full rounded-lg border bg-[var(--bg-canvas)] py-0 pl-2.5 pr-9 font-mono text-[12.5px] text-[var(--ink-primary)] outline-none transition-colors placeholder:text-[var(--ink-secondary)]/65 focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60 ${
-                                passwordError
-                                  ? 'border-[var(--status-err-dot)] focus:border-[var(--status-err-dot)]'
-                                  : 'border-[var(--border-control)] focus:border-[var(--accent)]'
-                              }`}
+                              className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] py-0 pl-2.5 pr-9 font-mono ui-field-value text-[var(--ink-primary)] outline-none"
                             />
-                            <button
-                              type="button"
-                              onMouseDown={(event) => event.preventDefault()}
-                              onClick={() => setShowDraftPassword((current) => !current)}
-                              disabled={saving}
-                              aria-label={
-                                showDraftPassword
-                                  ? translate("隐藏正在编辑的密码")
-                                  : translate("显示正在编辑的密码")
+                            <PasswordVisibilityButton
+                              revealed={revealed}
+                              onToggle={() =>
+                                setRevealedIds((previous) => {
+                                  const next = new Set(previous)
+                                  if (next.has(credential.id)) next.delete(credential.id)
+                                  else next.add(credential.id)
+                                  return next
+                                })
                               }
-                              title={showDraftPassword ? translate("隐藏密码") : translate("显示密码")}
-                              className="absolute right-0.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                            >
-                              {showDraftPassword ? (
-                                <EyeOff size={13} />
-                              ) : (
-                                <Eye size={13} />
-                              )}
-                            </button>
+                              aria-label={
+                                revealed
+                                  ? translate("隐藏 {0} 的密码", { 0: credential.username })
+                                  : translate("显示 {0} 的密码明文", { 0: credential.username })
+                              }
+                            />
                           </div>
                         </div>
-                      </div>
 
-                      {formError && (
-                        <p
-                          role="alert"
-                          className="mt-3 flex items-start gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-2 text-[12px] text-[var(--status-err-ink)]"
-                        >
-                          <AlertCircle size={13} className="mt-0.5 shrink-0" />
-                          <span className="min-w-0 break-words">{formError}</span>
-                        </p>
-                      )}
-
-                      <div className="mt-4 flex items-center justify-end gap-2">
-                        <button
-                          type="button"
-                          onClick={resetDialogState}
-                          disabled={saving}
-                          className="inline-flex h-8 items-center rounded-lg px-3 text-[12.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                        >{translate("取消")}</button>
-                        <button
-                          type="submit"
-                          disabled={saving}
-                          className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
-                        >
-                          {saving ? (
-                            <Loader2 size={12} className="animate-spin" />
-                          ) : (
-                            <Plus size={12} />
-                          )}
-                          {saving ? translate("保存中…") : translate("保存账号")}
-                        </button>
-                      </div>
-                    </form>
-                  </div>
-                </>
-              ) : activeSiteGroup ? (
-                <>
-                  <div className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border-panel)] px-4 py-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <Globe2
-                          size={15}
-                          className="shrink-0 text-[var(--accent-link)]"
-                        />
-                        <h2
-                          id={dialogTitleId}
-                          className="truncate text-[15.5px] font-semibold leading-snug text-[var(--ink-primary)]"
-                          title={activeSiteGroup.origin}
-                        >
-                          {formatCredentialSiteLabel(activeSiteGroup.origin)}
-                        </h2>
-                      </div>
-                      <p
-                        className="mt-1 truncate font-mono text-[11.5px] text-[var(--ink-secondary)]"
-                        title={activeSiteGroup.origin}
-                      >
-                        {activeSiteGroup.origin}
-                      </p>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={closeDialog}
-                      disabled={inlineSaving || Boolean(deletingId)}
-                      aria-label={translate("关闭网站凭据弹窗")}
-                      className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                    >
-                      <CloseIcon size={14} />
-                    </button>
-                  </div>
-
-                  <div className="min-h-0 flex-1 overflow-y-auto px-4 py-4">
-                    <div className="flex flex-col gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-3 sm:flex-row sm:items-center sm:justify-between">
-                      <div className="min-w-0">
-                        <div className="text-[12.5px] font-medium text-[var(--ink-primary)]">{translate("允许此网站使用密码管理器")}</div>
-                        <p className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                          {!disabledOrigins.includes(activeSiteGroup.origin)
-                            ? translate("允许自动填充密码，并在登录后提示保存账号。")
-                            : translate("已停用：不会在此网站提示保存密码或自动填充。")}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 items-center gap-2 self-start sm:self-center">
-                        <span className="text-[11.5px] font-medium text-[var(--ink-secondary)]">
-                          {!disabledOrigins.includes(activeSiteGroup.origin)
-                            ? translate("允许使用")
-                            : translate("已停用")}
-                        </span>
-                        <ToggleSwitch
-                          checked={!disabledOrigins.includes(activeSiteGroup.origin)}
-                          disabled={Boolean(savingSiteOrigin)}
-                          onChange={(next) =>
-                            void handleToggleSite(activeSiteGroup.origin, next)
-                          }
-                          label={translate("{0} 允许使用密码管理器", { 0: activeSiteGroup.origin })}
-                        />
-                      </div>
-                    </div>
-
-                    <div className="mt-3 space-y-2">
-                      {activeSiteGroup.credentials.map((credential) => {
-                        const revealed = revealedIds.has(credential.id)
-                        const editing = inlineEditingId === credential.id
-                        const confirmingDelete = confirmDeleteId === credential.id
-                        return (
-                          <div
-                            key={credential.id}
-                            className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5"
+                        <div className="flex shrink-0 items-center gap-1 self-end sm:self-center">
+                          <Button
+                            compact
+                            variant="ghost"
+                            disabled={inlineSaving || Boolean(deletingId)}
+                            onClick={() => startInlineEdit(credential)}
                           >
-                            {editing ? (
-                              <form
-                                onSubmit={handleInlineSubmit}
-                                autoComplete="off"
-                                aria-label={translate("编辑 {0} 的账号密码", { 0: credential.username })}
-                                onKeyDown={(event) => {
-                                  if (event.key !== 'Escape' || inlineSaving) return
-                                  event.preventDefault()
-                                  event.stopPropagation()
-                                  resetInlineEdit()
-                                }}
-                              >
-                                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
-                                  <div className="grid min-w-0 flex-1 gap-2.5 sm:grid-cols-2">
-                                    <div>
-                                      <span className="mb-1 block text-[11.5px] text-[var(--ink-secondary)]">{translate("账号")}</span>
-                                      <input
-                                        ref={inlineUsernameRef}
-                                        type="text"
-                                        value={inlineUsername}
-                                        onChange={(event) => {
-                                          setInlineUsername(event.target.value)
-                                          if (inlineError) setInlineError(null)
-                                        }}
-                                        disabled={inlineSaving}
-                                        autoComplete="off"
-                                        autoCapitalize="off"
-                                        autoCorrect="off"
-                                        spellCheck={false}
-                                        data-lpignore="true"
-                                        data-1p-ignore="true"
-                                        aria-label={translate("编辑账号")}
-                                        className="h-8 w-full rounded-lg border border-[var(--border-control)] bg-[var(--bg-elevated)] px-2.5 font-mono text-[12.5px] text-[var(--ink-primary)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60"
-                                      />
-                                    </div>
-                                    <div>
-                                      <span className="mb-1 block text-[11.5px] text-[var(--ink-secondary)]">{translate("密码")}</span>
-                                      <div className="relative">
-                                        <input
-                                          ref={inlinePasswordRef}
-                                          type={showInlinePassword ? 'text' : 'password'}
-                                          value={inlinePassword}
-                                          onChange={(event) => {
-                                            setInlinePassword(event.target.value)
-                                            if (inlineError) setInlineError(null)
-                                          }}
-                                          disabled={inlineSaving}
-                                          autoComplete="off"
-                                          autoCapitalize="off"
-                                          autoCorrect="off"
-                                          spellCheck={false}
-                                          data-lpignore="true"
-                                          data-1p-ignore="true"
-                                          aria-label={translate("编辑密码")}
-                                          className="h-8 w-full rounded-lg border border-[var(--border-control)] bg-[var(--bg-elevated)] py-0 pl-2.5 pr-8 font-mono text-[12.5px] text-[var(--ink-primary)] outline-none transition-colors focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60"
-                                        />
-                                        <button
-                                          type="button"
-                                          onMouseDown={(event) => event.preventDefault()}
-                                          onClick={() =>
-                                            setShowInlinePassword((current) => !current)
-                                          }
-                                          disabled={inlineSaving}
-                                          aria-label={
-                                            showInlinePassword ? translate("隐藏密码") : translate("显示密码明文")
-                                          }
-                                          title={showInlinePassword ? translate("隐藏密码") : translate("显示密码明文")}
-                                          className="absolute right-0.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                                        >
-                                          {showInlinePassword ? (
-                                            <EyeOff size={13} />
-                                          ) : (
-                                            <Eye size={13} />
-                                          )}
-                                        </button>
-                                      </div>
-                                    </div>
-                                  </div>
-                                  <div className="flex shrink-0 items-center justify-end gap-1">
-                                    <button
-                                      type="button"
-                                      disabled={inlineSaving}
-                                      onClick={resetInlineEdit}
-                                      className="inline-flex h-8 items-center rounded-md px-2.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                                    >{translate("取消")}</button>
-                                    <button
-                                      type="submit"
-                                      disabled={inlineSaving}
-                                      className="inline-flex h-8 items-center gap-1.5 rounded-md bg-[var(--btn-solid-bg)] px-3 text-[11.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
-                                    >
-                                      {inlineSaving && (
-                                        <Loader2 size={11} className="animate-spin" />
-                                      )}
-                                      {inlineSaving ? translate("保存中…") : translate("保存")}
-                                    </button>
-                                  </div>
-                                </div>
-                                {inlineError && (
-                                  <p
-                                    role="alert"
-                                    className="mt-2 flex items-start gap-2 rounded-lg bg-[var(--status-err-bg)] px-2.5 py-2 text-[11.5px] text-[var(--status-err-ink)]"
-                                  >
-                                    <AlertCircle size={12} className="mt-0.5 shrink-0" />
-                                    <span className="min-w-0 break-words">{inlineError}</span>
-                                  </p>
-                                )}
-                              </form>
-                            ) : (
-                              <div className="flex flex-col gap-2.5 sm:flex-row sm:items-center">
-                                <div className="min-w-0 flex-1">
-                                  <div
-                                    className="truncate font-mono text-[13px] font-medium text-[var(--ink-primary)]"
-                                    title={credential.username}
-                                  >
-                                    {credential.username}
-                                  </div>
-                                  <div className="relative mt-1.5 max-w-[380px]">
-                                    <input
-                                      type={revealed ? 'text' : 'password'}
-                                      value={credential.password}
-                                      readOnly
-                                      aria-label={translate("{0} 的密码", { 0: credential.username })}
-                                      autoComplete="off"
-                                      data-lpignore="true"
-                                      data-1p-ignore="true"
-                                      className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] py-0 pl-2.5 pr-9 font-mono text-[12px] text-[var(--ink-primary)] outline-none"
-                                    />
-                                    <button
-                                      type="button"
-                                      onMouseDown={(event) => event.preventDefault()}
-                                      onClick={() =>
-                                        setRevealedIds((previous) => {
-                                          const next = new Set(previous)
-                                          if (next.has(credential.id)) next.delete(credential.id)
-                                          else next.add(credential.id)
-                                          return next
-                                        })
-                                      }
-                                      aria-label={
-                                        revealed
-                                          ? translate("隐藏 {0} 的密码", { 0: credential.username })
-                                          : translate("显示 {0} 的密码明文", { 0: credential.username })
-                                      }
-                                      title={revealed ? translate("隐藏密码") : translate("显示密码明文")}
-                                      className="absolute right-0.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                                    >
-                                      {revealed ? <EyeOff size={13} /> : <Eye size={13} />}
-                                    </button>
-                                  </div>
-                                </div>
-
-                                <div className="flex shrink-0 items-center gap-1 self-end sm:self-center">
-                                  <button
-                                    type="button"
-                                    disabled={inlineSaving || Boolean(deletingId)}
-                                    onClick={() => startInlineEdit(credential)}
-                                    className="inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
-                                  >
-                                    <Pencil size={11} />{translate("编辑")}</button>
-                                  <button
-                                    type="button"
-                                    disabled={inlineSaving || Boolean(deletingId)}
-                                    onClick={() => void handleDeleteCredential(credential)}
-                                    className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-[11.5px] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50 ${
-                                      confirmingDelete
-                                        ? 'text-[var(--status-err-ink)]'
-                                        : 'text-[var(--ink-secondary)] hover:text-[var(--status-err-ink)]'
-                                    }`}
-                                  >
-                                    <Trash2 size={11} />
-                                    {deletingId === credential.id
-                                      ? translate("删除中…")
-                                      : confirmingDelete
-                                        ? translate("确认删除")
-                                        : translate("删除")}
-                                  </button>
-                                </div>
-                              </div>
-                            )}
-                          </div>
-                        )
-                      })}
-                    </div>
+                            <Pencil size={11} />
+                            {translate("编辑")}
+                          </Button>
+                          <Button
+                            compact
+                            variant={confirmingDelete ? 'danger' : 'ghost'}
+                            disabled={inlineSaving || Boolean(deletingId)}
+                            onClick={() => void handleDeleteCredential(credential)}
+                          >
+                            <Trash2 size={11} />
+                            {deletingId === credential.id
+                              ? translate("删除中…")
+                              : confirmingDelete
+                                ? translate("确认删除")
+                                : translate("删除")}
+                          </Button>
+                        </div>
+                      </div>
+                    )}
                   </div>
-                </>
-              ) : null}
+                )
+              })}
+            </div>
+          </div>
+        ) : null}
 
-              {dialogOpen && feedback && (
-                <div
-                  role={feedback.tone === 'error' ? 'alert' : 'status'}
-                  className={`pointer-events-none absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100%-32px)] -translate-x-1/2 items-start gap-2 rounded-full border px-3.5 py-2 text-[12px] leading-snug ${
-                    feedback.tone === 'error'
-                      ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
-                      : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)]'
-                  }`}
-                  style={{ boxShadow: 'var(--shadow-popover)' }}
-                >
-                  {feedback.tone === 'error' ? (
-                    <AlertCircle size={13} className="mt-0.5 shrink-0" />
-                  ) : (
-                    <StatusIcon status="success" size={13} />
-                  )}
-                  <span className="min-w-0 break-words">{feedback.message}</span>
-                </div>
-              )}
+        {dialogOpen && feedback && (
+          <div
+            role={feedback.tone === 'error' ? 'alert' : 'status'}
+            className={`pointer-events-none absolute bottom-4 left-1/2 z-20 flex max-w-[calc(100%-32px)] -translate-x-1/2 items-start gap-2 rounded-full border px-3.5 py-2 ui-feedback ${
+              feedback.tone === 'error'
+                ? 'border-[var(--field-err-border)] bg-[var(--status-err-bg)] text-[var(--status-err-ink)]'
+                : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)]'
+            }`}
+            style={{ boxShadow: 'var(--shadow-popover)' }}
+          >
+            {feedback.tone === 'error' ? (
+              <AlertCircle size={13} className="mt-0.5 shrink-0" />
+            ) : (
+              <StatusIcon status="success" size={13} />
+            )}
+            <span className="min-w-0 break-words">{feedback.message}</span>
+          </div>
+        )}
       </Modal>
     </>
   )

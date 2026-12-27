@@ -1,4 +1,6 @@
+import { translate } from '@shared/i18n'
 import {
+  useId,
   useRef,
   type CSSProperties,
   type FormEventHandler,
@@ -8,6 +10,8 @@ import {
   type RefObject
 } from 'react'
 import { createPortal } from 'react-dom'
+import { IconButton } from './Button'
+import { CloseIcon } from './Icons'
 import { useDismissable } from '../hooks/useDismissable'
 import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 
@@ -15,6 +19,12 @@ interface ModalProps {
   open: boolean
   onClose?: () => void
   children: ReactNode
+  title?: string
+  titleAside?: ReactNode
+  closeLabel?: string
+  footer?: ReactNode
+  sectioned?: boolean
+  initialFocusRef?: RefObject<HTMLElement | null>
   /** Extra classes for the dialog panel, typically size and flex layout. */
   className?: string
   /** Extra classes for the fixed backdrop, e.g. darker tone or blur. */
@@ -46,6 +56,12 @@ export function Modal({
   open,
   onClose,
   children,
+  title,
+  titleAside,
+  closeLabel,
+  footer,
+  sectioned = false,
+  initialFocusRef,
   className = '',
   overlayClassName = '',
   style,
@@ -64,17 +80,21 @@ export function Modal({
   dismissible = true,
   restoreFocus = true
 }: ModalProps) {
+  const titleId = useId()
   const fallbackRef = useRef<HTMLElement | null>(null)
   const activePanelRef = panelRef ?? fallbackRef
   const overlayZIndex = useOverlayZIndex(open)
   const canDismiss = open && dismissible && Boolean(onClose)
 
-  useDismissable({
-    open: canDismiss,
+  const isTopLayer = useDismissable({
+    open,
+    dialogRef: activePanelRef,
+    initialFocusRef,
+    zIndex: overlayZIndex,
     onDismiss: onClose ?? (() => {}),
     ignoreRefs: [activePanelRef],
     closeOnOutsideClick: false,
-    closeOnEscape,
+    closeOnEscape: canDismiss && closeOnEscape,
     restoreFocus
   })
 
@@ -86,7 +106,7 @@ export function Modal({
   const handleOverlayMouseDown = (
     event: ReactMouseEvent<HTMLDivElement>
   ) => {
-    if (closeOnBackdropClick && event.target === event.currentTarget) {
+    if (canDismiss && closeOnBackdropClick && isTopLayer() && event.target === event.currentTarget) {
       onClose?.()
     }
   }
@@ -94,6 +114,8 @@ export function Modal({
   if (bare) {
     return createPortal(
       <div
+        ref={activePanelRef as RefObject<HTMLDivElement>}
+        tabIndex={-1}
         role="dialog"
         aria-modal="true"
         aria-label={ariaLabel}
@@ -117,12 +139,51 @@ export function Modal({
   }
   const ariaProps = {
     role: 'dialog',
+    tabIndex: panelProps?.tabIndex ?? -1,
     'aria-modal': true,
     'aria-label': ariaLabel,
-    'aria-labelledby': ariaLabelledBy,
+    'aria-labelledby': title !== undefined ? titleId : ariaLabelledBy,
     'aria-describedby': ariaDescribedBy,
     'aria-busy': ariaBusy
   }
+
+  const content = (
+    <>
+      {title !== undefined && (
+        <div
+          className={sectioned
+            ? 'flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-4 py-2.5'
+            : 'flex items-start justify-between gap-3'}
+        >
+          <div className="flex min-w-0 flex-wrap items-center gap-x-2">
+            <h2 id={titleId} className="ui-dialog-title min-w-0 text-[var(--ink-primary)] [overflow-wrap:anywhere]">
+              {title}
+            </h2>
+            {titleAside}
+          </div>
+          {onClose && (
+            <IconButton
+              onClick={onClose}
+              disabled={!dismissible}
+              aria-label={closeLabel ?? translate("关闭")}
+            >
+              <CloseIcon size={14} />
+            </IconButton>
+          )}
+        </div>
+      )}
+      {children}
+      {footer && (
+        <div
+          className={sectioned
+            ? 'flex shrink-0 flex-wrap items-center justify-end gap-1.5 border-t border-[var(--border-panel)] bg-[var(--bg-sidebar)]/40 px-4 py-2.5'
+            : 'mt-5 flex flex-wrap items-center justify-end gap-2'}
+        >
+          {footer}
+        </div>
+      )}
+    </>
+  )
 
   return createPortal(
     <div
@@ -140,7 +201,7 @@ export function Modal({
           onSubmit={onSubmit}
           noValidate={noValidate}
         >
-          {children}
+          {content}
         </form>
       ) : (
         <div
@@ -150,7 +211,7 @@ export function Modal({
           className={panelClass}
           style={panelStyle}
         >
-          {children}
+          {content}
         </div>
       )}
     </div>,

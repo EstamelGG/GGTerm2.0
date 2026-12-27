@@ -2,6 +2,7 @@ import { translate } from '@shared/i18n'
 import {
   useCallback,
   useEffect,
+  useId,
   useLayoutEffect,
   useMemo,
   useRef,
@@ -10,7 +11,7 @@ import {
   type ReactNode
 } from 'react'
 import { createPortal } from 'react-dom'
-import { useDismissable } from '../hooks/useDismissable'
+import { canRestoreFocus, useDismissable } from '../hooks/useDismissable'
 import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import { CheckIcon, ChevronDownIcon } from './Icons'
 
@@ -60,9 +61,9 @@ export interface SelectProps {
 }
 
 const SIZE_CLASSES: Record<NonNullable<SelectProps['size']>, string> = {
-  xs: 'h-6 rounded-md px-2 text-[12.5px] gap-1',
-  sm: 'h-8 rounded-lg px-2.5 text-[13px] gap-1.5',
-  md: 'h-9 rounded-xl px-3 text-[14px] gap-2'
+  xs: 'min-h-6 rounded-md px-2 gap-1',
+  sm: 'min-h-8 rounded-lg px-2.5 gap-1.5',
+  md: 'min-h-9 rounded-xl px-3 gap-2'
 }
 
 const VARIANT_CLASSES: Record<NonNullable<SelectProps['variant']>, string> = {
@@ -109,6 +110,8 @@ export function Select({
   const [activeIndex, setActiveIndex] = useState(-1)
   const [menuPos, setMenuPos] = useState<MenuPosition | null>(null)
   const overlayZIndex = useOverlayZIndex(open)
+  const listId = useId()
+  const menuVisible = open && menuPos !== null && overlayZIndex !== null
 
   const triggerRef = useRef<HTMLButtonElement>(null)
   const menuRef = useRef<HTMLDivElement>(null)
@@ -159,8 +162,9 @@ export function Select({
     setOpen(false)
     if (restoreFocus) {
       requestAnimationFrame(() => {
-        if (!document.hasFocus()) return
-        triggerRef.current?.focus({ preventScroll: true })
+        const trigger = triggerRef.current
+        if (!document.hasFocus() || document.activeElement !== document.body) return
+        if (trigger && canRestoreFocus(trigger)) trigger.focus({ preventScroll: true })
       })
     }
   }, [])
@@ -180,6 +184,7 @@ export function Select({
 
   useDismissable({
     open,
+    zIndex: overlayZIndex,
     onDismiss: () => closeMenu(true),
     ignoreRefs: [triggerRef, menuRef],
     closeOnOutsideClick: true
@@ -189,7 +194,7 @@ export function Select({
     if (!open) return
 
     const handleKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') return
+      if (e.key === 'Escape' || e.isComposing) return
       if (e.key === 'Tab') {
         closeMenu(false)
         return
@@ -274,7 +279,7 @@ export function Select({
   }, [open, activeIndex])
 
   const handleTriggerKeyDown = (e: ReactKeyboardEvent<HTMLButtonElement>) => {
-    if (disabled || open) return
+    if (disabled || open || e.nativeEvent.isComposing) return
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp' || e.key === 'Enter' || e.key === ' ') {
       e.preventDefault()
       openMenu()
@@ -296,16 +301,20 @@ export function Select({
         id={id}
         type="button"
         role="combobox"
+        data-density={size === 'xs' ? 'compact' : size === 'sm' ? 'dense' : undefined}
         aria-label={ariaLabel}
         aria-haspopup="listbox"
         aria-expanded={open}
+        aria-controls={menuVisible ? listId : undefined}
+        aria-activedescendant={menuVisible && options[activeIndex] ? `${listId}-${activeIndex}` : undefined}
+        title={displayText}
         aria-required={ariaRequired || undefined}
         aria-invalid={invalid || undefined}
         disabled={disabled}
         onClick={() => (open ? closeMenu(false) : openMenu())}
         onKeyDown={handleTriggerKeyDown}
         style={pill ? { borderRadius: 9999 } : undefined}
-        className={`inline-flex items-center justify-between whitespace-nowrap text-left transition-colors disabled:opacity-45 ${SIZE_CLASSES[size]} ${VARIANT_CLASSES[variant]} ${mono ? 'font-mono' : ''} ${
+        className={`ui-field-value inline-flex items-center justify-between whitespace-nowrap text-left transition-colors disabled:opacity-45 ${SIZE_CLASSES[size]} ${VARIANT_CLASSES[variant]} ${mono ? 'font-mono' : ''} ${
           open ? 'border-[var(--accent)] ring-2 ring-[var(--accent)]/15' : ''
         } ${invalid ? 'field-invalid' : ''} ${shake ? 'field-shake' : ''} ${className}`}
       >
@@ -315,7 +324,7 @@ export function Select({
           </span>
         )}
         <span
-          className={`min-w-0 flex-1 truncate leading-normal ${
+          className={`min-w-0 flex-1 truncate ${
             isPlaceholder && variant !== 'dashed' ? 'text-[var(--ink-secondary)]' : ''
           }`}
         >
@@ -331,12 +340,11 @@ export function Select({
         )}
       </button>
 
-      {open &&
-        menuPos &&
-        overlayZIndex !== null &&
+      {menuVisible &&
         createPortal(
           <div
             ref={menuRef}
+            id={listId}
             role="listbox"
             aria-label={ariaLabel}
             onMouseDown={(e) => e.stopPropagation()}
@@ -352,7 +360,7 @@ export function Select({
             }}
           >
             {options.length === 0 ? (
-              <div className="px-2.5 py-2 text-center text-[13px] text-[var(--ink-secondary)]">{translate("暂无选项")}</div>
+              <div className="ui-help-text px-2.5 py-2 text-center text-[var(--ink-secondary)]">{translate("暂无选项")}</div>
             ) : (
               options.map((opt, idx) => {
                 const isSelected = !hideCheck && opt.value === value
@@ -363,9 +371,13 @@ export function Select({
                     key={`${opt.value}-${idx}`}
                     type="button"
                     role="option"
+                    id={`${listId}-${idx}`}
+                    tabIndex={-1}
+                    title={opt.sublabel ? `${opt.label} · ${opt.sublabel}` : opt.label}
                     aria-selected={isSelected}
                     disabled={opt.disabled}
                     data-option-index={idx}
+                    onMouseDown={(event) => event.preventDefault()}
                     onMouseEnter={() => {
                       if (!opt.disabled) setActiveIndex(idx)
                     }}
@@ -375,10 +387,10 @@ export function Select({
                       closeMenu(true)
                     }}
                     style={{ paddingLeft: `${indentPx}px` }}
-                    className={`flex w-full min-w-0 justify-between gap-2 rounded-lg py-1.5 pr-2 text-left text-[13.5px] leading-snug transition-colors disabled:opacity-40 ${
+                    className={`ui-item-title flex w-full min-w-0 justify-between gap-2 rounded-lg py-1.5 pr-2 text-left transition-colors disabled:opacity-40 ${
                       menuLayout === 'stacked' ? 'items-start' : 'items-center'
                     } ${
-                      mono ? 'font-mono text-[13px]' : ''
+                      mono ? 'font-mono' : ''
                     } ${
                       isActive
                         ? 'bg-[var(--bg-hover)] text-[var(--ink-primary)]'
@@ -394,12 +406,12 @@ export function Select({
                         )}
                         <span className="flex min-w-0 flex-1 flex-col gap-0.5">
                           <span
-                            className={`truncate leading-snug ${isSelected ? 'font-medium' : ''}`}
+                            className={`[overflow-wrap:anywhere] ${isSelected ? 'font-medium' : ''}`}
                           >
                             {opt.label}
                           </span>
                           {opt.sublabel && (
-                            <span className="whitespace-normal break-words font-mono text-[11.5px] leading-snug text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
+                            <span className="ui-metadata whitespace-normal font-mono text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
                               {opt.sublabel}
                             </span>
                           )}
@@ -414,7 +426,7 @@ export function Select({
                           {opt.label}
                         </span>
                         {opt.sublabel && (
-                          <span className="min-w-0 max-w-[55%] shrink truncate font-mono text-[12px] text-[var(--ink-secondary)]">
+                          <span className="ui-metadata min-w-0 max-w-[55%] shrink truncate font-mono text-[var(--ink-secondary)]">
                             {opt.sublabel}
                           </span>
                         )}

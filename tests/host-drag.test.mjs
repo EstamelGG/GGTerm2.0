@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import {
+import test, { after } from 'node:test'
+import { createModuleLoader } from './load-modules.mjs'
+
+const loader = await createModuleLoader()
+after(() => loader.close())
+
+const {
   buildHostDragIds,
   getMovableHostIds,
   hasHostDragType,
@@ -9,7 +14,7 @@ import {
   isPointInsideDropRect,
   parseHostDragPayload,
   serializeHostDragIds
-} from '../src/renderer/src/utils/host-drag.ts'
+} = await loader.load('/src/renderer/src/utils/host-drag.ts')
 
 test('dragging a selected host includes all selected host ids in order', () => {
   const selection = new Set(['host-b', 'host-a', 'host-c'])
@@ -109,4 +114,10 @@ test('drop bounds keep the group highlighted only while the pointer remains insi
   assert.equal(isPointInsideDropRect(rect, 50, 220), false)
   assert.equal(isPointInsideDropRect(rect, 9, 100), false)
   assert.equal(isPointInsideDropRect(rect, 50, 19), false)
+})
+
+test('legacy host payloads decode quoted IDs and reject JSON objects', () => {
+  assert.deepEqual(parseHostDragPayload('"quoted"', 'fallback'), ['quoted'])
+  assert.deepEqual(parseHostDragPayload('{"id":"x"}', 'fallback'), ['fallback'])
+  assert.deepEqual(parseHostDragPayload('"unfinished', 'fallback'), ['fallback'])
 })

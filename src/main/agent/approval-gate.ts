@@ -1,8 +1,12 @@
 import type { SessionResourceAuthorization } from '@shared/types'
 
-export interface ApprovalRequestContext {
+export interface ApprovalScope {
   threadId: string
   messageId: string
+  runId?: string
+}
+
+export interface ApprovalRequestContext extends ApprovalScope {
   toolCallId: string
   toolName?: string
   hostId: string
@@ -21,7 +25,20 @@ type ApprovalOutcome =
 interface PendingApproval {
   context: ApprovalRequestContext
   resolve: (outcome: ApprovalOutcome) => void
-  cleanup: () => void
+}
+
+interface ApprovalCall extends ApprovalScope {
+  active: boolean
+  pending?: PendingApproval
+  decision?: ApprovalOutcome['decision']
+}
+
+function callKey(toolCallId: string, scope: ApprovalScope): string {
+  return JSON.stringify([scope.threadId, scope.messageId, toolCallId])
+}
+
+function sameMessage(left: ApprovalScope, right: ApprovalScope): boolean {
+  return left.threadId === right.threadId && left.messageId === right.messageId
 }
 
 const READONLY_PREFIXES = [
@@ -51,14 +68,8 @@ const READONLY_PREFIXES = [
 
 const SHELL_WRITE_OPERATORS = /[>|&;`]|\$\(|rm\s|mv\s|chmod\s|chown\s|kill\s|reboot|shutdown/
 
-/**
- * Classifies commands and caches user approval outcomes per toolCallId
- * so multi-step agent retries never re-prompt for an already decided action.
- */
 export class ApprovalGate {
-  private readonly decisionCache = new Map<string, 'approved' | 'rejected'>()
-  private readonly pending = new Map<string, PendingApproval>()
-  private readonly activeCalls = new Set<string>()
+  private readonly calls = new Map<string, ApprovalCall>()
   private readonly temporaryHostGrants = new Map<string, Map<string, number>>()
   private readonly temporaryLocalDirGrants = new Map<string, Map<string, number>>()
   private readonly temporaryLocalFileGrants = new Map<string, Map<string, number>>()
@@ -178,21 +189,42 @@ export class ApprovalGate {
   }
 
   clearThread(threadId: string): void {
+    this.clearCalls(call => call.threadId === threadId)
     this.temporaryHostGrants.delete(threadId)
     this.temporaryLocalDirGrants.delete(threadId)
     this.temporaryLocalFileGrants.delete(threadId)
   }
 
-  markActive(toolCallId: string): void {
-    this.activeCalls.add(toolCallId)
+  finishRun(scope: ApprovalScope): void {
+    this.clearCalls(call => sameMessage(call, scope) && call.runId === scope.runId)
   }
 
-  markInactive(toolCallId: string): void {
-    this.activeCalls.delete(toolCallId)
+  private clearCalls(matches: (call: ApprovalCall) => boolean): void {
+    for (const [key, call] of this.calls) {
+      if (!matches(call)) continue
+      this.calls.delete(key)
+      call.pending?.resolve({ decision: 'rejected' })
+    }
   }
 
-  isActive(toolCallId: string): boolean {
-    return this.pending.has(toolCallId) || this.activeCalls.has(toolCallId)
+  markActive(toolCallId: string, { threadId, messageId, runId }: ApprovalScope): boolean {
+    const key = callKey(toolCallId, { threadId, messageId })
+    if (this.calls.has(key)) return false
+    this.calls.set(key, { threadId, messageId, runId, active: true })
+    return true
+  }
+
+  markInactive(toolCallId: string, scope: ApprovalScope): void {
+    const key = callKey(toolCallId, scope)
+    const call = this.calls.get(key)
+    if (!call || call.runId !== scope.runId) return
+    call.active = false
+    if (!call.decision && !call.pending) this.calls.delete(key)
+  }
+
+  isActive(toolCallId: string, scope: ApprovalScope): boolean {
+    const call = this.calls.get(callKey(toolCallId, scope))
+    return Boolean(call?.pending || call?.active)
   }
 
   classifyCommand(command: string): 'readonly' | 'mutation' {
@@ -206,90 +238,67 @@ export class ApprovalGate {
     return isReadOnly ? 'readonly' : 'mutation'
   }
 
-  recordDecision(toolCallId: string, decision: 'approved' | 'rejected'): void {
-    this.decisionCache.set(toolCallId, decision)
-  }
-
-  getCachedDecision(toolCallId: string): 'approved' | 'rejected' | undefined {
-    return this.decisionCache.get(toolCallId)
+  getCachedDecision(toolCallId: string, scope: ApprovalScope): ApprovalOutcome['decision'] | undefined {
+    return this.calls.get(callKey(toolCallId, scope))?.decision
   }
 
   waitForDecision(
     context: ApprovalRequestContext,
     abortSignal?: AbortSignal
   ): Promise<ApprovalOutcome> {
-    const cached = this.decisionCache.get(context.toolCallId)
-    if (cached) return Promise.resolve({ decision: cached })
-    if (abortSignal?.aborted) {
-      this.recordDecision(context.toolCallId, 'rejected')
+    const { threadId, messageId, runId, toolCallId } = context
+    const key = callKey(toolCallId, context)
+    const call = this.calls.get(key) ?? { threadId, messageId, runId, active: false }
+    // A previous decision is only a receipt for the UI, never authorization for a new action.
+    if (abortSignal?.aborted || call.decision || call.pending || call.runId !== runId) {
       return Promise.resolve({ decision: 'rejected' })
     }
-
-    return new Promise((resolve) => {
-      let abortHandler: (() => void) | undefined
-      const cleanup = () => {
-        if (abortSignal && abortHandler) {
-          abortSignal.removeEventListener('abort', abortHandler)
-        }
-      }
-
-      const pending: PendingApproval = {
+    this.calls.set(key, call)
+    return new Promise(resolve => {
+      const abort = () => this.settle(call, { decision: 'rejected' })
+      call.pending = {
         context,
-        resolve: (decision) => {
-          cleanup()
-          resolve(decision)
-        },
-        cleanup
-      }
-
-      if (abortSignal) {
-        abortHandler = () => {
-          if (!this.pending.has(context.toolCallId)) return
-          this.pending.delete(context.toolCallId)
-          this.recordDecision(context.toolCallId, 'rejected')
-          pending.resolve({ decision: 'rejected' })
+        resolve: outcome => {
+          abortSignal?.removeEventListener('abort', abort)
+          resolve(outcome)
         }
-        abortSignal.addEventListener('abort', abortHandler, { once: true })
       }
-
-      this.pending.set(context.toolCallId, pending)
+      abortSignal?.addEventListener('abort', abort, { once: true })
     })
+  }
+
+  private settle(call: ApprovalCall, outcome: ApprovalOutcome): ApprovalRequestContext | null {
+    const pending = call.pending
+    if (!pending) return null
+    call.pending = undefined
+    call.decision = outcome.decision
+    pending.resolve(outcome)
+    return pending.context
   }
 
   decide(
     toolCallId: string,
-    decision: 'approved' | 'rejected',
-    scope?: { threadId?: string; messageId?: string },
+    decision: ApprovalOutcome['decision'],
+    scope: ApprovalScope,
     rejectionReason?: string
   ): ApprovalRequestContext | null {
-    const pending = this.pending.get(toolCallId)
-    if (!pending) return null
-    if (scope?.threadId && pending.context.threadId !== scope.threadId) return null
-    if (scope?.messageId && pending.context.messageId !== scope.messageId) return null
-
-    this.pending.delete(toolCallId)
-    this.recordDecision(toolCallId, decision)
-    pending.resolve(decision === 'approved' ? { decision } : { decision, rejectionReason })
-    return pending.context
+    if (!scope?.threadId || !scope.messageId) return null
+    const call = this.calls.get(callKey(toolCallId, scope))
+    if (!call) return null
+    return this.settle(call, decision === 'approved' ? { decision } : { decision, rejectionReason })
   }
 
-  approvePending(): number {
+  approvePending(scope: ApprovalScope): number {
     let approved = 0
-    for (const [toolCallId, pending] of this.pending) {
-      if (pending.context.forceApproval) continue
-      this.pending.delete(toolCallId)
-      this.recordDecision(toolCallId, 'approved')
-      pending.resolve({ decision: 'approved' })
+    for (const call of this.calls.values()) {
+      if (!call.pending || call.pending.context.forceApproval || !sameMessage(call, scope)) continue
+      this.settle(call, { decision: 'approved' })
       approved += 1
     }
     return approved
   }
 
   rejectAllPending(): void {
-    for (const [toolCallId, pending] of this.pending) {
-      this.pending.delete(toolCallId)
-      this.recordDecision(toolCallId, 'rejected')
-      pending.resolve({ decision: 'rejected' })
-    }
+    this.clearCalls(() => true)
   }
 }

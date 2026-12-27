@@ -1,6 +1,6 @@
 import { translate } from '@shared/i18n'
 import { Activity, type CSSProperties, type ReactNode } from 'react'
-import type { getDrawerLayout } from '../utils/drawer-layout'
+import { DRAWER_MIN_WIDTH, SIDEBAR_MIN_WIDTH, type getDrawerLayout } from '../utils/drawer-layout'
 
 interface WorkspaceLayoutProps {
   integratedTitleBar: boolean
@@ -12,6 +12,8 @@ interface WorkspaceLayoutProps {
   drawerSnapAnimating?: boolean
   onResizeSidebar: () => void
   onResizeDrawer: () => void
+  onSetSidebarWidth: (width: number) => void
+  onSetDrawerWidth: (width: number) => void
   onResetDrawer: () => void
   titleBar: ReactNode
   sidebar: ReactNode
@@ -19,25 +21,46 @@ interface WorkspaceLayoutProps {
   children: ReactNode
 }
 
-function ResizeHandle({ label, active, onStart, onReset }: {
+function ResizeHandle({ label, active, onStart, onReset, width, min, max, onChange, right }: {
   label: string
   active: boolean
   onStart: () => void
   onReset?: () => void
+  width: number
+  min: number
+  max: number
+  onChange: (width: number) => void
+  right?: boolean
 }) {
   return (
     <div
       role="separator"
+      tabIndex={0}
       aria-orientation="vertical"
       aria-label={label}
+      aria-valuenow={Math.round(width)}
+      aria-valuemin={min}
+      aria-valuemax={max}
+      onKeyDown={event => {
+        if (event.altKey || event.ctrlKey || event.metaKey || event.nativeEvent.isComposing) return
+        const step = (event.shiftKey ? 40 : 10) * (right ? -1 : 1)
+        switch (event.key) {
+          case 'ArrowLeft': onChange(Math.max(min, Math.min(max, width - step))); break
+          case 'ArrowRight': onChange(Math.max(min, Math.min(max, width + step))); break
+          case 'Home': onChange(min); break
+          case 'End': onChange(max); break
+          default: return
+        }
+        event.preventDefault()
+        event.stopPropagation()
+      }}
       onDoubleClick={onReset}
       onMouseDown={(event) => {
+        if (event.button !== 0) return
         event.preventDefault()
         onStart()
-        document.body.style.cursor = 'col-resize'
-        document.body.style.userSelect = 'none'
       }}
-      className="app-no-drag group relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize"
+      className="app-no-drag group relative z-20 -mx-1.5 w-3 shrink-0 cursor-col-resize focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
     >
       <span
         aria-hidden="true"
@@ -59,7 +82,8 @@ const slide = '220ms cubic-bezier(0.22, 1, 0.36, 1)'
 export function WorkspaceLayout({
   integratedTitleBar, layout, drawerOpen, drawerFullscreen, resizingSidebar, resizingDrawer,
   drawerSnapAnimating = false,
-  onResizeSidebar, onResizeDrawer, onResetDrawer, titleBar, sidebar, drawer, children
+  onResizeSidebar, onResizeDrawer, onSetSidebarWidth, onSetDrawerWidth, onResetDrawer,
+  titleBar, sidebar, drawer, children
 }: WorkspaceLayoutProps) {
   const { leftVisible, sidebarWidthPx, drawerWidth } = layout
   return (
@@ -90,7 +114,15 @@ export function WorkspaceLayout({
             </div>
           </div>
           {leftVisible && (
-            <ResizeHandle label={translate("拖动调整左侧边栏宽度")} active={resizingSidebar} onStart={onResizeSidebar} />
+            <ResizeHandle
+              label={translate("拖动调整左侧边栏宽度")}
+              active={resizingSidebar}
+              onStart={onResizeSidebar}
+              width={sidebarWidthPx}
+              min={SIDEBAR_MIN_WIDTH}
+              max={layout.maxSidebarWidth}
+              onChange={onSetSidebarWidth}
+            />
           )}
 
           {/* Allow chat popovers to extend over the sidebar. Only a full-width drawer needs clipping. */}
@@ -128,6 +160,11 @@ export function WorkspaceLayout({
                 active={resizingDrawer}
                 onStart={onResizeDrawer}
                 onReset={onResetDrawer}
+                right
+                width={drawerWidth}
+                min={DRAWER_MIN_WIDTH}
+                max={layout.maxDrawerWidth}
+                onChange={onSetDrawerWidth}
               />
             )}
             <div

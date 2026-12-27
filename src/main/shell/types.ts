@@ -32,7 +32,13 @@ export type ExecState =
 
 export type ExecErrorKind = 'start' | 'transport' | 'write' | 'aborted' | 'timeout' | 'unknown'
 
-export interface UnifiedExecResult {
+export interface CapturedOutput {
+  output: string
+  /** This read lost data to a capture or display limit. Omitted for complete output. */
+  truncated?: boolean
+}
+
+export interface UnifiedExecResult extends CapturedOutput {
   /** Whether the exec API returned a usable result. True for running or normally exited processes, including non-zero exit codes. */
   ok: boolean
   /** Lifecycle state of the underlying process. */
@@ -42,7 +48,6 @@ export interface UnifiedExecResult {
   /** Returned when the process is still alive after yieldMs; pass to write_stdin or close_exec_session. */
   sessionId?: string
   running: boolean
-  output: string
   stderr?: string
   exitCode: number | null
   durationMs: number
@@ -82,11 +87,20 @@ export interface UnifiedExecSessionView extends UnifiedExecSessionSummary {
  * Truncates long terminal output keeping both the head (headers/context) and tail (latest status/prompt),
  * matching Codex's unified_exec output budgeting.
  */
-export function truncateHeadTail(text: string, maxChars = 12_000): string {
-  if (text.length <= maxChars) return text
+export function capturePipeOutput(text: string, maxChars = 12_000): CapturedOutput {
   const limit = Math.max(400, maxChars)
+  if (text.length <= limit) return { output: text }
   const headChars = Math.floor(limit * 0.45)
   const tailChars = limit - headChars
   const omitted = text.length - headChars - tailChars
-  return translate("{0}\n...[已省略中间 {1} 个字符]...\n{2}", { 0: text.slice(0, headChars), 1: omitted, 2: text.slice(text.length - tailChars) })
+  return {
+    output: translate("{0}\n...[已省略中间 {1} 个字符]...\n{2}", {
+      0: text.slice(0, headChars), 1: omitted, 2: text.slice(text.length - tailChars)
+    }),
+    truncated: true
+  }
+}
+
+export function truncateHeadTail(text: string, maxChars = 12_000): string {
+  return capturePipeOutput(text, maxChars).output
 }

@@ -27,39 +27,32 @@ import {
   type ComposerMode
 } from '@shared/composer-directives'
 import { rejectionSummary } from '@shared/approval-policy'
-import { applyStreamDelta, applyStreamDone, applyStreamPartUpdate } from '@shared/streaming'
 import { recordModelChange, resolveModelPreset } from '@shared/model-selection'
 import { mergeModelPresets } from '@shared/model-discovery'
-import { DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { resolveReasoningEffortForModel } from '@shared/reasoning-effort'
-import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
+import { getSessionAuthorizations } from '@shared/workspace-authorizations'
 import type {
   AppSettings,
   ApprovalPolicy,
   AuditLogEntry,
   BackgroundTaskSummary,
-  ChatMessage,
-  HostFolder,
   HostRecord,
   ImageAttachmentInput,
   MessagePart,
-  ModelPreset,
-  PendingMessage,
   ProjectCustomCommand,
-  ProjectRecord,
   ReasoningEffort,
   ScheduledTask,
-  SessionResourceAuthorization,
   SubAgentRun,
   ThemeMode,
-  ThreadRecord,
-  ViewLoadState
+  ThreadRecord
 } from '@shared/types'
 import { CenterStage } from './components/CenterStage'
 import { DraftSessionDialog } from './components/DraftSessionDialog'
+import { HostPickerModal } from './components/HostPickerModal'
 import { LeftSidebar } from './components/LeftSidebar'
 import { LocalFileActionsProvider } from './components/LocalFileActions'
+import { Modal } from './components/Modal'
 import {
   RightDrawer,
   type AuditFocusRequest,
@@ -72,11 +65,12 @@ import {
   type SettingsJumpTarget,
   type SettingsSection
 } from './components/SettingsPage'
+import { ThreadExportDialog } from './components/ThreadExportDialog'
 import { TitleBar } from './components/TitleBar'
 import { WorkspaceLayout } from './components/WorkspaceLayout'
 import { TooltipLayer } from './components/TooltipLayer'
 import { getReadableInk, normalizeHexColor } from './utils/color'
-import { clampDrawerWidth, getDrawerLayout } from './utils/drawer-layout'
+import { useWorkspaceLayout } from './hooks/useWorkspaceLayout'
 import { windowDragRegion } from './utils/window-drag'
 import { formatBrowserTabTitle } from '@shared/browser-url'
 import {
@@ -97,15 +91,14 @@ import {
 const HostEditorModal = lazy(() =>
   import('./components/HostEditorModal').then((m) => ({ default: m.HostEditorModal }))
 )
-const HostPickerModal = lazy(() =>
-  import('./components/HostPickerModal').then((m) => ({ default: m.HostPickerModal }))
-)
 const ProjectSettingsModal = lazy(() =>
   import('./components/ProjectSettingsModal').then((m) => ({ default: m.ProjectSettingsModal }))
 )
+import { useDraftSessions, useSessionPreferences } from './hooks/useDraftSessions'
 import { useDrawerTabs } from './hooks/useDrawerTabs'
 import { useHostMetricsSampler } from './hooks/useHostMetricsSampler'
 import { useNavigationHistory } from './hooks/useNavigationHistory'
+import { useSessionTempDir, useWorkspaceData } from './hooks/useWorkspaceData'
 import { getBridge } from './state/bridge'
 import { setLanguage } from '@shared/i18n'
 import {
@@ -119,13 +112,7 @@ import {
   getTerminalWorkspaceKey
 } from './state/terminal-workspace'
 
-const DRAWER_FULLSCREEN_DRAG_OVERSHOOT = 80
 const SIDEBAR_GLASS_ALPHA = 56
-const DRAWER_DRAG_MIN_WIDTH = 350
-const DRAWER_COLLAPSE_DRAG_OVERSHOOT = 80
-const SIDEBAR_MIN_WIDTH = 200
-const SIDEBAR_COLLAPSE_DRAG_OVERSHOOT = 80
-const SIDEBAR_COLLAPSE_THRESHOLD = SIDEBAR_MIN_WIDTH - SIDEBAR_COLLAPSE_DRAG_OVERSHOOT
 
 function resolveBrowserVisitContext(
   ownerSessionKey: string,
@@ -155,19 +142,8 @@ export function App() {
   )
   const isElectronDarwin = bridge.getPlatform() === 'darwin'
 
-  const [loadState, setLoadState] = useState<ViewLoadState>('loading')
-  const [loadError, setLoadError] = useState<string | null>(null)
-
-  const [projects, setProjects] = useState<ProjectRecord[]>([])
-  const [hosts, setHosts] = useState<HostRecord[]>([])
-  const [folders, setFolders] = useState<HostFolder[]>([])
-  const [threads, setThreads] = useState<ThreadRecord[]>([])
-  const [pendingByThread, setPendingByThread] = useState<Record<string, PendingMessage[]>>({})
-  const [messagesByThread, setMessagesByThread] = useState<Record<string, ChatMessage[]>>({})
   const [enteringMessageId, setEnteringMessageId] = useState<string | null>(null)
-  const [subAgents, setSubAgents] = useState<SubAgentRun[]>([])
   const [focusedSubAgentId, setFocusedSubAgentId] = useState<string | null>(null)
-  const [auditLogs, setAuditLogs] = useState<AuditLogEntry[]>([])
   const [auditFocusRequest, setAuditFocusRequest] = useState<AuditFocusRequest | null>(null)
   const [metricHostRevealRequest, setMetricHostRevealRequest] =
     useState<MetricHostRevealRequest | null>(null)
@@ -182,9 +158,6 @@ export function App() {
   const [browserDownloads, setBrowserDownloads] = useState<BrowserDownloadEntry[]>([])
   const [agentBrowserTabIds, setAgentBrowserTabIds] = useState<Set<string>>(() => new Set())
   const [drawerRevealFlashNonce, setDrawerRevealFlashNonce] = useState(0)
-  const [resourceAuthorizations, setResourceAuthorizations] = useState<
-    SessionResourceAuthorization[]
-  >([])
   const {
     snapshots: metricsByHost,
     samplingHostIds: metricSamplingHostIds,
@@ -193,29 +166,6 @@ export function App() {
     sampleHost: handleSampleHostMetrics,
     clearHost: handleClearHostMetrics
   } = useHostMetricsSampler(bridge)
-  const [baseModels, setBaseModels] = useState<ModelPreset[]>([])
-  const [settings, setSettings] = useState<AppSettings>(() => {
-    const base = structuredClone(DEFAULT_APP_SETTINGS)
-    const initial = (
-      window as Window & {
-        __GGTERM_INITIAL_APPEARANCE__?: Partial<
-          Pick<AppSettings, 'theme' | 'themePreset' | 'language'>
-        >
-      }
-    ).__GGTERM_INITIAL_APPEARANCE__
-    if (initial) {
-      if (initial.theme === 'light' || initial.theme === 'dark' || initial.theme === 'system') {
-        base.theme = initial.theme
-      }
-      if (initial.themePreset) {
-        base.themePreset = initial.themePreset
-      }
-      if (initial.language) {
-        base.language = initial.language
-      }
-    }
-    return base
-  })
   const [systemDark, setSystemDark] = useState(() =>
     window.matchMedia?.('(prefers-color-scheme: dark)').matches ?? false
   )
@@ -291,9 +241,6 @@ export function App() {
     }
   }, [bridge])
 
-  const effectiveTheme: 'light' | 'dark' =
-    settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
-
   const {
     currentEntry,
     canGoBack,
@@ -306,6 +253,17 @@ export function App() {
   const activeNav = currentEntry.nav
   const activeProjectId = currentEntry.projectId
   const activeThreadId = currentEntry.threadId
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const {
+    projects, setProjects, hosts, setHosts, folders, setFolders, settings, setSettings,
+    selectedAssetHostId, setSelectedAssetHostId, selectedHostIds, setSelectedHostIds,
+    baseModels, resourceAuthorizations, loadState, loadError, retry: loadWorkspace,
+    threads, setThreads, pendingByThread, messagesByThread, setMessagesByThread,
+    subAgents, upsertSubAgent, auditLogs, setAuditLogs
+  } = useWorkspaceData(bridge, !settingsOpen && activeNav === 'chat' ? activeThreadId : null, replaceMetricSnapshots)
+  const effectiveTheme: 'light' | 'dark' =
+    settings.theme === 'system' ? (systemDark ? 'dark' : 'light') : settings.theme
+
   const sessionKey = activeThreadId ?? (activeProjectId ? `draft:${activeProjectId}` : 'draft:temp')
   const backgroundTasksByThread = useMemo(() => {
     const counts: Record<string, number> = {}
@@ -329,12 +287,15 @@ export function App() {
 
   const [selectedLocalDirs, setSelectedLocalDirs] = useState<string[]>([])
   const [selectedLocalFiles, setSelectedLocalFiles] = useState<string[]>([])
-  const [sessionTempDir, setSessionTempDir] = useState<string | null>(null)
-  const [selectedHostIds, setSelectedHostIds] = useState<string[]>([])
-  const [approvalPolicy, setApprovalPolicy] = useState<ApprovalPolicy>('readonly-auto')
-  const [draftModelSelections, setDraftModelSelections] = useState<
-    Record<string, Pick<ThreadRecord, 'modelId' | 'reasoningEffort' | 'modelChanges'>>
-  >({})
+  const sessionTempDir = useSessionTempDir(bridge, activeThreadId)
+  const {
+    policies: sessionPolicies, setPolicies: setSessionPolicies,
+    models: draftModelSelections, setModels: setDraftModelSelections, releaseDraft
+  } = useSessionPreferences()
+  const runningMessage = activeThreadId
+    ? messagesByThread[activeThreadId]?.findLast(msg => msg.role === 'assistant' && msg.isStreaming)
+    : undefined
+  const approvalPolicy = runningMessage?.approvalPolicy ?? sessionPolicies[sessionKey] ?? settings.defaultApprovalPolicy
   const [composerDraft, setComposerDraft] = useState('')
   const [composerFocusSignal, setComposerFocusSignal] = useState(0)
   const [isSending, setIsSending] = useState(false)
@@ -461,25 +422,6 @@ export function App() {
   const appliedContextKeyRef = useRef<string | null>(null)
 
   useEffect(() => {
-    let cancelled = false
-    if (!activeThreadId) {
-      setSessionTempDir(null)
-      return
-    }
-    void bridge
-      .getSessionTempDir(activeThreadId)
-      .then((dir) => {
-        if (!cancelled) setSessionTempDir(dir)
-      })
-      .catch(() => {
-        if (!cancelled) setSessionTempDir(null)
-      })
-    return () => {
-      cancelled = true
-    }
-  }, [activeThreadId, bridge])
-
-  useEffect(() => {
     const persisted = activeThread ?? activeProject
     if (!persisted) {
       appliedContextKeyRef.current = null
@@ -511,18 +453,6 @@ export function App() {
       settings.reasoningEffort
   )
 
-  const [viewportWidth, setViewportWidth] = useState(() => window.innerWidth)
-  const [sidebarOpen, setSidebarOpen] = useState(() => window.innerWidth >= 460)
-  const [activityView, setActivityView] = useState(false)
-  const [sidebarWidth, setSidebarWidth] = useState(() => {
-    const saved = Number(window.localStorage.getItem('ggterm2.sidebarWidth.v2'))
-    return saved >= 200 && saved <= 480 ? saved : 256
-  })
-  const [isResizingSidebar, setIsResizingSidebar] = useState(false)
-  const [preferredDrawerWidth, setPreferredDrawerWidth] = useState<number | null>(null)
-  const [isResizingDrawer, setIsResizingDrawer] = useState(false)
-  const [selectedAssetHostId, setSelectedAssetHostId] = useState<string | null>(null)
-  const [settingsOpen, setSettingsOpen] = useState(false)
   const [settingsSection, setSettingsSection] = useState<SettingsSection>('appearance')
   const [settingsPendingJump, setSettingsPendingJump] = useState<SettingsJumpTarget | null>(null)
   const [hostPickerOpen, setHostPickerOpen] = useState(false)
@@ -545,30 +475,9 @@ export function App() {
   const [newlyCreatedHostId, setNewlyCreatedHostId] = useState<string | null>(null)
   const [autoOpenAddHost, setAutoOpenAddHost] = useState(false)
   const [draftLeaveDialogOpen, setDraftLeaveDialogOpen] = useState(false)
+  const [exportThreadId, setExportThreadId] = useState<string | null>(null)
+  const [failedThreadDeletes, setFailedThreadDeletes] = useState(0)
 
-  const resizingRef = useRef(false)
-  const dragFullscreenRef = useRef(false)
-  const dragCollapsedRef = useRef(false)
-  const resizingSidebarRef = useRef(false)
-  const sidebarDragCollapsedRef = useRef(false)
-  const [sidebarSnapAnimating, setSidebarSnapAnimating] = useState(false)
-  const sidebarSnapTimerRef = useRef<number | null>(null)
-  const [drawerSnapAnimating, setDrawerSnapAnimating] = useState(false)
-  const drawerSnapTimerRef = useRef<number | null>(null)
-  const triggerDrawerSnapAnimation = useCallback(() => {
-    if (drawerSnapTimerRef.current !== null) {
-      window.clearTimeout(drawerSnapTimerRef.current)
-    }
-    setDrawerSnapAnimating(true)
-    drawerSnapTimerRef.current = window.setTimeout(() => {
-      drawerSnapTimerRef.current = null
-      setDrawerSnapAnimating(false)
-    }, 240)
-  }, [])
-  const sidebarWidthRef = useRef(sidebarWidth)
-  sidebarWidthRef.current = sidebarWidth
-  const activityViewRef = useRef(activityView)
-  activityViewRef.current = activityView
   const auditFocusNonceRef = useRef(0)
   const menuActionRef = useRef<(action: AppMenuAction) => void>(() => {})
 
@@ -601,20 +510,14 @@ export function App() {
   } = useDrawerTabs({ activeNav, sessionKey })
   const isChatView = activeNav === 'chat'
   const isHostsView = activeNav === 'hosts'
-  const supportsRightDrawer = isChatView || isHostsView
-  const showRightDrawer = supportsRightDrawer && drawerOpen
-  const visibleRightDrawer = showRightDrawer && !settingsOpen
-  const layout = getDrawerLayout(
-    viewportWidth,
-    sidebarWidth,
-    settingsOpen ? true : sidebarOpen,
-    visibleRightDrawer,
-    preferredDrawerWidth
-  )
-  const { leftVisible } = layout
-  const isDrawerFullscreen = visibleRightDrawer && (drawerFullscreen || layout.compact)
-  const layoutRef = useRef(layout)
-  layoutRef.current = layout
+  const {
+    activityView, toggleActivityView, layoutProps,
+    openLeftDocked, openRightDocked, toggleSidebar, toggleDrawer, toggleFullscreen, collapseDrawer
+  } = useWorkspaceLayout({
+    drawerOpen, drawerFullscreen, setDrawerOpen, setDrawerFullscreen, settingsOpen,
+    supportsRightDrawer: isChatView || isHostsView
+  })
+  const { layout: { leftVisible }, drawerOpen: visibleRightDrawer, drawerFullscreen: isDrawerFullscreen } = layoutProps
   const handleOpenAuditEntry = useCallback(
     (entryId: string) => {
       auditFocusNonceRef.current += 1
@@ -666,10 +569,6 @@ export function App() {
   activeProjectIdRef.current = activeProjectId
   const activeNavRef = useRef(activeNav)
   activeNavRef.current = activeNav
-  const settingsOpenRef = useRef(settingsOpen)
-  settingsOpenRef.current = settingsOpen
-  const navigateRef = useRef(navigate)
-  navigateRef.current = navigate
   const sessionKeyRef = useRef(sessionKey)
   sessionKeyRef.current = sessionKey
   const hostsRef = useRef(hosts)
@@ -684,20 +583,8 @@ export function App() {
   selectedLocalFilesRef.current = selectedLocalFiles
   const selectedHostIdsRef = useRef(selectedHostIds)
   selectedHostIdsRef.current = selectedHostIds
-  const draftSelection = {
-    modelId: selectedModelId,
-    reasoningEffort: selectedReasoningEffort,
-    initialModelChange: draftModelSelection?.modelChanges?.[0]
-  }
-  const draftSelectionRef = useRef(draftSelection)
-  draftSelectionRef.current = draftSelection
-  const effectiveHostAccountScopeRef = useRef(effectiveHostAccountScope)
-  effectiveHostAccountScopeRef.current = effectiveHostAccountScope
   const activeDrawerTabsRef = useRef(activeDrawerTabs)
   activeDrawerTabsRef.current = activeDrawerTabs
-  const materializePromiseRef = useRef<{ sourceKey: string; promise: Promise<string> } | null>(
-    null
-  )
   const handleUpdateTabUrl = useCallback(
     (tabId: string, nextUrl: string, nextTitle: string, ownerSessionKey?: string) => {
       updateDrawerTabUrl(tabId, nextUrl, nextTitle, ownerSessionKey)
@@ -723,202 +610,59 @@ export function App() {
     saveBrowserHistory([])
   }, [])
 
-  const buildDraftActivityTitle = useCallback(() => {
-    const hostIds = selectedHostIdsRef.current
-    const firstHost = hostIds
-      .map((hostId) => hostsRef.current.find((host) => host.id === hostId))
-      .find((host): host is HostRecord => Boolean(host))
-    if (firstHost) {
-      return hostIds.length > 1
-        ? translate("{0} 等 {1} 台主机操作", { 0: firstHost.alias, 1: hostIds.length })
-        : translate("{0} 操作会话", { 0: firstHost.alias })
-    }
-    const firstDir = selectedLocalDirsRef.current[0]
-    if (firstDir) {
-      const name = firstDir.split(/[\\/]/).filter(Boolean).pop() || firstDir
-      return translate("{0} 操作会话", { 0: name })
-    }
-    return translate("未命名操作会话")
-  }, [])
-
-  const createThreadFromDraft = useCallback(
-    async (options?: {
-      title?: string
-      navigateToThread?: boolean
-    }): Promise<ThreadRecord> => {
-      const sourceKey = sessionKeyRef.current
-      const created = await bridge.createThread({
-        projectId: activeProjectIdRef.current,
-        localDirs: [...selectedLocalDirsRef.current],
-        localFiles: [...selectedLocalFilesRef.current],
-        hostIds: [...selectedHostIdsRef.current],
-        hostAccountScope: effectiveHostAccountScopeRef.current,
-        title: options?.title?.trim() || buildDraftActivityTitle(),
-        ...draftSelectionRef.current
-      })
-      setThreads((prev) => [created, ...prev])
-      setMessagesByThread((prev) => ({ ...prev, [created.id]: [] }))
-      setDraftModelSelections((prev) => {
-        if (!(sourceKey in prev)) return prev
-        const next = { ...prev }
-        delete next[sourceKey]
-        return next
-      })
-      migrateSessionDrawer(sourceKey, created.id)
-      setBrowserHistory((prev) => migrateBrowserHistoryContext(prev, sourceKey, created))
-      if (options?.navigateToThread !== false) {
-        activeThreadIdRef.current = created.id
-        sessionKeyRef.current = created.id
-        navigate({
-          nav: 'chat',
-          projectId: created.projectId,
-          threadId: created.id
-        })
-      }
-      return created
+  const registerThread = (created: ThreadRecord) => {
+    setThreads(prev => prev.some(thread => thread.id === created.id) ? prev : [created, ...prev])
+    setMessagesByThread(prev => prev[created.id] ? prev : { ...prev, [created.id]: [] })
+  }
+  const { createFromMessage, ensureDraftThreadForActivity, keepDraft, forgetDraft } = useDraftSessions({
+    bridge, sessionKey, threadId: activeThreadId, hosts, inChat: isChatView && !settingsOpen,
+    draft: {
+      projectId: activeProjectId, localDirs: selectedLocalDirs, localFiles: selectedLocalFiles,
+      hostIds: selectedHostIds, hostAccountScope: effectiveHostAccountScope,
+      modelId: selectedModelId, reasoningEffort: selectedReasoningEffort,
+      initialModelChange: draftModelSelection?.modelChanges?.[0]
     },
-    [bridge, buildDraftActivityTitle, migrateSessionDrawer, navigate]
-  )
-
-  const ensureDraftThreadForActivity = useCallback(async (): Promise<string | null> => {
-    if (activeNavRef.current !== 'chat') return null
-    if (activeThreadIdRef.current) return activeThreadIdRef.current
-    const sourceKey = sessionKeyRef.current
-    if (materializePromiseRef.current?.sourceKey === sourceKey) {
-      return materializePromiseRef.current.promise
+    onRecord: registerThread,
+    onMigrate: (key, created) => {
+      releaseDraft(key, created.id)
+      migrateSessionDrawer(key, created.id)
+      setBrowserHistory(prev => migrateBrowserHistoryContext(prev, key, created))
+    },
+    onOpen: created => {
+      activeThreadIdRef.current = created.id
+      sessionKeyRef.current = created.id
+      navigate({ nav: 'chat', projectId: created.projectId, threadId: created.id })
     }
-    const promise = createThreadFromDraft({ navigateToThread: true }).then(
-      (created) => created.id
-    )
-    materializePromiseRef.current = { sourceKey, promise }
-    try {
-      return await promise
-    } finally {
-      if (materializePromiseRef.current?.promise === promise) {
-        materializePromiseRef.current = null
-      }
-    }
-  }, [createThreadFromDraft])
+  })
+  const clearDraft = useCallback((key: string) => {
+    forgetDraft(key)
+    releaseDraft(key)
+  }, [forgetDraft, releaseDraft])
 
   const cleanupCurrentDraftDrawer = useCallback(() => {
     if (activeNavRef.current !== 'chat') return
     const key = sessionKeyRef.current
-    if (key !== 'draft:temp' && !key.startsWith('draft:')) return
+    if (!key.startsWith('draft:')) return
+    // resetDraftContextAndNavigate releases the temporary draft.
+    if (key !== 'draft:temp') clearDraft(key)
     for (const tab of activeDrawerTabsRef.current) {
       if (tab.kind === 'terminal') {
         disposeTerminalWorkspace(getTerminalWorkspaceKey('session', tab.id))
       }
     }
     resetSessionDrawer(key)
-  }, [resetSessionDrawer])
+  }, [clearDraft, resetSessionDrawer])
 
   const resetDraftContextAndNavigate = useCallback(() => {
-    setDraftModelSelections((prev) => {
-      if (!('draft:temp' in prev)) return prev
-      const next = { ...prev }
-      delete next['draft:temp']
-      return next
-    })
+    clearDraft('draft:temp')
     setSelectedLocalDirs([])
     setSelectedLocalFiles([])
     setSelectedHostIds([])
-    materializePromiseRef.current = null
     activeThreadIdRef.current = null
     sessionKeyRef.current = 'draft:temp'
     navigate({ nav: 'chat', projectId: null, threadId: null })
     setComposerFocusSignal((value) => value + 1)
-  }, [navigate])
-
-  const loadWorkspace = useCallback(async () => {
-    setLoadState('loading')
-    setLoadError(null)
-    try {
-      const data = await bridge.bootstrap()
-      setProjects(data.projects)
-      setHosts(data.hosts)
-      setSelectedAssetHostId((prev) => prev ?? data.hosts[0]?.id ?? null)
-      setFolders(data.folders)
-      setThreads(data.threads)
-      setMessagesByThread(data.messagesByThread)
-      setPendingByThread(data.pendingByThread ?? {})
-      setSubAgents(data.subAgents)
-      setAuditLogs(data.auditLogs)
-      setResourceAuthorizations(data.resourceAuthorizations)
-      replaceMetricSnapshots(data.metricsByHost)
-      setBaseModels(data.models)
-      const nextSettings: AppSettings = {
-        ...DEFAULT_APP_SETTINGS,
-        ...data.settings,
-        scheduledTasks: data.settings.scheduledTasks ?? []
-      }
-      setLanguage(nextSettings.language)
-      setSettings(nextSettings)
-      setApprovalPolicy(nextSettings.defaultApprovalPolicy)
-      setLoadState('ready')
-    } catch (err) {
-      setLoadError(err instanceof Error ? err.message : translate("初始化工作区失败"))
-      setLoadState('error')
-    }
-  }, [bridge])
-
-  const refreshWorkspaceData = useCallback(async () => {
-    try {
-      const data = await bridge.bootstrap()
-      setProjects(data.projects)
-      setHosts(data.hosts)
-      setSelectedAssetHostId((prev) =>
-        prev && data.hosts.some((host) => host.id === prev)
-          ? prev
-          : data.hosts[0]?.id ?? null
-      )
-      setSelectedHostIds((prev) => {
-        if (prev.length === 0) return prev
-        const available = new Set(data.hosts.map((host) => host.id))
-        const next = prev.filter((hostId) => available.has(hostId))
-        return next.length === prev.length ? prev : next
-      })
-      setFolders(data.folders)
-      setThreads(data.threads)
-      setMessagesByThread((prev) => {
-        const next: Record<string, ChatMessage[]> = {}
-        for (const [threadId, messages] of Object.entries(data.messagesByThread)) {
-          const current = prev[threadId]
-          next[threadId] = current?.some((message) => message.isStreaming)
-            ? current
-            : messages
-        }
-        for (const [threadId, messages] of Object.entries(prev)) {
-          if (!(threadId in next) && messages.some((message) => message.isStreaming)) {
-            next[threadId] = messages
-          }
-        }
-        return next
-      })
-      setSubAgents(data.subAgents)
-      setAuditLogs(data.auditLogs)
-      setResourceAuthorizations(data.resourceAuthorizations)
-      const nextScheduledTasks = data.settings.scheduledTasks ?? []
-      const nextMcpClients = data.settings.mcpClients ?? []
-      setSettings((prev) => {
-        const scheduledTasksChanged =
-          JSON.stringify(prev.scheduledTasks) !== JSON.stringify(nextScheduledTasks)
-        const mcpClientsChanged =
-          JSON.stringify(prev.mcpClients) !== JSON.stringify(nextMcpClients)
-        if (!scheduledTasksChanged && !mcpClientsChanged) return prev
-        return {
-          ...prev,
-          ...(scheduledTasksChanged ? { scheduledTasks: nextScheduledTasks } : {}),
-          ...(mcpClientsChanged ? { mcpClients: nextMcpClients } : {})
-        }
-      })
-    } catch {
-      // Keep the current workspace visible when a background refresh fails.
-    }
-  }, [bridge])
-
-  useEffect(() => {
-    void loadWorkspace()
-  }, [loadWorkspace])
+  }, [clearDraft, navigate])
 
   useEffect(
     () => bridge.onAppMenuAction((action) => menuActionRef.current(action)),
@@ -983,121 +727,6 @@ export function App() {
   ])
 
   useEffect(() => {
-    const offTurn = bridge.onTurnUpdate?.(({ threadId, pending, started }) => {
-      setPendingByThread(prev => ({ ...prev, [threadId]: pending }))
-      if (started) {
-        setMessagesByThread(prev => {
-          const list = prev[threadId] ?? []
-          const added = started.filter(item => !list.some(msg => msg.id === item.id))
-          return added.length ? { ...prev, [threadId]: [...list, ...added] } : prev
-        })
-      }
-    })
-    const offDelta = bridge.onStreamDelta((chunk) => {
-      setMessagesByThread((prev) => {
-        const list = prev[chunk.threadId]
-        if (!list) return prev
-        const nextList = applyStreamDelta(list, chunk)
-        if (nextList === list) return prev
-        return { ...prev, [chunk.threadId]: nextList }
-      })
-    })
-    const offPart = bridge.onStreamPartUpdate((update) => {
-      setMessagesByThread((prev) => {
-        const list = prev[update.threadId]
-        if (!list) return prev
-        const nextList = applyStreamPartUpdate(list, update)
-        if (nextList === list) return prev
-        return { ...prev, [update.threadId]: nextList }
-      })
-    })
-    const offDone = bridge.onStreamDone((event) => {
-      setMessagesByThread((prev) => {
-        const list = prev[event.threadId]
-        if (!list) return prev
-        const nextList = applyStreamDone(list, event)
-        if (nextList === list) return prev
-        return { ...prev, [event.threadId]: nextList }
-      })
-      const isViewingThread =
-        !settingsOpenRef.current &&
-        activeNavRef.current === 'chat' &&
-        activeThreadIdRef.current === event.threadId
-      if (!isViewingThread) {
-        const target = threadsRef.current.find((thread) => thread.id === event.threadId)
-        if (target && !target.isUnread) {
-          setThreads((prev) =>
-            prev.map((thread) =>
-              thread.id === event.threadId ? { ...thread, isUnread: true } : thread
-            )
-          )
-          void bridge.updateThread(event.threadId, { isUnread: true }).catch(() => {})
-        }
-      }
-    })
-    const offAudit = bridge.onAuditLogUpdate((entry) => {
-      setAuditLogs((prev) => {
-        const index = prev.findIndex((item) => item.id === entry.id)
-        if (index === -1) return [entry, ...prev]
-        if (prev[index] === entry) return prev
-        const next = prev.slice()
-        next[index] = entry
-        return next
-      })
-    })
-    const offSub = bridge.onSubAgentUpdate((run) => {
-      setSubAgents((prev) => {
-        const index = prev.findIndex((item) => item.id === run.id)
-        if (index === -1) return [run, ...prev]
-        const next = prev.slice()
-        next[index] = run
-        return next
-      })
-    })
-    return () => {
-      offTurn?.()
-      offDelta()
-      offPart()
-      offDone()
-      offAudit()
-      offSub()
-    }
-  }, [bridge])
-
-  useEffect(() => {
-    const clearActiveThreadUnread = () => {
-      if (activeNavRef.current !== 'chat') return
-      const threadId = activeThreadIdRef.current
-      if (!threadId) return
-      const target = threadsRef.current.find((thread) => thread.id === threadId)
-      if (!target?.isUnread) return
-      setThreads((prev) =>
-        prev.map((thread) =>
-          thread.id === threadId ? { ...thread, isUnread: false } : thread
-        )
-      )
-      void bridge.updateThread(threadId, { isUnread: false }).catch(() => {})
-    }
-    window.addEventListener('focus', clearActiveThreadUnread)
-    return () => window.removeEventListener('focus', clearActiveThreadUnread)
-  }, [bridge])
-
-  useEffect(() => {
-    let refreshTimer: number | undefined
-    const scheduleRefresh = () => {
-      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
-      refreshTimer = window.setTimeout(() => {
-        refreshTimer = undefined
-        void refreshWorkspaceData()
-      }, 120)
-    }
-
-    const offData = bridge.onDataChanged(() => scheduleRefresh())
-    const offThreadTitle = bridge.onThreadTitleUpdated((updated) => {
-      setThreads((prev) =>
-        prev.map((thread) => (thread.id === updated.id ? { ...thread, ...updated } : thread))
-      )
-    })
     const offBrowser = bridge.onBrowserOpenRequest((request) => {
       const targetSessionKey = request.sessionKey ?? sessionKeyRef.current
       const reveal =
@@ -1140,157 +769,11 @@ export function App() {
     })
 
     return () => {
-      if (refreshTimer !== undefined) window.clearTimeout(refreshTimer)
-      offData()
-      offThreadTitle()
       offBrowser()
       offBrowserReveal()
       offBrowserControl()
     }
-  }, [bridge, openAgentBrowserTab, refreshWorkspaceData, revealSessionTab])
-
-  useEffect(() => {
-    const onResize = () => {
-      const w = window.innerWidth
-      setViewportWidth(w)
-      if (w < 460) {
-        setSidebarOpen(false)
-      }
-    }
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'b') {
-        e.preventDefault()
-        menuActionRef.current('toggle-sidebar')
-      }
-      if (
-        (e.metaKey || e.ctrlKey) &&
-        e.altKey &&
-        (e.code === 'KeyU' || e.key.toLowerCase() === 'u')
-      ) {
-        e.preventDefault()
-        const next = !activityViewRef.current
-        setActivityView(next)
-        if (next && !layoutRef.current.leftVisible) menuActionRef.current('toggle-sidebar')
-      }
-    }
-    const triggerSidebarSnapAnimation = () => {
-      if (sidebarSnapTimerRef.current !== null) {
-        window.clearTimeout(sidebarSnapTimerRef.current)
-      }
-      setSidebarSnapAnimating(true)
-      sidebarSnapTimerRef.current = window.setTimeout(() => {
-        sidebarSnapTimerRef.current = null
-        setSidebarSnapAnimating(false)
-      }, 240)
-    }
-
-    const onMouseMove = (e: MouseEvent) => {
-      if (resizingSidebarRef.current) {
-        const maxSidebar = layoutRef.current.maxSidebarWidth
-        if (sidebarDragCollapsedRef.current) {
-          if (e.clientX >= SIDEBAR_COLLAPSE_THRESHOLD) {
-            sidebarDragCollapsedRef.current = false
-            const next = Math.min(maxSidebar, Math.max(SIDEBAR_MIN_WIDTH, e.clientX))
-            sidebarWidthRef.current = next
-            setSidebarWidth(next)
-            triggerSidebarSnapAnimation()
-            setSidebarOpen(true)
-          }
-          return
-        }
-        if (e.clientX < SIDEBAR_COLLAPSE_THRESHOLD) {
-          sidebarDragCollapsedRef.current = true
-          triggerSidebarSnapAnimation()
-          setSidebarOpen(false)
-          return
-        }
-        const next = Math.min(maxSidebar, Math.max(SIDEBAR_MIN_WIDTH, e.clientX))
-        sidebarWidthRef.current = next
-        setSidebarWidth(next)
-        return
-      }
-      if (!resizingRef.current) return
-      const viewport = window.innerWidth
-      const requestedWidth = viewport - e.clientX
-      const { maxDrawerWidth } = layoutRef.current
-      const clampedMin = Math.min(DRAWER_DRAG_MIN_WIDTH, maxDrawerWidth)
-      const collapseThreshold = clampedMin - DRAWER_COLLAPSE_DRAG_OVERSHOOT
-      const drawerWidth = clampDrawerWidth(Math.max(clampedMin, requestedWidth), maxDrawerWidth)
-      if (dragCollapsedRef.current) {
-        if (requestedWidth >= collapseThreshold) {
-          dragCollapsedRef.current = false
-          setDrawerOpen(true)
-          setPreferredDrawerWidth(drawerWidth)
-        }
-        return
-      }
-      if (requestedWidth < collapseThreshold) {
-        dragCollapsedRef.current = true
-        dragFullscreenRef.current = false
-        setDrawerFullscreen(false)
-        setDrawerOpen(false)
-        return
-      }
-      if (dragFullscreenRef.current) {
-        if (requestedWidth <= maxDrawerWidth) {
-          dragFullscreenRef.current = false
-          triggerDrawerSnapAnimation()
-          setDrawerFullscreen(false)
-          setPreferredDrawerWidth(drawerWidth)
-        }
-        return
-      }
-      if (requestedWidth >= maxDrawerWidth + DRAWER_FULLSCREEN_DRAG_OVERSHOOT) {
-        dragFullscreenRef.current = true
-        triggerDrawerSnapAnimation()
-        setPreferredDrawerWidth(maxDrawerWidth)
-        setDrawerFullscreen(true)
-        return
-      }
-      setPreferredDrawerWidth(drawerWidth)
-    }
-    const onMouseUp = () => {
-      if (resizingSidebarRef.current) {
-        const wasCollapsed = sidebarDragCollapsedRef.current
-        resizingSidebarRef.current = false
-        sidebarDragCollapsedRef.current = false
-        setIsResizingSidebar(false)
-        document.body.style.cursor = ''
-        document.body.style.userSelect = ''
-        if (!wasCollapsed) {
-          try {
-            window.localStorage.setItem(
-              'ggterm2.sidebarWidth.v2',
-              String(Math.round(sidebarWidthRef.current))
-            )
-          } catch {
-            // ignore storage errors
-          }
-        }
-      }
-      if (resizingRef.current) {
-        resizingRef.current = false
-        dragFullscreenRef.current = false
-        dragCollapsedRef.current = false
-        setIsResizingDrawer(false)
-        document.body.style.cursor = ''
-        document.body.style.userSelect = ''
-      }
-    }
-
-    window.addEventListener('resize', onResize)
-    window.addEventListener('keydown', onKeyDown)
-    window.addEventListener('mousemove', onMouseMove)
-    window.addEventListener('mouseup', onMouseUp)
-    window.addEventListener('blur', onMouseUp)
-    return () => {
-      window.removeEventListener('resize', onResize)
-      window.removeEventListener('keydown', onKeyDown)
-      window.removeEventListener('mousemove', onMouseMove)
-      window.removeEventListener('mouseup', onMouseUp)
-      window.removeEventListener('blur', onMouseUp)
-    }
-  }, [])
+  }, [bridge, openAgentBrowserTab, revealSessionTab])
 
   const { pendingApprovalThreadIds, pendingApprovalProjectIds } = useMemo(() => {
     const threadIds = new Set<string>()
@@ -1331,18 +814,6 @@ export function App() {
     return ids
   }, [messagesByThread, subAgents])
 
-  const openLeftDocked = () => {
-    if (!layout.canShowBoth) {
-      setDrawerFullscreen(false)
-      setDrawerOpen(false)
-    }
-    setSidebarOpen(true)
-  }
-
-  const openRightDocked = () => {
-    setDrawerOpen(true)
-  }
-
   const handleChangeTheme = async (theme: ThemeMode) => {
     const updated = await bridge.updateSettings({ theme })
     setSettings(updated)
@@ -1352,9 +823,27 @@ export function App() {
     await handleChangeTheme(effectiveTheme === 'light' ? 'dark' : 'light')
   }
 
-  const handleChangeApprovalPolicy = (policy: ApprovalPolicy) => {
-    setApprovalPolicy(policy)
-    void bridge.updateApprovalPolicy({ approvalPolicy: policy }).catch(() => {})
+  const handleChangeApprovalPolicy = async (policy: ApprovalPolicy) => {
+    if (activeThreadId && runningMessage) {
+      const result = await bridge.updateApprovalPolicy({
+        threadId: activeThreadId,
+        messageId: runningMessage.id,
+        approvalPolicy: policy
+      })
+      if (!result.ok) return false
+      setMessagesByThread(prev => {
+        const messages = prev[activeThreadId]
+        if (!messages) return prev
+        return {
+          ...prev,
+          [activeThreadId]: messages.map(msg =>
+            msg.id === runningMessage.id && msg.isStreaming ? { ...msg, approvalPolicy: policy } : msg
+          )
+        }
+      })
+    }
+    setSessionPolicies(prev => ({ ...prev, [sessionKey]: policy }))
+    return true
   }
 
   const openSettings = (section: SettingsSection = 'appearance') => {
@@ -1376,7 +865,6 @@ export function App() {
     const updated = await bridge.updateSettings(patch)
     setLanguage(updated.language)
     setSettings(updated)
-    setApprovalPolicy(updated.defaultApprovalPolicy)
 
     if (updated.autoArchiveInactiveDays > 0) {
       const cutoff = Date.now() - updated.autoArchiveInactiveDays * 86_400_000
@@ -1618,13 +1106,7 @@ export function App() {
   const handleNewProjectThread = (projectId: string) => {
     const project = projects.find((p) => p.id === projectId)
     if (!project) return
-    setDraftModelSelections((prev) => {
-      const draftKey = `draft:${projectId}`
-      if (!(draftKey in prev)) return prev
-      const next = { ...prev }
-      delete next[draftKey]
-      return next
-    })
+    clearDraft(`draft:${projectId}`)
     setSelectedLocalDirs(project.localDirs)
     setSelectedLocalFiles(project.localFiles)
     setSelectedHostIds(project.hostIds)
@@ -1632,55 +1114,29 @@ export function App() {
     setComposerFocusSignal((value) => value + 1)
   }
 
-  const handleStartTempChat = useCallback(() => {
+  const draftHasLocalTerminal = useCallback(() => activeDrawerTabsRef.current.some(
+    tab => tab.kind === 'terminal' && countLocalTerminalSessions(getTerminalWorkspaceKey('session', tab.id)) > 0
+  ), [])
+
+  const handleStartTempChat = useCallback((checkResources = false) => {
     if (!activeThreadIdRef.current) {
-      if (
-        activeDrawerTabsRef.current.some(
-          (tab) =>
-            tab.kind === 'terminal' &&
-            countLocalTerminalSessions(
-              getTerminalWorkspaceKey('session', tab.id)
-            ) > 0
-        )
-      ) {
+      const resources = selectedLocalDirsRef.current.length || selectedLocalFilesRef.current.length ||
+        selectedHostIdsRef.current.length
+      if (draftHasLocalTerminal() || (checkResources && resources)) {
         setDraftLeaveDialogOpen(true)
         return
       }
       cleanupCurrentDraftDrawer()
     }
     resetDraftContextAndNavigate()
-  }, [cleanupCurrentDraftDrawer, resetDraftContextAndNavigate])
+  }, [cleanupCurrentDraftDrawer, draftHasLocalTerminal, resetDraftContextAndNavigate])
 
-  const handleRequestStartTempChat = useCallback(() => {
-    if (!activeThreadIdRef.current) {
-      const hasDraftResources =
-        selectedLocalDirsRef.current.length > 0 ||
-        selectedLocalFilesRef.current.length > 0 ||
-        selectedHostIdsRef.current.length > 0
-      const hasLocalTerminal = activeDrawerTabsRef.current.some(
-        (tab) =>
-          tab.kind === 'terminal' &&
-          countLocalTerminalSessions(getTerminalWorkspaceKey('session', tab.id)) > 0
-      )
-      if (hasDraftResources || hasLocalTerminal) {
-        setDraftLeaveDialogOpen(true)
-        return
-      }
-    }
-    handleStartTempChat()
-  }, [handleStartTempChat])
+  const handleRequestStartTempChat = useCallback(() => handleStartTempChat(true), [handleStartTempChat])
 
   const handleKeepDraftAndStartNew = async () => {
+    const current = await keepDraft()
     setDraftLeaveDialogOpen(false)
-    try {
-      await createThreadFromDraft({
-        title: translate("未命名操作会话"),
-        navigateToThread: false
-      })
-    } catch {
-      return
-    }
-    resetDraftContextAndNavigate()
+    if (current) resetDraftContextAndNavigate()
   }
 
   const handleDiscardDraftAndStartNew = () => {
@@ -2019,8 +1475,7 @@ export function App() {
         modelId: selectedModelId,
         reasoningEffort: selectedReasoningEffort
       })
-      setThreads((prev) => [created, ...prev])
-      setMessagesByThread((prev) => ({ ...prev, [created.id]: [] }))
+      registerThread(created)
       setSelectedLocalDirs([])
       setSelectedLocalFiles([])
       setSelectedHostIds(hostIds)
@@ -2199,17 +1654,6 @@ export function App() {
     void navigator.clipboard?.writeText(lines.join('\n').trim())
   }
 
-  const handleExportThread = async (threadId: string) => {
-    try {
-      const result = await bridge.exportThread(threadId)
-      if (!result.ok && !result.canceled) {
-        console.error(result.error || translate("导出会话失败"))
-      }
-    } catch (error) {
-      console.error(translate("导出会话失败"), error)
-    }
-  }
-
   const handleSetThreadsArchived = async (threadIds: string[], isArchived: boolean) => {
     if (threadIds.length === 0) return
     const idSet = new Set(threadIds)
@@ -2235,19 +1679,26 @@ export function App() {
 
   const handleDeleteThreads = async (threadIds: string[]) => {
     if (threadIds.length === 0) return
-    const idSet = new Set(threadIds)
+    const ids = [...new Set(threadIds)]
+    const results = await Promise.allSettled(ids.map(id => bridge.deleteThread(id)))
+    const idSet = new Set(ids.filter((_, index) => {
+      const result = results[index]
+      return result?.status === 'fulfilled' && result.value.deleted
+    }))
+    setFailedThreadDeletes(ids.length - idSet.size)
+    if (!idSet.size) return
+    setSessionPolicies(prev => Object.fromEntries(Object.entries(prev).filter(([id]) => !idSet.has(id))))
     setThreads((prev) => prev.filter((thread) => !idSet.has(thread.id)))
     setMessagesByThread((prev) => {
       const next = { ...prev }
-      for (const threadId of threadIds) {
+      for (const threadId of idSet) {
         delete next[threadId]
       }
       return next
     })
-    if (activeThreadId && idSet.has(activeThreadId)) {
+    if (activeThreadIdRef.current && idSet.has(activeThreadIdRef.current)) {
       handleStartTempChat()
     }
-    await Promise.all(threadIds.map((threadId) => bridge.deleteThread(threadId)))
   }
 
   const persistSessionModelSelection = async (selection: {
@@ -2384,27 +1835,7 @@ export function App() {
               activeProject?.customCommands ?? []
             )
           : translate("图片分析")
-        const created = await bridge.createThread({
-          projectId: activeProjectId,
-          localDirs: selectedLocalDirs,
-          localFiles: effectiveLocalFiles,
-          hostIds: effectiveHostIds,
-          hostAccountScope: effectiveHostAccountScope,
-          title,
-          ...draftSelection
-        })
-        setThreads((prev) => [created, ...prev])
-        setMessagesByThread((prev) => ({ ...prev, [created.id]: [] }))
-        setDraftModelSelections((prev) => {
-          if (!(sessionKey in prev)) return prev
-          const next = { ...prev }
-          delete next[sessionKey]
-          return next
-        })
-        threadId = created.id
-        migrateSessionDrawer(sessionKey, created.id)
-        setBrowserHistory((prev) => migrateBrowserHistoryContext(prev, sessionKey, created))
-        navigate({ nav: 'chat', projectId: activeProjectId, threadId })
+        threadId = await createFromMessage({ title, localFiles: effectiveLocalFiles, hostIds: effectiveHostIds })
       } else if (activeThread && (!activeThread.modelId || !activeThread.reasoningEffort)) {
         const selection = {
           modelId: selectedModelId,
@@ -2588,15 +2019,7 @@ export function App() {
 
   const handleToggleSubAgentPause = async (runId: string) => {
     const updatedRun = await bridge.toggleSubAgentPause(runId)
-    if (updatedRun) {
-      setSubAgents((prev) => {
-        const index = prev.findIndex((item) => item.id === updatedRun.id)
-        if (index === -1) return [updatedRun, ...prev]
-        const next = prev.slice()
-        next[index] = updatedRun
-        return next
-      })
-    }
+    if (updatedRun) upsertSubAgent(updatedRun)
     return updatedRun
   }
 
@@ -2666,63 +2089,11 @@ export function App() {
   }, [auditLogs, activeThreadId])
 
   const scopedResourceAuthorizations = useMemo(() => {
-    const scopeThreadId = activeThreadId ?? 'draft'
-    const result: SessionResourceAuthorization[] = []
-    const seen = new Set<string>()
-    const add = (
-      kind: SessionResourceAuthorization['kind'],
-      resourceId: string,
-      source: SessionResourceAuthorization['source'],
-      expiresAt?: number
-    ) => {
-      const key = `${kind}\u0000${resourceId}`
-      if (seen.has(key)) return
-      seen.add(key)
-      result.push({
-        threadId: scopeThreadId,
-        kind,
-        resourceId,
-        source,
-        ...(expiresAt !== undefined ? { expiresAt } : {})
-      })
+    if (activeThreadId && !activeThread) return []
+    const scope = activeThread ?? {
+      id: 'draft', hostIds: selectedHostIds, localDirs: selectedLocalDirs, localFiles: selectedLocalFiles
     }
-
-    const hostIds = Array.from(
-      new Set(activeThreadId ? (activeThread?.hostIds ?? selectedHostIds) : selectedHostIds)
-    )
-    const primaryHostIds = new Set(hostIds)
-    const expandedHostIds = getHostIdsWithJumpDependencies(hosts, hostIds)
-    for (const hostId of expandedHostIds) {
-      add('host', hostId, primaryHostIds.has(hostId) ? 'granted' : 'jump-dependency')
-    }
-
-    const localDirs = Array.from(
-      new Set(
-        activeThreadId
-          ? (activeThread?.localDirs ?? selectedLocalDirs)
-          : selectedLocalDirs
-      )
-    )
-    const localFiles = Array.from(
-      new Set(
-        activeThreadId
-          ? (activeThread?.localFiles ?? selectedLocalFiles)
-          : selectedLocalFiles
-      )
-    )
-    for (const dir of localDirs) add('directory', dir, 'granted')
-    for (const file of localFiles) add('file', file, 'granted')
-
-    if (activeThreadId) {
-      if (localDirs.length === 0 && sessionTempDir) {
-        add('directory', sessionTempDir, 'session-temp')
-      }
-      for (const entry of resourceAuthorizations) {
-        if (entry.threadId !== activeThreadId) continue
-        add(entry.kind, entry.resourceId, entry.source, entry.expiresAt)
-      }
-    }
-    return result
+    return getSessionAuthorizations(scope, hosts, activeThread ? resourceAuthorizations : [], sessionTempDir)
   }, [
     activeThreadId,
     activeThread,
@@ -2753,17 +2124,10 @@ export function App() {
         openSettings()
         break
       case 'toggle-sidebar':
-        if (leftVisible) setSidebarOpen(false)
-        else openLeftDocked()
+        toggleSidebar()
         break
       case 'toggle-drawer':
-        if (isDrawerFullscreen) {
-          setDrawerFullscreen(false)
-          setDrawerOpen(false)
-        } else if (supportsRightDrawer) {
-          if (drawerOpen) setDrawerOpen(false)
-          else openRightDocked()
-        }
+        toggleDrawer()
         break
       case 'toggle-theme':
         void handleToggleTheme()
@@ -2786,10 +2150,7 @@ export function App() {
       canGoForward={canGoForward}
       onGoBack={() => applyHistoryIndex(historyIndex - 1)}
       onGoForward={() => applyHistoryIndex(historyIndex + 1)}
-      onToggleSidebar={() => {
-        if (leftVisible) setSidebarOpen(false)
-        else openLeftDocked()
-      }}
+      onToggleSidebar={toggleSidebar}
       onNewChat={handleRequestStartTempChat}
       onNewProject={() => {
         setEditingProjectId(null)
@@ -2800,16 +2161,7 @@ export function App() {
       theme={effectiveTheme}
       onToggleTheme={() => void handleToggleTheme()}
       drawerOpen={visibleRightDrawer}
-      onToggleDrawer={() => {
-        if (isDrawerFullscreen) {
-          setDrawerFullscreen(false)
-          setDrawerOpen(false)
-          return
-        }
-        if (!supportsRightDrawer) return
-        if (drawerOpen) setDrawerOpen(false)
-        else openRightDocked()
-      }}
+      onToggleDrawer={toggleDrawer}
     />
   )
 
@@ -2831,30 +2183,14 @@ export function App() {
       >
         <WorkspaceLayout
           integratedTitleBar={isElectronDarwin}
-          layout={layout}
-          drawerOpen={visibleRightDrawer}
-          drawerFullscreen={isDrawerFullscreen}
-          resizingSidebar={isResizingSidebar && !sidebarSnapAnimating}
-          resizingDrawer={isResizingDrawer && !drawerSnapAnimating}
-          drawerSnapAnimating={drawerSnapAnimating}
-          onResizeSidebar={() => {
-            resizingSidebarRef.current = true
-            sidebarDragCollapsedRef.current = false
-            setIsResizingSidebar(true)
-          }}
-          onResizeDrawer={() => {
-            resizingRef.current = true
-            dragFullscreenRef.current = false
-            dragCollapsedRef.current = false
-            setIsResizingDrawer(true)
-          }}
-          onResetDrawer={() => setPreferredDrawerWidth(null)}
+          {...layoutProps}
           titleBar={titleBar}
           sidebar={
             settingsOpen ? (
               <SettingsSidebar
                 integratedTitleBar={isElectronDarwin}
                 activeSection={settingsSection}
+                onSave={handleSaveSettings}
                 onSelectSection={(section) => {
                   setSettingsPendingJump(null)
                   setSettingsSection(section)
@@ -2909,12 +2245,12 @@ export function App() {
               onSetThreadsUnread={(ids, unread) => void handleSetThreadsUnread(ids, unread)}
               onMoveThreadsToProject={(ids, pid) => void handleMoveThreadsToProject(ids, pid)}
               onForkThread={(id) => void handleForkThread(id)}
-              onExportThread={(id) => void handleExportThread(id)}
+              onExportThread={setExportThreadId}
               onCopyThreadTitle={handleCopyThreadTitle}
               onCopyThreadTranscript={handleCopyThreadTranscript}
               onSetThreadsArchived={(ids, archived) => void handleSetThreadsArchived(ids, archived)}
               onDeleteThreads={(ids) => void handleDeleteThreads(ids)}
-              onToggleActivityView={() => setActivityView((prev) => !prev)}
+              onToggleActivityView={toggleActivityView}
               onChangeTheme={(theme) => void handleChangeTheme(theme)}
               onOpenSettings={() => openSettings()}
               />
@@ -2995,15 +2331,8 @@ export function App() {
               onUpdateTabUrl={handleUpdateTabUrl}
               onUpdateTabFavicon={updateDrawerTabFavicon}
               onUpdateTabTitle={updateDrawerTabTitle}
-              onToggleFullscreen={() => {
-                if (layout.compact) setDrawerOpen(false)
-                triggerDrawerSnapAnimation()
-                setDrawerFullscreen(!isDrawerFullscreen)
-              }}
-              onCollapseDrawer={() => {
-                setDrawerFullscreen(false)
-                setDrawerOpen(false)
-              }}
+              onToggleFullscreen={toggleFullscreen}
+              onCollapseDrawer={collapseDrawer}
               onToggleSubAgentPause={handleToggleSubAgentPause}
               onAddLocalDir={() => void handleAddLocalDirFromDrawer()}
               onAddLocalFiles={() => void handleAddLocalFilesFromDrawer()}
@@ -3042,6 +2371,7 @@ export function App() {
               onUpdateSkill={(input) => bridge.updateSkill(input)}
               onReadSkill={(path) => bridge.readSkill(path)}
               onTestMcpServer={(config) => bridge.testMcpServer(config)}
+              onGetMcpServerTools={bridge.getMcpServerTools}
               onGetMcpGatewayStatus={() => bridge.getMcpGatewayStatus()}
               onPickDirectory={() => bridge.pickLocalDirectory()}
               browserHistoryCount={browserHistory.length}
@@ -3109,9 +2439,9 @@ export function App() {
               onChangeModel={handleChangeModel}
               onChangeReasoningEffort={handleChangeReasoningEffort}
               pendingMessages={activeThreadId ? pendingByThread[activeThreadId] : undefined}
-              onPendingAction={(id, action, content) => {
-                if (activeThreadId) void bridge.pendingAction(activeThreadId, id, action, content)
-              }}
+              onPendingAction={async (id, action, content) =>
+                activeThreadId ? bridge.pendingAction(activeThreadId, id, action, content) : false
+              }
               onSendMessage={handleSendMessage}
               onOpenSubAgentsDrawer={(subAgentId) => handleOpenSubAgentConversation(subAgentId)}
               onOpenAuditDrawer={openAuditRecordsTab}
@@ -3173,23 +2503,21 @@ export function App() {
           )}
         </WorkspaceLayout>
       {hostPickerOpen && (
-        <Suspense fallback={null}>
-          <HostPickerModal
-            open={hostPickerOpen}
-            hosts={hosts}
-            folders={folders}
-            initialSelectedHostIds={hostPickerSeedIds}
-            hostEditorOpen={hostEditorOpen}
-            newlyCreatedHostId={newlyCreatedHostId}
-            onConsumeNewlyCreatedHostId={() => setNewlyCreatedHostId(null)}
-            onClose={() => {
-              hostPickerConfirmedRef.current = null
-              setHostPickerOpen(false)
-            }}
-            onConfirm={handleConfirmHostPicker}
-            onOpenCreateHost={handleOpenCreateHost}
-          />
-        </Suspense>
+        <HostPickerModal
+          open={hostPickerOpen}
+          hosts={hosts}
+          folders={folders}
+          initialSelectedHostIds={hostPickerSeedIds}
+          hostEditorOpen={hostEditorOpen}
+          newlyCreatedHostId={newlyCreatedHostId}
+          onConsumeNewlyCreatedHostId={() => setNewlyCreatedHostId(null)}
+          onClose={() => {
+            hostPickerConfirmedRef.current = null
+            setHostPickerOpen(false)
+          }}
+          onConfirm={handleConfirmHostPicker}
+          onOpenCreateHost={handleOpenCreateHost}
+        />
       )}
 
       {projectModalOpen && (
@@ -3243,17 +2571,32 @@ export function App() {
         </Suspense>
       )}
 
-      <DraftSessionDialog
-        open={draftLeaveDialogOpen}
-        hasLocalTerminal={activeDrawerTabs.some(
-          (tab) =>
-            tab.kind === 'terminal' &&
-            countLocalTerminalSessions(getTerminalWorkspaceKey('session', tab.id)) > 0
-        )}
-        onCancel={() => setDraftLeaveDialogOpen(false)}
-        onKeep={() => void handleKeepDraftAndStartNew()}
-        onDiscard={handleDiscardDraftAndStartNew}
-      />
+      {exportThreadId && (
+        <ThreadExportDialog
+          key={exportThreadId}
+          bridge={bridge}
+          threadId={exportThreadId}
+          title={threads.find(thread => thread.id === exportThreadId)?.title ?? ''}
+          onClose={() => setExportThreadId(null)}
+        />
+      )}
+      <Modal
+        open={failedThreadDeletes > 0}
+        onClose={() => setFailedThreadDeletes(0)}
+        title={translate("删除会话失败")}
+        className="max-w-[400px] p-5"
+      >
+        <p className="ui-body mt-2">{translate("有 {0} 个会话未能删除，请稍后重试。", { 0: failedThreadDeletes })}</p>
+      </Modal>
+      {draftLeaveDialogOpen && (
+        <DraftSessionDialog
+          open
+          hasLocalTerminal={draftHasLocalTerminal()}
+          onCancel={() => setDraftLeaveDialogOpen(false)}
+          onKeep={handleKeepDraftAndStartNew}
+          onDiscard={handleDiscardDraftAndStartNew}
+        />
+      )}
 
         <TooltipLayer />
       </div>

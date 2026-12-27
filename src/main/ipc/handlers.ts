@@ -6,6 +6,7 @@ import { extname, join, resolve } from 'node:path'
 import { TextDecoder } from 'node:util'
 import { app, BrowserWindow, dialog, ipcMain, nativeTheme, Notification, safeStorage } from 'electron'
 import { rejectionSummary } from '@shared/approval-policy'
+import { readWorkspaceChanges } from '@shared/workspace-changes'
 import { getApiKeyValidationError } from '@shared/api-key'
 import { normalizeBrowserPasswordDisabledOrigins } from '@shared/browser-credentials'
 import { normalizeCommandBlacklist } from '@shared/command-blacklist'
@@ -35,6 +36,7 @@ import {
   type ComposerPredictResult,
   type ContextUsageQuery,
   type DataChangedScope,
+  type WorkspaceChangeScope,
   type EditAndResendMessageInput,
   type EditAndResendMessageResult,
   type EditAction,
@@ -70,7 +72,6 @@ import {
   type SubAgentUserMessageInput,
   type SubAgentUserMessageResult,
   type TestHostConnectionInput,
-  type ThreadExportResult,
   type UpdateAgentApprovalPolicyInput,
   type UpdateThreadPatch,
   type UserChoiceResponseInput,
@@ -93,7 +94,7 @@ import {
 import { resolveModelPreset } from '@shared/model-selection'
 import { resolveModelContextWindow } from '@shared/context-window'
 import { getHostIdsWithJumpDependencies } from '@shared/host-utils'
-import { getLocalFileMediaFormat } from '@shared/local-file-format'
+import { getLocalFileMediaFormat, type LocalTextFormat } from '@shared/local-file-format'
 import { discoverAvailableModels } from '@shared/model-discovery'
 import { getSshFailure } from '@shared/ssh-errors'
 import {
@@ -120,7 +121,6 @@ import type {
   ModelDiscoveryResult,
   ProjectRecord,
   ReasoningEffort,
-  SessionResourceAuthorization,
   ScheduledTask,
   SkillCreateInput,
   SkillUpdateInput,
@@ -133,7 +133,9 @@ import type {
 } from '@shared/types'
 import type { AgentRuntime } from '../agent/runtime'
 import { aiDebugStore } from '../agent/ai-debug-store'
+import { ScheduledTaskRunner, type ScheduledTaskFinish, type ScheduledTaskTerminalStatus } from '../scheduled-task-runner'
 import { ThreadTurns } from '../agent/thread-turns'
+import { ThreadLifecycle } from '../thread-lifecycle'
 import { installMacApplicationMenu } from '../application-menu'
 import { setLanguage } from '@shared/i18n'
 import {
@@ -155,11 +157,10 @@ import {
 import { BrowserCredentialStore } from '../browser/browser-credentials'
 import { clearBrowserCache, type BrowserDownloadTracker } from '../browser/browser-session'
 import type { GGTermDatabase } from '../db/database'
-import { getSessionTempDir, removeSessionTempDir } from '../local/default-workspace'
-import {
-  buildThreadExportBundle,
-  buildThreadExportFileName
-} from '../thread-export'
+import { getSessionTempDir } from '../local/default-workspace'
+import { reconcileInteractions, type InteractionKind } from '../agent/interaction-state'
+import { registerThreadExportHandlers } from './thread-export'
+import { getWorkspaceAuthorizations } from '@shared/workspace-authorizations'
 import {
   createEncryptedHostAssetsFile,
   HOST_ASSETS_EXPORT_VERSION
@@ -177,6 +178,7 @@ import {
   listLocalDirectory,
   openLocalPathExternal,
   readLocalFile,
+  resolveLocalPath,
   revealLocalPath,
   toArrayBuffer,
   writeLocalFile
@@ -353,7 +355,7 @@ export function registerIpcHandlers(
   mcpClientManager: McpClientManager,
   mcpGateway: McpGatewayServer,
   portForwardManager: PortForwardManager
-): void {
+): () => void {
   const API_KEY_SECRET = 'model_api_key'
   const metricsCollector = new HostMetricsCollector()
   const browserCredentials = new BrowserCredentialStore(db)
@@ -421,47 +423,24 @@ export function registerIpcHandlers(
   const sendPartUpdate = (update: StreamPartUpdate): void =>
     sendToWindow(IPC_CHANNELS.STREAM_PART_UPDATE, update)
 
-  const scheduledThreadToTask = new Map<string, string>()
-
-  const patchScheduledTask = (taskId: string, patch: Partial<ScheduledTask>): ScheduledTask | null => {
-    const settings = db.getSettings()
-    const current = settings.scheduledTasks.find((item) => item.id === taskId)
-    if (!current) return null
-    const updated: ScheduledTask = { ...current, ...patch, updatedAt: Date.now() }
-    db.saveSettings({
-      scheduledTasks: settings.scheduledTasks.map((item) => item.id === taskId ? updated : item)
-    })
-    sendDataChanged('all')
-    return updated
-  }
-
   const notifyScheduledTaskResult = (
     task: ScheduledTask,
-    status: 'completed' | 'failed',
+    status: ScheduledTaskTerminalStatus,
     error?: string
   ): void => {
-    if (task.notification === 'never') return
-    if (task.notification === 'important' && status === 'completed') return
     if (!Notification.isSupported()) return
-    const title = status === 'completed' ? translate("计划任务已完成") : translate("计划任务执行失败")
-    const body = status === 'completed'
-      ? task.name
-      : task.name + (error ? translate("：{0}", { 0: error }) : '')
-    new Notification({ title: 'GGTerm2 · ' + title, body }).show()
+    const titles = {
+      completed: translate("计划任务已完成"),
+      failed: translate("计划任务执行失败"),
+      cancelled: translate("计划任务已取消"),
+      interrupted: translate("计划任务已中断")
+    }
+    const body = error ? translate("{0}：{1}", { 0: task.name, 1: error }) : task.name
+    new Notification({ title: 'GGTerm2 · ' + titles[status], body }).show()
   }
 
-  const sendStreamDone = (event: StreamDoneEvent): void => {
+  const sendStreamDone = (event: StreamDoneEvent): void =>
     sendToWindow(IPC_CHANNELS.STREAM_DONE, event)
-    const taskId = scheduledThreadToTask.get(event.threadId)
-    if (!taskId) return
-    scheduledThreadToTask.delete(event.threadId)
-    const task = db.getSettings().scheduledTasks.find((item) => item.id === taskId)
-    patchScheduledTask(taskId, {
-      lastRunStatus: 'completed',
-      lastRunError: undefined
-    })
-    if (task) notifyScheduledTaskResult(task, 'completed')
-  }
 
   const toUiAuditLogEntry = (entry: AuditLogEntry): AuditLogEntry => {
     const { output: _output, outputCompressed: _outputCompressed, ...rest } = entry
@@ -504,6 +483,10 @@ export function registerIpcHandlers(
       threadId, pending: turns.pending(threadId), started
     } satisfies TurnUpdate)
   const turns = new ThreadTurns(publishTurn)
+  const lifecycle = new ThreadLifecycle(db, {
+    turns, runtime, subAgents: subAgentManager, shells: [sshManager, localShellManager],
+    browser: browserController, changed: () => sendDataChanged('threads')
+  })
 
   const getManagedShellSession = (sessionId: string) =>
     localShellManager.getShellSession(sessionId) ?? sshManager.getShellSession(sessionId)
@@ -563,7 +546,8 @@ export function registerIpcHandlers(
   const buildSubAgentFallbackParentCtx = (
     run: SubAgentRun
   ): SubAgentParentContext | null => {
-    const thread = db.listThreads().find((item) => item.id === run.threadId)
+    if (lifecycle.isClosing(run.threadId)) return null
+    const thread = db.getThread(run.threadId)
     if (!thread) return null
     const settings = db.getSettings()
     const apiKey = readStoredApiKey().trim()
@@ -577,12 +561,7 @@ export function registerIpcHandlers(
     const allHosts = db.listHosts()
     const hostsById = new Map(allHosts.map((host) => [host.id, host]))
     const temporaryHostIds = runtime.approvalGate.getTemporarilyAuthorizedHostIds(run.threadId)
-    const hostIds = Array.from(
-      new Set([
-        ...(thread.hostIds.length > 0 ? thread.hostIds : run.hostId ? [run.hostId] : []),
-        ...temporaryHostIds
-      ])
-    )
+    const hostIds = Array.from(new Set([...thread.hostIds, ...temporaryHostIds]))
     const hosts = getHostIdsWithJumpDependencies(allHosts, hostIds)
       .map((id) => hostsById.get(id))
       .filter((host): host is HostRecord => Boolean(host))
@@ -592,16 +571,18 @@ export function registerIpcHandlers(
     const temporaryLocalFiles = runtime.approvalGate.getTemporarilyAuthorizedLocalFiles(
       run.threadId
     )
-    const baseLocalDirs =
+    const allowLocalExecution = run.allowLocalExecution === true
+    const baseLocalDirs = !allowLocalExecution ? [] :
       thread.localDirs.length > 0 ? thread.localDirs : [getSessionTempDir(run.threadId)]
-    const localDirs = Array.from(new Set([...baseLocalDirs, ...temporaryLocalDirs]))
-    const localFiles = Array.from(new Set([...thread.localFiles, ...temporaryLocalFiles]))
-    const parentMessage = db.listMessagesByThread(run.threadId).find((message) =>
-      message.parts.some(
-        (part) => part.type === 'subagent-summary' && part.runIds.includes(run.id)
-      )
-    )
-    const parentMessageId = parentMessage?.id ?? ''
+    const localDirs = allowLocalExecution ? Array.from(new Set([...baseLocalDirs, ...temporaryLocalDirs])) : []
+    const localFiles = allowLocalExecution ? Array.from(new Set([...thread.localFiles, ...temporaryLocalFiles])) : []
+    const parentMessage = run.parentMessageId
+      ? db.getMessage(run.threadId, run.parentMessageId)
+      : db.listMessagesByThread(run.threadId).findLast(message =>
+          message.parts.some(part => part.type === 'subagent-summary' && part.runIds.includes(run.id))
+        )
+    if (!parentMessage || parentMessage.role !== 'assistant') return null
+    const parentMessageId = parentMessage.id
     const discovered = settings.discoveredModels?.find(
       (model) => model.modelId === runtimeModel.modelId || model.id === runtimeModel.modelId
     )
@@ -613,7 +594,8 @@ export function registerIpcHandlers(
       sshManager,
       localShellManager,
       browserController,
-      approvalPolicy: settings.defaultApprovalPolicy,
+      approvalPolicy: run.approvalPolicy ?? 'confirm-all',
+      allowLocalExecution,
       localDirs,
       localFiles,
       hosts,
@@ -628,9 +610,7 @@ export function registerIpcHandlers(
       },
       upsertParentPart: (part) => {
         if (!parentMessageId) return
-        const current = db
-          .listMessagesByThread(run.threadId)
-          .find((message) => message.id === parentMessageId)
+        const current = db.getMessage(run.threadId, parentMessageId)
         if (!current) return
         const index = current.parts.findIndex((item) => item.id === part.id)
         const nextParts =
@@ -641,6 +621,7 @@ export function registerIpcHandlers(
         sendPartUpdate({ threadId: run.threadId, messageId: parentMessageId, part })
       },
       onAuditUpdate: (entry) => {
+        if (lifecycle.isClosing(run.threadId) || !db.getMessage(run.threadId, parentMessageId)) return
         db.insertAuditLog(entry)
         sendAuditUpdate(entry)
       },
@@ -649,21 +630,23 @@ export function registerIpcHandlers(
     }
   }
 
-  const autoTitleInFlight = new Set<string>()
+  const autoTitleInFlight = new Map<string, AbortController>()
+  let titleBackfillTimer: ReturnType<typeof setTimeout> | undefined
+  let disposed = false
 
   const projectCustomCommands = (projectId: string | null | undefined) =>
     projectId
-      ? db.listProjects().find((project) => project.id === projectId)?.customCommands ?? []
+      ? db.getProject(projectId)?.customCommands ?? []
       : []
   const threadProjectCustomCommands = (threadId: string) => {
-    const thread = db.listThreads().find((item) => item.id === threadId)
+    const thread = db.getThread(threadId)
     return projectCustomCommands(thread?.projectId)
   }
   let titleBackfillStarted = false
 
   const maybeAutoSummarizeThreadTitle = async (threadId: string): Promise<void> => {
-    if (autoTitleInFlight.has(threadId)) return
-    const thread = db.listThreads().find((item) => item.id === threadId)
+    if (disposed || lifecycle.isClosing(threadId) || autoTitleInFlight.has(threadId)) return
+    const thread = db.getThread(threadId)
     if (!thread) return
     const projectCommands = projectCustomCommands(thread.projectId)
     const rawMessages = db.listMessagesByThread(threadId)
@@ -715,7 +698,8 @@ export function registerIpcHandlers(
     if (!shouldSummarize) return
     if (lastAutoRound >= roundCount && !refreshCommandTitle) return
 
-    autoTitleInFlight.add(threadId)
+    const controller = new AbortController()
+    autoTitleInFlight.set(threadId, controller)
     let timer: ReturnType<typeof setTimeout> | undefined
     try {
       const settings = db.getSettings()
@@ -725,7 +709,6 @@ export function registerIpcHandlers(
       if (!runtimeModel.modelId) return
       const reasoningEffort = resolveReasoningEffortForModel(runtimeModel, 'none')
 
-      const controller = new AbortController()
       timer = setTimeout(() => controller.abort(), 15_000)
       const title =
         (await summarizeThreadTitle({
@@ -742,9 +725,9 @@ export function registerIpcHandlers(
           abortSignal: controller.signal
         })) ??
         deriveFallbackThreadTitle(messages, projectCommands)
-      if (!title) return
+      if (!title || disposed || lifecycle.isClosing(threadId)) return
 
-      const currentThread = db.listThreads().find((item) => item.id === threadId)
+      const currentThread = db.getThread(threadId)
       if (!currentThread) return
       const currentRoundCount = db
         .listMessagesByThread(threadId)
@@ -764,7 +747,34 @@ export function registerIpcHandlers(
     }
   }
 
-  subAgentManager.subscribe((run) => sendToWindow(IPC_CHANNELS.SUBAGENT_UPDATE, run))
+  const unsubscribeSubAgents = subAgentManager.subscribe((run) => sendToWindow(IPC_CHANNELS.SUBAGENT_UPDATE, run))
+
+  function expireInteraction(
+    input: { threadId: string; messageId: string; toolCallId: string },
+    kind: InteractionKind
+  ) {
+    const { threadId, messageId, toolCallId } = input
+    const message = db.getMessage(threadId, messageId)
+    if (!message) return false
+    const result = reconcileInteractions(message, runtime, {
+      kind, toolCallId, activeTurn: turns.ownsMessage(threadId, messageId)
+    })
+    if (!result) return false
+    db.upsertMessage(result.updated)
+    for (const part of result.changed) sendPartUpdate({ threadId, messageId, part })
+    if (result.finished) {
+      sendStreamDone({ threadId, messageId, completedAt: result.updated.completedAt })
+    }
+    return true
+  }
+
+  function workspaceAuthorizations(threads: BootstrapPayload['threads'], hosts: BootstrapPayload['hosts']) {
+    return getWorkspaceAuthorizations(threads, hosts, id => runtime.approvalGate.listTemporaryGrants(id))
+  }
+
+  ipcMain.handle(IPC_CHANNELS.WORKSPACE_CHANGES, (_event, scopes: WorkspaceChangeScope[]) =>
+    readWorkspaceChanges(scopes, db, workspaceAuthorizations)
+  )
 
   ipcMain.handle(IPC_CHANNELS.APP_BOOTSTRAP, (): BootstrapPayload => {
     const settings: AppSettings = {
@@ -779,107 +789,15 @@ export function registerIpcHandlers(
     }
 
     const threads = db.listThreads()
-    const messagesByThread: Record<string, ChatMessage[]> = {}
+    const messagesByThread = db.listMessagesForBootstrap(threads)
     for (const thread of threads) {
-      const rawMessages = db.listMessagesByThread(thread.id)
-      if (turns.has(thread.id)) {
-        messagesByThread[thread.id] = rawMessages
-        continue
-      }
-      const reconciled = rawMessages.map((msg) => {
-        let changed = false
-        const nextParts = msg.parts.map((part) => {
-          if (part.type === 'context-compaction' && part.status === 'running') {
-            changed = true
-            return { ...part, status: 'stopped' as const }
-          }
-          if (
-            part.type === 'approval-request' &&
-            (part.status === 'pending' || part.status === 'approved') &&
-            !runtime.approvalGate.isActive(part.toolCallId)
-          ) {
-            changed = true
-            return {
-              ...part,
-              status: 'rejected' as const,
-              resultSummary: translate("会话已中断，该审批已失效")
-            }
-          }
-          if (
-            part.type === 'user-choice-request' &&
-            part.status === 'pending' &&
-            !runtime.userChoiceGate.isActive(part.toolCallId)
-          ) {
-            changed = true
-            return {
-              ...part,
-              status: 'cancelled' as const
-            }
-          }
-          if (
-            part.type === 'secret-request' &&
-            part.status === 'pending' &&
-            !runtime.secretGate.isActive(part.toolCallId)
-          ) {
-            changed = true
-            return {
-              ...part,
-              status: 'expired' as const,
-              settledAt: Date.now()
-            }
-          }
-          if (
-            part.type === 'execution-badge' &&
-            part.status === 'running' &&
-            (!part.toolCallId || !runtime.approvalGate.isActive(part.toolCallId))
-          ) {
-            changed = true
-            return {
-              ...part,
-              status: 'failed' as const,
-              resultSummary: translate("会话已中断，命令可能未完成")
-            }
-          }
-          return part
-        })
-        const hasLivePending = nextParts.some(
-          (part) =>
-            (part.type === 'approval-request' &&
-              (part.status === 'pending' || part.status === 'approved') &&
-              runtime.approvalGate.isActive(part.toolCallId)) ||
-            (part.type === 'execution-badge' &&
-              part.status === 'running' &&
-              Boolean(part.toolCallId) &&
-              runtime.approvalGate.isActive(part.toolCallId!)) ||
-            (part.type === 'user-choice-request' &&
-              part.status === 'pending' &&
-              runtime.userChoiceGate.isActive(part.toolCallId)) ||
-            (part.type === 'secret-request' &&
-              part.status === 'pending' &&
-              runtime.secretGate.isActive(part.toolCallId))
-        )
-        const nextIsStreaming = hasLivePending ? Boolean(msg.isStreaming) : false
-        const nextCompletedAt =
-          !nextIsStreaming && msg.isStreaming && msg.completedAt === undefined
-            ? Date.now()
-            : msg.completedAt
-        if (nextIsStreaming !== Boolean(msg.isStreaming)) {
-          changed = true
-        }
-        if (nextCompletedAt !== msg.completedAt) {
-          changed = true
-        }
-        if (!changed) return msg
-        const updated: ChatMessage = {
-          ...msg,
-          parts: nextParts,
-          isStreaming: nextIsStreaming,
-          ...(nextCompletedAt !== undefined ? { completedAt: nextCompletedAt } : {})
-        }
-        db.upsertMessage(updated)
-        return updated
+      messagesByThread[thread.id] = messagesByThread[thread.id]!.map(message => {
+        if (turns.ownsMessage(thread.id, message.id)) return turns.withActivePolicy(message)
+        const result = reconcileInteractions(message, runtime)
+        if (!result) return message
+        db.upsertMessage(result.updated)
+        return result.updated
       })
-      messagesByThread[thread.id] = reconciled
     }
 
     const auditLogs = db.listAuditLogs().map((entry) => {
@@ -893,7 +811,11 @@ export function registerIpcHandlers(
       if (
         !hasLiveExecSession &&
         (entry.status === 'pending' || entry.status === 'running') &&
-        (!entry.toolCallId || !runtime.approvalGate.isActive(entry.toolCallId))
+        (!entry.toolCallId || !entry.threadId || !entry.messageId ||
+          !runtime.approvalGate.isActive(entry.toolCallId, {
+            threadId: entry.threadId,
+            messageId: entry.messageId
+          }))
       ) {
         const wasPending = entry.status === 'pending'
         const updated: AuditLogEntry = {
@@ -909,21 +831,23 @@ export function registerIpcHandlers(
       return entry
     })
 
+    const projects = db.listProjects()
     if (!titleBackfillStarted) {
       titleBackfillStarted = true
-      const titleCandidates = threads
-        .filter((thread) => {
-          if (thread.isArchived) return false
-          const projectCommands = projectCustomCommands(thread.projectId)
-          return (
-            db.getThreadTitleAutoRound(thread.id) === 0 ||
-            isThreadTitleGenerationFailure(thread.title) ||
-            isSlashCommandThreadTitle(thread.title, projectCommands)
-          )
-        })
-        .slice(0, 20)
+      const withoutAutoTitle = db.getThreadIdsWithoutAutoTitle()
+      const commands = new Map(projects.map(project => [project.id, project.customCommands]))
+      const titleCandidates: ThreadRecord[] = []
+      for (const thread of threads) {
+        if (thread.isArchived) continue
+        if (
+          withoutAutoTitle.has(thread.id) ||
+          isThreadTitleGenerationFailure(thread.title) ||
+          isSlashCommandThreadTitle(thread.title, thread.projectId ? commands.get(thread.projectId) : [])
+        ) titleCandidates.push(thread)
+        if (titleCandidates.length === 20) break
+      }
       if (titleCandidates.length > 0) {
-        setTimeout(() => {
+        titleBackfillTimer = setTimeout(() => {
           void (async () => {
             for (const candidate of titleCandidates) {
               await maybeAutoSummarizeThreadTitle(candidate.id)
@@ -933,55 +857,9 @@ export function registerIpcHandlers(
       }
     }
 
-    const resourceAuthorizations: SessionResourceAuthorization[] = []
-    const seenAuthorizations = new Set<string>()
-    const addAuthorization = (
-      threadId: string,
-      kind: SessionResourceAuthorization['kind'],
-      resourceId: string,
-      source: SessionResourceAuthorization['source'],
-      expiresAt?: number
-    ) => {
-      const key = `${threadId}\u0000${kind}\u0000${resourceId}`
-      if (seenAuthorizations.has(key)) return
-      seenAuthorizations.add(key)
-      resourceAuthorizations.push({
-        threadId,
-        kind,
-        resourceId,
-        source,
-        ...(expiresAt !== undefined ? { expiresAt } : {})
-      })
-    }
-
-    for (const thread of threads) {
-      const primaryHostIds = new Set(thread.hostIds)
-      const longTermHostIds = getHostIdsWithJumpDependencies(existingHosts, primaryHostIds)
-      const longTermHostIdSet = new Set(longTermHostIds)
-      for (const hostId of longTermHostIds) {
-        addAuthorization(
-          thread.id,
-          'host',
-          hostId,
-          primaryHostIds.has(hostId) ? 'granted' : 'jump-dependency'
-        )
-      }
-      for (const grant of runtime.approvalGate.listTemporaryGrants(thread.id)) {
-        if (grant.kind === 'host' && longTermHostIdSet.has(grant.resourceId)) continue
-        if (grant.kind === 'directory' && thread.localDirs.includes(grant.resourceId)) continue
-        if (grant.kind === 'file' && thread.localFiles.includes(grant.resourceId)) continue
-        addAuthorization(thread.id, grant.kind, grant.resourceId, 'temporary', grant.expiresAt)
-      }
-      for (const dir of thread.localDirs) {
-        addAuthorization(thread.id, 'directory', dir, 'granted')
-      }
-      for (const file of thread.localFiles) {
-        addAuthorization(thread.id, 'file', file, 'granted')
-      }
-    }
-
+    const resourceAuthorizations = workspaceAuthorizations(threads, existingHosts)
     return {
-      projects: db.listProjects(),
+      projects,
       hosts: existingHosts,
       folders: db.listFolders(),
       threads,
@@ -1156,53 +1034,48 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.SCHEDULED_TASKS_UPDATE, (_event, tasks: ScheduledTask[]) => {
     const current = db.getSettings().scheduledTasks
     const now = Date.now()
+    const existing = new Map(current.map(task => [task.id, task]))
     const normalized = Array.isArray(tasks)
       ? tasks
           .filter((task): task is ScheduledTask => Boolean(task && typeof task.id === 'string'))
-          .map((task) => ({
-            ...task,
-            name: task.name.trim(),
-            prompt: task.prompt.trim(),
-            hostIds: Array.isArray(task.hostIds) ? task.hostIds : [],
-            localDirs: Array.isArray(task.localDirs) ? task.localDirs : [],
-            localFiles: Array.isArray(task.localFiles) ? task.localFiles : [],
-            updatedAt: now,
-            createdAt: task.createdAt || now,
-            lastRunAt: task.lastRunAt ?? null,
-            lastRunThreadId: task.lastRunThreadId ?? null,
-            lastRunStatus: task.lastRunStatus ?? 'idle',
-            nextRunAt: task.enabled
-              ? task.nextRunAt ?? getNextScheduledRunAt(task.schedule, now)
-              : null
-          }))
+          .map((task): ScheduledTask => {
+            // Renderer edits can arrive with an older copy of the last run.
+            const previous = existing.get(task.id)
+            const sameSchedule = previous?.enabled === task.enabled &&
+              JSON.stringify(previous.schedule) === JSON.stringify(task.schedule)
+            return {
+              ...task,
+              name: task.name.trim(),
+              prompt: task.prompt.trim(),
+              hostIds: Array.isArray(task.hostIds) ? task.hostIds : [],
+              localDirs: Array.isArray(task.localDirs) ? task.localDirs : [],
+              localFiles: Array.isArray(task.localFiles) ? task.localFiles : [],
+              updatedAt: now,
+              createdAt: previous?.createdAt ?? now,
+              lastRunAt: previous?.lastRunAt ?? null,
+              lastRunThreadId: previous?.lastRunThreadId ?? null,
+              lastRunStatus: previous?.lastRunStatus ?? 'idle',
+              lastRunError: previous?.lastRunError,
+              nextRunAt: task.enabled
+                ? sameSchedule ? previous.nextRunAt : getNextScheduledRunAt(task.schedule, now)
+                : null
+            }
+          })
       : current
     const saved = db.saveSettings({ scheduledTasks: normalized })
-    sendDataChanged('all')
+    sendDataChanged('scheduledTasks')
     return saved
   })
 
-  ipcMain.handle(IPC_CHANNELS.SCHEDULED_TASK_RUN, (_event, taskId: string) => {
-    return runScheduledTask(taskId)
+  const scheduledTasks = new ScheduledTaskRunner({
+    db,
+    start: startScheduledTask,
+    notify: notifyScheduledTaskResult,
+    onChange: () => sendDataChanged('scheduledTasks')
   })
-
-  const scheduledTaskTimer = setInterval(() => {
-    const now = Date.now()
-    for (const task of db.getSettings().scheduledTasks) {
-      if (!task.enabled || !task.nextRunAt || task.nextRunAt > now) continue
-      if (task.lastRunStatus === 'running') continue
-      try {
-        runScheduledTask(task.id)
-      } catch (error) {
-        const message = errorMessage(error)
-        patchScheduledTask(task.id, {
-          lastRunStatus: 'failed',
-          lastRunError: message,
-          nextRunAt: getNextScheduledRunAt(task.schedule, now)
-        })
-        notifyScheduledTaskResult(task, 'failed', message)
-      }
-    }
-  }, 15_000)
+  scheduledTasks.recoverInterrupted()
+  ipcMain.handle(IPC_CHANNELS.SCHEDULED_TASK_RUN, (_event, taskId: string) => scheduledTasks.run(taskId))
+  const scheduledTaskTimer = setInterval(() => scheduledTasks.tick(), 15_000)
   scheduledTaskTimer.unref?.()
 
   ipcMain.handle(
@@ -1237,6 +1110,9 @@ export function registerIpcHandlers(
     (_event, config: McpServerConfig) => testMcpServerConnection(config)
   )
 
+  ipcMain.handle(IPC_CHANNELS.MCP_SERVER_TOOLS, (_event, serverId: string) =>
+    mcpClientManager.getServerTools(serverId)
+  )
   ipcMain.handle(IPC_CHANNELS.MCP_GATEWAY_STATUS, () => mcpGateway.getStatus())
 
   ipcMain.handle(IPC_CHANNELS.PROJECT_CREATE, (_event, input: CreateProjectInput): ProjectRecord => {
@@ -1469,8 +1345,16 @@ export function registerIpcHandlers(
 
   ipcMain.handle(
     IPC_CHANNELS.FILE_WRITE,
-    (_event, targetPath: string, content: string, baseDir?: string) =>
-      writeLocalFile(targetPath, content, baseDir)
+    (_event, targetPath: string, content: string, baseDir?: string, textFormat?: LocalTextFormat) => {
+      try {
+        const path = resolveLocalPath(targetPath, baseDir)
+        const owner = lifecycle.ownerOfFile(path)
+        const saving = writeLocalFile(path, content, undefined, textFormat)
+        return owner ? lifecycle.track(owner, saving) : saving
+      } catch (error) {
+        return { ok: false, error: errorMessage(error) }
+      }
+    }
   )
 
   ipcMain.handle(
@@ -1484,9 +1368,10 @@ export function registerIpcHandlers(
     (_event, targetPath: string, baseDir?: string) => revealLocalPath(targetPath, baseDir)
   )
 
-  ipcMain.handle(IPC_CHANNELS.FILE_SESSION_TEMP_DIR, (_event, threadId: string) =>
-    getSessionTempDir(typeof threadId === 'string' ? threadId : 'session')
-  )
+  ipcMain.handle(IPC_CHANNELS.FILE_SESSION_TEMP_DIR, (_event, threadId: string) => {
+    lifecycle.requireThread(threadId)
+    return getSessionTempDir(threadId)
+  })
 
   ipcMain.handle(IPC_CHANNELS.URL_FETCH_TITLE, (_event, rawUrl: string) =>
     fetchUrlPageTitle(typeof rawUrl === 'string' ? rawUrl : '')
@@ -2023,7 +1908,7 @@ export function registerIpcHandlers(
         db.getSettings()
       )
       const created = db.insertThread(thread)
-      sendDataChanged(created.projectId ? 'all' : 'threads')
+      sendDataChanged({ kind: 'threadHistory', threadId: created.id, includeProjects: Boolean(created.projectId) })
       return created
     }
   )
@@ -2032,7 +1917,7 @@ export function registerIpcHandlers(
     IPC_CHANNELS.THREAD_UPDATE,
     (_event, threadId: string, patch: UpdateThreadPatch) => {
       const updated = db.updateThread(threadId, patch)
-      if (updated) sendDataChanged(patch.projectId !== undefined ? 'all' : 'threads')
+      if (updated) sendDataChanged(patch.projectId !== undefined ? 'projects' : { kind: 'threadMetadata', threadId })
       return updated
     }
   )
@@ -2045,7 +1930,7 @@ export function registerIpcHandlers(
         input.threadIds.filter((id): id is string => typeof id === 'string'),
         typeof input.projectId === 'string' ? input.projectId : null
       )
-      if (result) sendDataChanged('all')
+      if (result) sendDataChanged('projects')
       return result
     }
   )
@@ -2053,112 +1938,26 @@ export function registerIpcHandlers(
   ipcMain.handle(IPC_CHANNELS.THREAD_FORK, (_event, threadId: string) => {
     const forked = db.forkThread(threadId)
     if (!forked) return null
-    sendDataChanged('threads')
+    sendDataChanged({
+      kind: 'threadHistory', threadId: forked.thread.id, includeProjects: Boolean(forked.thread.projectId)
+    })
     return forked
   })
 
-  ipcMain.handle(
-    IPC_CHANNELS.THREAD_EXPORT,
-    async (_event, threadId: string): Promise<ThreadExportResult> => {
-      const normalizedId = typeof threadId === 'string' ? threadId.trim() : ''
-      const thread = normalizedId
-        ? db.listThreads().find((item) => item.id === normalizedId)
-        : null
-      if (!thread) {
-        return {
-          ok: false,
-          error: translate("会话不存在：{0}", { 0: normalizedId || 'unknown' })
-        }
-      }
+  const disposeExports = registerThreadExportHandlers(db, turns, lifecycle, getWindow)
 
-      const options: Electron.SaveDialogOptions = {
-        title: translate("导出会话"),
-        defaultPath: join(
-          app.getPath('documents'),
-          buildThreadExportFileName(thread.title, thread.id)
-        ),
-        filters: [{ name: 'JSON', extensions: ['json'] }]
-      }
-      const win = getWindow()
-      const result = win
-        ? await dialog.showSaveDialog(win, options)
-        : await dialog.showSaveDialog(options)
-      if (result.canceled || !result.filePath) {
-        return { ok: false, canceled: true }
-      }
+  ipcMain.handle(IPC_CHANNELS.THREAD_DELETE, async (_event, threadId: string) => ({
+    deleted: await lifecycle.delete(threadId)
+  }))
 
-      const bundle = buildThreadExportBundle(
-        db,
-        normalizedId,
-        {
-          appVersion: app.getVersion(),
-          platform: process.platform,
-          arch: process.arch,
-          electronVersion: process.versions.electron,
-          nodeVersion: process.versions.node
-        },
-        { pendingMessages: turns.pending(normalizedId) }
-      )
-      if (!bundle) {
-        return {
-          ok: false,
-          error: translate("会话不存在：{0}", { 0: normalizedId })
-        }
-      }
+  type RunOptions = {
+    allowLocalExecution: boolean
+    onFinish: (result: ScheduledTaskFinish) => void
+  }
 
-      try {
-        const json = JSON.stringify(bundle, null, 2)
-        await writeFile(result.filePath, json, 'utf8')
-        if (Notification.isSupported()) {
-          new Notification({
-            title: `GGTerm2 · ${translate("会话已导出")}`,
-            body: result.filePath
-          }).show()
-        }
-        return {
-          ok: true,
-          filePath: result.filePath,
-          bytes: Buffer.byteLength(json, 'utf8'),
-          messageCount: bundle.messages.length,
-          auditLogCount: bundle.auditLogs.length,
-          subAgentCount: bundle.subAgents.length,
-          aiDebugRoundCount: bundle.aiDebugRounds.length
-        }
-      } catch (error) {
-        const message = translate("写入导出文件失败：{0}", {
-          0: errorMessage(error)
-        })
-        if (win && !win.isDestroyed()) {
-          await dialog.showMessageBox(win, {
-            type: 'error',
-            title: translate("导出会话失败"),
-            message
-          })
-        }
-        return { ok: false, error: message }
-      }
-    }
-  )
-
-  ipcMain.handle(IPC_CHANNELS.THREAD_DELETE, (_event, threadId: string) => {
-    const deleted = db.deleteThread(threadId)
-    if (deleted) {
-      turns.clear(threadId)
-      sshManager.closeShellSessionsForThread(threadId)
-      localShellManager.closeShellSessionsForThread(threadId)
-      runtime.approvalGate.clearThread(threadId)
-      runtime.userChoiceGate.clearThread(threadId)
-      runtime.secretGate.clearThread(threadId)
-      removeSessionTempDir(threadId)
-      aiDebugStore.clear(threadId)
-      db.reclaimSpace()
-      sendDataChanged('threads')
-    }
-    return { deleted }
-  })
-
-  // Accept and reserve a turn synchronously, before another IPC send can arrive.
-  function sendMessage(input: SendMessageInput): SendMessageResult {
+  function sendMessage(input: SendMessageInput, options?: RunOptions): SendMessageResult {
+    lifecycle.requireThread(input.threadId)
+    if (turns.has(input.threadId)) throw new Error(translate("当前会话已有任务正在执行"))
     const now = Date.now()
     const settings = db.getSettings()
     const apiKey = readStoredApiKey().trim()
@@ -2217,7 +2016,7 @@ export function registerIpcHandlers(
       }
       const assistantMessage = createAssistantMessage(shouldRun)
       db.upsertMessage(assistantMessage)
-      if (shouldRun) startAgentRun(input, assistantMessage)
+      if (shouldRun) startAgentRun(input, assistantMessage, options)
       return {
         userMessage: lastUserMessage,
         assistantMessage,
@@ -2241,81 +2040,59 @@ export function registerIpcHandlers(
     db.upsertMessage(assistantMessage)
     void maybeAutoSummarizeThreadTitle(input.threadId)
 
-    if (shouldRun) startAgentRun(input, assistantMessage)
+    if (shouldRun) startAgentRun(input, assistantMessage, options)
     return { userMessage, assistantMessage }
   }
 
-  const runScheduledTask = (taskId: string): { ok: boolean; error?: string; threadId?: string } => {
-    const task = db.getSettings().scheduledTasks.find((item) => item.id === taskId)
-    if (!task) return { ok: false, error: translate("计划任务不存在") }
-    if (!task.prompt.trim()) return { ok: false, error: translate("计划任务内容不能为空") }
-    const settings = db.getSettings()
-    const now = Date.now()
-    const existingThread = !task.newThreadEachRun && task.lastRunThreadId
-      ? db.listThreads().find((item) => item.id === task.lastRunThreadId) ?? null
-      : null
-    const localDirs = task.runOnThisComputer ? task.localDirs : []
-    const localFiles = task.runOnThisComputer ? task.localFiles : []
-    const thread = existingThread
-      ? db.updateThread(existingThread.id, {
-          title: translate("计划任务：{0}", { 0: task.name }),
-          projectId: task.projectId,
-          hostIds: task.hostIds,
-          localDirs,
-          localFiles,
-          modelId: task.modelId || settings.selectedModelId,
-          reasoningEffort: task.reasoningEffort
-        }) ?? existingThread
-      : createThreadRecord(
-          `thread-${randomUUID().slice(0, 8)}`,
-          {
-            title: translate("计划任务：{0}", { 0: task.name }),
-            projectId: task.projectId,
-            hostIds: task.hostIds,
-            localDirs,
-            localFiles,
-            modelId: task.modelId || settings.selectedModelId,
-            reasoningEffort: task.reasoningEffort
-          },
-          settings
-        )
-    if (!existingThread) db.insertThread(thread)
-    scheduledThreadToTask.set(thread.id, task.id)
-    const nextRunAt = getNextScheduledRunAt(task.schedule, now)
-    patchScheduledTask(task.id, {
-      enabled: task.schedule.kind === 'once' ? false : task.enabled,
-      lastRunAt: now,
-      lastRunThreadId: thread.id,
-      lastRunStatus: 'running',
-      lastRunError: undefined,
-      nextRunAt
-    })
-    sendDataChanged('threads')
+  function startScheduledTask(
+    task: ScheduledTask,
+    settings: AppSettings,
+    onFinish: (result: ScheduledTaskFinish) => void
+  ) {
+    if (!readStoredApiKey().trim() || !settings.apiBaseURL.trim()) {
+      throw new Error(translate("当前未配置可用的模型接口"))
+    }
+    const existing = !task.newThreadEachRun && task.lastRunThreadId
+      ? db.getThread(task.lastRunThreadId)
+      : undefined
+    if (existing) lifecycle.assertOpen(existing.id)
+    if (existing && turns.has(existing.id)) throw new Error(translate("当前会话已有任务正在执行"))
+    const scope = {
+      hostIds: task.hostIds,
+      localDirs: task.runOnThisComputer ? task.localDirs : [],
+      localFiles: task.runOnThisComputer ? task.localFiles : []
+    }
+    const config = {
+      ...scope,
+      title: translate("计划任务：{0}", { 0: task.name }),
+      projectId: task.projectId,
+      modelId: task.modelId || settings.selectedModelId,
+      reasoningEffort: task.reasoningEffort
+    }
+    const thread = existing
+      ? db.updateThread(existing.id, config)
+      : db.insertThread(createThreadRecord('thread-' + randomUUID().slice(0, 8), config, settings))
+    if (!thread) throw new Error(translate("会话不存在"))
+    const threadId = thread.id
     const result = sendMessage({
-      threadId: thread.id,
+      ...scope,
+      threadId,
       content: task.prompt,
       approvalPolicy: task.approvalPolicy,
-      modelId: thread.modelId ?? settings.selectedModelId,
-      reasoningEffort: thread.reasoningEffort ?? settings.reasoningEffort,
-      hostIds: task.hostIds,
-      localDirs,
-      localFiles
-    })
+      modelId: config.modelId,
+      reasoningEffort: config.reasoningEffort
+    }, { allowLocalExecution: task.runOnThisComputer === true, onFinish })
+    sendDataChanged('threads')
     if (!result.assistantMessage.isStreaming) {
-      scheduledThreadToTask.delete(thread.id)
-      const latestTask = db.getSettings().scheduledTasks.find((item) => item.id === task.id)
-      patchScheduledTask(task.id, {
-        lastRunStatus: 'failed',
-        lastRunError: translate("当前未配置可用的模型接口"),
-        nextRunAt: getNextScheduledRunAt(task.schedule, now)
-      })
-      if (latestTask) notifyScheduledTaskResult(latestTask, 'failed', translate("当前未配置可用的模型接口"))
+      const part = result.assistantMessage.parts.find(part => part.type === 'text')
+      throw new Error(part?.text || translate("启动计划任务失败"))
     }
-    return { ok: true, threadId: thread.id }
+    publishTurn(threadId, [result.userMessage, result.assistantMessage])
+    return { threadId, messageId: result.assistantMessage.id }
   }
 
   function startWaiting(input: SendMessageInput) {
-    const thread = db.listThreads().find(t => t.id === input.threadId)
+    const thread = db.getThread(input.threadId)
     if (!thread) return
     const result = sendMessage({
       ...input,
@@ -2328,6 +2105,7 @@ export function registerIpcHandlers(
 
   ipcMain.handle(IPC_CHANNELS.THREAD_SEND_MESSAGE, (_event, input: SendMessageInput) => {
     if (!turns.has(input.threadId)) return sendMessage(input)
+    lifecycle.assertOpen(input.threadId)
     if (input.resume) return { pending: true }
     const hosts = db.listHosts()
     const parsed = parseComposerInput(
@@ -2353,20 +2131,21 @@ export function registerIpcHandlers(
   ipcMain.handle(
     IPC_CHANNELS.THREAD_PENDING_ACTION,
     (_event, threadId: string, id: string, action: PendingMessageAction, content?: string) => {
+      if (lifecycle.isClosing(threadId)) return false
       if (action === 'remove') {
-        turns.remove(threadId, id, false)
-        return
+        return turns.remove(threadId, id, false)
       }
       if (action === 'resend' || action === 'send-now') {
+        if (!turns.input(threadId, id)) return false
         const next = turns.sendNow(threadId, id)
         if (next) startWaiting(next)
-        return
+        return true
       }
       if (action === 'edit') {
         const trimmed = typeof content === 'string' ? content.trim() : ''
-        if (!trimmed) return
+        if (!trimmed) return false
         const current = turns.input(threadId, id)
-        if (!current) return
+        if (!current) return false
         const hosts = db.listHosts()
         const parsed = parseComposerInput(
           trimmed,
@@ -2382,8 +2161,9 @@ export function registerIpcHandlers(
           new Map(hosts.map((host) => [host.id, host]))
         )
         const prompt = [...directives, trimmed].join('\n')
-        turns.edit(threadId, id, { ...current, content: trimmed }, prompt)
+        return turns.edit(threadId, id, { ...current, content: trimmed }, prompt)
       }
+      return false
     }
   )
 
@@ -2393,7 +2173,8 @@ export function registerIpcHandlers(
       _event,
       input: EditAndResendMessageInput
     ): EditAndResendMessageResult => {
-      const sourceThread = db.listThreads().find((thread) => thread.id === input.threadId)
+      lifecycle.assertOpen(input.threadId)
+      const sourceThread = db.getThread(input.threadId)
       if (!sourceThread) {
         throw new Error(translate("会话不存在"))
       }
@@ -2486,14 +2267,10 @@ export function registerIpcHandlers(
     }
   )
 
-  function startAgentRun(input: SendMessageInput, assistantMessage: ChatMessage) {
-    const thread = db.listThreads().find((item) => item.id === input.threadId)
-    if (!thread) throw new Error(translate("会话不存在"))
-
+  function startAgentRun(input: SendMessageInput, assistantMessage: ChatMessage, options?: RunOptions) {
     const finishWithError = (message: string) => {
-      const current = db
-        .listMessagesByThread(input.threadId)
-        .find((msg) => msg.id === assistantMessage.id) ?? assistantMessage
+      const current = db.getMessage(input.threadId, assistantMessage.id)
+      if (!current) return
       const errorPart: MessagePart = {
         id: `part-error-${randomUUID().slice(0, 8)}`,
         type: 'text',
@@ -2522,11 +2299,28 @@ export function registerIpcHandlers(
       sendStreamDone({
         threadId: input.threadId,
         messageId: assistantMessage.id,
+        status: 'failed',
         completedAt
       })
       void maybeAutoSummarizeThreadTitle(input.threadId)
     }
 
+    try {
+      prepareAgentRun(input, assistantMessage, options, finishWithError)
+    } catch (error) {
+      // A persisted placeholder already exists, but no stream owns it yet.
+      finishWithError(error instanceof Error ? error.message : translate("未知错误"))
+    }
+  }
+
+  function prepareAgentRun(
+    input: SendMessageInput,
+    assistantMessage: ChatMessage,
+    options: RunOptions | undefined,
+    finishWithError: (message: string) => void
+  ) {
+    const thread = db.getThread(input.threadId)
+    if (!thread) throw new Error(translate("会话不存在"))
     const settings = db.getSettings()
     const apiKey = readStoredApiKey().trim()
     if (!apiKey || !settings.apiBaseURL.trim()) {
@@ -2599,12 +2393,13 @@ export function registerIpcHandlers(
     const temporaryLocalFiles = runtime.approvalGate.getTemporarilyAuthorizedLocalFiles(
       input.threadId
     )
-    const baseLocalDirs =
+    const allowLocalExecution = options?.allowLocalExecution ?? true
+    const baseLocalDirs = !allowLocalExecution ? [] :
       input.localDirs.length > 0 ? input.localDirs : [getSessionTempDir(input.threadId)]
-    const effectiveLocalDirs = Array.from(
+    const effectiveLocalDirs = !allowLocalExecution ? [] : Array.from(
       new Set([...baseLocalDirs, ...temporaryLocalDirs])
     )
-    const effectiveLocalFiles = Array.from(
+    const effectiveLocalFiles = !allowLocalExecution ? [] : Array.from(
       new Set([...input.localFiles, ...temporaryLocalFiles])
     )
     const contextHostIds =
@@ -2645,12 +2440,15 @@ export function registerIpcHandlers(
       requestedReasoningEffort
     )
 
-    const { controller: abortController, steering } = turns.begin(input.threadId)
+    assistantMessage.approvalPolicy = input.approvalPolicy
     const modelTranscriptsByMessageId = db.getModelTranscriptsByThread(input.threadId)
+    const { controller: abortController, steering } = turns.begin(input.threadId, assistantMessage)
     setImmediate(() => {
       void (async () => {
         let failed = false
+        let failureReason: string | undefined
         try {
+          if (lifecycle.isClosing(input.threadId)) abortController.signal.throwIfAborted()
           const { parts, modelTranscript } = await runtime.run({
             threadId: input.threadId,
             messageId: assistantMessage.id,
@@ -2664,6 +2462,7 @@ export function registerIpcHandlers(
             contextWindow: runtimeModel.contextWindow,
             reasoningEffort,
             approvalPolicy: input.approvalPolicy,
+            allowLocalExecution,
             localDirs: effectiveLocalDirs,
             localFiles: effectiveLocalFiles,
             hosts: scopedHosts,
@@ -2681,6 +2480,7 @@ export function registerIpcHandlers(
             acceptSteering: id => turns.accept(input.threadId, id),
             onFailure: () => { failed = true },
             onDelta: (kind, partId, delta) => {
+              if (!turns.isCurrent(input.threadId, abortController)) return
               coalescer.push({
                 threadId: input.threadId,
                 messageId: assistantMessage.id,
@@ -2691,14 +2491,15 @@ export function registerIpcHandlers(
             },
             onPartUpdate: (part, snapshot) => {
               coalescer.flush()
-              const current = db
-                .listMessagesByThread(input.threadId)
-                .find((msg) => msg.id === assistantMessage.id)
-              db.upsertMessage({
-                ...(current ?? assistantMessage),
-                parts: [...snapshot],
-                isStreaming: true
-              })
+              const current = db.getMessage(input.threadId, assistantMessage.id)
+              if (!current) return
+              // A background child may finish after the parent's final answer.
+              const parts = current.isStreaming
+                ? [...snapshot]
+                : current.parts.some(item => item.id === part.id)
+                  ? current.parts.map(item => item.id === part.id ? part : item)
+                  : [...current.parts, part]
+              db.upsertMessage({ ...current, parts })
               sendPartUpdate({
                 threadId: input.threadId,
                 messageId: assistantMessage.id,
@@ -2706,10 +2507,13 @@ export function registerIpcHandlers(
               })
             },
             onAuditUpdate: (entry) => {
+              if (lifecycle.isClosing(input.threadId) || !db.getMessage(input.threadId, assistantMessage.id)) return
               db.insertAuditLog(entry)
               sendAuditUpdate(entry)
             },
             onContextSummary: (summary) => {
+              if (!turns.isCurrent(input.threadId, abortController)) return
+              if (!db.getMessage(input.threadId, assistantMessage.id)) return
               db.saveContextSummary(
                 input.threadId,
                 summary.prefixHash,
@@ -2723,13 +2527,15 @@ export function registerIpcHandlers(
           })
 
           coalescer.flush()
+          if (!db.getMessage(input.threadId, assistantMessage.id)) return
           const completedAt = Date.now()
+          const status = failed || abortController.signal.aborted ? 'failed' : 'completed'
           db.upsertMessage({
             ...assistantMessage,
             parts,
             isStreaming: false,
             completedAt,
-            status: failed ? 'failed' : 'completed'
+            status
           })
           if (modelTranscript && modelTranscript.length > 0) {
             try {
@@ -2743,6 +2549,7 @@ export function registerIpcHandlers(
           sendStreamDone({
             threadId: input.threadId,
             messageId: assistantMessage.id,
+            status,
             completedAt
           })
           if (!abortController.signal.aborted) {
@@ -2751,9 +2558,17 @@ export function registerIpcHandlers(
         } catch (error) {
           failed = true
           coalescer.flush()
-          finishWithError(error instanceof Error ? error.message : translate("未知错误"))
+          failureReason = error instanceof Error ? error.message : translate("未知错误")
+          finishWithError(failureReason)
         } finally {
           const next = turns.finish(input.threadId, failed)
+          const cancelled = abortController.signal.aborted
+          options?.onFinish({
+            threadId: input.threadId,
+            messageId: assistantMessage.id,
+            status: cancelled ? 'cancelled' : failed ? 'failed' : 'completed',
+            error: failed && !cancelled ? failureReason ?? translate("执行失败") : undefined
+          })
           browserController.releaseAgentControlForThread(input.threadId)
           if (next) startWaiting(next)
         }
@@ -2769,7 +2584,7 @@ export function registerIpcHandlers(
         input.toolCallId, decision, input, input.rejectionReason
       )
       if (!context) {
-        const cachedDecision = runtime.approvalGate.getCachedDecision(input.toolCallId)
+        const cachedDecision = runtime.approvalGate.getCachedDecision(input.toolCallId, input)
         if (cachedDecision) {
           return {
             accepted: true,
@@ -2782,71 +2597,8 @@ export function registerIpcHandlers(
         }
         // Settle any orphaned pending/approved approval persisted from an interrupted run so the UI never stays stuck.
         const staleSummary = translate("原会话已中断，该审批已失效")
-        const targetMessage = db
-          .listMessagesByThread(input.threadId)
-          .find((msg) => msg.id === input.messageId)
-        if (targetMessage) {
-          const settledParts: MessagePart[] = []
-          const nextParts = targetMessage.parts.map((part) => {
-            if (
-              part.type === 'approval-request' &&
-              part.toolCallId === input.toolCallId &&
-              (part.status === 'pending' || part.status === 'approved')
-            ) {
-              const settled: MessagePart = {
-                ...part,
-                status: 'rejected',
-                resultSummary: staleSummary
-              }
-              settledParts.push(settled)
-              return settled
-            }
-            if (
-              part.type === 'execution-badge' &&
-              part.toolCallId === input.toolCallId &&
-              part.status === 'running'
-            ) {
-              const settled: MessagePart = {
-                ...part,
-                status: 'failed',
-                resultSummary: translate("原会话已中断，命令可能未完成")
-              }
-              settledParts.push(settled)
-              return settled
-            }
-            return part
-          })
-          if (settledParts.length > 0) {
-            const completedAt = targetMessage.completedAt ?? Date.now()
-            db.upsertMessage({
-              ...targetMessage,
-              parts: nextParts,
-              isStreaming: false,
-              completedAt
-            })
-            for (const part of settledParts) {
-              sendPartUpdate({
-                threadId: input.threadId,
-                messageId: input.messageId,
-                part
-              })
-            }
-            sendStreamDone({
-              threadId: input.threadId,
-              messageId: input.messageId,
-              completedAt
-            })
-          }
-        }
-
-        const staleAudit = db
-          .listAuditLogs()
-          .find(
-            (entry) =>
-              entry.status === 'pending' &&
-              entry.toolCallId === input.toolCallId &&
-              entry.threadId === input.threadId
-          )
+        expireInteraction(input, 'approval')
+        const staleAudit = db.getPendingAudit(input)
         if (staleAudit) {
           const updatedAudit: AuditLogEntry = {
             ...staleAudit,
@@ -2875,68 +2627,7 @@ export function registerIpcHandlers(
     IPC_CHANNELS.USER_CHOICE_RESPOND,
     (_event, input: UserChoiceResponseInput): UserChoiceResponseResult => {
       const result = runtime.userChoiceGate.respond(input)
-      if (result.accepted || runtime.userChoiceGate.isActive(input.toolCallId)) {
-        return result
-      }
-
-      const targetMessage = db
-        .listMessagesByThread(input.threadId)
-        .find((message) => message.id === input.messageId)
-      if (!targetMessage) return result
-      const stalePart = targetMessage.parts.find(
-        (part) =>
-          part.type === 'user-choice-request' &&
-          part.toolCallId === input.toolCallId &&
-          part.status === 'pending'
-      )
-      if (!stalePart || stalePart.type !== 'user-choice-request') return result
-
-      const settledPart: MessagePart = {
-        ...stalePart,
-        status: 'cancelled'
-      }
-      const nextParts = targetMessage.parts.map((part) =>
-        part.id === settledPart.id ? settledPart : part
-      )
-      const hasLivePending = nextParts.some(
-        (part) =>
-          (part.type === 'approval-request' &&
-            (part.status === 'pending' || part.status === 'approved') &&
-            runtime.approvalGate.isActive(part.toolCallId)) ||
-          (part.type === 'execution-badge' &&
-            part.status === 'running' &&
-            Boolean(part.toolCallId) &&
-            runtime.approvalGate.isActive(part.toolCallId!)) ||
-          (part.type === 'user-choice-request' &&
-            part.status === 'pending' &&
-            runtime.userChoiceGate.isActive(part.toolCallId)) ||
-          (part.type === 'secret-request' &&
-            part.status === 'pending' &&
-            runtime.secretGate.isActive(part.toolCallId))
-      )
-      const nextIsStreaming = Boolean(targetMessage.isStreaming && hasLivePending)
-      const completedAt =
-        !nextIsStreaming && targetMessage.completedAt === undefined
-          ? Date.now()
-          : targetMessage.completedAt
-      db.upsertMessage({
-        ...targetMessage,
-        parts: nextParts,
-        isStreaming: nextIsStreaming,
-        ...(completedAt !== undefined ? { completedAt } : {})
-      })
-      sendPartUpdate({
-        threadId: input.threadId,
-        messageId: input.messageId,
-        part: settledPart
-      })
-      if (!nextIsStreaming) {
-        sendStreamDone({
-          threadId: input.threadId,
-          messageId: input.messageId,
-          completedAt
-        })
-      }
+      if (!result.accepted) expireInteraction(input, 'choice')
       return result
     }
   )
@@ -2945,69 +2636,7 @@ export function registerIpcHandlers(
     IPC_CHANNELS.SECRET_RESPOND,
     (_event, input: SecretResponseInput): SecretResponseResult => {
       const result = runtime.secretGate.respond(input)
-      if (result.accepted || runtime.secretGate.isActive(input.toolCallId)) {
-        return result
-      }
-
-      const targetMessage = db
-        .listMessagesByThread(input.threadId)
-        .find((message) => message.id === input.messageId)
-      if (!targetMessage) return result
-      const stalePart = targetMessage.parts.find(
-        (part) =>
-          part.type === 'secret-request' &&
-          part.toolCallId === input.toolCallId &&
-          part.status === 'pending'
-      )
-      if (!stalePart || stalePart.type !== 'secret-request') return result
-
-      const settledPart: MessagePart = {
-        ...stalePart,
-        status: 'expired',
-        settledAt: Date.now()
-      }
-      const nextParts = targetMessage.parts.map((part) =>
-        part.id === settledPart.id ? settledPart : part
-      )
-      const hasLivePending = nextParts.some(
-        (part) =>
-          (part.type === 'approval-request' &&
-            (part.status === 'pending' || part.status === 'approved') &&
-            runtime.approvalGate.isActive(part.toolCallId)) ||
-          (part.type === 'execution-badge' &&
-            part.status === 'running' &&
-            Boolean(part.toolCallId) &&
-            runtime.approvalGate.isActive(part.toolCallId!)) ||
-          (part.type === 'user-choice-request' &&
-            part.status === 'pending' &&
-            runtime.userChoiceGate.isActive(part.toolCallId)) ||
-          (part.type === 'secret-request' &&
-            part.status === 'pending' &&
-            runtime.secretGate.isActive(part.toolCallId))
-      )
-      const nextIsStreaming = Boolean(targetMessage.isStreaming && hasLivePending)
-      const completedAt =
-        !nextIsStreaming && targetMessage.completedAt === undefined
-          ? Date.now()
-          : targetMessage.completedAt
-      db.upsertMessage({
-        ...targetMessage,
-        parts: nextParts,
-        isStreaming: nextIsStreaming,
-        ...(completedAt !== undefined ? { completedAt } : {})
-      })
-      sendPartUpdate({
-        threadId: input.threadId,
-        messageId: input.messageId,
-        part: settledPart
-      })
-      if (!nextIsStreaming) {
-        sendStreamDone({
-          threadId: input.threadId,
-          messageId: input.messageId,
-          completedAt
-        })
-      }
+      if (result.accepted || !expireInteraction(input, 'secret')) return result
       return {
         accepted: false,
         error: result.error ?? translate("该密码请求已失效，请等待 Agent 重新发起。")
@@ -3020,15 +2649,17 @@ export function registerIpcHandlers(
     (_event, input: UpdateAgentApprovalPolicyInput) => {
       if (
         !input ||
+        typeof input.threadId !== 'string' || !input.threadId ||
+        typeof input.messageId !== 'string' || !input.messageId ||
         (input.approvalPolicy !== 'readonly-auto' &&
           input.approvalPolicy !== 'confirm-all' &&
           input.approvalPolicy !== 'full-auto')
       ) {
         return { ok: false }
       }
-      turns.updateApprovalPolicy(input.approvalPolicy)
-      runtime.updateApprovalPolicy(input.approvalPolicy)
-      return { ok: true }
+      const ok = runtime.updateApprovalPolicy(input.threadId, input.messageId, input.approvalPolicy)
+      if (ok) turns.setActivePolicy(input.threadId, input.messageId, input.approvalPolicy)
+      return { ok }
     }
   )
 
@@ -3259,7 +2890,7 @@ export function registerIpcHandlers(
         }
 
         if (input.threadId) {
-          const thread = db.listThreads().find((item) => item.id === input.threadId)
+          const thread = db.getThread(input.threadId)
           if (!thread) return { ok: false, error: translate("会话不存在") }
           const rawMessages = db.listMessagesByThread(thread.id)
           const history = buildThreadPredictionHistory(rawMessages)
@@ -3388,4 +3019,14 @@ export function registerIpcHandlers(
         break
     }
   })
+
+  return () => {
+    disposed = true
+    clearTimeout(titleBackfillTimer)
+    for (const controller of autoTitleInFlight.values()) controller.abort()
+    unsubscribeSubAgents()
+    clearInterval(scheduledTaskTimer)
+    disposeExports()
+    lifecycle.dispose()
+  }
 }

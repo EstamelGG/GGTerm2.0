@@ -29,7 +29,7 @@ export type ScheduledTaskSchedule =
 
 export type ScheduledTaskNotification = 'important' | 'always' | 'never'
 
-export type ScheduledTaskRunStatus = 'idle' | 'running' | 'completed' | 'failed'
+export type ScheduledTaskRunStatus = 'idle' | 'running' | 'completed' | 'failed' | 'cancelled' | 'interrupted'
 
 export interface ScheduledTask {
   id: string
@@ -86,6 +86,12 @@ export interface PortForwardRecord {
   startedAt?: number
 }
 
+export interface PortForwardHop {
+  hostId: string
+  addressId: string
+  accountId: string
+}
+
 export interface PortForwardPersistedRule {
   id: string
   name?: string
@@ -99,6 +105,8 @@ export interface PortForwardPersistedRule {
   addressId?: string
   accountId?: string
   jumpChainId?: string
+  /** Undefined on older rules. Null marks an unreadable saved route. */
+  hopTargets?: PortForwardHop[] | null
   direct?: boolean
   enabled: boolean
   createdAt: number
@@ -501,6 +509,8 @@ export interface ChatMessage {
   createdAt: number
   completedAt?: number
   isStreaming?: boolean
+  /** Current run only, included in turn updates and bootstrap without persisting in history. */
+  approvalPolicy?: ApprovalPolicy
   status?: 'completed' | 'failed'
 }
 
@@ -532,6 +542,10 @@ export interface SubAgentMessage {
 export interface SubAgentRun {
   id: string
   threadId: string
+  /** Absent on legacy runs. Manual continuation must not inherit wider global defaults. */
+  parentMessageId?: string
+  approvalPolicy?: ApprovalPolicy
+  allowLocalExecution?: boolean
   title: string
   role?: string
   hostId: string
@@ -906,6 +920,7 @@ export interface StreamDoneEvent {
   threadId: string
   messageId: string
   completedAt?: number
+  status?: ChatMessage['status']
 }
 
 export interface BootstrapPayload {

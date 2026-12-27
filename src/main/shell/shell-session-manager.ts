@@ -393,6 +393,12 @@ export abstract class ShellSessionManager {
     )
   }
 
+  clearArchivedSessionsForThread(threadId: string): void {
+    for (const [id, view] of this.archivedExecViews) {
+      if (view.ownerThreadId === threadId) this.archivedExecViews.delete(id)
+    }
+  }
+
   protected closeMatchingExecSessions(predicate: (session: BaseExecSession) => boolean): number {
     const before = this.execSessions.size
     for (const [id, session] of this.execSessions) {

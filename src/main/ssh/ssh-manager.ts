@@ -5,11 +5,12 @@ import { promises as fsp } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { performance } from 'node:perf_hooks'
-import { TextDecoder } from 'node:util'
-import { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
+import { promisify, TextDecoder } from 'node:util'
+import ssh2, { Client, type ClientChannel, type ConnectConfig, type SFTPWrapper } from 'ssh2'
 import type { Duplex } from 'node:stream'
 import { errorMessage } from '@shared/error-message'
 import {
+  applySshSecretToHop,
   classifySshError,
   createSshFailure,
   formatSshFailure,
@@ -195,20 +196,6 @@ function hopEndpoint(hop: TestConnectionHopInput): string {
   return `${hop.hostname.trim() || translate("未填")}:${hop.port}`
 }
 
-function applySecretOverrideToHop(
-  hop: TestConnectionHopInput,
-  hostId: string | undefined,
-  override?: SshSecretOverride
-): TestConnectionHopInput {
-  if (!override || !hostId || override.hostId !== hostId) return hop
-  return {
-    ...hop,
-    ...(override.username?.trim() ? { username: override.username.trim() } : {}),
-    authMethod: 'password',
-    password: override.password
-  }
-}
-
 function connectFailureForHop(params: {
   role: 'hop' | 'target'
   hop: TestConnectionHopInput
@@ -374,6 +361,51 @@ interface PooledSshChain {
   idleTimer: NodeJS.Timeout | null
 }
 
+// Stop waiting for this operation without cancelling a shared connection attempt.
+// Ownership of a late resource stays here instead of passing to the caller.
+function waitForExecResource<T>(
+  pending: Promise<T>,
+  signal: AbortSignal | undefined,
+  discard: (value: T) => void
+): Promise<T | null> {
+  if (!signal) return pending
+  return new Promise((resolve, reject) => {
+    const abort = () => resolve(null)
+    if (signal.aborted) abort()
+    else signal.addEventListener('abort', abort, { once: true })
+    pending.then(
+      value => {
+        signal.removeEventListener('abort', abort)
+        if (signal.aborted) discard(value)
+        else resolve(value)
+      },
+      error => {
+        signal.removeEventListener('abort', abort)
+        reject(error)
+      }
+    )
+  })
+}
+
+function requestExecStop(stream: ClientChannel, tty: boolean): void {
+  try {
+    if (tty) stream.write('\x03')
+    else stream.signal('KILL')
+  } catch {
+    // A peer may reject signals or close the input before the channel itself.
+  }
+  try {
+    stream.end()
+    stream.close()
+  } catch {
+    // The channel may already be closed.
+  }
+}
+
+function unknownExecOutcome(): string {
+  return translate("执行结果：{0}", { 0: translate("未知") })
+}
+
 interface PooledChainLease {
   targetClient: Client
   release: () => void
@@ -411,7 +443,7 @@ export class SshManager extends ShellSessionManager {
     for (const hopId of jumpChain?.hopHostIds ?? []) {
       const hopHost = allHostsMap.get(hopId)
       if (!hopHost) return null
-      const hop = applySecretOverrideToHop(
+      const hop = applySshSecretToHop(
         buildTestHopFromHost(hopHost),
         hopHost.id,
         opts.secretOverride
@@ -420,7 +452,7 @@ export class SshManager extends ShellSessionManager {
         `${hop.hostname}:${hop.port}:${hop.username}:${hop.authMethod}:${hop.privateKeyPath ?? ''}:${hashSecret(hop.password)}:${hashSecret(hop.privateKey)}`
       )
     }
-    const targetHop = applySecretOverrideToHop(
+    const targetHop = applySshSecretToHop(
       buildTestHopFromHost(host, { address, account }),
       host.id,
       opts.secretOverride
@@ -613,11 +645,22 @@ export class SshManager extends ShellSessionManager {
       ? `cd ${quoteRemoteShellPath(options.cwd)} && ${command}`
       : command
 
-    if (options.abortSignal?.aborted) {
-      return execStartFailure(translate("命令已中止"), started, tty, host, 'terminated')
-    }
+    const { abortSignal, ...sessionOptions } = options
+    const cancelledBeforeDispatch = () =>
+      execStartFailure(translate("命令已中止"), started, tty, host, 'terminated')
+    if (abortSignal?.aborted) return cancelledBeforeDispatch()
 
-    const acquired = await this.acquirePooledChain(host, options, connectTimeout)
+    const acquired = await waitForExecResource(
+      this.acquirePooledChain(host, options, connectTimeout),
+      abortSignal,
+      result => {
+        if (result.ok) result.lease.release()
+      }
+    )
+    if (!acquired || abortSignal?.aborted) {
+      if (acquired?.ok) acquired.lease.release()
+      return cancelledBeforeDispatch()
+    }
     if (!acquired.ok) {
       return {
         ...execStartFailure(acquired.error, started, tty, host, 'start_failed'),
@@ -636,39 +679,39 @@ export class SshManager extends ShellSessionManager {
         }
       : {}
 
-    const streamResult = await new Promise<
-      | { ok: true; stream: ClientChannel }
-      | { ok: false; error: string; failure: SshFailureDetail }
-    >((resolve) => {
-      lease.targetClient.exec(finalCommand, execOptions, (error, stream) => {
-        if (error) {
-          const failure = createSshFailure({ error, stage: 'operation' })
-          resolve({ ok: false, error: formatSshFailure(failure), failure })
-          return
-        }
-        resolve({ ok: true, stream })
+    let stream: ClientChannel | null
+    try {
+      const channel = new Promise<ClientChannel>((resolve, reject) => {
+        lease.targetClient.exec(finalCommand, execOptions, (error, value) => {
+          if (error) reject(error)
+          else resolve(value)
+        })
       })
-    })
-
-    if (!streamResult.ok) {
+      stream = await waitForExecResource(channel, abortSignal, late => {
+        late.on('error', () => {})
+        requestExecStop(late, tty)
+      })
+    } catch (error) {
       lease.invalidate()
+      const failure = createSshFailure({ error, stage: 'operation' })
       return {
-        ...execStartFailure(
-          streamResult.error,
-          started,
-          tty,
-          host,
-          'failed',
-          'transport'
-        ),
-        failure: streamResult.failure
+        ...execStartFailure(formatSshFailure(failure), started, tty, host, 'failed', 'transport'),
+        failure
+      }
+    }
+    if (!stream) {
+      lease.release()
+      return {
+        ...execStartFailure(unknownExecOutcome(), started, tty, host, 'failed', 'aborted'),
+        state: 'unknown',
+        succeeded: null
       }
     }
 
-    const stream = streamResult.stream
     const id = `remote-exec-${randomUUID().slice(0, 8)}`
     const now = Date.now()
 
+    const requestStop = () => requestExecStop(stream, tty)
     const session = this.createExecSession({
       id,
       hostId: host.id,
@@ -679,21 +722,21 @@ export class SshManager extends ShellSessionManager {
       createdAt: now,
       input: new ShellInput(stream, {
         tty,
+        remote: true,
         python: isPythonRepl(command),
         interrupt: () => stream.signal('INT')
       }),
-      terminate() {
-        try {
-          if (tty) stream.write('\x03')
-          else stream.signal('KILL')
-          stream.end()
-          stream.close()
-        } catch {
-          // The SSH channel may already be closed.
-        }
-      },
-      release: lease.release
-    }, options)
+      terminate: requestStop,
+      release() {
+        abortSignal?.removeEventListener('abort', onAbort)
+        lease.release()
+      }
+    }, sessionOptions)
+
+    function onAbort() {
+      requestStop()
+      session.finish(null, unknownExecOutcome(), 'unknown', 'aborted')
+    }
 
     stream.setEncoding('utf8').on('data', session.stdout)
     stream.stderr.setEncoding('utf8').on('data', session.stderr)
@@ -712,7 +755,10 @@ export class SshManager extends ShellSessionManager {
     stream.on('error', (error: Error) =>
       session.finish(null, errorMessage(error), 'failed', 'transport')
     )
-    return session.waitForResult(started)
+    if (abortSignal?.aborted) onAbort()
+    else abortSignal?.addEventListener('abort', onAbort, { once: true })
+    const result = await session.waitForResult(started)
+    return result.state === 'unknown' ? { ...result, succeeded: null } : result
   }
 
   private async openChain(
@@ -813,13 +859,13 @@ export class SshManager extends ShellSessionManager {
       return { ok: false, error: formatSshFailure(failure), failure }
     }
     const hopInputs: TestConnectionHopInput[] = hopHostIds.map((id) =>
-      applySecretOverrideToHop(
+      applySshSecretToHop(
         buildTestHopFromHost(allHostsMap.get(id)!),
         id,
         opts.secretOverride
       )
     )
-    const targetInput = applySecretOverrideToHop(
+    const targetInput = applySshSecretToHop(
       buildTestHopFromHost(host, { address, account }),
       host.id,
       opts.secretOverride
@@ -1406,22 +1452,31 @@ export class SshManager extends ShellSessionManager {
     if (!targetPath) return { ok: false, path: targetPath, error: translate("远程路径不能为空") }
 
     const result = await this.withSftp(host, opts, async (sftp) => {
-      const create = (pathValue: string) =>
-        new Promise<void>((resolve, reject) => {
-          sftp.stat(pathValue, (statError) => {
-            if (!statError) {
-              resolve()
-              return
-            }
-            sftp.mkdir(pathValue, (mkdirError) => {
-              if (mkdirError && !/already exists/i.test(mkdirError.message)) {
-                reject(mkdirError)
-              } else {
-                resolve()
-              }
-            })
-          })
+      const stat = promisify(sftp.stat).bind(sftp)
+      const { NO_SUCH_FILE, FAILURE } = ssh2.utils.sftp.STATUS_CODE
+      const isDirectory = async (pathValue: string): Promise<boolean> => {
+        const entry = await stat(pathValue).catch((error: { code?: number | string }) => {
+          if (error.code === NO_SUCH_FILE || error.code === 'ENOENT') return null
+          throw error
         })
+        if (!entry) return false
+        if (!entry.isDirectory()) {
+          throw new Error(translate("目标不是目录：{0}", { 0: pathValue }))
+        }
+        return true
+      }
+
+      const create = async (pathValue: string) => {
+        if (await isDirectory(pathValue)) return
+        try {
+          await promisify(sftp.mkdir).call(sftp, pathValue)
+        } catch (error) {
+          // SFTP v3 can report a concurrent mkdir as a generic FAILURE.
+          const { code, message } = error as { code?: number | string; message: string }
+          const mayExist = code === FAILURE || code === 'EEXIST' || /already exists/i.test(message)
+          if (!mayExist || !(await isDirectory(pathValue))) throw error
+        }
+      }
 
       if (!recursive) {
         await create(targetPath)
@@ -1592,7 +1647,7 @@ export class SshManager extends ShellSessionManager {
     const buffer = new ShellSessionBuffer(1_000_000, 0)
     const id = `ssh-shell-${randomUUID().slice(0, 8)}`
     const createdAt = Date.now()
-    const input = new ShellInput(stream, { tty: true })
+    const input = new ShellInput(stream, { tty: true, remote: true })
     let cleaned = false
     let latencyProbe: Promise<number> | null = null
     const cleanup = (invalidate = false) => {
@@ -1611,7 +1666,10 @@ export class SshManager extends ShellSessionManager {
     targetClient.on('error', onClientError)
 
     stream.on('error', onClientError)
-    stream.setEncoding('utf8').on('data', (chunk: string) => buffer.append(chunk))
+    stream.setEncoding('utf8').on('data', (chunk: string) => {
+      input.observe('stdout', chunk)
+      buffer.append(chunk)
+    })
     stream.stderr?.setEncoding('utf8').on('data', (chunk: string) => buffer.append(chunk))
     stream.on('close', () => {
       buffer.append(translate("\n[远程 Shell 会话已关闭]\n"))

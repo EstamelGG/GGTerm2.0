@@ -1,7 +1,8 @@
 import { translate } from '@shared/i18n'
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useState } from 'react'
 import { createPortal } from 'react-dom'
 import type { ProjectRecord, ThreadRecord } from '@shared/types'
+import { useContextMenu } from '../hooks/useContextMenu'
 import { useDismissable } from '../hooks/useDismissable'
 import { useOverlayZIndex } from '../hooks/useOverlayLayer'
 import {
@@ -59,32 +60,16 @@ export function ThreadContextMenu({
   onSetArchived,
   onDelete
 }: ThreadContextMenuProps) {
-  const menuRef = useRef<HTMLDivElement>(null)
-  const [pos, setPos] = useState<{ left: number; top: number } | null>(null)
   const [submenu, setSubmenu] = useState<'move' | 'copy' | null>(null)
-  const [openLeft, setOpenLeft] = useState(false)
+  const menu = useContextMenu(state, submenu, () => setSubmenu(null))
   const overlayZIndex = useOverlayZIndex(state !== null)
 
-  useLayoutEffect(() => {
-    if (!state) {
-      setPos(null)
-      setSubmenu(null)
-      return
-    }
-    const menuW = 216
-    const menuH = (state.threads?.length ?? 1) > 1 ? 250 : 360
-    const pad = 8
-    const left = Math.min(Math.max(pad, state.x), window.innerWidth - menuW - pad)
-    const top = Math.min(Math.max(pad, state.y), window.innerHeight - menuH - pad)
-    setPos({ left, top })
-    setOpenLeft(left + menuW + 190 > window.innerWidth)
-    setSubmenu(null)
-  }, [state])
+  useLayoutEffect(() => { setSubmenu(null) }, [state])
 
   useDismissable({
     open: state !== null,
     onDismiss: onClose,
-    ignoreRefs: [menuRef],
+    ignoreRefs: [menu.ref],
     restoreFocus: true
   })
 
@@ -97,7 +82,7 @@ export function ThreadContextMenu({
     const allArchived = targets.every((thread) => Boolean(thread.isArchived))
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') return
+      if (e.defaultPrevented || e.isComposing || e.key === 'Escape') return
       if (e.metaKey || e.ctrlKey || e.altKey) return
       const key = e.key.toLowerCase()
       if (key === 'r' && targets.length === 1) {
@@ -128,7 +113,7 @@ export function ThreadContextMenu({
     }
   }, [state, onClose, onRename, onSetPinned, onSetUnread, onSetArchived])
 
-  if (!state || !pos || overlayZIndex === null) return null
+  if (!state || overlayZIndex === null) return null
 
   const { thread } = state
   const targets = state.threads?.length ? state.threads : [thread]
@@ -141,11 +126,10 @@ export function ThreadContextMenu({
     ? firstProjectId
     : undefined
 
-  const submenuSideClass = openLeft ? 'right-full mr-1' : 'left-full ml-1'
-
   return createPortal(
     <div
-      ref={menuRef}
+      {...menu}
+      onScroll={() => setSubmenu(null)}
       role="menu"
       aria-label={
         isMulti ? translate("已选择 {0} 个会话的操作", { 0: targets.length }) : translate("{0} 会话操作", { 0: thread.title })
@@ -154,14 +138,12 @@ export function ThreadContextMenu({
       onContextMenu={(e) => e.preventDefault()}
       style={{
         zIndex: overlayZIndex,
-        left: pos.left,
-        top: pos.top,
         boxShadow: 'var(--shadow-popover)'
       }}
-      className="fixed flex w-[216px] flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 text-[14px] text-[var(--ink-primary)] select-none"
+      className="ui-context-menu w-[216px] gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5 ui-menu-item text-[var(--ink-primary)] select-none"
     >
       {isMulti && (
-        <div className="px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-secondary)]">{(translate("已选择") + " ")}{targets.length}{(" " + translate("个会话"))}</div>
+        <div className="px-2.5 py-1.5 ui-count font-medium text-[var(--ink-secondary)]">{(translate("已选择") + " ")}{targets.length}{(" " + translate("个会话"))}</div>
       )}
 
       {!isMulti && (
@@ -179,7 +161,7 @@ export function ThreadContextMenu({
             <EditPencilIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
             <span>{translate("重命名")}</span>
           </span>
-          <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">R</span>
+          <span className="ui-shortcut font-mono text-[var(--ink-secondary)]">R</span>
         </button>
       )}
 
@@ -209,7 +191,7 @@ export function ThreadContextMenu({
                 : translate("置顶")}
           </span>
         </span>
-        <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">P</span>
+        <span className="ui-shortcut font-mono text-[var(--ink-secondary)]">P</span>
       </button>
 
       <button
@@ -226,7 +208,7 @@ export function ThreadContextMenu({
           <EyeIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
           <span>{allUnread ? translate("标记为已读") : translate("标记为未读")}</span>
         </span>
-        <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">U</span>
+        <span className="ui-shortcut font-mono text-[var(--ink-secondary)]">U</span>
       </button>
 
       {/* Move to Project submenu */}
@@ -239,7 +221,7 @@ export function ThreadContextMenu({
           role="menuitem"
           aria-haspopup="menu"
           aria-expanded={submenu === 'move'}
-          onClick={() => setSubmenu((cur) => (cur === 'move' ? null : 'move'))}
+          onClick={() => setSubmenu('move')}
           className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
             submenu === 'move' ? 'bg-[var(--bg-hover)]' : 'hover:bg-[var(--bg-hover)]'
           }`}
@@ -254,7 +236,8 @@ export function ThreadContextMenu({
         {submenu === 'move' && (
           <div
             role="menu"
-            className={`absolute top-0 z-[95] flex max-h-60 w-48 flex-col gap-0.5 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13.5px] ${submenuSideClass}`}
+            aria-label={translate("移至项目")}
+            className="ui-context-menu z-[95] w-48 gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 ui-menu-item"
             style={{ boxShadow: 'var(--shadow-popover)' }}
           >
             <button
@@ -267,7 +250,7 @@ export function ThreadContextMenu({
               }}
               className="flex w-full shrink-0 items-center justify-between gap-2 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
             >
-              <span className="truncate text-[var(--ink-secondary)]">{translate("无项目（临时对话）")}</span>
+              <span className="break-words text-[var(--ink-secondary)]">{translate("无项目（临时对话）")}</span>
               {commonProjectId === null && (
                 <CheckIcon size={12} className="shrink-0 text-[var(--ink-primary)]" />
               )}
@@ -289,7 +272,7 @@ export function ThreadContextMenu({
               >
                 <span className="inline-flex min-w-0 items-center gap-1.5">
                   <FolderIcon size={12} className="shrink-0 text-[var(--ink-secondary)]" />
-                  <span className="truncate">{p.name}</span>
+                  <span className="line-clamp-2 [overflow-wrap:anywhere]" title={p.name}>{p.name}</span>
                 </span>
                 {commonProjectId === p.id && (
                   <CheckIcon size={12} className="shrink-0 text-[var(--ink-primary)]" />
@@ -329,7 +312,7 @@ export function ThreadContextMenu({
             className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
           >
             <DownloadIcon size={14} className="shrink-0 text-[var(--ink-secondary)]" />
-            <span>{translate("导出完整会话（JSON）")}</span>
+            <span>{translate("导出会话（JSON）")}</span>
           </button>
 
           {/* Copy submenu */}
@@ -342,7 +325,7 @@ export function ThreadContextMenu({
               role="menuitem"
               aria-haspopup="menu"
               aria-expanded={submenu === 'copy'}
-              onClick={() => setSubmenu((cur) => (cur === 'copy' ? null : 'copy'))}
+              onClick={() => setSubmenu('copy')}
               className={`flex w-full items-center justify-between rounded-lg px-2.5 py-1.5 text-left transition-colors ${
                 submenu === 'copy' ? 'bg-[var(--bg-hover)]' : 'hover:bg-[var(--bg-hover)]'
               }`}
@@ -357,7 +340,8 @@ export function ThreadContextMenu({
             {submenu === 'copy' && (
               <div
                 role="menu"
-                className={`absolute top-0 z-[95] flex w-40 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13.5px] ${submenuSideClass}`}
+                aria-label={translate("复制")}
+                className="ui-context-menu z-[95] w-40 gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 ui-menu-item"
                 style={{ boxShadow: 'var(--shadow-popover)' }}
               >
                 <button
@@ -412,7 +396,7 @@ export function ThreadContextMenu({
                 : translate("归档")}
           </span>
         </span>
-        <span className="font-mono text-[12.5px] text-[var(--ink-secondary)]">A</span>
+        <span className="ui-shortcut font-mono text-[var(--ink-secondary)]">A</span>
       </button>
 
       <button

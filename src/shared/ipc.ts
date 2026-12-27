@@ -1,3 +1,4 @@
+import type { LocalTextFormat } from './local-file-format'
 import type { ComposerMode } from './composer-directives'
 import type { BrowserShortcutEvent } from './browser-shortcuts'
 import type {
@@ -65,6 +66,7 @@ import type {
 
 export const IPC_CHANNELS = {
   APP_BOOTSTRAP: 'ggterm:app:bootstrap',
+  WORKSPACE_CHANGES: 'ggterm:app:workspace-changes',
   APP_MENU_ACTION: 'ggterm:app:menu-action',
   APP_UPDATE_GET_STATE: 'ggterm:app-update:get-state',
   APP_UPDATE_CHECK: 'ggterm:app-update:check',
@@ -80,6 +82,7 @@ export const IPC_CHANNELS = {
   SKILL_UPDATE: 'ggterm:skills:update',
   SKILL_READ: 'ggterm:skills:read',
   MCP_SERVER_TEST: 'ggterm:mcp:test-server',
+  MCP_SERVER_TOOLS: 'ggterm:mcp:server-tools',
   MCP_GATEWAY_STATUS: 'ggterm:mcp:gateway-status',
   PROJECT_CREATE: 'ggterm:project:create',
   PROJECT_UPDATE: 'ggterm:project:update',
@@ -108,6 +111,7 @@ export const IPC_CHANNELS = {
   THREAD_TITLE_UPDATED: 'ggterm:thread:title-updated',
   THREAD_FORK: 'ggterm:thread:fork',
   THREAD_EXPORT: 'ggterm:thread:export',
+  THREAD_EXPORT_CANCEL: 'ggterm:thread:export-cancel',
   THREAD_DELETE: 'ggterm:thread:delete',
   THREAD_MOVE_TO_PROJECT: 'ggterm:thread:move-to-project',
   THREAD_SEND_MESSAGE: 'ggterm:thread:send-message',
@@ -195,7 +199,21 @@ export const IPC_CHANNELS = {
 
 export type EditAction = 'undo' | 'redo' | 'cut' | 'copy' | 'paste' | 'select-all'
 
-export type DataChangedScope = 'all' | 'hosts' | 'folders' | 'projects' | 'threads'
+// Use 'threads' for changes that also invalidate other records (deletion, history edits).
+export type ThreadChange =
+  | { kind: 'threadMetadata'; threadId: string }
+  | { kind: 'threadHistory'; threadId: string; includeProjects?: boolean }
+export type WorkspaceChangeScope =
+  | 'hosts' | 'folders' | 'projects' | 'threadMetadata' | 'mcp' | 'scheduledTasks'
+  | ThreadChange
+export type DataChangedScope = 'all' | 'threads' | WorkspaceChangeScope
+export type WorkspaceChanges = Partial<Pick<BootstrapPayload,
+  'hosts' | 'folders' | 'projects' | 'threads' | 'resourceAuthorizations'
+>> & Partial<Pick<AppSettings, 'mcpClients' | 'scheduledTasks'>> & {
+  // Omit patch grants when the same batch replaces all authorizations.
+  threadPatch?: Pick<BootstrapPayload, 'threads'> & Partial<Pick<BootstrapPayload, 'resourceAuthorizations'>>
+  changedHistories?: BootstrapPayload['messagesByThread']
+}
 
 export interface BrowserRegisterViewInput {
   tabId: string
@@ -419,6 +437,7 @@ export interface ReadLocalFileResult {
   ok: boolean
   path?: string
   kind?: LocalFileReadKind
+  textFormat?: LocalTextFormat
   content?: string
   data?: ArrayBuffer
   mimeType?: string
@@ -597,6 +616,8 @@ export interface UpdateThreadPatch {
   isArchived?: boolean
 }
 
+export type ThreadExportMode = 'share' | 'diagnostic'
+
 export interface ThreadExportResult {
   ok: boolean
   canceled?: boolean
@@ -715,6 +736,8 @@ export interface SecretResponseResult {
 }
 
 export interface UpdateAgentApprovalPolicyInput {
+  threadId: string
+  messageId: string
   approvalPolicy: ApprovalPolicy
 }
 
@@ -814,6 +837,7 @@ export interface GetStoredApiKeyResult {
 
 export interface GGTermBridgeAPI {
   bootstrap: () => Promise<BootstrapPayload>
+  getWorkspaceChanges: (scopes: WorkspaceChangeScope[]) => Promise<WorkspaceChanges>
   onAppMenuAction: (listener: (action: AppMenuAction) => void) => () => void
   getAppUpdateState: () => Promise<AppUpdateState>
   onAppUpdateState: (listener: (state: AppUpdateState) => void) => () => void
@@ -829,6 +853,7 @@ export interface GGTermBridgeAPI {
   updateSkill: (input: SkillUpdateInput) => Promise<SkillMutationResult>
   readSkill: (path: string) => Promise<SkillEditResult>
   testMcpServer: (config: McpServerConfig) => Promise<McpServerConnectionTestResult>
+  getMcpServerTools: (serverId: string) => Promise<McpServerConnectionTestResult>
   getMcpGatewayStatus: () => Promise<McpGatewayStatus>
   createProject: (input: CreateProjectInput) => Promise<ProjectRecord>
   updateProject: (projectId: string, patch: Partial<CreateProjectInput>) => Promise<ProjectRecord | null>
@@ -865,7 +890,8 @@ export interface GGTermBridgeAPI {
   createThread: (options: CreateThreadInput) => Promise<ThreadRecord>
   updateThread: (threadId: string, patch: UpdateThreadPatch) => Promise<ThreadRecord | null>
   forkThread: (threadId: string) => Promise<{ thread: ThreadRecord; messages: ChatMessage[] } | null>
-  exportThread: (threadId: string) => Promise<ThreadExportResult>
+  exportThread: (threadId: string, mode?: ThreadExportMode) => Promise<ThreadExportResult>
+  cancelThreadExport: (threadId: string) => Promise<boolean>
   deleteThread: (threadId: string) => Promise<{ deleted: boolean }>
   moveThreadsToProject: (
     input: MoveThreadsToProjectInput
@@ -879,7 +905,7 @@ export interface GGTermBridgeAPI {
     id: string,
     action: PendingMessageAction,
     content?: string
-  ) => Promise<void>
+  ) => Promise<boolean>
   onTurnUpdate: (listener: (update: TurnUpdate) => void) => () => void
   stopAgent: (input: AbortAgentInput) => Promise<AgentAbortResult>
   updateScheduledTasks: (tasks: ScheduledTask[]) => Promise<AppSettings>
@@ -975,7 +1001,8 @@ export interface GGTermBridgeAPI {
   writeLocalFile: (
     path: string,
     content: string,
-    baseDir?: string
+    baseDir?: string,
+    textFormat?: LocalTextFormat
   ) => Promise<WriteLocalFileResult>
   openLocalPathExternal: (path: string, baseDir?: string) => Promise<OpenLocalPathResult>
   revealLocalPath: (path: string, baseDir?: string) => Promise<OpenLocalPathResult>

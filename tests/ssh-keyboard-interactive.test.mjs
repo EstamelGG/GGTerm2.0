@@ -141,3 +141,45 @@ test('SSH keyboard-interactive fallback does not answer non-password prompts', {
   assert.match(result.summary, /认证失败/)
   assert.deepEqual(target.responses, [[]])
 })
+
+test('the jump credential override is scoped to that hop in both the connection and its pool key', {
+  timeout: 10000
+}, async t => {
+  const load = await loadModules(t)
+  const { SshManager } = await load('/src/main/ssh/ssh-manager.ts')
+  const { createHostRecord } = await load('/src/shared/records.ts')
+  const jumpPassword = randomUUID()
+  const targetPassword = randomUUID()
+  const target = await startInteractiveServer(t, { password: targetPassword, prompt: 'Password: ' })
+  const jump = await startJumpServer(t, { password: jumpPassword, targetPort: target.port })
+  const gateway = createHostRecord('gateway', {
+    alias: 'jump', hostname: '127.0.0.1', port: jump.port, username: 'saved',
+    authMethod: 'password',
+    accounts: [{ id: 'saved', username: 'saved', authMethod: 'password', password: randomUUID(), isDefault: true }]
+  })
+  const destination = createHostRecord('destination', {
+    alias: 'target', hostname: '127.0.0.1', port: target.port, username: 'target',
+    authMethod: 'password', defaultConnectionMode: 'jump',
+    accounts: [{ id: 'target', username: 'target', authMethod: 'password', password: targetPassword, isDefault: true }],
+    addresses: [{ id: 'main', hostname: '127.0.0.1', port: target.port, isDefault: true }],
+    jumpChains: [{ id: 'chain', name: 'jump', addressId: 'main', hopHostIds: [gateway.id], isDefault: true }]
+  })
+  const manager = new SshManager()
+  t.after(() => manager.disposeAll())
+  const options = { allHosts: [gateway, destination] }
+  const initial = JSON.stringify(options)
+  const secretOverride = { hostId: gateway.id, username: '  operator  ', password: jumpPassword }
+  const key = manager.buildPoolKey(destination, { ...options, secretOverride })
+  assert.ok(key.includes(':operator:password:'))
+  assert.ok(!key.includes(jumpPassword) && !key.includes(targetPassword))
+  const original = manager.buildPoolKey(destination, options)
+  assert.notEqual(key, original)
+  assert.equal(manager.buildPoolKey(destination, {
+    ...options, secretOverride: { ...secretOverride, hostId: 'other' }
+  }), original)
+  const result = await manager.openDedicatedClient(destination, { ...options, secretOverride }, 5000)
+  assert.equal(result.ok, true, result.error)
+  result.close()
+  assert.deepEqual(target.responses, [[targetPassword]])
+  assert.ok(JSON.stringify(options) === initial)
+})

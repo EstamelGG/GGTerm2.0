@@ -1,4 +1,4 @@
-import { translate } from '@shared/i18n'
+import { getLanguage, translate } from '@shared/i18n'
 import { rejectionSummary } from '@shared/approval-policy'
 import { getApiKeyValidationError } from '@shared/api-key'
 import type {
@@ -57,6 +57,7 @@ import {
 } from '@shared/composer-directives'
 import { runSimulatedConnectionTest } from '@shared/connection-test-sim'
 import { createEmptyBootstrapPayload, DEFAULT_APP_SETTINGS } from '@shared/bootstrap'
+import { readWorkspaceChanges } from '@shared/workspace-changes'
 import {
   createFolderRecord,
   createHostRecord,
@@ -66,6 +67,7 @@ import {
   normalizeProjectPrompt
 } from '@shared/records'
 import {
+  assertValidFolderParent,
   getDescendantFolderIds,
   getHostNotesValidationError,
   normalizeHostDefaultConnectionMode,
@@ -102,7 +104,6 @@ import type {
   DiscoverModelsInput,
   HostFolder,
   HostRecord,
-  McpServerConfig,
   MessagePart,
   ProjectRecord,
   PortForwardRecord,
@@ -115,7 +116,14 @@ import type {
 } from '@shared/types'
 
 function createWebFallbackBridge(): GGTermBridgeAPI {
-  let state: BootstrapPayload = createEmptyBootstrapPayload(structuredClone(DEFAULT_APP_SETTINGS))
+  const unavailableMcpServer = async () => ({
+    ok: false,
+    error: translate("浏览器预览模式无法连接外部 MCP 服务，请使用桌面端")
+  })
+  let state: BootstrapPayload = createEmptyBootstrapPayload({
+    ...structuredClone(DEFAULT_APP_SETTINGS),
+    language: getLanguage()
+  })
   let savedApiKey = ''
   const streamListeners = new Set<(chunk: StreamCoalescedChunk) => void>()
   const streamPartListeners = new Set<(event: StreamPartUpdate) => void>()
@@ -285,6 +293,21 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       applyAutoArchive()
       return structuredClone(state)
     },
+    getWorkspaceChanges: async scopes => structuredClone(readWorkspaceChanges(scopes, {
+      listHosts: () => state.hosts,
+      listFolders: () => state.folders,
+      listProjects: () => state.projects,
+      listThreads: () => state.threads,
+      listThreadsByIds: ids => {
+        const selected = new Set(ids)
+        return state.threads.filter(thread => selected.has(thread.id))
+      },
+      listMessagesByThread: id => state.messagesByThread[id] ?? [],
+      getSettings: () => state.settings
+    }, threads => {
+      const ids = new Set(threads.map(thread => thread.id))
+      return state.resourceAuthorizations.filter(entry => ids.has(entry.threadId))
+    })),
     onAppMenuAction: () => () => {},
     getAppUpdateState: async (): Promise<AppUpdateState> => ({
       status: 'unsupported',
@@ -372,10 +395,8 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       error: translate("浏览器预览模式无法读取本地技能文件，请使用桌面端")
     }),
-    testMcpServer: async (_config: McpServerConfig) => ({
-      ok: false,
-      error: translate("浏览器预览模式无法连接外部 MCP 服务，请使用桌面端")
-    }),
+    testMcpServer: unavailableMcpServer,
+    getMcpServerTools: unavailableMcpServer,
     getMcpGatewayStatus: async () => ({
       running: false,
       host: '127.0.0.1',
@@ -648,6 +669,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         throw new Error(translate("同一父目录下已存在同名目录「{0}」", { 0: name }))
       }
       const folder = createFolderRecord(`folder-${Math.random().toString(36).slice(2, 10)}`, input)
+      assertValidFolderParent(state.folders, folder.id, folder.parentId)
       state = { ...state, folders: [...state.folders, folder] }
       return folder
     },
@@ -744,6 +766,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       ok: false,
       error: translate("浏览器预览模式不支持导出会话，请使用桌面端")
     }),
+    cancelThreadExport: async () => false,
     deleteThread: async (threadId: string) => {
       const nextMsgs = { ...state.messagesByThread }
       delete nextMsgs[threadId]
@@ -990,7 +1013,7 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
         assistantMessage
       }
     },
-    pendingAction: async () => {},
+    pendingAction: async () => false,
     onTurnUpdate: () => () => {},
     stopAgent: async () => ({
       ok: false,
@@ -1522,8 +1545,8 @@ function createWebFallbackBridge(): GGTermBridgeAPI {
       path: input.path,
       error: translate("浏览器预览模式无法通过 SFTP 读取远程文件，请使用桌面端")
     }),
-    writeLocalFile: async (path, content, baseDir) =>
-      (await writePickedLocalFile(path, content, baseDir)) ?? {
+    writeLocalFile: async (path, content, baseDir, textFormat) =>
+      (await writePickedLocalFile(path, content, baseDir, textFormat)) ?? {
         ok: false,
         path,
         error: translate("浏览器预览仅支持保存已授权的本地文件，请在桌面端编辑真实文件")

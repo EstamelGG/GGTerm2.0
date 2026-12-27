@@ -1,4 +1,4 @@
-import { getLanguage, translate } from '@shared/i18n'
+import { translate } from '@shared/i18n'
 import { useI18n } from '../i18n'
 import {
   useCallback,
@@ -8,8 +8,7 @@ import {
   useRef,
   useState,
   type ChangeEvent,
-  type ClipboardEvent,
-  type ReactNode
+  type ClipboardEvent
 } from 'react'
 import {
   Activity,
@@ -28,7 +27,7 @@ import {
   Target,
   type LucideIcon
 } from 'lucide-react'
-import { isSubAgentActive, SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
+import { isSubAgentActive } from '@shared/subagent-status'
 import type {
   ApprovalPolicy,
   AuditLogEntry,
@@ -41,7 +40,6 @@ import type {
   ModelPreset,
   PendingMessage,
   PendingMessageAction,
-  ProjectCustomCommand,
   ProjectRecord,
   ReasoningEffort,
   SendShortcut,
@@ -49,7 +47,6 @@ import type {
   ThreadRecord
 } from '@shared/types'
 import { APPROVAL_POLICY_OPTIONS } from '@shared/approval-policy'
-import { AUTO_COMPACTION_WARNING_RATIO } from '@shared/context-window'
 import type {
   ComposerPredictCancelInput,
   ComposerPredictInput,
@@ -65,7 +62,6 @@ import {
   getReasoningEffortLabel
 } from '@shared/reasoning-effort'
 import { isUserStoppedAssistantMessage } from '@shared/streaming'
-import { estimateTextTokens } from '@shared/token-budget'
 import {
   applyAutocompleteInsertion,
   expandDraftUrlMentions,
@@ -84,7 +80,6 @@ import {
   type ComposerMode,
   type DraftUrlMention,
   type MentionCandidate,
-  type ResolvedMention,
   type SlashCommandDef
 } from '@shared/composer-directives'
 import {
@@ -96,7 +91,6 @@ import {
   ChevronLeftIcon,
   ChevronRightIcon,
   CloseIcon,
-  CopyIcon,
   EditPencilIcon,
   FileTextIcon,
   FolderIcon,
@@ -106,22 +100,18 @@ import {
   PlayIcon,
   PlusIcon,
   PolicyOctagonIcon,
-  SubAgentGlyph,
   TargetGoalIcon
 } from './Icons'
 import { renderComposerBackdrop } from './ComposerBackdrop'
 import { ConversationScrollbar } from './ConversationScrollbar'
 import { ImageLightbox, type ImageLightboxSource } from './ImageLightbox'
-import { MarkdownBlocks } from './MarkdownBlocks'
 import { ModelChangeNotice } from './ModelChangeNotice'
 import { DrawerExpandButton, SidebarExpandButton } from './PaneToggleButtons'
 import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprovalPanel'
 import { ReasoningSlider } from './ReasoningSlider'
 import { SessionSummaryButton } from './SessionSummaryButton'
 import { AiDebugTool } from './AiDebugTool'
-import { TaskActivity } from './TaskActivity'
-import { UserChoiceCard } from './UserChoiceCard'
-import { SecretPromptPanel, SecretRequestCard } from './SecretRequest'
+import { SecretPromptPanel } from './SecretRequest'
 import { VirtualMessageList } from './VirtualMessageList'
 import { useDismissable } from '../hooks/useDismissable'
 import { getBridge } from '../state/bridge'
@@ -132,7 +122,13 @@ import {
 import { buildConversationTurns } from '../utils/conversation-turns'
 import { continueOrderedList } from '../utils/composer-list-continuation'
 import { createComposerPredictionRequestId } from '../utils/composer-prediction'
-import { formatHostAlias } from '../utils/host-alias'
+import { Button, IconButton } from './Button'
+import { useCopyFeedback } from './CopyTextButton'
+import { ComposerSuggestions, handleSuggestionKey } from './ComposerSuggestions'
+import { ComposerMenu } from './ComposerMenu'
+import { ChatMessageView } from './ChatMessageView'
+import { ContextUsageMeter } from './ContextUsageMeter'
+import { PendingMessageQueue } from './PendingMessageQueue'
 
 interface CenterStageProps {
   activeProject: ProjectRecord | null
@@ -181,11 +177,11 @@ interface CenterStageProps {
   onFetchUrlTitle: (url: string) => Promise<{ ok: boolean; url: string; title: string }>
   onOpenUrl: (url: string) => void
   onOpenHostShell: (hostId: string) => void
-  onChangeApprovalPolicy: (policy: ApprovalPolicy) => void
+  onChangeApprovalPolicy: (policy: ApprovalPolicy) => Promise<boolean>
   onChangeModel: (modelId: string) => void
   onChangeReasoningEffort: (effort: ReasoningEffort) => void
   pendingMessages?: PendingMessage[]
-  onPendingAction: (id: string, action: PendingMessageAction, content?: string) => void
+  onPendingAction: (id: string, action: PendingMessageAction, content?: string) => Promise<boolean>
   onSendMessage: (
     contentOverride?: string,
     activeModes?: ComposerMode[],
@@ -256,169 +252,6 @@ function makeUniqueUrlTitle(
     index += 1
   }
   return `${baseTitle} ${index}`
-}
-
-function renderHighlightedUserMessage(
-  text: string,
-  hosts: readonly HostRecord[],
-  localDirs: readonly string[],
-  localFiles: readonly string[],
-  onOpenHostShell: (hostId: string) => void,
-  keyPrefix = 'user',
-  projectCommands: readonly ProjectCustomCommand[] = []
-): ReactNode {
-  const parsed = parseComposerInput(
-    text,
-    hosts,
-    localDirs,
-    [],
-    [],
-    localFiles,
-    projectCommands
-  )
-  const spans: Array<
-    | { start: number; end: number; kind: 'command'; title: string }
-    | {
-        start: number
-        end: number
-        kind: 'mention'
-        mention: Exclude<ResolvedMention, { kind: 'url' }>
-      }
-  > = []
-
-  if (parsed.commandSpan && parsed.slashCommand) {
-    spans.push({
-      start: parsed.commandSpan.start,
-      end: parsed.commandSpan.end,
-      kind: 'command',
-      title: translate(parsed.slashCommand.title)
-    })
-  }
-  for (const mention of parsed.mentions) {
-    if (mention.kind === 'url') continue
-    spans.push({
-      start: mention.start,
-      end: mention.end,
-      kind: 'mention',
-      mention
-    })
-  }
-
-  if (spans.length === 0) return text
-  spans.sort((a, b) => a.start - b.start)
-
-  const nodes: ReactNode[] = []
-  let cursor = 0
-  spans.forEach((span, idx) => {
-    if (span.start < cursor) return
-    if (span.start > cursor) {
-      nodes.push(text.slice(cursor, span.start))
-    }
-    const rawSlice = text.slice(span.start, span.end)
-    if (span.kind === 'command') {
-      nodes.push(
-        <span
-          key={`${keyPrefix}-cmd-${idx}`}
-          title={span.title}
-          className="rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)]"
-        >
-          {rawSlice}
-        </span>
-      )
-    } else if (span.mention.kind === 'host') {
-      const m = span.mention
-      nodes.push(
-        <span
-          key={`${keyPrefix}-mention-${idx}`}
-          role="button"
-          tabIndex={0}
-          onClick={() => {
-            if (window.getSelection()?.toString()) return
-            onOpenHostShell(m.hostId)
-          }}
-          onKeyDown={(e) => {
-            if (e.key === 'Enter' || e.key === ' ') {
-              e.preventDefault()
-              onOpenHostShell(m.hostId)
-            }
-          }}
-          title={`${m.alias} (${m.hostname}:${m.port})`}
-          className="cursor-pointer select-text rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-85"
-        >
-          {rawSlice}
-        </span>
-      )
-    } else {
-      const title =
-        span.mention.kind === 'adhoc-host'
-          ? translate("未保存主机：{0}{1}", { 0: span.mention.hostname, 1: span.mention.port ? `:${span.mention.port}` : '' })
-          : span.mention.path
-      nodes.push(
-        <span
-          key={`${keyPrefix}-mention-${idx}`}
-          title={title}
-          className="rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)]"
-        >
-          {rawSlice}
-        </span>
-      )
-    }
-    cursor = span.end
-  })
-
-  if (cursor < text.length) {
-    nodes.push(text.slice(cursor))
-  }
-  return nodes
-}
-
-const CONTEXT_RING_RADIUS = 5
-const CONTEXT_RING_CIRCUMFERENCE = 2 * Math.PI * CONTEXT_RING_RADIUS
-const AUTO_COMPACTION_WARNING_PERCENT = Math.ceil(AUTO_COMPACTION_WARNING_RATIO * 100)
-
-function formatCompactTokenCount(value: number): string {
-  if (value >= 1_000_000) {
-    return `${(value / 1_000_000).toFixed(1).replace(/\.0$/, '')}M`
-  }
-  if (value >= 100_000) {
-    return `${Math.round(value / 1000)}K`
-  }
-  if (value >= 1000) {
-    return `${(value / 1000).toFixed(1).replace(/\.0$/, '')}K`
-  }
-  return String(value)
-}
-
-function formatContextShare(tokens: number, totalUsed: number): string {
-  if (tokens <= 0 || totalUsed <= 0) return '0%'
-  const percent = (tokens / totalUsed) * 100
-  return percent < 1 ? '<1%' : `${Math.round(percent)}%`
-}
-
-function formatMessageTimestamp(timestamp: number): string {
-  const date = new Date(timestamp)
-  if (Number.isNaN(date.getTime())) return ''
-  const now = new Date()
-  const sameDay =
-    date.getFullYear() === now.getFullYear() &&
-    date.getMonth() === now.getMonth() &&
-    date.getDate() === now.getDate()
-  const time = date.toLocaleTimeString(getLanguage(), {
-    hour: 'numeric',
-    minute: '2-digit',
-    hourCycle: 'h23'
-  })
-  if (sameDay) return time
-  if (date.getFullYear() === now.getFullYear()) {
-    return translate("{0}月{1}日 {2}", { 0: date.getMonth() + 1, 1: date.getDate(), 2: time })
-  }
-  return translate("{0}年{1}月{2}日 {3}", { 0: date.getFullYear(), 1: date.getMonth() + 1, 2: date.getDate(), 3: time })
-}
-
-function formatMessageFullTimestamp(timestamp: number): string {
-  const date = new Date(timestamp)
-  if (Number.isNaN(date.getTime())) return ''
-  return date.toLocaleString(getLanguage(), { hour12: false })
 }
 
 export function CenterStage({
@@ -499,7 +332,7 @@ export function CenterStage({
   const [mentionIndex, setMentionIndex] = useState(0)
   const [mentionDismissed, setMentionDismissed] = useState(false)
   const [draftUrlMentions, setDraftUrlMentions] = useState<DraftUrlMention[]>([])
-  const [copiedId, setCopiedId] = useState<string | null>(null)
+  const { copy: handleCopyCommand, copiedId, failed: copyFailed } = useCopyFeedback()
   const [editingMessage, setEditingMessage] = useState<{
     threadId: string
     messageId: string
@@ -510,7 +343,7 @@ export function CenterStage({
   const [imagePreview, setImagePreview] = useState<ImageLightboxSource | null>(null)
   const [decidingToolCalls, setDecidingToolCalls] = useState<Set<string>>(() => new Set())
   const [pendingImages, setPendingImages] = useState<ImageAttachmentInput[]>([])
-  const [imageError, setImageError] = useState<string | null>(null)
+  const [composerError, setComposerError] = useState<string | null>(null)
   const [isFileDragActive, setIsFileDragActive] = useState(false)
   const [replyPrediction, setReplyPrediction] = useState<{
     key: string
@@ -520,16 +353,12 @@ export function CenterStage({
   const [predictionLoading, setPredictionLoading] = useState(false)
   const [stopping, setStopping] = useState(false)
   const [pinToBottomSignal, setPinToBottomSignal] = useState(0)
-  const [editingPendingId, setEditingPendingId] = useState<string | null>(null)
-  const [pendingEditDraft, setPendingEditDraft] = useState('')
 
   const textareaRef = useRef<HTMLTextAreaElement>(null)
-  const pendingEditInputRef = useRef<HTMLTextAreaElement>(null)
   const imageInputRef = useRef<HTMLInputElement>(null)
   const backdropRef = useRef<HTMLDivElement>(null)
   const composerAreaRef = useRef<HTMLDivElement>(null)
   const modelPopoverRef = useRef<HTMLDivElement>(null)
-  const copiedResetTimerRef = useRef<number | null>(null)
   const composerDraftRef = useRef(composerDraft)
   composerDraftRef.current = composerDraft
   const fileDragDepthRef = useRef(0)
@@ -539,47 +368,6 @@ export function CenterStage({
   onPredictComposerRef.current = onPredictComposer
   const onCancelComposerPredictionRef = useRef(onCancelComposerPrediction)
   onCancelComposerPredictionRef.current = onCancelComposerPrediction
-
-  useEffect(() => {
-    return () => {
-      if (copiedResetTimerRef.current !== null) {
-        window.clearTimeout(copiedResetTimerRef.current)
-      }
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!editingPendingId) return
-    if (!pendingMessages.some((item) => item.id === editingPendingId)) {
-      setEditingPendingId(null)
-      setPendingEditDraft('')
-    }
-  }, [editingPendingId, pendingMessages])
-
-  useEffect(() => {
-    if (!editingPendingId) return
-    const input = pendingEditInputRef.current
-    if (!input) return
-    input.focus()
-    input.setSelectionRange(input.value.length, input.value.length)
-  }, [editingPendingId])
-
-  const startPendingEdit = (item: PendingMessage) => {
-    setEditingPendingId(item.id)
-    setPendingEditDraft(item.content)
-  }
-
-  const cancelPendingEdit = () => {
-    setEditingPendingId(null)
-    setPendingEditDraft('')
-  }
-
-  const savePendingEdit = (id: string) => {
-    const trimmed = pendingEditDraft.trim()
-    if (!trimmed) return
-    onPendingAction(id, 'edit', trimmed)
-    cancelPendingEdit()
-  }
 
   const lastChatMessage = messages[messages.length - 1]
   const latestUserMessage = useMemo(() => {
@@ -635,8 +423,6 @@ export function CenterStage({
       setDraftUrlMentions([])
     }
   }, [composerDraft])
-  const slashListRef = useRef<HTMLDivElement>(null)
-  const mentionListRef = useRef<HTMLDivElement>(null)
 
   const syncComposerTextarea = useCallback(() => {
     const el = textareaRef.current
@@ -651,6 +437,19 @@ export function CenterStage({
   useLayoutEffect(() => {
     syncComposerTextarea()
   }, [composerDraft, syncComposerTextarea])
+
+  useLayoutEffect(() => {
+    const input = textareaRef.current
+    if (!input) return
+    let width = input.clientWidth
+    const resize = new ResizeObserver(() => {
+      if (width === input.clientWidth) return
+      width = input.clientWidth
+      syncComposerTextarea()
+    })
+    resize.observe(input)
+    return () => resize.disconnect()
+  }, [syncComposerTextarea])
 
   const effectiveCaret = Math.min(caretPos, composerDraft.length)
   const slashTrigger = useMemo(
@@ -721,22 +520,6 @@ export function CenterStage({
   const safeSlashIndex = slashMatches.length > 0 ? Math.min(slashIndex, slashMatches.length - 1) : 0
   const safeMentionIndex =
     mentionMatches.length > 0 ? Math.min(mentionIndex, mentionMatches.length - 1) : 0
-
-  useEffect(() => {
-    if (!slashMenuOpen) return
-    const item = slashListRef.current?.querySelector<HTMLElement>(
-      `[data-option-index="${safeSlashIndex}"]`
-    )
-    item?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [slashMenuOpen, safeSlashIndex])
-
-  useEffect(() => {
-    if (!mentionMenuOpen) return
-    const item = mentionListRef.current?.querySelector<HTMLElement>(
-      `[data-option-index="${safeMentionIndex}"]`
-    )
-    item?.scrollIntoView({ block: 'nearest', inline: 'nearest' })
-  }, [mentionMenuOpen, safeMentionIndex])
 
   useEffect(() => {
     if (!predictionContextKey || !activeThread?.id) {
@@ -844,7 +627,7 @@ export function CenterStage({
 
   useEffect(() => {
     setPendingImages([])
-    setImageError(null)
+    setComposerError(null)
   }, [activeProjectId, activeThreadId])
 
   useEffect(() => {
@@ -880,16 +663,19 @@ export function CenterStage({
 
   useDismissable({
     open: plusMenuOpen,
+    restoreFocus: true,
     onDismiss: () => setPlusMenuOpen(false),
     ignoreRefs: [composerAreaRef]
   })
   useDismissable({
     open: policyPopoverOpen,
+    restoreFocus: true,
     onDismiss: () => setPolicyPopoverOpen(false),
     ignoreRefs: [composerAreaRef]
   })
   useDismissable({
     open: modelPopoverOpen,
+    restoreFocus: true,
     onDismiss: () => {
       setModelPopoverOpen(false)
       setModelPickerView('effort')
@@ -897,6 +683,12 @@ export function CenterStage({
     },
     ignoreRefs: [composerAreaRef]
   })
+
+  useLayoutEffect(() => {
+    if (modelPopoverOpen && modelPickerView === 'effort') {
+      modelPopoverRef.current?.querySelector('button')?.focus({ preventScroll: true })
+    }
+  }, [modelPopoverOpen, modelPickerView])
 
   const currentPolicy =
     POLICY_OPTIONS.find((item) => item.value === approvalPolicy) ?? POLICY_OPTIONS[0]!
@@ -980,176 +772,6 @@ export function CenterStage({
     void onResumeExecution(activeModes.length > 0 ? activeModes : undefined)
   }
 
-  const contextUsage = useMemo(() => {
-    const windowSize = currentModel?.contextWindow ?? 0
-    if (windowSize <= 0) return null
-    const compactedMessageIds = new Set(contextUsageProfile?.compactedMessageIds ?? [])
-    const buckets = {
-      system: contextUsageProfile?.systemPromptTokens ?? 0,
-      toolDefinitions: contextUsageProfile?.toolDefinitionTokens ?? 0,
-      historySummary: contextUsageProfile?.historySummaryTokens ?? 0,
-      conversation: 0,
-      tools: 0,
-      subagents: 0,
-      draft: estimateTextTokens(composerDraft) + pendingImages.length * 1024
-    }
-    for (const message of messages) {
-      if (compactedMessageIds.has(message.id)) continue
-      for (const part of message.parts) {
-        if (part.type === 'text' || part.type === 'steering') {
-          buckets.conversation += estimateTextTokens(part.text)
-          if (part.type === 'steering') buckets.conversation += (part.images?.length ?? 0) * 1024
-        } else if (part.type === 'image') {
-          buckets.conversation += 1024
-        } else if (part.type === 'execution-badge') {
-          const statusLabel =
-            part.status === 'completed'
-              ? translate("成功")
-              : part.status === 'running'
-                ? translate("运行中")
-                : translate("失败")
-          const toolLabel = part.toolName ? `/${part.toolName}` : ''
-          const section = [
-            translate("工具执行记录{0}：{1} · {2} → {3}", { 0: toolLabel, 1: part.hostAlias, 2: part.command, 3: statusLabel }),
-            part.resultSummary?.trim()
-              ? translate("执行结果：{0}", { 0: part.resultSummary.trim().slice(0, 1200) })
-              : ''
-          ]
-            .filter(Boolean)
-            .join('\n')
-          buckets.tools += estimateTextTokens(section)
-        } else if (part.type === 'approval-request') {
-          if (part.status === 'pending') continue
-          if (part.status === 'approved') {
-            if (part.resultSummary?.trim()) {
-              buckets.tools += estimateTextTokens(
-                translate("已批准操作记录：{0} · {1} → {2}", { 0: part.hostAlias, 1: part.command, 2: part.resultSummary.trim() })
-              )
-            }
-            continue
-          }
-          const statusLabel =
-            part.status === 'executed'
-              ? translate("已执行")
-              : part.status === 'rejected'
-                ? translate("已拒绝")
-                : translate("失败")
-          buckets.tools += estimateTextTokens(
-            [
-              translate("操作记录（{0}）：{1} · {2}", { 0: statusLabel, 1: part.hostAlias, 2: part.command }),
-              part.reason?.trim() ? translate("原因：{0}", { 0: part.reason.trim() }) : '',
-              part.resultSummary?.trim() ? translate("结果：{0}", { 0: part.resultSummary.trim() }) : ''
-            ]
-              .filter(Boolean)
-              .join('\n')
-          )
-        } else if (part.type === 'user-choice-request') {
-          const section = [
-            translate("[用户选择：{0}] {1}", { 0: part.status, 1: part.question }),
-            ...part.options.map((option) => `- ${option.label}`),
-            part.status === 'answered' && part.answer
-              ? translate("回答：{0}{1}", { 0: part.isCustom ? translate("{0}：", { 0: part.otherLabel || translate("其他") }) : '', 1: part.answer })
-              : ''
-          ]
-            .filter(Boolean)
-            .join('\n')
-          buckets.tools += estimateTextTokens(section)
-        } else if (part.type === 'secret-request') {
-          buckets.conversation += estimateTextTokens(
-            [part.title ?? '', part.question, part.hostAlias ?? '', part.username ?? '']
-              .filter(Boolean)
-              .join(' ')
-          )
-        } else if (part.type === 'subagent-summary') {
-          buckets.subagents += estimateTextTokens(translate("[子任务摘要] {0}", { 0: part.label }))
-        }
-      }
-    }
-    const categories = [
-      {
-        key: 'system',
-        label: translate("系统提示"),
-        tokens: buckets.system,
-        color: 'var(--context-system)'
-      },
-      {
-        key: 'toolDefinitions',
-        label: translate("工具定义"),
-        tokens: buckets.toolDefinitions,
-        color: 'var(--context-tool-definition)'
-      },
-      {
-        key: 'historySummary',
-        label: translate("历史摘要"),
-        tokens: buckets.historySummary,
-        color: 'var(--context-summary)'
-      },
-      {
-        key: 'conversation',
-        label: translate("对话内容"),
-        tokens: buckets.conversation,
-        color: 'var(--context-conversation)'
-      },
-      {
-        key: 'tools',
-        label: translate("工具调用"),
-        tokens: buckets.tools,
-        color: 'var(--context-tool-call)'
-      },
-      {
-        key: 'subagents',
-        label: translate("子任务摘要"),
-        tokens: buckets.subagents,
-        color: 'var(--context-subagent)'
-      },
-      {
-        key: 'draft',
-        label: translate("输入草稿"),
-        tokens: buckets.draft,
-        color: 'var(--context-draft)'
-      }
-    ]
-    const used = categories.reduce((sum, item) => sum + item.tokens, 0)
-    return {
-      used,
-      windowSize,
-      categories,
-      percent:
-        used > 0 ? Math.min(100, Math.max(1, Math.round((used / windowSize) * 100))) : 0
-    }
-  }, [
-    composerDraft,
-    contextUsageProfile,
-    currentModel,
-    messages,
-    pendingImages.length,
-    language
-  ])
-
-  const contextUsageTone =
-    contextUsage === null
-      ? 'normal'
-      : contextUsage.percent >= 90
-        ? 'critical'
-        : contextUsage.percent >= AUTO_COMPACTION_WARNING_PERCENT
-          ? 'warning'
-          : 'normal'
-  const contextUsageColor =
-    contextUsageTone === 'critical'
-      ? 'var(--status-err-ink)'
-      : contextUsageTone === 'warning'
-        ? 'var(--warning)'
-        : 'var(--ink-secondary)'
-  const contextMeterVisible = Boolean(
-    showContextUsage &&
-      contextUsage &&
-      (messages.length > 0 ||
-        composerDraft.trim().length > 0 ||
-        pendingImages.length > 0)
-  )
-  const visibleContextCategories =
-    contextUsage?.categories.filter((item) => item.tokens > 0) ?? []
-
   const threadSubAgents = activeThread
     ? subAgents.filter((run) => run.threadId === activeThread.id)
     : []
@@ -1188,18 +810,6 @@ export function CenterStage({
     return null
   }, [messages])
 
-  const handleCopyCommand = (id: string, command: string) => {
-    void navigator.clipboard?.writeText(command)
-    setCopiedId(id)
-    if (copiedResetTimerRef.current !== null) {
-      window.clearTimeout(copiedResetTimerRef.current)
-    }
-    copiedResetTimerRef.current = window.setTimeout(() => {
-      copiedResetTimerRef.current = null
-      setCopiedId((prev) => (prev === id ? null : prev))
-    }, 1500)
-  }
-
   const handlePickLocalFolder = async () => {
     setPlusMenuOpen(false)
     const picked = await onPickLocalDir()
@@ -1220,8 +830,10 @@ export function CenterStage({
 
   const focusComposerAt = (nextCaret: number) => {
     setCaretPos(nextCaret)
+    const origin = document.activeElement
     requestAnimationFrame(() => {
       if (!document.hasFocus()) return
+      if (document.activeElement !== origin && document.activeElement !== document.body) return
       const el = textareaRef.current
       if (!el) return
       el.focus({ preventScroll: true })
@@ -1355,7 +967,7 @@ export function CenterStage({
     if (imageFiles.length === 0) return
     const available = Math.max(0, MAX_IMAGE_ATTACHMENTS - pendingImages.length)
     if (available === 0) {
-      setImageError(translate("最多添加 {0} 张图片", { 0: MAX_IMAGE_ATTACHMENTS }))
+      setComposerError(translate("最多添加 {0} 张图片", { 0: MAX_IMAGE_ATTACHMENTS }))
       return
     }
     const selected = imageFiles.slice(0, available)
@@ -1369,7 +981,7 @@ export function CenterStage({
     if (attachments.length > 0) {
       setPendingImages((prev) => [...prev, ...attachments].slice(0, MAX_IMAGE_ATTACHMENTS))
     }
-    setImageError(
+    setComposerError(
       imageFiles.length > available
         ? translate("最多添加 {0} 张图片", { 0: MAX_IMAGE_ATTACHMENTS })
         : firstError
@@ -1395,14 +1007,14 @@ export function CenterStage({
       inputPaths.push(path)
     }
     if (inputPaths.length === 0) {
-      setImageError(translate("无法读取拖入文件的本机路径，请使用桌面端"))
+      setComposerError(translate("无法读取拖入文件的本机路径，请使用桌面端"))
       return
     }
 
     try {
       const inspected = await bridge.inspectLocalPaths(inputPaths)
       if (!inspected.ok) {
-        setImageError(inspected.error ?? translate("无法识别拖入的本机文件或目录"))
+        setComposerError(inspected.error ?? translate("无法识别拖入的本机文件或目录"))
         return
       }
       const dirs: string[] = []
@@ -1422,17 +1034,17 @@ export function CenterStage({
       }
       const uniqueMentions = Array.from(new Set(mentionPaths))
       if (uniqueMentions.length === 0) {
-        setImageError(translate("仅支持添加本机文件或目录"))
+        setComposerError(translate("仅支持添加本机文件或目录"))
         return
       }
-      setImageError(null)
+      setComposerError(null)
       onAddLocalResources(Array.from(new Set(dirs)), Array.from(new Set(localFiles)))
       insertResourceLinks(uniqueMentions)
       if (imageFiles.length > 0) {
         void addImageFiles(imageFiles)
       }
     } catch (error) {
-      setImageError(
+      setComposerError(
         error instanceof Error ? error.message : translate("读取拖入资源失败")
       )
     }
@@ -1446,7 +1058,7 @@ export function CenterStage({
 
   const removePendingImage = (index: number) => {
     setPendingImages((prev) => prev.filter((_, itemIndex) => itemIndex !== index))
-    setImageError(null)
+    setComposerError(null)
   }
 
   const handlePaste = (e: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -1601,7 +1213,7 @@ export function CenterStage({
     })
     setDraftUrlMentions([])
     setPendingImages(images)
-    setImageError(null)
+    setComposerError(null)
     setReplyPrediction(null)
     setPlusMenuOpen(false)
     setPolicyPopoverOpen(false)
@@ -1616,7 +1228,7 @@ export function CenterStage({
     setEditingMessage(null)
     setPendingImages(previousImages)
     setDraftUrlMentions(previousUrlMentions)
-    setImageError(null)
+    setComposerError(null)
     onComposerDraftChange(previousDraft)
     focusComposerAt(previousDraft.length)
   }
@@ -1638,7 +1250,7 @@ export function CenterStage({
     setEditingMessage(null)
     setPinToBottomSignal((value) => value + 1)
     setPendingImages([])
-    setImageError(null)
+    setComposerError(null)
     setCaretPos(0)
   }
 
@@ -1673,56 +1285,6 @@ export function CenterStage({
       : translate("临时对话")
   const messageListResetKey =
     activeThread?.id ?? (activeProject?.id ? `draft:${activeProject.id}` : 'draft:temp')
-  const renderUserContent = (text: string, userImages: ImageAttachmentInput[] = []) => (
-    <>
-      {userImages.length > 0 && (
-        <div className="flex w-full max-w-[82%] flex-nowrap items-center justify-end gap-2 overflow-x-auto pb-0.5">
-          {userImages.map((image, index) => {
-            const src = `data:${image.mediaType};base64,${image.data}`
-            const alt = image.name ?? translate("图片附件")
-            return (
-              <button
-                key={index}
-                type="button"
-                onClick={() => setImagePreview({ src, alt })}
-                title={translate("点击查看大图")}
-                aria-label={translate("查看大图：{0}", { 0: alt })}
-                className="shrink-0 overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] transition-opacity hover:opacity-85 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
-              >
-                <img
-                  src={src}
-                  alt={alt}
-                  draggable={false}
-                  className="h-20 w-28 object-contain"
-                />
-              </button>
-            )
-          })}
-        </div>
-      )}
-      {text.length > 0 && (
-        <div className="flex w-full justify-end">
-          <div className="max-w-[82%] select-text break-words rounded-2xl bg-[var(--bg-bubble)] px-4 py-2 text-[14px] leading-[1.6] text-[var(--ink-primary)]">
-            <MarkdownBlocks
-              content={text}
-              renderPlainText={(segment, keyPrefix) =>
-                renderHighlightedUserMessage(
-                  segment,
-                  hosts,
-                  selectedLocalDirs,
-                  selectedLocalFiles,
-                  onOpenHostShell,
-                  keyPrefix,
-                  activeProject?.customCommands ?? []
-                )
-              }
-            />
-          </div>
-        </div>
-      )}
-    </>
-  )
-
   const modelChanges = useMemo(
     () => new Map(selectionChanges?.map((change) => [change.after, change])),
     [selectionChanges]
@@ -1745,7 +1307,7 @@ export function CenterStage({
             <SidebarExpandButton onClick={onExpandSidebar} />
           )}
 
-          <div className="flex min-w-0 flex-1 items-center gap-1 px-1 text-[14.5px] font-semibold text-[var(--ink-primary)]">
+          <div className="flex min-w-0 flex-1 items-center gap-1 px-1 ui-conversation-title font-semibold text-[var(--ink-primary)]">
             {activeProject && activeThread && (
               <span className="hidden max-w-[45%] shrink-0 truncate font-normal text-[var(--ink-secondary)] @[500px]:inline">
                 {activeProject.name} /
@@ -1755,11 +1317,17 @@ export function CenterStage({
           </div>
 
           {canOfferSaveAsProject && (
-            <button
-              type="button"
+            <Button
+              compact
+              variant="ghost"
               onClick={onOpenSaveAsProject}
-              className="inline-flex h-7 shrink-0 items-center justify-center whitespace-nowrap rounded-lg px-2.5 text-[13px] font-medium leading-none text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-            >{translate("存为项目")}</button>
+              aria-label={translate("存为项目")}
+              title={translate("存为项目")}
+              className="app-no-drag"
+            >
+              <FolderPlus aria-hidden="true" size={14} className="@[440px]:hidden" />
+              <span className="hidden @[440px]:inline">{translate("存为项目")}</span>
+            </Button>
           )}
         </div>
 
@@ -1805,13 +1373,13 @@ export function CenterStage({
             <div className="text-[var(--accent)]">
               <BrandMarkIcon size={40} />
             </div>
-            <h1 className="mt-3 text-[24px] font-semibold tracking-tight text-[var(--ink-primary)] @[440px]:text-[28px]">
+            <h1 className="ui-welcome-title mt-3 max-w-full tracking-tight text-[var(--ink-primary)] [overflow-wrap:anywhere]">
               {activeProject ? activeProject.name : translate("发生什么事了")}
             </h1>
 
             <div className="mt-8 w-full max-w-[640px] text-left">
-              <div className="mb-2 px-1 text-[12px] font-medium text-[var(--ink-secondary)]">{translate("常用操作")}</div>
-              <div className="grid gap-2 @[520px]:grid-cols-2">
+              <div className="mb-2 px-1 ui-metadata font-medium text-[var(--ink-secondary)]">{translate("常用操作")}</div>
+              <div className="grid grid-cols-1 gap-2 @[520px]:grid-cols-2">
                 {HOME_COMMANDS.map((cmd) => {
                   const Icon = getCommandIcon(cmd.id)
                   return (
@@ -1825,13 +1393,13 @@ export function CenterStage({
                         <Icon size={14} strokeWidth={1.8} aria-hidden="true" />
                       </span>
                       <span className="min-w-0">
-                        <span className="flex items-center gap-1.5 text-[13px] font-medium leading-snug text-[var(--ink-primary)]">
-                          <span className="font-mono text-[12.5px] text-[var(--accent-link)]">
+                        <span className="flex flex-wrap items-center [overflow-wrap:anywhere] gap-1.5 ui-item-title text-[var(--ink-primary)]">
+                          <span className="font-mono ui-inline-code text-[var(--accent-link)]">
                             /{cmd.command}
                           </span>
                           <span>{translate(cmd.title)}</span>
                         </span>
-                        <span className="mt-0.5 block text-[12px] leading-snug text-[var(--ink-secondary)]">
+                        <span className="mt-0.5 block [overflow-wrap:anywhere] ui-help-text text-[var(--ink-secondary)]">
                           {translate(cmd.description)}
                         </span>
                       </span>
@@ -1884,199 +1452,33 @@ export function CenterStage({
                     )}
                 </>
               )}
-              renderItem={(msg, index) => {
-                if (msg.role === 'user') {
-                  const text = msg.parts
-                    .filter((p) => p.type === 'text')
-                    .map((p) => p.text)
-                    .join('\n')
-                  const userImages = msg.parts.filter(
-                    (p): p is Extract<MessagePart, { type: 'image' }> => p.type === 'image'
-                  )
-                  const isCopied = copiedId === msg.id
-                  const isLatestUserMessage = latestUserMessage?.id === msg.id
-                  const isEditingThisMessage =
-                    isEditingHistory && editingMessage?.messageId === msg.id
-                  return (
-                    <div
-                      key={msg.id}
-                      className={`history-item group flex flex-col items-end gap-1.5 pb-4 @[480px]:pb-5 ${
-                        enteringMessageId === msg.id ? 'user-message-enter' : ''
-                      }`}
-                    >
-                      {index === 0 && initialNotice}
-                      {renderUserContent(text, userImages)}
-                      {(text.length > 0 || userImages.length > 0) && (
-                        <div className="flex w-full items-center justify-end gap-1.5">
-                          {isLatestUserMessage && (
-                            <button
-                              type="button"
-                              onClick={() => handleStartEditMessage(msg)}
-                              disabled={!canEditLastUserMessage || isEditingThisMessage}
-                              aria-label={
-                                isEditingThisMessage ? translate("正在编辑上一条消息") : translate("编辑上一条消息")
-                              }
-                              title={
-                                isEditingThisMessage
-                                  ? translate("正在编辑")
-                                  : canEditLastUserMessage
-                                    ? translate("编辑并重新发送")
-                                    : translate("当前不可编辑")
-                              }
-                              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
-                                isEditingThisMessage
-                                  ? 'text-[var(--accent-link)] opacity-100'
-                                  : canEditLastUserMessage
-                                    ? 'text-[var(--ink-secondary)] opacity-0 group-hover:opacity-100'
-                                    : 'cursor-not-allowed text-[var(--ink-secondary)] opacity-0 group-hover:opacity-35'
-                              }`}
-                            >
-                              <EditPencilIcon size={11} />
-                            </button>
-                          )}
-                          {text.length > 0 && (
-                            <button
-                              type="button"
-                              onClick={() => handleCopyCommand(msg.id, text)}
-                              aria-label={isCopied ? translate("已复制消息") : translate("复制消息")}
-                              title={isCopied ? translate("已复制") : translate("复制")}
-                              className={`inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
-                                isCopied
-                                  ? 'text-[var(--accent-link)] opacity-100'
-                                  : 'opacity-0 group-hover:opacity-100'
-                              }`}
-                            >
-                              {isCopied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-                            </button>
-                          )}
-                          <span
-                            title={translate("发送时间：{0}", { 0: formatMessageFullTimestamp(msg.createdAt) })}
-                            className="text-[11px] leading-none tabular-nums text-[var(--ink-secondary)] opacity-65"
-                          >
-                            {formatMessageTimestamp(msg.createdAt)}
-                          </span>
-                        </div>
-                      )}
-                    </div>
-                  )
-                }
-
-                const assistantText = msg.parts
-                  .filter((p): p is Extract<MessagePart, { type: 'text' }> => p.type === 'text')
-                  .map((p) => p.text.trim())
-                  .filter(Boolean)
-                  .join('\n\n')
-                const modelChange = modelChanges.get(index + 1)
-                const isAssistantCopied = copiedId === msg.id
-                const hasAssistantContinuation = messages[index + 1]?.role === 'assistant'
-                const assistantCompletedAt = !msg.isStreaming
-                  ? msg.completedAt ?? msg.createdAt
-                  : null
-                return (
-                  <article
-                    key={msg.id}
-                    className="history-item group select-text space-y-3 pb-4 @[480px]:pb-5"
-                  >
-                  <TaskActivity
-                    message={msg}
-                    onSelectCommand={insertSlashCommand}
-                    onOpenAuditDrawer={onOpenAuditDrawer}
-                    onOpenExecSessionView={onOpenExecSessionView}
-                    renderSteering={(part) => (
-                      <div key={part.id} className="flex flex-col items-end gap-1.5">
-                        {renderUserContent(part.text, part.images)}
-                        <span className="text-[11px] text-[var(--ink-secondary)]">{translate("已引导当前任务")}</span>
-                      </div>
-                    )}
-                    renderSubAgents={(part) => {
-                      const partRuns =
-                        part.runIds.length > 0
-                          ? threadSubAgents.filter((run) => part.runIds.includes(run.id))
-                          : threadSubAgents
-                      return (
-                        <div key={part.id} className="space-y-1 text-[13.5px] text-[var(--ink-secondary)]">
-                          {partRuns.length === 0 ? (
-                            <button
-                              type="button"
-                              onClick={() => onOpenSubAgentsDrawer()}
-                              className="flex max-w-full items-center gap-2 rounded-md py-0.5 text-left transition-colors hover:text-[var(--ink-primary)]"
-                            >
-                              <SubAgentGlyph variant={0} size={13} />
-                              <span className="truncate">{part.label}</span>
-                            </button>
-                          ) : (
-                            partRuns.map((run, idx) => (
-                              <button
-                                key={run.id}
-                                type="button"
-                                onClick={() => onOpenSubAgentsDrawer(run.id)}
-                                className="flex w-full min-w-0 max-w-full items-center gap-2 overflow-hidden rounded-md py-0.5 text-left transition-colors hover:text-[var(--ink-primary)]"
-                              >
-                                <SubAgentGlyph variant={idx} size={13} />
-                                <span className="min-w-0 flex-1 truncate">
-                                  {run.title}
-                                  {run.modelLabel || run.modelId ? (
-                                    <span className="ml-1.5 rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[11.5px] text-[var(--ink-secondary)]">
-                                      {run.modelLabel || run.modelId}
-                                    </span>
-                                  ) : null}
-                                  {' · '}
-                                  <span className="font-mono text-[12.5px]">{formatHostAlias(run.hostAlias)}</span>{' '}
-                                  ({translate(SUB_AGENT_STATUS_LABELS[run.status])})
-                                </span>
-                              </button>
-                            ))
-                          )}
-                        </div>
-                      )
-                    }}
-                    renderUserChoice={(part) => (
-                      <UserChoiceCard
-                        key={part.id}
-                        part={part}
-                        onRespond={(payload) =>
-                          onRespondUserChoice(msg.id, part.toolCallId, payload)
-                        }
-                      />
-                    )}
-                    renderSecretRequest={(part) => (
-                      <SecretRequestCard key={part.id} part={part} />
-                    )}
-                  />
-                  {!msg.isStreaming &&
-                    !hasAssistantContinuation &&
-                    (assistantText.length > 0 || assistantCompletedAt !== null) && (
-                    <div className="flex items-center gap-1.5 pt-0.5">
-                      {assistantText.length > 0 && (
-                        <button
-                          type="button"
-                          onClick={() => handleCopyCommand(msg.id, assistantText)}
-                          aria-label={isAssistantCopied ? translate("已复制回复") : translate("复制回复")}
-                          title={isAssistantCopied ? translate("已复制") : translate("复制回复")}
-                          className={`inline-flex h-5 items-center gap-1 rounded-md px-1.5 text-[11px] leading-none transition-opacity hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:opacity-100 ${
-                            isAssistantCopied
-                              ? 'text-[var(--accent-link)] opacity-100'
-                              : 'text-[var(--ink-secondary)] opacity-60 group-hover:opacity-100'
-                          }`}
-                        >
-                          {isAssistantCopied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
-                          <span>{isAssistantCopied ? translate("已复制") : translate("复制")}</span>
-                        </button>
-                      )}
-                      {assistantCompletedAt !== null && (
-                        <span
-                          title={translate("回复完成时间：{0}", { 0: formatMessageFullTimestamp(assistantCompletedAt) })}
-                          className="text-[11px] leading-none tabular-nums text-[var(--ink-secondary)] opacity-65"
-                        >
-                          {formatMessageTimestamp(assistantCompletedAt)}
-                        </span>
-                      )}
-                    </div>
-                  )}
-                  {modelChange && <ModelChangeNotice change={modelChange} />}
-                  </article>
-                )
-              }}
+              renderItem={(msg, index) => (
+                <ChatMessageView
+                  msg={msg}
+                  hosts={hosts}
+                  selectedLocalDirs={selectedLocalDirs}
+                  selectedLocalFiles={selectedLocalFiles}
+                  projectCommands={activeProject?.customCommands}
+                  threadSubAgents={threadSubAgents}
+                  initialNotice={index === 0 ? initialNotice : null}
+                  modelChange={modelChanges.get(index + 1)}
+                  entering={enteringMessageId === msg.id}
+                  isLatestUserMessage={latestUserMessage?.id === msg.id}
+                  canEditLastUserMessage={canEditLastUserMessage}
+                  isEditingThisMessage={isEditingHistory && editingMessage?.messageId === msg.id}
+                  hasAssistantContinuation={messages[index + 1]?.role === 'assistant'}
+                  copiedId={copiedId}
+                  handleStartEditMessage={handleStartEditMessage}
+                  handleCopyCommand={handleCopyCommand}
+                  insertSlashCommand={insertSlashCommand}
+                  setImagePreview={setImagePreview}
+                  onOpenHostShell={onOpenHostShell}
+                  onOpenSubAgentsDrawer={onOpenSubAgentsDrawer}
+                  onOpenAuditDrawer={onOpenAuditDrawer}
+                  onOpenExecSessionView={onOpenExecSessionView}
+                  onRespondUserChoice={onRespondUserChoice}
+                />
+              )}
             />
       )}
       </div>
@@ -2112,106 +1514,27 @@ export function CenterStage({
         }
       />
 
-      {/* Clean Codex floating composer without upper host/folder shelf */}
       <div className="shrink-0 px-3 pb-3 pt-1.5 @[480px]:px-6 @[480px]:pb-4" ref={composerAreaRef}>
         <div className="relative mx-auto max-w-[700px]">
           {pendingMessages.length > 0 && (
-            <div aria-label={translate("待处理消息")} aria-live="polite" className="mb-2 max-h-32 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
-              {pendingMessages.map(item => {
-                const modeLabel = { steer: translate("等待引导"), queue: translate("已排队"), paused: translate("已暂停") }[item.mode]
-                if (editingPendingId === item.id) {
-                  return (
-                    <div key={item.id} className="flex items-center gap-1.5 px-2 py-1 text-[13px]">
-                      <span className="shrink-0 text-[var(--ink-secondary)]">{modeLabel}</span>
-                      <textarea
-                        ref={pendingEditInputRef}
-                        rows={1}
-                        aria-label={translate("编辑待处理消息")}
-                        value={pendingEditDraft}
-                        onChange={(event) => setPendingEditDraft(event.target.value)}
-                        onKeyDown={(event) => {
-                          if (event.nativeEvent.isComposing) return
-                          if (event.key === 'Enter' && !event.shiftKey) {
-                            event.preventDefault()
-                            savePendingEdit(item.id)
-                          } else if (event.key === 'Escape') {
-                            event.preventDefault()
-                            cancelPendingEdit()
-                          }
-                        }}
-                        className="min-w-0 flex-1 resize-none rounded-md border border-[var(--accent)] bg-[var(--bg-canvas)] px-2 py-0.5 text-[12.5px] leading-5 text-[var(--ink-primary)] outline-none"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => savePendingEdit(item.id)}
-                        disabled={!pendingEditDraft.trim()}
-                        className="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--accent-link)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-40"
-                      >{translate("保存")}</button>
-                      <button
-                        type="button"
-                        onClick={cancelPendingEdit}
-                        className="shrink-0 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)]"
-                      >{translate("取消")}</button>
-                    </div>
-                  )
-                }
-                return (
-                  <div key={item.id} className="flex items-center gap-2 px-2 py-1 text-[13px]">
-                    <span className="shrink-0 text-[var(--ink-secondary)]">{modeLabel}</span>
-                    <span className="min-w-0 flex-1 truncate" title={item.content}>{item.content}</span>
-                    {item.imageCount > 0 && (
-                      <span className="shrink-0 text-[11.5px] text-[var(--ink-secondary)]">
-                        {item.imageCount}{(" " + translate("张图片"))}</span>
-                    )}
-                    <div className="flex shrink-0 items-center gap-0.5">
-                      <button
-                        type="button"
-                        aria-label={translate("编辑待处理消息")}
-                        title={translate("编辑")}
-                        onClick={() => startPendingEdit(item)}
-                        className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                      >
-                        <EditPencilIcon size={11} />
-                        <span>{translate("编辑")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={translate("立即发送待处理消息")}
-                        title={translate("立即发送")}
-                        onClick={() => onPendingAction(item.id, 'send-now')}
-                        className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--accent-link)] transition-colors hover:bg-[var(--bg-hover)]"
-                      >
-                        <PlayIcon size={11} />
-                        <span>{translate("立即发送")}</span>
-                      </button>
-                      <button
-                        type="button"
-                        aria-label={translate("删除待处理消息")}
-                        title={translate("删除")}
-                        onClick={() => onPendingAction(item.id, 'remove')}
-                        className="inline-flex h-6 items-center gap-1 rounded px-1.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--status-err-ink)]"
-                      >
-                        <CloseIcon size={12} />
-                        <span>{translate("删除")}</span>
-                      </button>
-                    </div>
-                  </div>
-                )
-              })}
-            </div>
+            <PendingMessageQueue
+              key={messageListResetKey}
+              pendingMessages={pendingMessages}
+              onPendingAction={onPendingAction}
+              onError={setComposerError}
+            />
           )}
           {plusMenuOpen && (
-            <div
-              role="menu"
+            <ComposerMenu
               aria-label={translate("添加上下文与模式")}
-              className="absolute bottom-[calc(100%+8px)] left-0 z-40 flex w-56 flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5"
+              className="absolute bottom-[calc(100%+8px)] left-0 z-40 flex w-56 max-w-full flex-col gap-0.5 rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1.5"
               style={{ boxShadow: 'var(--shadow-popover)' }}
             >
               <button
                 type="button"
                 role="menuitem"
                 onClick={() => void handlePickLocalFolder()}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left ui-menu-item transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <FolderIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
                 <span className="font-medium text-[var(--ink-primary)]">{translate("文件夹")}</span>
@@ -2221,7 +1544,7 @@ export function CenterStage({
                 type="button"
                 role="menuitem"
                 onClick={() => void handlePickLocalFiles()}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left ui-menu-item transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <FileTextIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
                 <span className="font-medium text-[var(--ink-primary)]">{translate("本地文件")}</span>
@@ -2236,7 +1559,7 @@ export function CenterStage({
                     insertResourceLinks(pickedAliases)
                   })
                 }}
-                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
+                className="flex w-full items-center gap-2.5 rounded-lg px-2.5 py-2 text-left ui-menu-item transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <HostNodeIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
                 <span className="font-medium text-[var(--ink-primary)]">{translate("远程主机")}</span>
@@ -2252,7 +1575,7 @@ export function CenterStage({
                   setPlanMode((prev) => !prev)
                   setPlusMenuOpen(false)
                 }}
-                className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
+                className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left ui-menu-item transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <span className="flex items-center gap-2.5">
                   <LightbulbPlanIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
@@ -2271,7 +1594,7 @@ export function CenterStage({
                   setGoalMode((prev) => !prev)
                   setPlusMenuOpen(false)
                 }}
-                className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left text-[14px] transition-colors hover:bg-[var(--bg-hover)]"
+                className="flex w-full items-center justify-between gap-2.5 rounded-lg px-2.5 py-2 text-left ui-menu-item transition-colors hover:bg-[var(--bg-hover)]"
               >
                 <span className="flex items-center gap-2.5">
                   <TargetGoalIcon size={15} className="shrink-0 text-[var(--ink-secondary)]" />
@@ -2281,191 +1604,169 @@ export function CenterStage({
                   <CheckIcon size={14} className="shrink-0 text-[var(--accent-link)]" />
                 )}
               </button>
-            </div>
+            </ComposerMenu>
           )}
 
           {slashMenuOpen && (
-            <div
-              role="listbox"
-              aria-label={translate("斜杠指令")}
-              onMouseDown={(e) => e.preventDefault()}
-              className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-clip rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-              style={{ boxShadow: 'var(--shadow-popover)' }}
-            >
-              <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
-                <span>{translate("Agent 指令")}</span>
-                <span className="font-mono">{translate("↑↓ 选择 · Enter / Tab 插入 · Esc 关闭")}</span>
-              </div>
-              <div ref={slashListRef} className="max-h-[320px] overflow-y-auto p-1">
-                {slashGroups.map((group, groupIndex) => (
-                  <div
-                    key={group.id}
-                    role="group"
-                    aria-label={translate(group.label)}
-                    className={
-                      groupIndex > 0
-                        ? 'mt-1 border-t border-[var(--border-hairline)]/70 pt-1'
-                        : ''
-                    }
-                  >
-                    <div className="px-2 pb-0.5 pt-1 text-[10.5px] font-semibold tracking-wide text-[var(--ink-secondary)]/80">
-                      {translate(group.label)}
-                    </div>
-                    {group.items.map(({ command: def, optionIndex }) => {
-                      const Icon = getCommandIcon(def.id)
-                      const active = optionIndex === safeSlashIndex
-                      return (
-                        <button
-                          key={def.id}
-                          type="button"
-                          role="option"
-                          data-option-index={optionIndex}
-                          aria-selected={active}
-                          onMouseEnter={() => setSlashIndex(optionIndex)}
-                          onClick={() => insertSlashCommand(def)}
-                          className={`flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors ${
-                            active ? 'bg-[var(--bg-hover)]' : ''
-                          }`}
-                        >
-                          <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
-                            <Icon size={12} strokeWidth={1.8} aria-hidden="true" />
-                          </span>
-                          <span className="shrink-0 font-mono text-[12.5px] font-medium text-[var(--accent-link)]">
-                            /{def.command}
-                          </span>
-                          {def.source !== 'project' && (
-                            <span className="shrink-0 text-[13px] font-medium text-[var(--ink-primary)]">
-                              {translate(def.title)}
-                            </span>
-                          )}
-                          <span className="min-w-0 flex-1 truncate text-right text-[11.5px] text-[var(--ink-secondary)]">
-                            {translate(def.description)}
-                          </span>
-                        </button>
-                      )
-                    })}
+            <ComposerSuggestions kind="slash" active={safeSlashIndex}>
+              {slashGroups.map((group, groupIndex) => (
+                <div
+                  key={group.id}
+                  role="group"
+                  aria-label={translate(group.label)}
+                  className={
+                    groupIndex > 0
+                      ? 'mt-1 border-t border-[var(--border-hairline)]/70 pt-1'
+                      : ''
+                  }
+                >
+                  <div className="px-2 pb-0.5 pt-1 ui-metadata font-semibold tracking-wide text-[var(--ink-secondary)]/80">
+                    {translate(group.label)}
                   </div>
-                ))}
-              </div>
-            </div>
-          )}
-
-          {mentionMenuOpen && (
-            <div
-              role="listbox"
-              aria-label={translate("@ 引用主机、目录或文件")}
-              onMouseDown={(e) => e.preventDefault()}
-              className="absolute bottom-[calc(100%+8px)] left-0 right-0 z-40 overflow-clip rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)]"
-              style={{ boxShadow: 'var(--shadow-popover)' }}
-            >
-              <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[11.5px] text-[var(--ink-secondary)]">
-                <span>{translate("@ 引用主机、目录与文件")}</span>
-                <span className="font-mono">{translate("↑↓ 选择 · Enter / Tab 插入 · Esc 关闭")}</span>
-              </div>
-              <div ref={mentionListRef} className="max-h-[280px] overflow-y-auto p-1">
-                {mentionMatches.map((item, idx) => {
-                  const active = idx === safeMentionIndex
-                  const prevItem = idx > 0 ? mentionMatches[idx - 1] : undefined
-                  const showActionDivider =
-                    item.kind === 'action' && prevItem !== undefined && prevItem.kind !== 'action'
-                  return (
-                    <div key={`${item.kind}:${item.id}`}>
-                      {showActionDivider && (
-                        <div className="my-1 border-t border-[var(--border-hairline)]" />
-                      )}
+                  {group.items.map(({ command: def, optionIndex }) => {
+                    const Icon = getCommandIcon(def.id)
+                    const active = optionIndex === safeSlashIndex
+                    return (
                       <button
+                        key={def.id}
                         type="button"
                         role="option"
-                        data-option-index={idx}
+                        id={`composer-slash-${optionIndex}`}
+                        tabIndex={-1}
                         aria-selected={active}
-                        onMouseEnter={() => setMentionIndex(idx)}
-                        onClick={() => insertMentionCandidate(item)}
-                        className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
-                          item.kind === 'host' ? 'py-1' : 'py-2'
-                        } ${
+                        onMouseEnter={() => setSlashIndex(optionIndex)}
+                        onClick={() => insertSlashCommand(def)}
+                        className={`flex w-full items-center gap-2 rounded-lg px-2 py-1 text-left transition-colors ${
                           active ? 'bg-[var(--bg-hover)]' : ''
                         }`}
                       >
-                        <span
-                          className={`inline-flex shrink-0 items-center justify-center rounded-md ${
-                            item.kind === 'host' ? 'h-5 w-5' : 'h-6 w-6'
-                          } ${
-                            item.kind === 'action'
-                              ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
-                              : item.kind === 'adhoc-host'
-                                ? 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
-                                : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
-                          }`}
-                        >
-                          {item.kind === 'action' ? (
-                            item.action === 'add-host' ? (
-                              <ServerCog size={13} strokeWidth={1.8} aria-hidden="true" />
-                            ) : item.action === 'add-file' ? (
-                              <FileTextIcon size={13} strokeWidth={1.8} aria-hidden="true" />
-                            ) : (
-                              <FolderPlus size={13} strokeWidth={1.8} aria-hidden="true" />
-                            )
-                          ) : item.kind === 'host' ? (
-                            <Server size={13} strokeWidth={1.8} aria-hidden="true" />
-                          ) : item.kind === 'local-dir' ? (
-                            <FolderOpen size={13} strokeWidth={1.8} aria-hidden="true" />
-                          ) : item.kind === 'local-file' ? (
+                        <span className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-md bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
+                          <Icon size={12} strokeWidth={1.8} aria-hidden="true" />
+                        </span>
+                        <span className="min-w-0 max-w-full truncate font-mono ui-inline-code text-[var(--accent-link)]">
+                          /{def.command}
+                        </span>
+                        {def.source !== 'project' && (
+                          <span className="min-w-0 max-w-full truncate ui-item-title text-[var(--ink-primary)]">
+                            {translate(def.title)}
+                          </span>
+                        )}
+                        <span className="min-w-0 flex-1 truncate text-right ui-help-text text-[var(--ink-secondary)]">
+                          {translate(def.description)}
+                        </span>
+                      </button>
+                    )
+                  })}
+                </div>
+              ))}
+            </ComposerSuggestions>
+          )}
+
+          {mentionMenuOpen && (
+            <ComposerSuggestions kind="mention" active={safeMentionIndex}>
+              {mentionMatches.map((item, idx) => {
+                const active = idx === safeMentionIndex
+                const prevItem = idx > 0 ? mentionMatches[idx - 1] : undefined
+                const showActionDivider =
+                  item.kind === 'action' && prevItem !== undefined && prevItem.kind !== 'action'
+                return (
+                  <div key={`${item.kind}:${item.id}`}>
+                    {showActionDivider && (
+                      <div className="my-1 border-t border-[var(--border-hairline)]" />
+                    )}
+                    <button
+                      type="button"
+                      role="option"
+                      id={`composer-mention-${idx}`}
+                      tabIndex={-1}
+                      aria-selected={active}
+                      onMouseEnter={() => setMentionIndex(idx)}
+                      onClick={() => insertMentionCandidate(item)}
+                      className={`flex w-full items-center gap-2.5 rounded-xl px-2.5 text-left transition-colors ${
+                        item.kind === 'host' ? 'py-1' : 'py-2'
+                      } ${
+                        active ? 'bg-[var(--bg-hover)]' : ''
+                      }`}
+                    >
+                      <span
+                        className={`inline-flex shrink-0 items-center justify-center rounded-md ${
+                          item.kind === 'host' ? 'h-5 w-5' : 'h-6 w-6'
+                        } ${
+                          item.kind === 'action'
+                            ? 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                            : item.kind === 'adhoc-host'
+                              ? 'bg-[var(--status-warn-bg)] text-[var(--status-warn-ink)]'
+                              : 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]'
+                        }`}
+                      >
+                        {item.kind === 'action' ? (
+                          item.action === 'add-host' ? (
+                            <ServerCog size={13} strokeWidth={1.8} aria-hidden="true" />
+                          ) : item.action === 'add-file' ? (
                             <FileTextIcon size={13} strokeWidth={1.8} aria-hidden="true" />
                           ) : (
-                            <AtSign size={13} strokeWidth={1.8} aria-hidden="true" />
-                          )}
-                        </span>
-                        {item.kind === 'host' ? (
-                          <span className="flex min-w-0 flex-1 flex-col">
-                            <span className="flex min-w-0 items-center gap-1.5">
-                              <span
-                                title={`@${item.label}`}
-                                className="min-w-0 truncate font-mono text-[13px] font-medium leading-[15px] text-[var(--ink-primary)]"
-                              >
-                                @{item.label}
-                              </span>
-                              {item.isSelected && (
-                                <span className="shrink-0 rounded bg-[var(--accent-soft-bg)] px-1.5 py-px text-[10px] font-medium leading-none text-[var(--accent-soft-ink)]">{translate("当前会话")}</span>
-                              )}
-                            </span>
-                            <span className="mt-px flex min-w-0 items-center gap-2 text-[11px] leading-[14px] text-[var(--ink-secondary)]">
-                              <span title={item.meta} className="min-w-0 truncate">
-                                {item.meta}
-                              </span>
-                              <span
-                                title={item.detail}
-                                className="ml-auto shrink-0 whitespace-nowrap font-mono text-[11px] tabular-nums"
-                              >
-                                {item.detail}
-                              </span>
-                            </span>
-                          </span>
+                            <FolderPlus size={13} strokeWidth={1.8} aria-hidden="true" />
+                          )
+                        ) : item.kind === 'host' ? (
+                          <Server size={13} strokeWidth={1.8} aria-hidden="true" />
+                        ) : item.kind === 'local-dir' ? (
+                          <FolderOpen size={13} strokeWidth={1.8} aria-hidden="true" />
+                        ) : item.kind === 'local-file' ? (
+                          <FileTextIcon size={13} strokeWidth={1.8} aria-hidden="true" />
                         ) : (
-                          <>
+                          <AtSign size={13} strokeWidth={1.8} aria-hidden="true" />
+                        )}
+                      </span>
+                      {item.kind === 'host' ? (
+                        <span className="flex min-w-0 flex-1 flex-col">
+                          <span className="flex min-w-0 items-center gap-1.5">
                             <span
-                              className={`shrink-0 text-[13px] font-medium ${
-                                item.kind === 'action'
-                                  ? 'text-[var(--accent-link)]'
-                                  : 'font-mono text-[var(--ink-primary)]'
-                              }`}
+                              title={`@${item.label}`}
+                              className="min-w-0 truncate font-mono ui-item-title text-[var(--ink-primary)]"
                             >
-                              {item.kind === 'action' ? item.label : `@${item.label}`}
+                              @{item.label}
+                            </span>
+                            {item.isSelected && (
+                              <span className="shrink-0 rounded bg-[var(--accent-soft-bg)] px-1.5 py-px ui-status-label text-[var(--accent-soft-ink)]">{translate("当前会话")}</span>
+                            )}
+                          </span>
+                          <span className="mt-px flex min-w-0 items-center gap-2 ui-metadata text-[var(--ink-secondary)]">
+                            <span title={item.meta} className="min-w-0 truncate">
+                              {item.meta}
                             </span>
                             <span
-                              className={`min-w-0 flex-1 truncate text-right text-[12px] text-[var(--ink-secondary)] ${
-                                item.kind === 'action' ? '' : 'font-mono'
-                              }`}
+                              title={item.detail}
+                              className="ml-auto max-w-[60%] truncate font-mono ui-metadata tabular-nums"
                             >
                               {item.detail}
                             </span>
-                          </>
-                        )}
-                      </button>
-                    </div>
-                  )
-                })}
-              </div>
-            </div>
+                          </span>
+                        </span>
+                      ) : (
+                        <>
+                          <span
+                            className={`min-w-0 max-w-full truncate ui-item-title font-medium ${
+                              item.kind === 'action'
+                                ? 'text-[var(--accent-link)]'
+                                : 'font-mono text-[var(--ink-primary)]'
+                            }`}
+                          >
+                            {item.kind === 'action' ? item.label : `@${item.label}`}
+                          </span>
+                          <span
+                            className={`min-w-0 flex-1 truncate text-right ui-metadata text-[var(--ink-secondary)] ${
+                              item.kind === 'action' ? '' : 'font-mono'
+                            }`}
+                          >
+                            {item.detail}
+                          </span>
+                        </>
+                      )}
+                    </button>
+                  </div>
+                )
+              })}
+            </ComposerSuggestions>
           )}
 
           <div
@@ -2512,30 +1813,28 @@ export function CenterStage({
             }}
           >
             {isFileDragActive && (
-              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft-bg)]/90 px-4 text-center text-[12.5px] font-medium text-[var(--accent-soft-ink)]">{translate("释放以添加本机文件或目录")}</div>
+              <div className="pointer-events-none absolute inset-0 z-30 flex items-center justify-center rounded-2xl border-2 border-dashed border-[var(--accent)] bg-[var(--accent-soft-bg)]/90 px-4 text-center ui-status-label font-medium text-[var(--accent-soft-ink)]">{translate("释放以添加本机文件或目录")}</div>
             )}
             {isEditingHistory && editingMessage && (
-              <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-subtle)] px-2 py-1.5 text-[12px] text-[var(--ink-secondary)]">
+              <div className="mb-2 flex items-center justify-between gap-2 rounded-lg bg-[var(--bg-subtle)] px-2 py-1.5 ui-help-text text-[var(--ink-secondary)]">
                 <span className="flex min-w-0 items-center gap-1.5">
                   <EditPencilIcon size={12} className="shrink-0 text-[var(--accent-link)]" />
-                  <span className="shrink-0 font-medium text-[var(--ink-primary)]">{translate("编辑上一条消息")}</span>
-                  <span className="truncate">{translate("发送后替换上一轮提问与回复，旧内容不会进入上下文")}</span>
+                  <span className="min-w-0 shrink-0 max-w-full truncate font-medium text-[var(--ink-primary)]">{translate("编辑上一条消息")}</span>
+                  <span title={translate("发送后替换上一轮提问与回复，旧内容不会进入上下文")} className="truncate">{translate("发送后替换上一轮提问与回复，旧内容不会进入上下文")}</span>
                 </span>
-                <button
-                  type="button"
+                <IconButton
                   onClick={handleCancelEditMessage}
                   aria-label={translate("取消编辑")}
                   title={translate("取消编辑")}
-                  className="inline-flex h-4 w-4 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <CloseIcon size={9} />
-                </button>
+                </IconButton>
               </div>
             )}
             {(planMode || goalMode) && (
               <div className="mb-1.5 flex flex-wrap items-center gap-1.5">
                 {planMode && (
-                  <span className="inline-flex h-5 items-center gap-1 rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[12px] font-medium text-[var(--accent-soft-ink)]">
+                  <span className="inline-flex h-5 items-center gap-1 rounded-md bg-[var(--accent-soft-bg)] px-1.5 ui-status-label font-medium text-[var(--accent-soft-ink)]">
                     <LightbulbPlanIcon size={11} />
                     <span>{translate("计划模式")}</span>
                     <button
@@ -2549,7 +1848,7 @@ export function CenterStage({
                   </span>
                 )}
                 {goalMode && (
-                  <span className="inline-flex h-5 items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 text-[12px] font-medium text-[var(--ink-primary)]">
+                  <span className="inline-flex h-5 items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 ui-status-label font-medium text-[var(--ink-primary)]">
                     <TargetGoalIcon size={11} />
                     <span>{translate("后台目标")}</span>
                     <button
@@ -2591,8 +1890,10 @@ export function CenterStage({
                 ))}
               </div>
             )}
-            {imageError && (
-              <div className="mb-2 text-[12px] text-[var(--status-err-ink)]">{imageError}</div>
+            {(composerError || copyFailed) && (
+              <div role="alert" className="ui-feedback mb-2 text-[var(--status-err-ink)] [overflow-wrap:anywhere]">
+                {composerError || translate("复制失败")}
+              </div>
             )}
 
             <label htmlFor="composer-input" className="sr-only">{translate("输入运维或部署指令")}</label>
@@ -2600,7 +1901,7 @@ export function CenterStage({
               <div
                 ref={backdropRef}
                 aria-hidden="true"
-                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap break-words text-[14px] leading-relaxed text-[var(--ink-primary)] select-none"
+                className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:anywhere] ui-composer text-[var(--ink-primary)] select-none"
               >
                 {renderComposerBackdrop(composerDraft, parsedDraft)}
               </div>
@@ -2608,16 +1909,21 @@ export function CenterStage({
                 <div
                   aria-hidden="true"
                   title={visiblePrediction}
-                  className="pointer-events-none absolute inset-0 z-[9] flex items-center gap-2 overflow-hidden whitespace-nowrap text-[14px] leading-relaxed"
+                  className="pointer-events-none absolute inset-0 z-[9] flex items-center gap-2 overflow-hidden whitespace-nowrap ui-composer"
                 >
                   <span className="min-w-0 flex-1 truncate text-[var(--ink-secondary)] opacity-55">
                     {visiblePrediction}
                   </span>
-                  <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10px] leading-none text-[var(--ink-secondary)]">{translate("Tab 填入")}</span>
+                  <span className="inline-flex shrink-0 items-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono ui-shortcut text-[var(--ink-secondary)]">{translate("Tab 填入")}</span>
                 </div>
               )}
               <textarea
                 id="composer-input"
+                aria-autocomplete="list"
+                aria-controls={slashMenuOpen ? 'composer-slash-options' : mentionMenuOpen ? 'composer-mention-options' : undefined}
+                aria-activedescendant={slashMenuOpen
+                  ? `composer-slash-${safeSlashIndex}`
+                  : mentionMenuOpen ? `composer-mention-${safeMentionIndex}` : undefined}
                 ref={textareaRef}
                 rows={1}
                 value={composerDraft}
@@ -2644,55 +1950,12 @@ export function CenterStage({
                 onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? composerDraft.length)}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing) return
-                  if (slashMenuOpen) {
-                    if (e.key === 'ArrowDown') {
-                      e.preventDefault()
-                      setSlashIndex((prev) => (prev + 1) % slashMatches.length)
-                      return
-                    }
-                    if (e.key === 'ArrowUp') {
-                      e.preventDefault()
-                      setSlashIndex((prev) => (prev - 1 + slashMatches.length) % slashMatches.length)
-                      return
-                    }
-                    if (e.key === 'Escape') {
-                      e.preventDefault()
-                      setSlashDismissed(true)
-                      return
-                    }
-                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-                      e.preventDefault()
-                      const selected = slashMatches[safeSlashIndex]
-                      if (selected) insertSlashCommand(selected)
-                      return
-                    }
-                  }
-
-                  if (mentionMenuOpen) {
-                    if (e.key === 'ArrowDown') {
-                      e.preventDefault()
-                      setMentionIndex((prev) => (prev + 1) % mentionMatches.length)
-                      return
-                    }
-                    if (e.key === 'ArrowUp') {
-                      e.preventDefault()
-                      setMentionIndex(
-                        (prev) => (prev - 1 + mentionMatches.length) % mentionMatches.length
-                      )
-                      return
-                    }
-                    if (e.key === 'Escape') {
-                      e.preventDefault()
-                      setMentionDismissed(true)
-                      return
-                    }
-                    if (e.key === 'Tab' || (e.key === 'Enter' && !e.shiftKey)) {
-                      e.preventDefault()
-                      const selected = mentionMatches[safeMentionIndex]
-                      if (selected) insertMentionCandidate(selected)
-                      return
-                    }
-                  }
+                  if (slashMenuOpen && handleSuggestionKey(
+                    e, slashMatches, safeSlashIndex, setSlashIndex, insertSlashCommand, () => setSlashDismissed(true)
+                  )) return
+                  if (mentionMenuOpen && handleSuggestionKey(
+                    e, mentionMatches, safeMentionIndex, setMentionIndex, insertMentionCandidate, () => setMentionDismissed(true)
+                  )) return
 
                   if (e.key === 'Escape' && visiblePrediction) {
                     e.preventDefault()
@@ -2757,12 +2020,12 @@ export function CenterStage({
                         ? translate("发送以引导当前任务，或按 Alt/⌥ + Enter 排队")
                         : translate("输入任务，/ 选择指令，@ 引用主机、目录或文件")
                 }
-                className="composer-textarea-overlay relative z-10 block max-h-40 min-h-[26px] w-full resize-none bg-transparent text-[14px] leading-relaxed focus:outline-none"
+                className="composer-textarea-overlay relative z-10 block max-h-40 min-h-[26px] w-full resize-none [overflow-wrap:anywhere] bg-transparent ui-composer focus:outline-none"
               />
             </div>
 
-            <div className="mt-2 flex items-center justify-between gap-1.5">
-              <div className="flex min-w-0 items-center gap-1">
+            <div className="relative mt-2 flex items-center justify-between gap-1.5">
+              <div className="flex shrink-0 items-center gap-1">
                 <button
                   type="button"
                   onClick={() => {
@@ -2771,6 +2034,7 @@ export function CenterStage({
                     setModelPopoverOpen(false)
                   }}
                   aria-expanded={plusMenuOpen}
+                  aria-haspopup="menu"
                   aria-label={translate("添加文件夹、本地文件、远程主机或切换计划模式")}
                   title={translate("添加")}
                   className={`inline-flex h-7 w-7 items-center justify-center rounded-lg transition-colors ${
@@ -2790,17 +2054,15 @@ export function CenterStage({
                   className="hidden"
                   onChange={handleImageInputChange}
                 />
-                <button
-                  type="button"
+                <IconButton
                   onClick={() => imageInputRef.current?.click()}
                   aria-label={translate("上传图片")}
                   title={translate("上传图片（也支持直接粘贴）")}
-                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <PaperclipIcon size={15} />
-                </button>
+                </IconButton>
 
-                <div className="relative">
+                <div className="flex">
                   <button
                     type="button"
                     onClick={() => {
@@ -2809,9 +2071,10 @@ export function CenterStage({
                       setPlusMenuOpen(false)
                     }}
                     aria-expanded={policyPopoverOpen}
+                    aria-haspopup="menu"
                     aria-label={translate("审批策略：{0}", { 0: translate(currentPolicy.label) })}
                     title={translate("审批策略：{0}", { 0: translate(currentPolicy.label) })}
-                    className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 text-[13px] font-medium transition-colors ${
+                    className={`inline-flex h-7 shrink-0 items-center gap-1 whitespace-nowrap rounded-md px-1.5 ui-action-label font-medium transition-colors ${
                       policyPopoverOpen
                         ? 'bg-[var(--bg-active)]'
                         : 'hover:bg-[var(--bg-hover)]'
@@ -2829,9 +2092,9 @@ export function CenterStage({
                   </button>
 
                   {policyPopoverOpen && (
-                    <div
-                      role="menu"
-                      className="absolute bottom-9 left-0 z-30 flex w-72 max-w-[calc(100vw-32px)] flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 @[440px]:w-80"
+                    <ComposerMenu
+                      aria-label={translate("审批策略：{0}", { 0: translate(currentPolicy.label) })}
+                      className="absolute bottom-9 left-0 z-30 flex w-72 max-w-full flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 @[440px]:w-80"
                       style={{ boxShadow: 'var(--shadow-popover)' }}
                     >
                       {POLICY_OPTIONS.map((opt) => (
@@ -2841,7 +2104,9 @@ export function CenterStage({
                           role="menuitemradio"
                           aria-checked={opt.value === approvalPolicy}
                           onClick={() => {
-                            onChangeApprovalPolicy(opt.value)
+                            void onChangeApprovalPolicy(opt.value).catch(() => false).then(changed => {
+                              if (!changed) setComposerError(translate("本次执行已结束或不可用，审批策略未更改"))
+                            })
                             setPolicyPopoverOpen(false)
                           }}
                           className={`block w-full rounded-lg px-2.5 py-1.5 text-left transition-colors ${
@@ -2850,131 +2115,30 @@ export function CenterStage({
                               : 'hover:bg-[var(--bg-hover)]'
                           }`}
                         >
-                          <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
+                          <div className="ui-menu-item font-medium text-[var(--ink-primary)]">
                             {translate(opt.label)}
                           </div>
-                          <div className="mt-0.5 text-[12px] leading-snug text-[var(--ink-secondary)]">
+                          <div className="mt-0.5 ui-help-text text-[var(--ink-secondary)]">
                             {translate(opt.hint)}
                           </div>
                         </button>
                       ))}
-                    </div>
+                    </ComposerMenu>
                   )}
                 </div>
               </div>
 
-              <div className="flex shrink-0 items-center gap-1">
-                {contextMeterVisible && contextUsage && (
-                  <span
-                    role="meter"
-                    tabIndex={0}
-                    aria-label={translate("上下文占用 {0}%：{1}", { 0: contextUsage.percent, 1: visibleContextCategories
-                      .map(
-                        (item) =>
-                          `${item.label} ${formatContextShare(item.tokens, contextUsage.used)}`
-                      )
-                      .join(translate("，")) })}
-                    aria-valuemin={0}
-                    aria-valuemax={100}
-                    aria-valuenow={contextUsage.percent}
-                    className="group relative hidden h-7 shrink-0 items-center gap-1.5 rounded-md px-1.5 text-[12px] tabular-nums @[540px]:inline-flex"
-                    style={{ color: contextUsageColor }}
-                  >
-                    <svg
-                      width="12"
-                      height="12"
-                      viewBox="0 0 12 12"
-                      className="shrink-0 -rotate-90"
-                      aria-hidden="true"
-                    >
-                      <circle
-                        cx="6"
-                        cy="6"
-                        r={CONTEXT_RING_RADIUS}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeOpacity="0.14"
-                        strokeWidth="2"
-                      />
-                      {contextUsage.percent > 0 && (
-                        <circle
-                          cx="6"
-                          cy="6"
-                          r={CONTEXT_RING_RADIUS}
-                          fill="none"
-                          stroke="currentColor"
-                          strokeWidth="2"
-                          strokeLinecap="round"
-                          strokeDasharray={CONTEXT_RING_CIRCUMFERENCE}
-                          strokeDashoffset={
-                            CONTEXT_RING_CIRCUMFERENCE *
-                            (1 - contextUsage.percent / 100)
-                          }
-                        />
-                      )}
-                    </svg>
-                    <span
-                      role="tooltip"
-                      className="pointer-events-none absolute bottom-[calc(100%+8px)] left-1/2 z-50 w-[246px] -translate-x-1/2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2.5 text-left text-[12px] leading-snug text-[var(--ink-primary)] opacity-0 transition-opacity duration-150 group-hover:opacity-100 group-focus-visible:opacity-100"
-                      style={{ boxShadow: 'var(--shadow-popover)' }}
-                    >
-                      <span className="flex items-center justify-between gap-3">
-                        <span className="text-[var(--ink-secondary)]">{translate("上下文窗口")}</span>
-                        <span className="text-[10.5px] tabular-nums text-[var(--ink-secondary)]">{(translate("约") + " ")}{formatCompactTokenCount(contextUsage.used)} /{' '}
-                          {formatCompactTokenCount(contextUsage.windowSize)}
-                        </span>
-                      </span>
-                      <span className="mt-0.5 block text-[15px] font-semibold leading-5">{translate("已用")}{' '}
-                        <span
-                          className={
-                            contextUsageTone === 'normal' ? undefined : 'font-medium'
-                          }
-                          style={
-                            contextUsageTone === 'normal'
-                              ? undefined
-                              : { color: contextUsageColor }
-                          }
-                        >
-                          {contextUsage.percent}%
-                        </span>
-                      </span>
-                      <span className="mt-2 flex h-1.5 w-full items-center gap-[3px]">
-                        {visibleContextCategories.map((item) => (
-                          <span
-                            key={item.key}
-                            aria-hidden="true"
-                            className="block h-full min-w-[3px] rounded-full transition-[flex-grow] duration-300 ease-out"
-                            style={{
-                              flexGrow: item.tokens,
-                              flexBasis: 0,
-                              backgroundColor: item.color
-                            }}
-                          />
-                        ))}
-                      </span>
-                      <span className="mt-2 block space-y-1">
-                        {visibleContextCategories.map((item) => (
-                          <span
-                            key={item.key}
-                            className="flex items-center justify-between gap-2 text-[11.5px] leading-[18px]"
-                          >
-                            <span className="inline-flex items-center gap-1.5 text-[var(--ink-secondary)]">
-                              <span
-                                aria-hidden="true"
-                                className="h-1.5 w-1.5 shrink-0 rounded-full"
-                                style={{ backgroundColor: item.color }}
-                              />
-                              {item.label}
-                            </span>
-                            <span className="shrink-0 tabular-nums text-[var(--ink-primary)]">
-                              {formatContextShare(item.tokens, contextUsage.used)}
-                            </span>
-                          </span>
-                        ))}
-                      </span>
-                    </span>
-                  </span>
-                )}
+              <div className="flex min-w-0 items-center gap-1">
+                {showContextUsage && currentModel && currentModel.contextWindow > 0 &&
+                  (messages.length > 0 || composerDraft.trim().length > 0 || pendingImages.length > 0) && (
+                    <ContextUsageMeter
+                      windowSize={currentModel.contextWindow}
+                      messages={messages}
+                      contextUsageProfile={contextUsageProfile}
+                      composerDraft={composerDraft}
+                      imageCount={pendingImages.length}
+                    />
+                  )}
                 {showPredictionLoading && (
                   <span
                     role="status"
@@ -2985,7 +2149,7 @@ export function CenterStage({
                     <ActivityRingIcon size={12} />
                   </span>
                 )}
-                <div className="relative min-w-0">
+                <div className="flex min-w-0">
                   <button
                     type="button"
                     onClick={() => {
@@ -2996,9 +2160,10 @@ export function CenterStage({
                       setPlusMenuOpen(false)
                     }}
                     aria-expanded={modelPopoverOpen}
+                    aria-haspopup="dialog"
                     aria-label={translate("当前模型：{0}{1}，思维强度：{2}", { 0: currentModel?.label ?? translate("模型"), 1: currentModel?.providerName ? translate("（{0}）", { 0: currentModel.providerName }) : '', 2: selectedEffortLabel })}
                     title={translate("模型：{0}{1} · 思维强度：{2}", { 0: currentModel?.label ?? translate("模型"), 1: currentModel?.providerName ? ` · ${currentModel.providerName}` : '', 2: selectedEffortLabel })}
-                    className="model-capsule inline-flex h-7 min-w-0 max-w-[260px] shrink items-center gap-1 whitespace-nowrap rounded-full px-2.5 text-[12.5px] font-medium @[480px]:px-3 @[480px]:text-[13px]"
+                    className="model-capsule inline-flex h-7 min-w-0 max-w-[min(260px,100%)] shrink items-center gap-1 whitespace-nowrap rounded-full px-2.5 ui-action-label @[480px]:px-3"
                   >
                     <span className="min-w-0 truncate">
                       {currentModel?.label ?? translate("模型")}
@@ -3010,7 +2175,7 @@ export function CenterStage({
                     )}
                     {showEffortInTrigger && (
                       <span
-                        className={`shrink-0 transition-colors duration-200 ${
+                        className={`hidden shrink-0 @[480px]:inline transition-colors duration-200 ${
                           selectedEffortColor ? '' : 'text-[var(--ink-secondary)]'
                         }`}
                         style={
@@ -3027,27 +2192,24 @@ export function CenterStage({
                       ref={modelPopoverRef}
                       role="dialog"
                       aria-label={translate("模型与思维强度")}
-                      className="absolute bottom-9 right-0 z-30 w-64 max-w-[calc(100vw-32px)] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5"
+                      className="absolute bottom-9 right-0 z-30 w-64 max-w-full rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5"
                       style={{ boxShadow: 'var(--shadow-popover)' }}
                     >
                       {modelPickerView === 'models' ? (
                         <>
                           <div className="flex items-center justify-between">
-                            <button
-                              type="button"
+                            <IconButton
                               onClick={() => setModelPickerView('effort')}
                               aria-label={translate("返回思维强度")}
                               title={translate("返回")}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                             >
                               <ChevronLeftIcon size={12} />
-                            </button>
-                            <span className="text-[12.5px] font-semibold text-[var(--ink-primary)]">{translate("选择模型")}</span>
+                            </IconButton>
+                            <span className="ui-section-title font-semibold text-[var(--ink-primary)]">{translate("选择模型")}</span>
                             <span className="h-6 w-6" aria-hidden="true" />
                           </div>
 
-                          <div
-                            role="menu"
+                          <ComposerMenu
                             aria-label={translate("可用模型")}
                             className="mt-1.5 max-h-60 space-y-0.5 overflow-y-auto pr-0.5"
                           >
@@ -3075,7 +2237,7 @@ export function CenterStage({
                                 >
                                   <span className="min-w-0 flex-1">
                                     <span
-                                      className={`block truncate text-[12.5px] leading-tight ${
+                                      className={`block truncate ui-item-title ${
                                         active
                                           ? 'font-semibold text-[var(--ink-primary)]'
                                           : 'text-[var(--ink-primary)]'
@@ -3084,7 +2246,7 @@ export function CenterStage({
                                       {model.label}
                                     </span>
                                     {metadata && (
-                                      <span className="block truncate text-[10.5px] leading-tight text-[var(--ink-secondary)]">
+                                      <span className="block truncate ui-metadata text-[var(--ink-secondary)]">
                                         {metadata}
                                       </span>
                                     )}
@@ -3099,7 +2261,7 @@ export function CenterStage({
                               )
                             })}
                             {models.length === 0 && (
-                              <div className="rounded-xl bg-[var(--bg-subtle)] px-3 py-3 text-center text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                              <div className="rounded-xl bg-[var(--bg-subtle)] px-3 py-3 text-center ui-help-text text-[var(--ink-secondary)]">
                                 {translate("暂无可用模型，")}
                                 <button
                                   type="button"
@@ -3113,7 +2275,7 @@ export function CenterStage({
                                 {translate("。")}
                               </div>
                             )}
-                          </div>
+                          </ComposerMenu>
                         </>
                       ) : (
                         <>
@@ -3124,10 +2286,10 @@ export function CenterStage({
                             aria-label={translate("当前模型：{0}，思维强度：{1}，点击切换模型", { 0: currentModel?.label ?? translate("未选择模型"), 1: popoverEffortLabel })}
                             className="mx-auto flex w-fit max-w-full flex-col items-center justify-center rounded-lg px-2 py-1 text-center transition-colors hover:bg-[var(--bg-hover)] focus:bg-[var(--bg-hover)]"
                           >
-                            <span className="inline-flex h-[22px] items-center justify-center overflow-hidden">
+                            <span className="inline-flex min-h-[22px] items-center justify-center overflow-hidden">
                               <span
                                 key={popoverEffortKey}
-                                className="reasoning-effort-label text-[16px] font-semibold leading-[22px] tracking-[-0.02em]"
+                                className="reasoning-effort-label ui-total font-semibold tracking-[-0.02em]"
                                 style={{
                                   color: popoverHasExplicitEffort
                                     ? 'var(--reasoning-live-color, var(--accent-link))'
@@ -3137,7 +2299,7 @@ export function CenterStage({
                                 {popoverEffortLabel}
                               </span>
                             </span>
-                            <span className="mt-0.5 flex min-w-0 max-w-full items-center justify-center gap-1 text-[12.5px] font-semibold leading-[18px] text-[var(--ink-secondary)]">
+                            <span className="mt-0.5 flex min-w-0 max-w-full items-center justify-center gap-1 ui-item-title font-semibold text-[var(--ink-secondary)]">
                               <span
                                 className={
                                   currentModel?.providerName
@@ -3184,7 +2346,7 @@ export function CenterStage({
                               </button>
                             </div>
                           ) : (
-                            <div className="mt-2 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("当前模型未提供思维强度可选项，将使用服务端默认值。")}</div>
+                            <div className="mt-2 rounded-lg bg-[var(--bg-subtle)] px-2.5 py-2 ui-help-text text-[var(--ink-secondary)]">{translate("当前模型未提供思维强度可选项，将使用服务端默认值。")}</div>
                           )}
                         </>
                       )}
@@ -3198,7 +2360,7 @@ export function CenterStage({
                     aria-label={translate("排队发送")}
                     title={translate("当前任务完成后发送 (Alt/⌥ + Enter)")}
                     onClick={() => handleSubmitMessage('queue')}
-                    className="inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[13px] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
+                    className="ui-action-label inline-flex h-7 shrink-0 items-center gap-1 rounded-lg px-1.5 text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]"
                   >
                     <ListPlus size={16} />
                     <span className="hidden @[480px]:inline">{translate("排队")}</span>

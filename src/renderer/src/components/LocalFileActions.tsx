@@ -1,3 +1,4 @@
+import type { LocalTextFormat } from '@shared/local-file-format'
 import { translate } from '@shared/i18n'
 import {
   createContext,
@@ -391,14 +392,16 @@ export function LocalFileActionsProvider({
     async (
       targetPath: string,
       content: string,
-      baseDir?: string
+      baseDir?: string,
+      textFormat?: LocalTextFormat
     ): Promise<WriteLocalFileResult> => {
       try {
         await Promise.resolve(onBeforeSideEffectRef.current?.())
         return await bridge.writeLocalFile(
           targetPath,
           content,
-          baseDir ?? baseDirFor(targetPath)
+          baseDir ?? baseDirFor(targetPath),
+          textFormat
         )
       } catch (error) {
         return {

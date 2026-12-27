@@ -1,4 +1,5 @@
 @import 'tailwindcss';
+@import './typography.css';
 
 :root,
 [data-theme='light'] {
@@ -1970,6 +1971,7 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   --font-scale: 1.14;
 }
 
+/* Legacy screens only. New UI uses roles from typography.css. */
 [class~='text-[11px]'] {
   font-size: calc(11px * var(--font-scale));
 }
@@ -2254,4 +2256,26 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
 :root[data-reduce-motion='true'] .gateway-status-label-new,
 :root[data-reduce-motion='true'] .gateway-status-label-old {
   animation: none !important;
+}
+
+@layer components {
+  .ui-context-menu {
+    /* Position and width are measured together before the first paint. */
+    transition-property: none;
+    position: fixed;
+    display: flex;
+    flex-direction: column;
+    max-width: calc(100vw - 16px);
+    max-height: calc(100vh - 16px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+
+  .ui-context-menu [role="menu"] {
+    max-height: min(15rem, 100vh - 16px);
+  }
+
+  .ui-context-menu > * {
+    flex-shrink: 0;
+  }
 }

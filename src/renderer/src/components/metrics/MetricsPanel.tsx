@@ -315,19 +315,19 @@ export function MetricsPanel({
 
   if (metricHosts.length === 0) {
     return (
-      <div className="@container p-2.5">
+      <div className="@container p-2.5" data-density="dense">
         <div className="py-10 text-center">
-          <p className="text-[13.5px] text-[var(--ink-secondary)]">{translate("暂无可监控主机")}</p>
-          <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">{translate("请先在主机资产中添加主机")}</p>
+          <p className="ui-body text-[var(--ink-secondary)]">{translate("暂无可监控主机")}</p>
+          <p className="mt-1 ui-help-text text-[var(--ink-secondary)]">{translate("请先在主机资产中添加主机")}</p>
         </div>
       </div>
     )
   }
 
   return (
-    <div className="@container p-2.5">
+    <div className="@container p-2.5" data-density="dense">
       <div className="space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 text-[11.5px] text-[var(--ink-secondary)]">
+        <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-1 ui-status-label text-[var(--ink-secondary)]">
           <span className="inline-flex items-center gap-1.5">
             <span
               aria-hidden="true"
@@ -351,7 +351,7 @@ export function MetricsPanel({
               </span>
             </span>
           </span>
-          <div className="flex items-center gap-1">
+          <div className="flex flex-wrap items-center gap-1">
             <button
               type="button"
               aria-pressed={metricsCompactMode}
@@ -377,7 +377,7 @@ export function MetricsPanel({
                   ? translate("切换为完整模式，采集全部性能指标")
                   : translate("切换为精简模式，仅采集 CPU、内存、磁盘和基础系统信息")
               }
-              className={`rounded-md border px-1.5 py-0.5 text-[11.5px] font-medium transition-colors ${
+              className={`rounded-md border px-1.5 py-0.5 ui-action-label transition-colors ${
                 metricsCompactMode
                   ? 'border-[var(--accent)]/40 bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
                   : 'border-[var(--border-hairline)] bg-[var(--bg-elevated)] text-[var(--ink-secondary)] hover:border-[var(--border-control)] hover:text-[var(--ink-primary)]'
@@ -394,7 +394,7 @@ export function MetricsPanel({
                   aria-haspopup="dialog"
                   aria-label={translate("添加性能监控项")}
                   title={translate("从主机资产选择性能监控卡片")}
-                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-45 disabled:hover:border-[var(--border-hairline)] disabled:hover:text-[var(--ink-secondary)]"
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 ui-action-label text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-45 disabled:hover:border-[var(--border-hairline)] disabled:hover:text-[var(--ink-secondary)]"
                 >
                   <PlusIcon size={11} />
                   <span>{translate("添加监控项")}</span>
@@ -402,7 +402,7 @@ export function MetricsPanel({
                 <button
                   type="button"
                   onClick={() => setMetricsPaused((previous) => !previous)}
-                  className="rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  className="rounded px-1.5 py-0.5 ui-action-label text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <span
                     key={metricsPaused ? 'resume' : 'pause'}
@@ -419,7 +419,7 @@ export function MetricsPanel({
                     }
                   }}
                   title={translate("刷新当前可见卡片的性能指标")}
-                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+                  className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 ui-action-label text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
                 >
                   <RefreshIcon size={11} />
                   <span>{translate("刷新")}</span>
@@ -431,14 +431,14 @@ export function MetricsPanel({
         {visibleMetricHosts.length === 0 ? (
           <div className="mx-auto flex max-w-[420px] flex-col items-center rounded-xl border border-dashed border-[var(--border-hairline)] px-4 py-8 text-center">
             <MetricsPulseIcon size={20} className="text-[var(--ink-secondary)]" />
-            <p className="mt-2 text-[13px] text-[var(--ink-secondary)]">{translate("还没有监控项")}</p>
-            <p className="mt-1 text-[11px] text-[var(--ink-secondary)]/80">{translate("添加主机后会在性能卡片页实时采样并展示")}</p>
+            <p className="mt-2 ui-body text-[var(--ink-secondary)]">{translate("还没有监控项")}</p>
+            <p className="mt-1 ui-help-text text-[var(--ink-secondary)]/80">{translate("添加主机后会在性能卡片页实时采样并展示")}</p>
             <button
               type="button"
               disabled={metricHosts.length === 0}
               onClick={() => setMetricHostPickerOpen(true)}
               aria-haspopup="dialog"
-              className="mt-3 inline-flex h-7 items-center gap-1 rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[12px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-default disabled:opacity-45"
+              className="mt-3 inline-flex h-7 items-center gap-1 rounded-md bg-[var(--btn-solid-bg)] px-2.5 ui-action-label text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-default disabled:opacity-45"
             >
               <PlusIcon size={12} />
               <span>{translate("添加监控项")}</span>

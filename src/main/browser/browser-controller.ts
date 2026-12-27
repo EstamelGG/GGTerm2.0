@@ -2354,7 +2354,8 @@ export class BrowserController {
   async screenshot(
     ownerKey: string,
     explicitTabId?: string,
-    purpose?: 'layout' | 'canvas' | 'chart' | 'image' | 'css'
+    purpose?: 'layout' | 'canvas' | 'chart' | 'image' | 'css',
+    persist = true
   ): Promise<BrowserScreenshotResult> {
     try {
       if (!purpose) {
@@ -2379,23 +2380,28 @@ export class BrowserController {
         image = image.resize({ width: MAX_SCREENSHOT_WIDTH })
       }
       const png = image.toPNG()
-      const outputDir = getScreenshotResourceDir(ownerKey)
-      const filePath = path.join(
-        outputDir,
-        `shot-${Date.now()}-${randomUUID().slice(0, 6)}.png`
-      )
-      await fs.writeFile(filePath, png)
+      let filePath: string | undefined
+      if (persist) {
+        const outputDir = getScreenshotResourceDir(ownerKey)
+        filePath = path.join(
+          outputDir,
+          `shot-${Date.now()}-${randomUUID().slice(0, 6)}.png`
+        )
+        await fs.writeFile(filePath, png)
+      }
       const size = image.getSize()
       const page = await this.getPageInfo(contents)
       return {
         ...page,
         ok: true,
-        path: filePath,
+        ...(filePath ? { path: filePath } : {}),
         width: size.width,
         height: size.height,
         bytes: png.length,
         imageBase64: png.toString('base64'),
-        summary: `已为 ${purpose} 保存截图：${filePath}（${size.width}x${size.height}）`
+        summary: filePath
+          ? `已为 ${purpose} 保存截图：${filePath}（${size.width}x${size.height}）`
+          : '已截取网页画面，仅用于本次视觉检查'
       }
     } catch (error) {
       return { ok: false, error: errorMessage(error) }

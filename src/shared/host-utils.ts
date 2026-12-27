@@ -75,18 +75,25 @@ export function getHostIdsWithJumpDependencies(
   hosts: readonly HostRecord[],
   rootHostIds: Iterable<string>
 ): string[] {
+  return createHostDependencyResolver(hosts)(rootHostIds)
+}
+
+// Reuse the index when resolving several sessions against the same host list.
+export function createHostDependencyResolver(hosts: readonly HostRecord[]) {
   const byId = new Map(hosts.map((host) => [host.id, host]))
-  const result: string[] = []
-  const pending = new Set(rootHostIds)
-  for (const id of pending) {
-    const host = byId.get(id)
-    if (!host) continue
-    result.push(id)
-    for (const chain of getHostJumpChains(host)) {
-      for (const hopId of chain.hopHostIds) pending.add(hopId)
+  return (rootHostIds: Iterable<string>): string[] => {
+    const result: string[] = []
+    const pending = new Set(rootHostIds)
+    for (const id of pending) {
+      const host = byId.get(id)
+      if (!host) continue
+      result.push(id)
+      for (const chain of getHostJumpChains(host)) {
+        for (const hopId of chain.hopHostIds) pending.add(hopId)
+      }
     }
+    return result
   }
-  return result
 }
 
 function defaultOrFirst<T extends { isDefault: boolean }>(items: T[]): T {
@@ -266,10 +273,87 @@ export function getDescendantFolderIds(
 
 type FolderLookup = readonly HostFolder[] | ReadonlyMap<string, HostFolder>
 
+function folderMap(folders: FolderLookup): ReadonlyMap<string, HostFolder> {
+  return 'get' in folders ? folders : new Map(folders.map((folder) => [folder.id, folder]))
+}
+
+export function buildFolderIndex(folders: readonly HostFolder[]) {
+  const byId = new Map(folders.map((folder) => [folder.id, folder]))
+  const checked = new Set<string>()
+  for (const folder of byId.values()) {
+    if (checked.has(folder.id)) continue
+    const path = new Set<string>()
+    let current = folder
+    while (!checked.has(current.id)) {
+      path.add(current.id)
+      if (current.parentId === null) break
+      const parent = byId.get(current.parentId)
+      if (!parent || path.has(parent.id)) {
+        // Detach one invalid edge in the view only. Deletion still uses the persisted graph.
+        byId.set(current.id, { ...current, parentId: null })
+        break
+      }
+      current = parent
+    }
+    for (const id of path) checked.add(id)
+  }
+
+  const byParent = new Map<string | null, HostFolder[]>()
+  for (const folder of byId.values()) {
+    const siblings = byParent.get(folder.parentId)
+    if (siblings) siblings.push(folder)
+    else byParent.set(folder.parentId, [folder])
+  }
+  return { byId, byParent }
+}
+
+export function indexHostIdsByFolder(
+  byId: ReadonlyMap<string, HostFolder>,
+  hosts: readonly Pick<HostRecord, 'id' | 'folderId'>[]
+): Map<string, string[]> {
+  const idsByFolder = new Map<string, string[]>()
+  for (const host of hosts) {
+    for (const id of getAncestorFolderIds(byId, host.folderId)) {
+      const ids = idsByFolder.get(id)
+      if (ids) ids.push(host.id)
+      else idsByFolder.set(id, [host.id])
+    }
+  }
+  return idsByFolder
+}
+
+export function isValidFolderParent(
+  folders: FolderLookup,
+  folderId: string,
+  parentId: string | null
+): boolean {
+  if (parentId === null) return true
+  const byId = folderMap(folders)
+  const seen = new Set([folderId])
+  let current: string | null = parentId
+  while (current !== null) {
+    if (seen.has(current)) return false
+    const folder = byId.get(current)
+    if (!folder) return false
+    seen.add(current)
+    current = folder.parentId
+  }
+  return true
+}
+
+export function assertValidFolderParent(
+  folders: FolderLookup,
+  folderId: string,
+  parentId: string | null
+): void {
+  if (!isValidFolderParent(folders, folderId, parentId)) {
+    throw new Error(translate("父目录不存在或目录结构会形成循环"))
+  }
+}
+
 function folderChain(folders: FolderLookup, folderId?: string | null): HostFolder[] {
   if (!folderId) return []
-  const byId: ReadonlyMap<string, HostFolder> =
-    'get' in folders ? folders : new Map(folders.map((folder) => [folder.id, folder]))
+  const byId = folderMap(folders)
   const chain: HostFolder[] = []
   const seen = new Set<string>()
   let current = byId.get(folderId)

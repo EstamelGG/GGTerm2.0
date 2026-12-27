@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import { generateText, type LanguageModel } from 'ai'
 import { errorMessage } from '@shared/error-message'
 import { getApprovalPolicyLabel, rejectionSummary } from '@shared/approval-policy'
@@ -17,6 +17,7 @@ import type {
 } from '@shared/types'
 import type { DataChangedScope, LocalOpenRequestEvent } from '@shared/ipc'
 import type { GGTermDatabase } from '../db/database'
+import { threadLifecycleFor } from '../thread-lifecycle'
 import type { BrowserController } from '../browser/browser-controller'
 import type { LocalShellManager } from '../local/local-shell-manager'
 import {
@@ -73,8 +74,10 @@ export interface AgentToolRuntimeDeps {
   model: LanguageModel
   approvalPolicy: ApprovalPolicy
   getApprovalPolicy?: () => ApprovalPolicy
+  allowLocalExecution?: boolean
   threadId: string
   messageId: string
+  runId?: string
   localDirs: string[]
   localFiles: string[]
   initialHosts: HostRecord[]
@@ -96,6 +99,8 @@ export interface GatedActionOptions<T extends { ok: boolean }> {
   abortSignal?: AbortSignal
   action: string
   commandText?: string
+  /** Complete arguments when the visible action is only a preview. */
+  callIdentity?: unknown
   summary?: string
   reason: string
   category: ActionCategory
@@ -110,6 +115,8 @@ export interface GatedActionOptions<T extends { ok: boolean }> {
   auditSessionId?: string
   /** Sanitized model context only. Never persist the terminal snapshot in approval parts. */
   shellReview?: ShellReview
+  // Recheck resource leases and the chosen connection after any approval wait.
+  validateBeforeExecute?: () => ToolFailure | undefined
   execute: (onOutput: CommandOutputListener) => Promise<T>
   summarize?: (result: T) => string
 }
@@ -352,7 +359,26 @@ function parseJudgeResponse(
   return null
 }
 
+// Retries may replay small results. Never pin large outputs, attachments or an
+// unbounded tool trace just to prevent a second execution.
+function canReplayResult(value: unknown, budget = { remaining: 8192 }, depth = 0): boolean {
+  budget.remaining -= typeof value === 'string' ? value.length + 1 : 8
+  if (budget.remaining < 0 || depth > 8) return false
+  if (!value || typeof value !== 'object') return true
+  if (ArrayBuffer.isView(value) || (Array.isArray(value) && value.length > 1024)) return false
+  for (const [name, item] of Object.entries(value)) {
+    budget.remaining -= name.length
+    if (!canReplayResult(item, budget, depth + 1)) return false
+  }
+  return true
+}
+
 export class AgentToolExecutor {
+  private finished = false
+  private readonly calls = new Map<
+    string,
+    { fingerprint: string; result: Promise<{ ok: boolean }> }
+  >()
   private readonly authorizedHosts = new Map<string, HostRecord>()
   private readonly pendingModelImages: ModelImageAttachment[] = []
   private readonly extraLocalDirs = new Set<string>()
@@ -364,7 +390,14 @@ export class AgentToolExecutor {
     }
   }
 
+  finish(): void {
+    this.finished = true
+    this.calls.clear()
+    this.deps.approvalGate.finishRun(this.deps)
+  }
+
   get allLocalDirs(): string[] {
+    if (this.deps.allowLocalExecution === false) return []
     return Array.from(
       new Set([
         ...this.deps.localDirs,
@@ -375,6 +408,7 @@ export class AgentToolExecutor {
   }
 
   get allLocalFiles(): string[] {
+    if (this.deps.allowLocalExecution === false) return []
     return Array.from(
       new Set([
         ...this.deps.localFiles,
@@ -393,6 +427,7 @@ export class AgentToolExecutor {
   }
 
   resolveLocalPath(rawPath: string, options: ScopedLocalPathOptions = {}): string {
+    if (this.deps.allowLocalExecution === false) throw new Error('此任务已关闭本机命令和本地文件访问')
     const scope: PreparedLocalAccessScope = prepareLocalAccessScope({
       dirs: this.allLocalDirs,
       files: this.allLocalFiles
@@ -400,7 +435,7 @@ export class AgentToolExecutor {
     return resolveScopedLocalPath(scope, rawPath, options)
   }
 
-  isLocalPathAuthorized(rawPath: string, kind: 'directory' | 'file'): boolean {
+  isLocalPathAuthorized(rawPath: string, kind: 'directory' | 'file' | 'any'): boolean {
     try {
       this.resolveLocalPath(rawPath, { kind, mustExist: true })
       return true
@@ -551,10 +586,12 @@ export class AgentToolExecutor {
       const host = this.getHostAny(hostId)
       if (host) hosts.set(hostId, host)
     }
-    return Array.from(hosts.values()).map((host) => {
+    const available: HostRecord[] = []
+    for (const host of hosts.values()) {
       const resolved = this.resolveHostForExecution(host)
-      return 'error' in resolved ? host : resolved
-    })
+      if (!('error' in resolved)) available.push(resolved)
+    }
+    return available
   }
 
   getAuthorizedHost(hostId: string): HostRecord | null {
@@ -610,7 +647,7 @@ export class AgentToolExecutor {
     for (const dir of localDirs) this.extraLocalDirs.add(dir)
     for (const file of localFiles) this.extraLocalFiles.add(file)
 
-    const thread = this.deps.db.listThreads().find((item) => item.id === this.deps.threadId)
+    const thread = this.deps.db.getThread(this.deps.threadId)
     if (thread) {
       this.deps.db.updateThread(this.deps.threadId, {
         hostIds: Array.from(new Set([...thread.hostIds, ...hostIds])),
@@ -624,14 +661,6 @@ export class AgentToolExecutor {
 
   getSubAgentParentContext(): SubAgentParentContext | null {
     if (!this.deps.subAgentManager || !this.deps.modelDefaults) return null
-    const hosts = new Map(this.authorizedHosts)
-    for (const hostId of this.deps.approvalGate.getTemporarilyAuthorizedHostIds(
-      this.deps.threadId
-    )) {
-      if (hosts.has(hostId)) continue
-      const host = this.getHostAny(hostId)
-      if (host) hosts.set(hostId, host)
-    }
     return {
       threadId: this.deps.threadId,
       messageId: this.deps.messageId,
@@ -640,11 +669,12 @@ export class AgentToolExecutor {
       portForwardManager: this.deps.portForwardManager,
       localShellManager: this.deps.localShellManager,
       browserController: this.deps.browserController,
-      approvalPolicy: this.deps.approvalPolicy,
+      approvalPolicy: this.deps.getApprovalPolicy?.() ?? this.deps.approvalPolicy,
       getApprovalPolicy: this.deps.getApprovalPolicy,
+      allowLocalExecution: this.deps.allowLocalExecution,
       localDirs: this.allLocalDirs,
       localFiles: this.allLocalFiles,
-      hosts: Array.from(hosts.values()),
+      hosts: this.listHostsForExecution(),
       hostAccountScope: this.deps.hostAccountScope,
       modelDefaults: this.deps.modelDefaults,
       upsertParentPart: this.deps.upsertPart,
@@ -854,68 +884,95 @@ export class AgentToolExecutor {
   async runGated<T extends { ok: boolean }>(
     options: GatedActionOptions<T>
   ): Promise<T | ToolFailure> {
-    const cached = this.deps.approvalGate.getCachedDecision(options.toolCallId)
-    if (cached === 'rejected') {
-      return { ok: false, status: 'rejected', error: rejectionSummary() }
+    const { runId, approvalGate, abortSignal } = this.deps
+    // Child turns share a parent message. Namespace their public approval IDs,
+    // escaping a provider ID that could otherwise look like a child ID.
+    const toolCallId = runId || options.toolCallId.startsWith('[')
+      ? JSON.stringify([runId, options.toolCallId])
+      : options.toolCallId
+    const signal = abortSignal && options.abortSignal && options.abortSignal !== abortSignal
+      ? AbortSignal.any([abortSignal, options.abortSignal])
+      : abortSignal ?? options.abortSignal
+    const lifecycle = threadLifecycleFor(this.deps.db)
+    if (this.finished || signal?.aborted || lifecycle?.isClosing(this.deps.threadId)) {
+      return { ok: false, status: 'rejected', error: '执行已停止' }
     }
-    this.deps.approvalGate.markActive(options.toolCallId)
+
+    const fingerprint = createHash('sha256').update(JSON.stringify([
+      options.toolName, options.category, options.hostId, options.hostAlias,
+      options.action, options.commandText, options.browserTargetTabId, options.execSessionId,
+      options.auditSessionId, options.forceApproval, options.shellReview?.input, options.callIdentity
+    ])).digest('hex')
+    const previous = this.calls.get(toolCallId)
+    if (previous?.fingerprint === fingerprint) return previous.result as Promise<T | ToolFailure>
+    if (previous || !approvalGate.markActive(toolCallId, this.deps)) {
+      return { ok: false, status: 'rejected', error: '工具调用 ID 已被其他操作使用' }
+    }
+    const operation = this.runGatedActive({ ...options, toolCallId, abortSignal: signal })
+    const call = {
+      fingerprint,
+      result: lifecycle ? lifecycle.track(this.deps.threadId, operation) : operation
+    }
+    this.calls.set(toolCallId, call)
     try {
-      return await this.runGatedActive(options)
+      const result = await call.result
+      if (!canReplayResult(result)) {
+        call.result = Promise.resolve({ ok: false, error: '该调用已处理，结果过大，请查看原始执行记录' })
+      }
+      return result
     } finally {
-      this.deps.approvalGate.markInactive(options.toolCallId)
+      approvalGate.markInactive(toolCallId, this.deps)
     }
   }
 
   private async runGatedActive<T extends { ok: boolean }>(
     options: GatedActionOptions<T>
   ): Promise<T | ToolFailure> {
-    const cached = this.deps.approvalGate.getCachedDecision(options.toolCallId)
     const auditId = randomUUID().slice(0, 8)
     const shouldAudit = options.audit ?? true
     const existingSessionAudit = options.auditSessionId
       ? this.deps.db?.getAuditLogBySessionId(options.auditSessionId) ?? null
       : null
     const shouldAuditAction = shouldAudit && !existingSessionAudit
-    let policyLabel = getApprovalPolicyLabel(
-      this.deps.getApprovalPolicy?.() ?? this.deps.approvalPolicy
-    )
+    const approvalPolicy = this.deps.getApprovalPolicy?.() ?? this.deps.approvalPolicy
+    let policyLabel = getApprovalPolicyLabel(approvalPolicy)
     let needsApproval = false
     let autoReason = ''
-    let blacklistMatch: string | null = null
-
-    if (!cached) {
-      const approvalPolicy = this.deps.getApprovalPolicy?.() ?? this.deps.approvalPolicy
-      const configuredBlacklist = this.deps.db?.getSettings?.().commandBlacklist
-      const commandBlacklist = Array.isArray(configuredBlacklist)
-        ? normalizeCommandBlacklist(configuredBlacklist)
-        : DEFAULT_COMMAND_BLACKLIST
-      blacklistMatch = options.commandText
-        ? findBlacklistedCommandMatch(options.commandText, commandBlacklist)
-        : null
-      if (options.forceApproval) {
-        needsApproval = true
-      } else if (blacklistMatch) {
-        needsApproval = true
-        autoReason = `命中命令黑名单「${blacklistMatch}」，必须人工审批`
-      } else if (approvalPolicy === 'full-auto') {
-        needsApproval = false
-      } else if (approvalPolicy === 'confirm-all') {
-        needsApproval = true
-      } else if (options.category === 'readonly') {
-        needsApproval = false
-      } else {
-        const judged = await this.judgeAction(options)
-        const latestPolicy = this.deps.getApprovalPolicy?.() ?? this.deps.approvalPolicy
-        policyLabel = getApprovalPolicyLabel(latestPolicy)
-        needsApproval =
-          latestPolicy === 'full-auto'
-            ? false
-            : latestPolicy === 'confirm-all'
-              ? true
-              : judged.needsApproval
-        autoReason = judged.reason
-      }
+    const configuredBlacklist = this.deps.db?.getSettings?.().commandBlacklist
+    const commandBlacklist = Array.isArray(configuredBlacklist)
+      ? normalizeCommandBlacklist(configuredBlacklist)
+      : DEFAULT_COMMAND_BLACKLIST
+    const blacklistMatch = options.commandText
+      ? findBlacklistedCommandMatch(options.commandText, commandBlacklist)
+      : null
+    if (options.forceApproval) {
+      needsApproval = true
+    } else if (blacklistMatch) {
+      needsApproval = true
+      autoReason = `命中命令黑名单「${blacklistMatch}」，必须人工审批`
+    } else if (approvalPolicy === 'full-auto') {
+      needsApproval = false
+    } else if (approvalPolicy === 'confirm-all') {
+      needsApproval = true
+    } else if (options.category === 'readonly') {
+      needsApproval = false
+    } else {
+      const judged = await this.judgeAction(options)
+      const latestPolicy = this.deps.getApprovalPolicy?.() ?? this.deps.approvalPolicy
+      policyLabel = getApprovalPolicyLabel(latestPolicy)
+      needsApproval =
+        latestPolicy === 'full-auto'
+          ? false
+          : latestPolicy === 'confirm-all'
+            ? true
+            : judged.needsApproval
+      autoReason = judged.reason
     }
+
+    const cancelled = () =>
+      this.finished || options.abortSignal?.aborted ||
+      !this.deps.approvalGate.isActive(options.toolCallId, this.deps)
+    if (cancelled()) return { ok: false, status: 'rejected', error: '执行已停止' }
 
     let approvalPart:
       | (MessagePart & { type: 'approval-request' })
@@ -952,6 +1009,7 @@ export class AgentToolExecutor {
         {
           threadId: this.deps.threadId,
           messageId: this.deps.messageId,
+          runId: this.deps.runId,
           toolCallId: options.toolCallId,
           toolName: options.toolName,
           hostId: options.hostId ?? '',
@@ -966,8 +1024,10 @@ export class AgentToolExecutor {
         },
         options.abortSignal
       )
-      if (outcome.decision === 'rejected') {
-        const resultSummary = rejectionSummary(outcome.rejectionReason)
+      if (outcome.decision === 'rejected' || cancelled()) {
+        const resultSummary = cancelled() ? '执行已停止' : rejectionSummary(
+          outcome.decision === 'rejected' ? outcome.rejectionReason : undefined
+        )
         this.deps.upsertPart({ ...approvalPart, status: 'rejected', resultSummary })
         if (shouldAuditAction) {
           this.deps.onAuditUpdate?.(
@@ -1084,7 +1144,7 @@ export class AgentToolExecutor {
         )
       }
       try {
-        result = await options.execute(onOutput)
+        result = options.validateBeforeExecute?.() ?? await options.execute(onOutput)
       } catch (error) {
         const message = errorMessage(error)
         result = { ok: false, error: message }

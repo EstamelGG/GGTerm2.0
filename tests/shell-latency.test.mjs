@@ -42,7 +42,7 @@ async function startShellServer(t, password) {
     for (const stream of shellStreams) stream.destroy()
     server.close()
   })
-  return { port: server.address().port }
+  return { port: server.address().port, shellStreams }
 }
 
 test('remote shell latency probe uses the live session and rejects after disconnect', {
@@ -96,3 +96,41 @@ test('remote shell latency probe uses the live session and rejects after disconn
   assert.equal(session.isClosed(), true)
   await assert.rejects(session.measureLatency(), /已断开/)
 })
+
+for (const interrupt of [true, false]) {
+  test('an SSH shell stops the unacknowledged paste and queued Enter on ' +
+    (interrupt ? 'Ctrl+C' : 'disconnect'), { timeout: 10000 }, async t => {
+    const load = await loadModules(t)
+    const { SshManager } = await load('/src/main/ssh/ssh-manager.ts')
+    const password = randomUUID()
+    const { port, shellStreams } = await startShellServer(t, password)
+    const manager = new SshManager()
+    t.after(() => manager.disposeAll())
+    const session = await manager.startShellSession({
+      id: 'loopback', alias: 'loopback', hostname: '127.0.0.1', port,
+      accounts: [{ id: 'test', username: 'test', authMethod: 'password', password, isDefault: true }]
+    }, { cols: 80, rows: 24 })
+    const [stream] = shellStreams
+    const prompt = '\x1b[?2004h\x1b[?1h\x1b=\x1b[?25l>>> \x1b[?12l\x1b[?25h'
+    stream.write(prompt)
+    const initial = await session.readRaw(2000)
+    assert.equal(initial.output, prompt)
+    const first = once(stream, 'data')
+    const pending = Promise.allSettled([
+      session.writeInput('\x1b[200~' + '你好'.repeat(5000) + '\x1b[201~'), session.writeInput('\r')
+    ])
+    const [frame] = await first
+    assert.match(frame.toString(), /^\x1b\[200~[^\x1b]+\x1b\[201~$/)
+    if (interrupt) {
+      const cancelled = once(stream, 'data')
+      await session.writeInput('\x03')
+      const [remaining] = await cancelled
+      assert.equal(remaining.toString(), '\x03')
+    } else {
+      stream.close()
+    }
+    assert.deepEqual((await pending).map(result => result.status), ['rejected', 'rejected'])
+    assert.equal(session.isClosed(), !interrupt)
+    session.close()
+  })
+}

@@ -26,14 +26,12 @@ import {
   ArchiveRestoreIcon,
   AuditShieldIcon,
   BrandMarkIcon,
-  ChevronRightIcon,
   ClockTaskIcon,
   ComposeIcon,
   EditPencilIcon,
   FileTextIcon,
   FilterIcon,
   FolderIcon,
-  FolderMoveIcon,
   FolderOpenIcon,
   HostNodeIcon,
   MonitorIcon,
@@ -48,9 +46,14 @@ import {
   TrashIcon
 } from './Icons'
 import { Collapse } from './Collapse'
+import { IconButton } from './Button'
+import { MoveThreadsDialog, type ThreadMove } from './MoveThreadsDialog'
+import { PendingApprovalBadge, SidebarBadge, SidebarSection } from './SidebarSection'
 import { ConfirmDialog } from './ConfirmDialog'
 import { HoverScrollText } from './HoverScroll'
+import { useContextMenu } from '../hooks/useContextMenu'
 import { useOverlayZIndex } from '../hooks/useOverlayLayer'
+import { useRangeSelection } from '../hooks/useRangeSelection'
 import { appDisplayName } from '../utils/app-metadata'
 import type { ThreadContextMenuState } from './ThreadContextMenu'
 import {
@@ -207,7 +210,6 @@ export function LeftSidebar({
   const [searchOpen, setSearchOpen] = useState(false)
   const [query, setQuery] = useState('')
   const [contextMenu, setContextMenu] = useState<ThreadContextMenuState | null>(null)
-  const [selection, setSelection] = useState<Set<string>>(() => new Set())
   const [listScrolled, setListScrolled] = useState(false)
   const [renamingThreadId, setRenamingThreadId] = useState<string | null>(null)
   const [renameDraft, setRenameDraft] = useState('')
@@ -216,10 +218,7 @@ export function LeftSidebar({
   )
   const [confirmDeleteProjects, setConfirmDeleteProjects] = useState<ProjectRecord[] | null>(null)
   const [confirmDeleteThreads, setConfirmDeleteThreads] = useState<ThreadRecord[] | null>(null)
-  const [confirmMoveThreads, setConfirmMoveThreads] = useState<{
-    threads: ThreadRecord[]
-    project: ProjectRecord
-  } | null>(null)
+  const [confirmMoveThreads, setConfirmMoveThreads] = useState<ThreadMove | null>(null)
   const [dragOverProjectId, setDragOverProjectId] = useState<string | null>(null)
   const [leavingIds, setLeavingIds] = useState<Set<string>>(() => new Set())
   const [hoveredThreadCard, setHoveredThreadCard] = useState<{
@@ -233,6 +232,7 @@ export function LeftSidebar({
     top: number
   } | null>(null)
   const [hoveredRowKey, setHoveredRowKey] = useState<string | null>(null)
+  const projectMenuProps = useContextMenu(projectMenu)
   const projectMenuZIndex = useOverlayZIndex(Boolean(projectMenu))
   const threadCardZIndex = useOverlayZIndex(Boolean(hoveredThreadCard))
   const projectCardZIndex = useOverlayZIndex(Boolean(hoveredProjectCard))
@@ -241,7 +241,14 @@ export function LeftSidebar({
   const listContainerRef = useRef<HTMLDivElement>(null)
   const searchRef = useRef<HTMLInputElement>(null)
   const renameInputRef = useRef<HTMLInputElement>(null)
-  const rangeAnchorRef = useRef<HTMLElement | null>(null)
+  const {
+    selection, setSelection, anchorRef: rangeAnchorRef, clearSelection, retainSelection, handleRowClick
+  } = useRangeSelection({
+    containerRef: listContainerRef,
+    rowSelector: '[data-sidebar-selectable="true"]',
+    keyOf: (row) => row.dataset.selectKey,
+    suspendDismissal: Boolean(contextMenu || projectMenu)
+  })
   const animTimersRef = useRef<number[]>([])
   const hoverCardTimerRef = useRef<number | null>(null)
   const hoverCardDismissTimerRef = useRef<number | null>(null)
@@ -620,47 +627,8 @@ export function LeftSidebar({
     const validKeys = new Set<string>()
     for (const thread of threads) validKeys.add(threadSelectionKey(thread.id))
     for (const project of projects) validKeys.add(projectSelectionKey(project.id))
-    setSelection((prev) => {
-      if (prev.size === 0) return prev
-      let changed = false
-      const next = new Set<string>()
-      for (const key of prev) {
-        if (validKeys.has(key)) next.add(key)
-        else changed = true
-      }
-      return changed ? next : prev
-    })
-  }, [projects, threads])
-
-  useEffect(() => {
-    if (selection.size === 0 || contextMenu || projectMenu) return
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return
-      const target = event.target as HTMLElement | null
-      if (
-        target &&
-        (target.isContentEditable || ['INPUT', 'TEXTAREA', 'SELECT'].includes(target.tagName))
-      ) {
-        return
-      }
-      rangeAnchorRef.current = null
-      setSelection(new Set())
-    }
-    const onPointerDown = (event: MouseEvent) => {
-      const target = event.target as HTMLElement | null
-      if (!target) return
-      if (target.closest('[data-sidebar-selectable="true"]')) return
-      if (target.closest('[role="menu"]')) return
-      rangeAnchorRef.current = null
-      setSelection(new Set())
-    }
-    window.addEventListener('keydown', onKeyDown)
-    document.addEventListener('mousedown', onPointerDown, true)
-    return () => {
-      window.removeEventListener('keydown', onKeyDown)
-      document.removeEventListener('mousedown', onPointerDown, true)
-    }
-  }, [contextMenu, projectMenu, selection.size])
+    retainSelection(validKeys)
+  }, [projects, threads, retainSelection])
 
   useEffect(() => {
     const clearDropTarget = () => clearProjectDropTarget()
@@ -689,7 +657,10 @@ export function LeftSidebar({
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setProjectMenu(null)
     }
-    const onDismiss = () => setProjectMenu(null)
+    const onDismiss = (event: Event) => {
+      if (event.target instanceof Node && projectMenuProps.ref.current?.contains(event.target)) return
+      setProjectMenu(null)
+    }
     document.addEventListener('mousedown', onPointerDown)
     document.addEventListener('keydown', onKeyDown)
     window.addEventListener('scroll', onDismiss, true)
@@ -757,104 +728,16 @@ export function LeftSidebar({
     (pinnedThreads.length === 0 && activityDateGroups.length === 0)
   const emptyStateDuration = leavingIds.size > 0 ? 180 : 0
 
-  const clearSelection = () => {
-    rangeAnchorRef.current = null
-    setSelection((prev) => (prev.size > 0 ? new Set() : prev))
-  }
-
-  const getVisibleSelectableRows = (): HTMLElement[] => {
-    const container = listContainerRef.current
-    if (!container) return []
-    const rows: HTMLElement[] = []
-    for (const node of container.querySelectorAll<HTMLElement>(
-      '[data-sidebar-selectable="true"]'
-    )) {
-      if (!node.dataset.selectKey) continue
-      if (node.closest('[aria-hidden="true"]')) continue
-      const rect = node.getBoundingClientRect()
-      if (rect.width <= 0 || rect.height <= 0) continue
-      rows.push(node)
-    }
-    return rows
-  }
-
-  const selectRangeTo = (target: HTMLElement | null, key: string, additive: boolean) => {
-    const applySingle = () => {
-      setSelection((prev) => {
-        if (!additive) return new Set([key])
-        const next = new Set(prev)
-        next.add(key)
-        return next
-      })
-    }
-    if (!target) {
-      applySingle()
-      return
-    }
-    const rows = getVisibleSelectableRows()
-    const anchorEl =
-      rangeAnchorRef.current && rangeAnchorRef.current.isConnected
-        ? rangeAnchorRef.current
-        : null
-    const anchorIndex = anchorEl ? rows.indexOf(anchorEl) : -1
-    const targetIndex = rows.indexOf(target)
-    if (anchorIndex < 0 || targetIndex < 0) {
-      rangeAnchorRef.current = target
-      applySingle()
-      return
-    }
-    const start = Math.min(anchorIndex, targetIndex)
-    const end = Math.max(anchorIndex, targetIndex)
-    const rangeKeys = rows
-      .slice(start, end + 1)
-      .map((row) => row.dataset.selectKey)
-      .filter((item): item is string => Boolean(item))
-    setSelection((prev) => {
-      const next = additive ? new Set(prev) : new Set<string>()
-      for (const rangeKey of rangeKeys) next.add(rangeKey)
-      return next
-    })
-  }
-
   const handleThreadRowClick = (
     event: ReactMouseEvent<HTMLButtonElement>,
     thread: ThreadRecord,
     row: HTMLElement | null
   ) => {
-    const additive = event.metaKey || event.ctrlKey
-    const key = threadSelectionKey(thread.id)
-    if (event.shiftKey) {
-      event.preventDefault()
-      selectRangeTo(row, key, additive)
-      return
-    }
-    if (additive) {
-      event.preventDefault()
-      setSelection((prev) => {
-        const next = new Set(prev)
-        if (next.has(key)) {
-          next.delete(key)
-          return next
-        }
-        if (
-          next.size === 0 &&
-          activeNav === 'chat' &&
-          activeThreadId &&
-          activeThreadId !== thread.id
-        ) {
-          const active = threads.find((item) => item.id === activeThreadId)
-          if (active && !active.isArchived) next.add(threadSelectionKey(active.id))
-        }
-        next.add(key)
-        return next
-      })
-      rangeAnchorRef.current = row
-      return
-    }
-
-    if (selection.size > 0) clearSelection()
-    rangeAnchorRef.current = row
-    onSelectThread(thread.id)
+    handleRowClick(event, row, threadSelectionKey(thread.id), () => onSelectThread(thread.id), () => {
+      if (activeNav !== 'chat' || !activeThreadId || activeThreadId === thread.id) return null
+      const active = threads.find((item) => item.id === activeThreadId)
+      return active && !active.isArchived ? threadSelectionKey(active.id) : null
+    })
   }
 
   const handleThreadContextMenu = (
@@ -886,27 +769,7 @@ export function LeftSidebar({
     project: ProjectRecord,
     row: HTMLElement | null
   ) => {
-    const additive = event.metaKey || event.ctrlKey
-    const key = projectSelectionKey(project.id)
-    if (event.shiftKey) {
-      event.preventDefault()
-      selectRangeTo(row, key, additive)
-      return
-    }
-    if (additive) {
-      event.preventDefault()
-      setSelection((prev) => {
-        const next = new Set(prev)
-        if (next.has(key)) next.delete(key)
-        else next.add(key)
-        return next
-      })
-      rangeAnchorRef.current = row
-      return
-    }
-    if (selection.size > 0) clearSelection()
-    rangeAnchorRef.current = row
-    toggleProjectExpand(project.id)
+    handleRowClick(event, row, projectSelectionKey(project.id), () => toggleProjectExpand(project.id))
   }
 
   const openProjectMenuAt = (
@@ -930,8 +793,7 @@ export function LeftSidebar({
     setProjectMenu({
       project,
       projects: targets.length > 0 ? targets : [project],
-      x: Math.max(8, Math.min(x, window.innerWidth - 184)),
-      y: Math.max(8, Math.min(y, window.innerHeight - 240))
+      x, y
     })
   }
 
@@ -977,17 +839,9 @@ export function LeftSidebar({
     setRenameDraft('')
   }
 
-  const renderPendingTag = () => (
-    <span
-      aria-label={translate("需要处理")}
-      title={translate("有待确认步骤")}
-      className="inline-flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[11px] font-medium leading-none text-[var(--accent-soft-ink)]"
-    >{translate("需要处理")}</span>
-  )
-
   const renderStatusIndicator = (hasPending: boolean, isRunning: boolean, isUnread = false) => {
     if (hasPending) {
-      return renderPendingTag()
+      return <PendingApprovalBadge />
     }
     if (isRunning) {
       return (
@@ -1045,7 +899,7 @@ export function LeftSidebar({
                 setRenameDraft('')
               }
             }}
-            className="h-7 w-full rounded-md border border-[var(--accent)] bg-[var(--bg-canvas)] px-2 text-[13.5px] text-[var(--ink-primary)] focus:outline-none"
+            className="h-7 w-full rounded-md border border-[var(--accent)] bg-[var(--bg-canvas)] px-2 ui-field-value text-[var(--ink-primary)] focus:outline-none"
           />
         </div>
       )
@@ -1120,7 +974,7 @@ export function LeftSidebar({
               )
             }}
             aria-current={isActive ? 'page' : undefined}
-            className={`relative z-[1] flex w-full min-w-0 items-center py-1.5 pl-2 text-left text-[13.5px] ${
+            className={`relative z-[1] flex w-full min-w-0 items-center py-1.5 pl-2 text-left ui-item-title ${
               hasPendingApproval
                 ? `sidebar-row-pending-trigger ${isTemporaryThread ? 'pr-24' : 'pr-20'}`
                 : isTemporaryThread
@@ -1142,10 +996,11 @@ export function LeftSidebar({
               }`}
             />
             {backgroundTaskCount > 0 && (
-              <span
-                title={translate("{0} 个后台任务运行中", { 0: backgroundTaskCount })}
-                className="relative z-[1] ml-1.5 inline-flex h-[18px] shrink-0 items-center whitespace-nowrap rounded-md bg-[var(--accent-soft-bg)] px-1.5 text-[10.5px] font-medium leading-none text-[var(--accent-soft-ink)]"
-              >{translate("后台任务")}</span>
+              <span className="relative z-[1] ml-1.5">
+                <SidebarBadge title={translate("{0} 个后台任务运行中", { 0: backgroundTaskCount })}>
+                  {translate("后台任务")}
+                </SidebarBadge>
+              </span>
             )}
           </button>
 
@@ -1373,7 +1228,7 @@ export function LeftSidebar({
             <HoverScrollText
               text={project.name}
               showOverflowMask={isHovered || isMenuOpen}
-              className="min-w-0 flex-1 text-[13.5px]"
+              className="min-w-0 flex-1 ui-item-title"
             />
           </button>
 
@@ -1445,7 +1300,7 @@ export function LeftSidebar({
             <div className="space-y-0.5">
               {isComposingDraft && (
                 <div
-                  className={`flex items-center rounded-lg px-2 py-1.5 text-[13.5px] text-[var(--ink-primary)] ${
+                  className={`flex items-center rounded-lg px-2 py-1.5 ui-item-title text-[var(--ink-primary)] ${
                     isDragOver
                       ? ''
                       : 'bg-[var(--sidebar-selected-bg)] font-medium ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
@@ -1463,7 +1318,7 @@ export function LeftSidebar({
               lightweight
               durationMs={emptyStateDuration}
             >
-              <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
+              <p className="px-2 py-1.5 ui-help-text text-[var(--ink-secondary)]">
                 {projectEmptyLabel}
               </p>
             </Collapse>
@@ -1484,16 +1339,6 @@ export function LeftSidebar({
     pinnedThreads.some((t) => pendingApprovalThreadIds.has(t.id))
   const singleDeletingThread =
     confirmDeleteThreads && confirmDeleteThreads.length === 1 ? confirmDeleteThreads[0] : null
-  const movingThreadCount = confirmMoveThreads?.threads.length ?? 0
-  const singleMovingThread =
-    movingThreadCount === 1 ? (confirmMoveThreads?.threads[0] ?? null) : null
-  const movingThreadPreview =
-    confirmMoveThreads && movingThreadCount > 1
-      ? confirmMoveThreads.threads
-          .slice(0, 3)
-          .map((thread) => thread.title || translate("未命名会话"))
-          .join(translate("、"))
-      : ''
   const archiveProjectChatCount = confirmArchiveProjects
     ? confirmArchiveProjects.reduce(
         (sum, project) => sum + activeThreads.filter((t) => t.projectId === project.id).length,
@@ -1551,7 +1396,7 @@ export function LeftSidebar({
             <BrandMarkIcon size={19} />
           </span>
           <span
-            className="brand-wordmark text-[18px] font-semibold leading-none tracking-[-0.02em] text-[var(--ink-primary)]"
+            className="brand-wordmark ui-wordmark leading-none tracking-[-0.02em] text-[var(--ink-primary)]"
             role="img"
             aria-label={appDisplayName}
           >
@@ -1617,7 +1462,7 @@ export function LeftSidebar({
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             placeholder={translate("搜索")}
-            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
+            className="w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 ui-field-value text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
           />
         </div>
       )}
@@ -1645,7 +1490,7 @@ export function LeftSidebar({
                 }
               }}
               aria-current={isActive ? 'page' : undefined}
-              className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-[14px] transition-colors ${
+              className={`flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left ui-nav-label transition-colors ${
                 isActive
                   ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
                   : 'text-[var(--ink-primary)] hover:bg-[var(--sidebar-hover-bg)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
@@ -1672,7 +1517,7 @@ export function LeftSidebar({
             <div className="space-y-3">
               {pinnedThreads.length > 0 && (
                 <div data-flip-id="sec:activity-priority">
-                  <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">{translate("优先事项")}</div>
+                  <div className="flex h-8 items-center px-2 ui-nav-section text-[var(--ink-secondary)]">{translate("优先事项")}</div>
                   <div className="space-y-0.5 pt-0.5">
                     {pinnedThreads.map((thread) =>
                       renderThreadRow(thread, 'activity-priority')
@@ -1683,7 +1528,7 @@ export function LeftSidebar({
 
               {activityDateGroups.map((group) => (
                 <div key={group.key} data-flip-id={`sec:activity-${group.key}`}>
-                  <div className="flex h-8 items-center px-2 text-[14px] font-semibold text-[var(--ink-secondary)]">
+                  <div className="flex h-8 items-center px-2 ui-nav-section text-[var(--ink-secondary)]">
                     {group.label}
                   </div>
                   <div className="space-y-0.5 pt-0.5">
@@ -1700,7 +1545,7 @@ export function LeftSidebar({
               lightweight
               durationMs={emptyStateDuration}
             >
-              <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
+              <p className="px-2 py-1.5 ui-help-text text-[var(--ink-secondary)]">
                 {normalizedQuery ? translate("未找到匹配的会话") : translate("暂无活跃会话")}
               </p>
             </Collapse>
@@ -1709,31 +1554,11 @@ export function LeftSidebar({
           <>
             {hasPinnedItems && (
               <section data-flip-id="sec:pinned" aria-label={translate("置顶")} className="mb-2.5">
-                <button
-                  type="button"
-                  onClick={() => setPinnedOpen((prev) => !prev)}
-                  aria-expanded={pinnedExpanded}
-                  className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                >
-                  <span className="inline-flex items-center gap-1.5">
-                    <span>{translate("置顶")}</span>
-                    <ChevronRightIcon
-                      size={12}
-                      className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                        pinnedExpanded ? 'rotate-90' : ''
-                      }`}
-                    />
-                  </span>
-                  {!pinnedExpanded && pinnedHasPending && (
-                    renderPendingTag()
-                  )}
-                </button>
-
-                <Collapse
-                  open={pinnedExpanded}
-                  allowOverflowWhenOpen
-                  lightweight
-                  durationMs={180}
+                <SidebarSection
+                  label={translate("置顶")}
+                  expanded={pinnedExpanded}
+                  onToggle={() => setPinnedOpen(prev => !prev)}
+                  pending={pinnedHasPending}
                 >
                   <div className="space-y-0.5 pt-0.5">
                     {pinnedThreads.map((thread) =>
@@ -1741,86 +1566,45 @@ export function LeftSidebar({
                     )}
                     {pinnedProjects.map((project) => renderProjectDirectory(project))}
                   </div>
-                </Collapse>
+                </SidebarSection>
               </section>
             )}
 
             <section data-flip-id="sec:projects" aria-label={translate("项目列表")}>
-              <div className="flex h-8 items-center justify-between">
-                <button
-                  type="button"
-                  onClick={() => setProjectsOpen((prev) => !prev)}
-                  aria-expanded={projectsExpanded}
-                  className="flex h-full min-w-0 flex-1 items-center gap-1.5 rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-                >
-                  <span>{translate("项目")}</span>
-                  <ChevronRightIcon
-                    size={12}
-                    className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                      projectsExpanded ? 'rotate-90' : ''
-                    }`}
-                  />
-                  {!projectsExpanded &&
-                    unpinnedProjects.some((p) => pendingApprovalProjectIds.has(p.id)) && (
-                      renderPendingTag()
-                    )}
-                </button>
-                <button
-                  type="button"
-                  onClick={onOpenCreateProject}
-                  aria-label={translate("新建项目")}
-                  title={translate("新建项目")}
-                  className="mr-1 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
-                >
-                  <PlusIcon size={13} />
-                </button>
-              </div>
-
-              <Collapse
-                open={projectsExpanded}
-                allowOverflowWhenOpen
-                lightweight
-                durationMs={180}
+              <SidebarSection
+                label={translate("项目")}
+                expanded={projectsExpanded}
+                onToggle={() => setProjectsOpen(prev => !prev)}
+                pending={unpinnedProjects.some(p => pendingApprovalProjectIds.has(p.id))}
+                action={
+                  <IconButton
+                    onClick={onOpenCreateProject}
+                    aria-label={translate("新建项目")}
+                    title={translate("新建项目")}
+                    className="mr-1"
+                  >
+                    <PlusIcon size={13} />
+                  </IconButton>
+                }
               >
                 <div className="space-y-0.5 pt-0.5">
                   {unpinnedProjects.length === 0 ? (
-                    <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">
+                    <p className="px-2 py-1.5 ui-help-text text-[var(--ink-secondary)]">
                       {pinnedProjects.length > 0 ? translate("项目均已置顶") : translate("暂无项目")}
                     </p>
                   ) : (
                     unpinnedProjects.map((project) => renderProjectDirectory(project))
                   )}
                 </div>
-              </Collapse>
+              </SidebarSection>
             </section>
 
             <section data-flip-id="sec:recent" aria-label={translate("最近对话")} className="mt-3">
-              <button
-                type="button"
-                onClick={() => setRecentOpen((prev) => !prev)}
-                aria-expanded={recentExpanded}
-                className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <span>{translate("最近")}</span>
-                  <ChevronRightIcon
-                    size={12}
-                    className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                      recentExpanded ? 'rotate-90' : ''
-                    }`}
-                  />
-                </span>
-                {!recentExpanded &&
-                  recentActiveThreads.some((t) => pendingApprovalThreadIds.has(t.id)) && (
-                    renderPendingTag()
-                  )}
-              </button>
-
-              <Collapse
-                open={recentExpanded}
-                allowOverflowWhenOpen
-                lightweight
-                durationMs={180}
+              <SidebarSection
+                label={translate("最近")}
+                expanded={recentExpanded}
+                onToggle={() => setRecentOpen(prev => !prev)}
+                pending={recentActiveThreads.some(t => pendingApprovalThreadIds.has(t.id))}
               >
                 <div className="pt-0.5">
                   <div className="space-y-0.5">
@@ -1831,10 +1615,10 @@ export function LeftSidebar({
                     lightweight
                     durationMs={emptyStateDuration}
                   >
-                    <p className="px-2 py-1.5 text-[13px] text-[var(--ink-secondary)]">{translate("暂无活跃会话")}</p>
+                    <p className="px-2 py-1.5 ui-help-text text-[var(--ink-secondary)]">{translate("暂无活跃会话")}</p>
                   </Collapse>
                 </div>
-              </Collapse>
+              </SidebarSection>
             </section>
           </>
         )}
@@ -1842,31 +1626,11 @@ export function LeftSidebar({
         {!activityView &&
           (filteredArchivedProjects.length > 0 || filteredArchivedThreads.length > 0) && (
             <section data-flip-id="sec:archived" aria-label={translate("已归档")} className="mt-3">
-              <button
-                type="button"
-                onClick={() => setArchivedOpen((prev) => !prev)}
-                aria-expanded={archivedExpanded}
-                className="flex h-8 w-full items-center justify-between rounded-md px-2 text-left text-[14px] font-semibold text-[var(--ink-secondary)] transition-colors hover:text-[var(--ink-primary)]"
-              >
-                <span className="inline-flex items-center gap-1.5">
-                  <span>{translate("已归档")}</span>
-                  <span className="font-mono text-[12.5px] tabular-nums opacity-75">
-                    {filteredArchivedProjects.length + filteredArchivedThreads.length}
-                  </span>
-                  <ChevronRightIcon
-                    size={12}
-                    className={`transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                      archivedExpanded ? 'rotate-90' : ''
-                    }`}
-                  />
-                </span>
-              </button>
-
-              <Collapse
-                open={archivedExpanded}
-                allowOverflowWhenOpen
-                lightweight
-                durationMs={180}
+              <SidebarSection
+                label={translate("已归档")}
+                expanded={archivedExpanded}
+                onToggle={() => setArchivedOpen(prev => !prev)}
+                count={filteredArchivedProjects.length + filteredArchivedThreads.length}
               >
                 <div className="space-y-0.5 pt-0.5 opacity-80">
                   {filteredArchivedProjects.map((project) => renderProjectDirectory(project))}
@@ -1874,7 +1638,7 @@ export function LeftSidebar({
                     renderThreadRow(thread, 'archived')
                   )}
                 </div>
-              </Collapse>
+              </SidebarSection>
             </section>
           )}
       </div>
@@ -1884,7 +1648,7 @@ export function LeftSidebar({
           type="button"
           onClick={onOpenSettings}
           aria-label={translate("设置")}
-          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
+          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 ui-action-label text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
         >
           <SettingsGearIcon size={15} className="shrink-0" />
           <span className="truncate">{translate("设置")}</span>
@@ -1895,7 +1659,7 @@ export function LeftSidebar({
           onClick={() => onChangeTheme(NEXT_THEME_MODE[theme])}
           aria-label={translate("视觉模式：{0}，点击切换到{1}", { 0: getThemeModeLabel(theme), 1: getThemeModeLabel(NEXT_THEME_MODE[theme]) })}
           title={translate("视觉模式：{0}（点击切换到{1}）", { 0: getThemeModeLabel(theme), 1: getThemeModeLabel(NEXT_THEME_MODE[theme]) })}
-          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 text-[13px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
+          className="inline-flex h-8 min-w-0 items-center gap-2 rounded-lg px-2 ui-action-label text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
         >
           {theme === 'system' ? (
             <MonitorIcon size={14} className="shrink-0" />
@@ -2082,65 +1846,11 @@ export function LeftSidebar({
         }}
       />
 
-      <ConfirmDialog
-        open={Boolean(confirmMoveThreads)}
-        title={
-          confirmMoveThreads
-            ? singleMovingThread
-              ? translate("是否将会话：")
-              : translate("移动 {0} 个会话？", { 0: movingThreadCount })
-            : ''
-        }
-        description={
-          confirmMoveThreads ? (
-            singleMovingThread ? (
-              <div className="space-y-2.5">
-                <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("「")}</span>
-                  <span className="font-medium">{singleMovingThread.title}</span>
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("」")}</span>
-                </div>
-                <div className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-[var(--ink-secondary)]">
-                  <FolderMoveIcon size={14} className="shrink-0 text-[var(--accent)]" />
-                  <span>{translate("移至项目：")}</span>
-                </div>
-                <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("「")}</span>
-                  <span className="font-medium">{confirmMoveThreads.project.name}</span>
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("」")}</span>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2.5">
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5">
-                  <div className="font-medium text-[var(--ink-primary)]">{(translate("共") + " ")}{movingThreadCount}{(" " + translate("个会话"))}</div>
-                  <div className="mt-1 break-words text-[12.5px] text-[var(--ink-secondary)]">
-                    {movingThreadPreview}
-                    {movingThreadCount > 3 ? (" " + translate("等 {0} 个会话", { 0: movingThreadCount })) : ''}
-                  </div>
-                </div>
-                <div className="flex items-center gap-1.5 px-1 text-[13px] font-medium text-[var(--ink-secondary)]">
-                  <FolderMoveIcon size={14} className="shrink-0 text-[var(--accent)]" />
-                  <span>{translate("移至项目：")}</span>
-                </div>
-                <div className="break-words rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[var(--ink-primary)]">
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("「")}</span>
-                  <span className="font-medium">{confirmMoveThreads.project.name}</span>
-                  <span className="text-[15.5px] font-black text-[var(--accent)]">{translate("」")}</span>
-                </div>
-              </div>
-            )
-          ) : (
-            ''
-          )
-        }
-        confirmLabel={movingThreadCount > 1 ? translate("移动 {0} 个会话", { 0: movingThreadCount }) : translate("移动")}
-        tone="primary"
+      <MoveThreadsDialog
+        move={confirmMoveThreads}
         onCancel={() => setConfirmMoveThreads(null)}
-        onConfirm={() => {
-          const pending = confirmMoveThreads
+        onConfirm={(pending) => {
           setConfirmMoveThreads(null)
-          if (!pending) return
           const targetProject = projects.find((project) => project.id === pending.project.id)
           if (!targetProject) return
           const candidateIds = getMovableThreadIds(
@@ -2179,19 +1889,18 @@ export function LeftSidebar({
                 ? translate("已选择 {0} 个项目的操作", { 0: projectMenuTargets.length })
                 : translate("{0} 项目操作", { 0: projectMenu.project.name })
             }
+            {...projectMenuProps}
             data-project-context-menu="true"
             onMouseDown={(event) => event.stopPropagation()}
             onContextMenu={(event) => event.preventDefault()}
-            className="fixed flex w-44 flex-col gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 text-[13px] text-[var(--ink-primary)] select-none"
+            className="ui-context-menu w-44 gap-0.5 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1 ui-menu-item text-[var(--ink-primary)] select-none"
             style={{
               zIndex: projectMenuZIndex,
-              left: projectMenu.x,
-              top: projectMenu.y,
               boxShadow: 'var(--shadow-popover)'
             }}
           >
             {projectMenuIsMulti && (
-              <div className="px-2.5 py-1.5 text-[12.5px] font-medium text-[var(--ink-secondary)]">{(translate("已选择") + " ")}{projectMenuTargets.length}{(" " + translate("个项目"))}</div>
+              <div className="px-2.5 py-1.5 ui-count font-medium text-[var(--ink-secondary)]">{(translate("已选择") + " ")}{projectMenuTargets.length}{(" " + translate("个项目"))}</div>
             )}
             {!projectMenuIsMulti && (
               <button
@@ -2316,15 +2025,15 @@ export function LeftSidebar({
               <HoverScrollText
                 text={hoveredCardThread.title || translate("未命名会话")}
                 autoScroll
-                className="min-w-0 flex-1 text-[15px] font-semibold leading-[21px] tracking-[-0.01em]"
+                className="min-w-0 flex-1 ui-preview-title tracking-[-0.01em]"
               />
-              <span className="inline-flex shrink-0 items-center gap-1 text-[12px] leading-[21px] text-[var(--ink-secondary)]">
+              <span className="inline-flex shrink-0 items-center gap-1 ui-metadata text-[var(--ink-secondary)]">
                 <MonitorIcon size={12} className="shrink-0" />
                 <span>{formatThreadRelativeTime(threadTimes.get(hoveredCardThread.id))}</span>
               </span>
             </div>
             <div className="my-2 border-t border-[var(--border-hairline)]" />
-            <div className="flex min-w-0 items-center gap-1.5 text-[13px] leading-[18px] text-[var(--ink-secondary)]">
+            <div className="flex min-w-0 items-center gap-1.5 ui-metadata text-[var(--ink-secondary)]">
               {hoveredCardHasProject ? (
                 <FolderIcon size={13} className="shrink-0 text-[var(--icon-folder)]" />
               ) : (
@@ -2394,23 +2103,23 @@ export function LeftSidebar({
                 <HoverScrollText
                   text={project.name}
                   autoScroll
-                  className="min-w-0 flex-1 text-[17px] font-semibold leading-[21px] tracking-[-0.01em]"
+                  className="min-w-0 flex-1 ui-preview-title tracking-[-0.01em]"
                 />
                 {project.isPinned && (
                   <PinIcon size={17} className="shrink-0 text-[var(--ink-secondary)]" />
                 )}
               </div>
-              <div className="flex items-center gap-2 px-3.5 pb-3 text-[14px] leading-[20px] text-[var(--ink-primary)]">
+              <div className="flex items-center gap-2 px-3.5 pb-3 ui-body text-[var(--ink-primary)]">
                 <MessageSquareDashed size={17} strokeWidth={1.55} className="shrink-0 text-[var(--ink-secondary)]" />
                 <span>{projectThreads.length}{(" " + translate("次聊天 ·") + " ")}{activeThreadCount}{(" " + translate("个活跃聊天"))}</span>
               </div>
               <div className="border-t border-[var(--border-hairline)]" />
               <div className="max-h-40 overflow-y-auto px-3.5 py-2">
                 {resources.length === 0 ? (
-                  <div className="py-1 text-[13px] text-[var(--ink-secondary)]">{translate("暂无资源范围")}</div>
+                  <div className="py-1 ui-help-text text-[var(--ink-secondary)]">{translate("暂无资源范围")}</div>
                 ) : (
                   resources.map((resource) => (
-                    <div key={`${resource.kind}:${resource.path}`} className="flex min-w-0 items-center gap-2 py-1 text-[13.5px] leading-[20px] text-[var(--ink-secondary)]">
+                    <div key={`${resource.kind}:${resource.path}`} className="flex min-w-0 items-center gap-2 py-1 ui-item-title text-[var(--ink-secondary)]">
                       {resource.kind === 'directory' ? (
                         <FolderIcon size={16} className="shrink-0 text-[var(--icon-folder)]" />
                       ) : resource.kind === 'host' ? (

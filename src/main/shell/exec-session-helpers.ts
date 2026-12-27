@@ -3,7 +3,7 @@ import type { ShellSessionBuffer } from './session-buffer'
 import type { ShellInput } from './shell-input'
 import type { ExecTranscript } from './exec-transcript'
 import {
-  truncateHeadTail,
+  capturePipeOutput,
   type ExecErrorKind,
   type ExecState,
   type UnifiedExecResult,
@@ -90,14 +90,18 @@ export async function waitForSessionYield(
 function drainExecOutput(
   session: BaseExecSession,
   maxChars: number
-): { output: string; stderr: string } {
-  const output = session.ptyBuffer
-    ? session.ptyBuffer.take(maxChars)
-    : truncateHeadTail(session.stdoutChunk, maxChars)
-  const stderr = session.ptyBuffer ? '' : truncateHeadTail(session.stderrChunk, maxChars)
+): Pick<UnifiedExecResult, 'output' | 'stderr' | 'truncated'> {
+  const { stdoutChunk, stderrChunk, ptyBuffer } = session
   session.stdoutChunk = ''
   session.stderrChunk = ''
-  return { output, stderr }
+  if (ptyBuffer) return ptyBuffer.takeAgentOutput(maxChars)
+  const stdout = capturePipeOutput(stdoutChunk, maxChars)
+  const stderr = capturePipeOutput(stderrChunk, maxChars)
+  return {
+    ...stdout,
+    ...(stderr.output ? { stderr: stderr.output } : {}),
+    ...(stderr.truncated ? { truncated: true } : {})
+  }
 }
 
 export function buildUnifiedExecResult(
@@ -105,10 +109,8 @@ export function buildUnifiedExecResult(
   startedAt: number,
   maxChars: number
 ): UnifiedExecResult {
-  const { output, stderr } = drainExecOutput(session, Math.max(400, Math.min(60_000, maxChars)))
   const base = {
-    output,
-    ...(stderr ? { stderr } : {}),
+    ...drainExecOutput(session, Math.max(400, Math.min(60_000, maxChars))),
     durationMs: Date.now() - startedAt,
     tty: session.tty,
     ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),

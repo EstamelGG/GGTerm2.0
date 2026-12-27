@@ -119,6 +119,9 @@ CREATE TABLE IF NOT EXISTS thread_project_scopes (
 CREATE TABLE IF NOT EXISTS subagent_runs (
   id TEXT PRIMARY KEY,
   thread_id TEXT NOT NULL,
+  parent_message_id TEXT,
+  approval_policy TEXT,
+  allow_local_execution INTEGER,
   title TEXT NOT NULL,
   role TEXT,
   host_id TEXT NOT NULL,
@@ -161,6 +164,9 @@ CREATE TABLE IF NOT EXISTS audit_logs (
 
 CREATE INDEX IF NOT EXISTS idx_audit_logs_host_created
   ON audit_logs(host_id, created_at DESC);
+
+CREATE INDEX IF NOT EXISTS idx_audit_logs_thread_created
+  ON audit_logs(thread_id, created_at);
 
 CREATE TABLE IF NOT EXISTS context_summaries (
   thread_id TEXT PRIMARY KEY,
@@ -207,6 +213,7 @@ CREATE TABLE IF NOT EXISTS port_forwards (
   address_id TEXT,
   account_id TEXT,
   jump_chain_id TEXT,
+  hop_targets_json TEXT,
   direct INTEGER,
   enabled INTEGER NOT NULL DEFAULT 1,
   created_at INTEGER NOT NULL,

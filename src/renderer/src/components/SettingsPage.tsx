@@ -1,5 +1,5 @@
-import { translate } from '@shared/i18n'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { normalizeLanguage, translate } from '@shared/i18n'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import type {
   AccentColor,
   AppLanguage,
@@ -55,6 +55,7 @@ import {
   ExternalLink,
   Globe2,
   KeyRound,
+  Languages,
   Loader2,
   RotateCcw,
   RotateCw,
@@ -79,6 +80,8 @@ import {
   SunIcon
 } from './Icons'
 import { Select, type SelectOption } from './Select'
+import { Button, IconButton } from './Button'
+import { SectionHeader, SettingChoices, SettingGroup, SettingNotice, SettingRow, ToggleSwitch } from './SettingsControls'
 import { ExtensionsSettings } from './ExtensionsSettings'
 import { UpdateControl } from './UpdateControl'
 import {
@@ -98,6 +101,7 @@ export interface SettingsJumpTarget {
 interface SettingsSidebarProps {
   integratedTitleBar: boolean
   activeSection: SettingsSection
+  onSave: SettingsContentProps['onSave']
   onSelectSection: (section: SettingsSection) => void
   onJumpToSetting: (section: SettingsSection, name: string) => void
   onClose: () => void
@@ -118,6 +122,7 @@ interface SettingsContentProps {
   onUpdateSkill: (input: SkillUpdateInput) => Promise<SkillMutationResult>
   onReadSkill: (path: string) => Promise<SkillEditResult>
   onTestMcpServer: (config: McpServerConfig) => Promise<McpServerConnectionTestResult>
+  onGetMcpServerTools: (serverId: string) => Promise<McpServerConnectionTestResult>
   onGetMcpGatewayStatus: () => Promise<McpGatewayStatus>
   onPickDirectory: () => Promise<string | null>
   browserHistoryCount: number
@@ -232,7 +237,11 @@ function createNavGroups(): Array<{ label: string; items: NavItem[] }> {
         id: 'general',
         label: translate("常规"),
         icon: SettingsGearIcon,
-        keywords: translate("常规 通用 语言 界面语言 归档 自动归档 不活跃 会话 language archive general"),
+        keywords: [
+          translate("常规 通用 语言 界面语言 归档 自动归档 不活跃 会话 language archive general"),
+          '界面语言',
+          ...LANGUAGE_OPTIONS.map((option) => option.label)
+        ].join(' '),
         settingNames: ['界面语言', '自动归档']
       },
       {
@@ -324,17 +333,45 @@ function createSendShortcutChoices(): Array<{
 
 function createAutoArchiveOptions(): SelectOption[] {
   return [
-    { value: '0', label: translate("关闭") },
+    { value: '0', label: translate("已停用") },
     { value: '30', label: translate("30 天未活动") },
     { value: '60', label: translate("60 天未活动") },
     { value: '90', label: translate("90 天未活动") }
   ]
 }
 
-const LANGUAGE_OPTIONS: SelectOption[] = [
+const LANGUAGE_OPTIONS = [
   { value: 'zh-CN', label: '简体中文' },
   { value: 'en-US', label: 'English' }
-]
+] satisfies { value: AppLanguage; label: string }[]
+
+function LanguageSelect({
+  language,
+  onSave,
+  sidebar = false
+}: {
+  language: AppLanguage
+  onSave: SettingsContentProps['onSave']
+  sidebar?: boolean
+}) {
+  return (
+    <Select
+      id={sidebar ? 'settings-sidebar-language' : 'settings-language'}
+      ariaLabel={sidebar ? translate("切换语言") : translate("界面语言")}
+      value={language}
+      options={LANGUAGE_OPTIONS}
+      onChange={(value) => {
+        const next = normalizeLanguage(value)
+        if (next !== language) void onSave({ language: next })
+      }}
+      size="sm"
+      variant="elevated"
+      pill={!sidebar}
+      minMenuWidth={156}
+      className={sidebar ? 'min-w-0 flex-1' : 'min-w-[140px]'}
+    />
+  )
+}
 
 const APPROVAL_POLICY_ICON_STYLES: Record<ApprovalPolicy, string> = {
   'confirm-all': 'bg-[var(--bg-subtle)] text-[var(--ink-secondary)]',
@@ -405,52 +442,6 @@ function normalizeEndpoint(value?: string): string {
   }
 }
 
-export function SectionHeader({ title, description }: { title: string; description?: string }) {
-  return (
-    <div className="mb-7">
-      <h1 className="text-[18.5px] font-semibold text-[var(--ink-primary)]">{title}</h1>
-      {description ? (
-        <p className="mt-1.5 text-[13px] leading-relaxed text-[var(--ink-secondary)]">
-          {description}
-        </p>
-      ) : null}
-    </div>
-  )
-}
-
-export function ToggleSwitch({
-  checked,
-  onChange,
-  label,
-  disabled = false
-}: {
-  checked: boolean
-  onChange: (next: boolean) => void
-  label: string
-  disabled?: boolean
-}) {
-  return (
-    <button
-      type="button"
-      role="switch"
-      aria-checked={checked}
-      aria-label={label}
-      disabled={disabled}
-      onClick={() => onChange(!checked)}
-      className={`relative inline-flex h-6 w-10 shrink-0 items-center rounded-full border transition-colors disabled:cursor-wait disabled:opacity-50 ${
-        checked
-          ? 'border-[var(--accent)] bg-[var(--accent)]'
-          : 'border-[var(--border-control)] bg-[var(--border-control)]'
-      }`}
-    >
-      <span
-        className="block h-[18px] w-[18px] rounded-full bg-white shadow-sm transition-transform"
-        style={{ transform: checked ? 'translateX(19px)' : 'translateX(3px)' }}
-      />
-    </button>
-  )
-}
-
 function ColorDot({ color }: { color: string }) {
   return (
     <span
@@ -504,75 +495,6 @@ function ColorModePreview({ mode }: { mode: ThemeMode }) {
   )
 }
 
-export function SettingGroup({
-  label,
-  action,
-  className = '',
-  children
-}: {
-  label: string
-  action?: ReactNode
-  className?: string
-  children: ReactNode
-}) {
-  return (
-    <section className={className}>
-      <div className="mb-3 flex items-center justify-between gap-3">
-        <div className="text-[13px] font-medium text-[var(--ink-secondary)]">{label}</div>
-        {action}
-      </div>
-      <div className="border-t border-[var(--border-hairline)]">{children}</div>
-    </section>
-  )
-}
-
-export function SettingRow({
-  title,
-  searchName,
-  description,
-  htmlFor,
-  children
-}: {
-  title: ReactNode
-  searchName?: string
-  description?: ReactNode
-  htmlFor?: string
-  children: ReactNode
-}) {
-  const resolvedSearchName = searchName ?? (typeof title === 'string' ? title : undefined)
-  return (
-    <div
-      data-setting-name={resolvedSearchName}
-      className="flex flex-col gap-3 border-b border-[var(--border-hairline)] py-4 sm:flex-row sm:items-center sm:justify-between sm:gap-8"
-    >
-      <div className="min-w-0 max-w-[360px]">
-        {htmlFor ? (
-          <label
-            htmlFor={htmlFor}
-            className="block text-[13.5px] font-medium text-[var(--ink-primary)]"
-          >
-            <span data-setting-title className="inline-block">
-              {title}
-            </span>
-          </label>
-        ) : (
-          <div className="text-[13.5px] font-medium text-[var(--ink-primary)]">
-            <span data-setting-title className="inline-block">
-              {title}
-            </span>
-          </div>
-        )}
-        {description ? (
-          <div className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-            {description}
-          </div>
-        ) : null}
-      </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-2 sm:justify-end">{children}</div>
-    </div>
-  )
-}
-
 function ColorPill({
   value,
   displayColor,
@@ -590,13 +512,13 @@ function ColorPill({
   return (
     <label
       title={translate("选择{0}", { 0: ariaLabel })}
-      className="relative inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-2 pr-3 text-[12.5px] text-[var(--ink-primary)] transition-colors hover:border-[var(--border-control)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20"
+      className="relative inline-flex h-8 cursor-pointer items-center gap-2 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-2 pr-3 text-[var(--ink-primary)] transition-colors hover:border-[var(--border-control)] focus-within:ring-2 focus-within:ring-[var(--accent)]/20"
     >
       <span
         className="h-4 w-4 shrink-0 rounded-full border border-black/10 shadow-sm"
         style={{ backgroundColor: value ?? displayColor }}
       />
-      <span className="font-mono text-[11.5px] uppercase tracking-tight">
+      <span className="font-mono ui-field-value uppercase tracking-tight">
         {value ? value.toUpperCase() : translate("自动")}
       </span>
       <input
@@ -613,6 +535,7 @@ function ColorPill({
 export function SettingsSidebar({
   integratedTitleBar,
   activeSection,
+  onSave,
   onSelectSection,
   onJumpToSetting,
   onClose
@@ -659,14 +582,14 @@ export function SettingsSidebar({
       }`}
     >
       <div className="flex h-12 shrink-0 items-center px-2">
-        <button
-          type="button"
+        <Button
+          compact
+          variant="ghost"
           onClick={onClose}
-          className="inline-flex h-8 items-center gap-1.5 rounded-lg px-2 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
         >
           <ChevronLeftIcon size={14} />
           <span>{translate("返回应用")}</span>
-        </button>
+        </Button>
       </div>
 
       <div className="px-3 pb-2">
@@ -681,7 +604,7 @@ export function SettingsSidebar({
             onChange={(event) => setQuery(event.target.value)}
             placeholder={translate("搜索设置")}
             aria-label={translate("搜索设置")}
-            className="h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-2.5 text-[13px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
+            className="h-9 w-full rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-2.5 ui-field-value text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
           />
         </div>
       </div>
@@ -691,11 +614,11 @@ export function SettingsSidebar({
         className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 pb-3"
       >
         {filteredGroups.length === 0 ? (
-          <p className="px-2.5 py-4 text-[13px] text-[var(--ink-secondary)]">{translate("未找到相关设置")}</p>
+          <p className="px-2.5 py-4 ui-help-text text-[var(--ink-secondary)]">{translate("未找到相关设置")}</p>
         ) : (
           filteredGroups.map((group) => (
             <div key={group.label} className="pt-3 first:pt-1">
-              <div className="px-2.5 pb-1 text-[12px] font-medium text-[var(--ink-secondary)]">
+              <div className="px-2.5 pb-1 ui-section-title text-[var(--ink-secondary)]">
                 {group.label}
               </div>
               <div className="flex flex-col gap-0.5">
@@ -708,14 +631,14 @@ export function SettingsSidebar({
                         type="button"
                         onClick={() => onSelectSection(item.id)}
                         aria-current={selected ? 'page' : undefined}
-                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left text-[13.5px] transition-colors ${
+                        className={`flex w-full items-center gap-2.5 rounded-lg px-2.5 py-1.5 text-left ui-item-title transition-colors ${
                           selected
                             ? 'bg-[var(--sidebar-selected-bg)] font-medium text-[var(--ink-primary)] ring-1 ring-inset ring-[var(--sidebar-selected-ring)]'
                             : 'text-[var(--ink-secondary)] hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)] hover:ring-1 hover:ring-inset hover:ring-[var(--sidebar-hover-ring)]'
                         }`}
                       >
                         <ItemIcon size={14} className="shrink-0" />
-                        <span className="truncate">{item.label}</span>
+                        <span className="truncate" title={item.label}>{item.label}</span>
                       </button>
                       {item.matchedSettingNames.length > 0 && (
                         <div className="ml-[17px] mt-0.5 flex flex-col gap-0.5 border-l border-[var(--border-hairline)] pl-2.5">
@@ -725,7 +648,7 @@ export function SettingsSidebar({
                               type="button"
                               title={t(settingName)}
                               onClick={() => onJumpToSetting(item.id, settingName)}
-                              className="w-full rounded-lg px-2 py-1 text-left text-[12.5px] leading-5 text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
+                              className="w-full rounded-lg px-2 py-1 text-left ui-item-title text-[var(--ink-secondary)] transition-colors hover:bg-[var(--sidebar-hover-bg)] hover:text-[var(--ink-primary)]"
                             >
                               <span className="block truncate">{t(settingName)}</span>
                             </button>
@@ -740,6 +663,10 @@ export function SettingsSidebar({
           ))
         )}
       </nav>
+      <div className="flex shrink-0 items-center gap-2.5 border-t border-[var(--border-panel)] px-3 py-2">
+        <Languages size={16} aria-hidden="true" className="shrink-0 text-[var(--ink-secondary)]" />
+        <LanguageSelect language={language} onSave={onSave} sidebar />
+      </div>
     </aside>
   )
 }
@@ -759,6 +686,7 @@ export function SettingsContent({
   onUpdateSkill,
   onReadSkill,
   onTestMcpServer,
+  onGetMcpServerTools,
   onGetMcpGatewayStatus,
   onPickDirectory,
   browserHistoryCount,
@@ -846,10 +774,13 @@ export function SettingsContent({
     if (!pendingJump || activeSection !== pendingJump.section) return
 
     const frame = window.requestAnimationFrame(() => {
+      // The sidebar passes stable source keys. A row may derive its name from the translated label.
+      const localizedName = translate(pendingJump.name)
       const target = mainRef.current
         ? Array.from(
             mainRef.current.querySelectorAll<HTMLElement>('[data-setting-name]')
-          ).find((element) => element.dataset.settingName === pendingJump.name)
+          ).find((element) => element.dataset.settingName === pendingJump.name ||
+            element.dataset.settingName === localizedName)
         : undefined
 
       target?.scrollIntoView({
@@ -1223,7 +1154,7 @@ export function SettingsContent({
     value: preset.value,
     label: preset.label,
     triggerIcon: (
-      <span className="text-[11px] font-semibold tracking-tight text-[var(--ink-secondary)]">
+      <span className="ui-metadata tracking-tight text-[var(--ink-secondary)]">
         Aa
       </span>
     )
@@ -1233,7 +1164,7 @@ export function SettingsContent({
     value: choice.value,
     label: choice.label,
     triggerIcon: (
-      <span className="text-[11px] font-semibold tracking-tight text-[var(--ink-secondary)]">
+      <span className="ui-metadata tracking-tight text-[var(--ink-secondary)]">
         Aa
       </span>
     )
@@ -1274,13 +1205,15 @@ export function SettingsContent({
       <SettingGroup
         label={translate("视觉风格")}
         action={
-          <button
-            type="button"
+          <Button
+            compact
+            variant="ghost"
             onClick={handleResetAppearance}
             disabled={!hasCustomAppearance}
-            className="inline-flex h-7 items-center gap-1.5 rounded-lg px-2 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
           >
-            <RotateCcw size={12} />{translate("恢复默认")}</button>
+            <RotateCcw size={12} />
+            {translate("恢复默认")}
+          </Button>
         }
       >
         <SettingRow
@@ -1379,27 +1312,12 @@ export function SettingsContent({
           title={translate("界面字号")}
           description={translate("原来的紧凑规格已设为标准，可按需放大或缩小。")}
         >
-          <div className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1">
-            {fontSizeChoices.map((choice) => {
-              const selected = settings.fontSize === choice.value
-              return (
-                <button
-                  key={choice.value}
-                  type="button"
-                  aria-pressed={selected}
-                  title={choice.description}
-                  onClick={() => void onSave({ fontSize: choice.value })}
-                  className={`h-6 min-w-[48px] rounded-full px-3 text-[12px] font-medium transition-colors ${
-                    selected
-                      ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
-                      : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
-                  }`}
-                >
-                  {choice.label}
-                </button>
-              )
-            })}
-          </div>
+          <SettingChoices
+            label={translate("界面字号")}
+            options={fontSizeChoices}
+            value={settings.fontSize}
+            onChange={(choice) => void onSave({ fontSize: choice.value })}
+          />
         </SettingRow>
 
         <SettingRow
@@ -1435,27 +1353,12 @@ export function SettingsContent({
           title={translate("发送方式")}
           description={translate("选择发送快捷键；另一组组合键用于换行。")}
         >
-          <div className="inline-flex items-center rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-1">
-            {sendShortcutChoices.map((choice) => {
-              const selected = settings.sendShortcut === choice.value
-              return (
-                <button
-                  key={choice.value}
-                  type="button"
-                  aria-pressed={selected}
-                  title={choice.description}
-                  onClick={() => void onSave({ sendShortcut: choice.value })}
-                  className={`h-6 rounded-full px-3 text-[12px] font-medium transition-colors ${
-                    selected
-                      ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
-                      : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
-                  }`}
-                >
-                  {choice.label}
-                </button>
-              )
-            })}
-          </div>
+          <SettingChoices
+            label={translate("发送方式")}
+            options={sendShortcutChoices}
+            value={settings.sendShortcut}
+            onChange={(choice) => void onSave({ sendShortcut: choice.value })}
+          />
         </SettingRow>
       </SettingGroup>
 
@@ -1488,21 +1391,12 @@ export function SettingsContent({
     <>
       <SectionHeader title={translate("常规")} description={translate("管理界面语言和本地会话的自动化行为。")} />
       <SettingGroup label={translate("界面")}>
-        <SettingRow title={translate("界面语言")} description={translate("切换应用界面和菜单的显示语言。")}>
-          <Select
-            id="settings-language"
-            ariaLabel={translate("界面语言")}
-            value={settings.language}
-            options={LANGUAGE_OPTIONS}
-            onChange={(value) =>
-              void onSave({ language: value as AppLanguage })
-            }
-            size="sm"
-            variant="elevated"
-            pill
-            minMenuWidth={156}
-            className="min-w-[140px]"
-          />
+        <SettingRow
+          title={translate("界面语言")}
+          searchName="界面语言"
+          description={translate("切换应用界面和菜单的显示语言。")}
+        >
+          <LanguageSelect language={settings.language} onSave={onSave} />
         </SettingRow>
       </SettingGroup>
       <SettingGroup label={translate("会话")}>
@@ -1574,7 +1468,7 @@ export function SettingsContent({
       <section>
         <div
           data-setting-name="默认策略"
-          className="mb-3 text-[13px] font-medium text-[var(--ink-secondary)]"
+          className="mb-3 ui-section-title text-[var(--ink-secondary)]"
         >
           <span data-setting-title className="inline-block">{translate("默认策略")}</span>
         </div>
@@ -1606,11 +1500,11 @@ export function SettingsContent({
                 <div className="min-w-0">
                   <div
                     data-setting-title
-                    className="inline-block text-[13.5px] font-medium text-[var(--ink-primary)]"
+                    className="inline-block ui-item-title text-[var(--ink-primary)]"
                   >
                     {translate(option.label)}
                   </div>
-                  <div className="mt-1 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
+                  <div className="mt-1 ui-help-text text-[var(--ink-secondary)]">
                     {translate(option.hint)}
                   </div>
                 </div>
@@ -1632,7 +1526,7 @@ export function SettingsContent({
       {settings.defaultApprovalPolicy === 'full-auto' && (
         <div
           role="note"
-          className="mt-4 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 text-[12px] leading-relaxed"
+          className="mt-4 flex items-start gap-2.5 rounded-xl border px-3.5 py-3 ui-feedback"
           style={{
             borderColor: 'var(--status-warn-dot)',
             backgroundColor: 'var(--status-warn-bg)',
@@ -1647,31 +1541,33 @@ export function SettingsContent({
         <div className="mb-3 flex items-center justify-between gap-3">
           <div
             data-setting-title
-            className="inline-block text-[13px] font-medium text-[var(--ink-secondary)]"
+            className="inline-block ui-section-title text-[var(--ink-secondary)]"
           >{translate("命令黑名单")}</div>
-          <button
-            type="button"
+          <Button
+            compact
+            variant="ghost"
             onClick={() => {
               setCommandBlacklistError(null)
               void onSave({ commandBlacklist: [...DEFAULT_COMMAND_BLACKLIST] })
             }}
-            className="rounded-lg px-2 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-          >{translate("恢复默认")}</button>
+          >
+            {translate("恢复默认")}
+          </Button>
         </div>
         <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-4">
-          <p className="text-[12px] leading-relaxed text-[var(--ink-secondary)]">{translate("命中命令关键词时，无论当前审批策略为何（包括宽松模式），Agent 都必须先获得人工审批。")}</p>
+          <p className="ui-help-text text-[var(--ink-secondary)]">{translate("命中命令关键词时，无论当前审批策略为何（包括宽松模式），Agent 都必须先获得人工审批。")}</p>
 
           <div
             className="mt-3 flex flex-wrap gap-1.5"
             aria-label={translate("已配置的命令黑名单")}
           >
             {configuredCommandBlacklist.length === 0 ? (
-              <span className="text-[12px] text-[var(--ink-secondary)]">{translate("当前未配置黑名单命令")}</span>
+              <span className="ui-help-text text-[var(--ink-secondary)]">{translate("当前未配置黑名单命令")}</span>
             ) : (
               configuredCommandBlacklist.map((entry) => (
                 <span
                   key={entry.toLowerCase()}
-                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] py-1 pl-2 pr-1 font-mono text-[12px] text-[var(--ink-primary)]"
+                  className="inline-flex max-w-full [overflow-wrap:anywhere] items-center gap-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-subtle)] py-1 pl-2 pr-1 font-mono ui-metadata text-[var(--ink-primary)]"
                 >
                   <span>{entry}</span>
                   <button
@@ -1703,20 +1599,22 @@ export function SettingsContent({
               maxLength={MAX_COMMAND_BLACKLIST_ENTRY_LENGTH}
               placeholder={translate("输入命令关键词，如 rm、shutdown、git reset --hard")}
               aria-label={translate("添加黑名单命令")}
-              className="h-9 min-w-[220px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono text-[12.5px] text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
+              className="h-9 min-w-0 basis-[220px] flex-1 rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 font-mono ui-field-value text-[var(--ink-primary)] focus:border-[var(--accent)] focus:outline-none"
             />
-            <button
-              type="button"
+            <Button
+              compact
+              variant="primary"
               disabled={!commandBlacklistInput.trim()}
               onClick={addCommandBlacklist}
-              className="inline-flex h-9 items-center rounded-lg bg-[var(--btn-solid-bg)] px-3 text-[12.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-40"
-            >{translate("添加")}</button>
+            >
+              {translate("添加")}
+            </Button>
           </div>
 
           {commandBlacklistError && (
             <p
               role="alert"
-              className="mt-2 text-[12px] text-[var(--status-err-ink)]"
+              className="mt-2 ui-feedback text-[var(--status-err-ink)]"
             >
               {commandBlacklistError}
             </p>
@@ -1791,7 +1689,7 @@ export function SettingsContent({
             title={translate("接口地址")}
             description={baseUrlDescription}
           >
-            <div className={`relative w-full sm:w-[300px] ${urlShaking ? 'field-shake' : ''}`}>
+            <div className={`relative w-full @[540px]:w-[300px] ${urlShaking ? 'field-shake' : ''}`}>
               <Globe2
                 size={13}
                 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
@@ -1816,7 +1714,7 @@ export function SettingsContent({
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') event.currentTarget.blur()
                 }}
-                className={`placeholder-ui h-8 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-8 pr-3 font-mono text-[12.5px] text-[var(--ink-primary)] transition-colors placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none ${
+                className={`placeholder-ui h-8 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-8 pr-3 font-mono ui-field-value text-[var(--ink-primary)] transition-colors placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none ${
                   errors.apiBaseURL ? 'field-invalid' : ''
                 }`}
               />
@@ -1840,7 +1738,7 @@ export function SettingsContent({
             }
             description={tokenDescription}
           >
-            <div className="relative w-full sm:w-[300px]">
+            <div className="relative w-full @[540px]:w-[300px]">
               <KeyRound
                 size={13}
                 className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
@@ -1866,10 +1764,9 @@ export function SettingsContent({
                 onKeyDown={(event) => {
                   if (event.key === 'Enter') event.currentTarget.blur()
                 }}
-                className="placeholder-ui h-8 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-8 pr-9 font-mono text-[12.5px] text-[var(--ink-primary)] transition-colors placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
+                className="placeholder-ui h-8 w-full rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] pl-8 pr-9 font-mono ui-field-value text-[var(--ink-primary)] transition-colors placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none"
               />
-              <button
-                type="button"
+              <IconButton
                 onMouseDown={(event) => event.preventDefault()}
                 onClick={() => void handleToggleApiKeyVisibility()}
                 disabled={apiKeyRevealLoading}
@@ -1887,7 +1784,7 @@ export function SettingsContent({
                       ? translate("隐藏 API Key")
                       : translate("显示 API Key")
                 }
-                className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-full text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-50"
+                className="absolute right-1 top-1/2 -translate-y-1/2"
               >
                 {apiKeyRevealLoading ? (
                   <Loader2 size={13} className="animate-spin" />
@@ -1896,39 +1793,19 @@ export function SettingsContent({
                 ) : (
                   <Eye size={13} />
                 )}
-              </button>
+              </IconButton>
             </div>
           </SettingRow>
         </SettingGroup>
 
         {(saveError || scanError || scanCatalogError) && (
           <div className="mt-3 flex flex-col gap-2">
-            {saveError && (
-              <p
-                role="alert"
-                className="flex items-start gap-2 rounded-xl border border-[var(--field-err-border)] bg-[var(--status-err-bg)] px-3 py-2.5 text-[12px] text-[var(--status-err-ink)]"
-              >
-                <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span className="min-w-0 break-words">{saveError}</span>
-              </p>
-            )}
-            {scanError && (
-              <p
-                role="alert"
-                className="flex items-start gap-2 rounded-xl border border-[var(--field-err-border)] bg-[var(--status-err-bg)] px-3 py-2.5 text-[12px] text-[var(--status-err-ink)]"
-              >
-                <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span className="min-w-0 break-words">{scanError}</span>
-              </p>
-            )}
+            {saveError && <SettingNotice>{saveError}</SettingNotice>}
+            {scanError && <SettingNotice>{scanError}</SettingNotice>}
             {scanCatalogError && (
-              <p
-                role="status"
-                className="flex items-start gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--status-warn-bg)] px-3 py-2.5 text-[12px] text-[var(--status-warn-ink)]"
-              >
-                <AlertCircle size={14} className="mt-0.5 shrink-0" />
-                <span className="min-w-0 break-words">{translate("models.dev 兜底未完成：")}{scanCatalogError}{translate("，部分模型的上下文窗口或思维强度仍为未检测。")}</span>
-              </p>
+              <SettingNotice warning>
+                {translate("models.dev 兜底未完成：")}{scanCatalogError}{translate("，部分模型的上下文窗口或思维强度仍为未检测。")}
+              </SettingNotice>
             )}
           </div>
         )}
@@ -1983,7 +1860,7 @@ export function SettingsContent({
           </SettingRow>
 
           <SettingRow title={translate("上下文窗口")} description={contextDescription}>
-            <div className="inline-flex h-8 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 text-[12.5px] text-[var(--ink-primary)]">
+            <div className="inline-flex h-8 max-w-full items-center gap-1.5 whitespace-nowrap rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 ui-field-value text-[var(--ink-primary)]">
               <span className="text-[var(--ink-secondary)]">{translate("自动")}</span>
               <span className="text-[var(--ink-secondary)]">·</span>
               <span className="font-medium">{formatContextWindow(activeContextWindow)}</span>
@@ -1997,7 +1874,7 @@ export function SettingsContent({
         {(busyLabel || savedFlash || connectionReady) && (
           <div
             aria-live="polite"
-            className="mt-3 flex min-w-0 flex-wrap items-center gap-2 text-[12px] text-[var(--ink-secondary)]"
+            className="mt-3 flex min-w-0 flex-wrap items-center gap-2 ui-status-label text-[var(--ink-secondary)]"
           >
             {busyLabel ? (
               <>
@@ -2016,15 +1893,18 @@ export function SettingsContent({
               </>
             ) : null}
             {connectionReady && (
-              <button
-                type="button"
+              <Button
+                compact
+                variant="outline"
                 onClick={() => {
                   void handleRescanModels()
                 }}
                 disabled={modelBusy}
-                className="ml-auto inline-flex items-center gap-1 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 text-[12px] text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-not-allowed disabled:opacity-50"
+                className="ml-auto"
               >
-                <RotateCw size={12} className={modelBusy ? 'animate-spin' : undefined} />{translate("重新扫描")}</button>
+                <RotateCw size={12} className={modelBusy ? 'animate-spin' : undefined} />
+                {translate("重新扫描")}
+              </Button>
             )}
           </div>
         )}
@@ -2037,12 +1917,12 @@ export function SettingsContent({
       <SectionHeader title={translate("关于")} />
       <SettingGroup label={translate("应用信息")}>
         <SettingRow title={translate("版本")}>
-          <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-secondary)]">
+          <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 font-mono ui-metadata text-[var(--ink-secondary)]">
             {appVersion}
           </span>
         </SettingRow>
         <SettingRow title={translate("构建时间")}>
-          <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 font-mono text-[12px] text-[var(--ink-secondary)]">
+          <span className="rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-2.5 py-1 font-mono ui-metadata text-[var(--ink-secondary)]">
             {buildTime}
           </span>
         </SettingRow>
@@ -2052,7 +1932,7 @@ export function SettingsContent({
             target="_blank"
             rel="noreferrer"
             title="https://github.com/EstamelGG/GGTerm2.0"
-            className="inline-flex min-w-0 max-w-[320px] items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 text-[12px] font-medium text-[var(--accent-link)] transition-colors hover:border-[var(--border-control)] hover:bg-[var(--bg-hover)]"
+            className="inline-flex min-w-0 max-w-[320px] items-center gap-1.5 rounded-full border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-1.5 ui-action-label text-[var(--accent-link)] transition-colors hover:border-[var(--border-control)] hover:bg-[var(--bg-hover)]"
           >
             <span className="truncate">https://github.com/EstamelGG/GGTerm2.0</span>
             <ExternalLink size={12} className="shrink-0" />
@@ -2068,8 +1948,8 @@ export function SettingsContent({
   return (
     <div className="flex h-full min-h-0 w-full flex-col bg-[var(--bg-canvas)] text-[var(--ink-primary)]">
       {integratedTitleBar && <div className="app-drag-region h-10 shrink-0" />}
-      <main ref={mainRef} className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-        <div className="mx-auto w-full max-w-[780px] px-5 py-8 sm:px-8 sm:py-9">
+      <main ref={mainRef} className="@container min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        <div className="@container mx-auto w-full max-w-[780px] px-5 py-8 @[640px]:px-8 @[640px]:py-9">
           {activeSection === 'appearance' && renderAppearance()}
           {activeSection === 'editor' && renderEditor()}
           {activeSection === 'approval' && renderApproval()}
@@ -2083,6 +1963,7 @@ export function SettingsContent({
               onUpdateSkill={onUpdateSkill}
               onReadSkill={onReadSkill}
               onTestMcpServer={onTestMcpServer}
+              onGetMcpServerTools={onGetMcpServerTools}
               onGetMcpGatewayStatus={onGetMcpGatewayStatus}
               onPickDirectory={onPickDirectory}
             />

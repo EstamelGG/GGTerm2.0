@@ -7,8 +7,14 @@ import type {
 } from '@shared/ipc'
 import { hasExplicitPathRoot } from '@shared/local-path'
 
-const MAX_DIRECTORY_ENTRIES = 500
-const MAX_EDITABLE_FILE_BYTES = 4 * 1024 * 1024
+import {
+  MAX_DIRECTORY_ENTRIES,
+  MAX_EDITABLE_FILE_BYTES,
+  decodeTextBytes,
+  encodeTextBytes,
+  type LocalTextFormat
+} from '@shared/local-file-format'
+
 function previewWriteError(): string {
   return translate("浏览器预览保存失败，请允许编辑该目录或在桌面端保存")
 }
@@ -144,36 +150,6 @@ function describeFileError(error: unknown): string {
   }
 }
 
-function decodeTextBuffer(buffer: ArrayBuffer): { content: string; binary: boolean } {
-  const bytes = new Uint8Array(buffer)
-  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
-    return { content: new TextDecoder('utf-16le').decode(bytes.subarray(2)), binary: false }
-  }
-  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
-    const payload = bytes.subarray(2)
-    const swapped = new Uint8Array(payload.length - (payload.length % 2))
-    for (let i = 0; i + 1 < payload.length; i += 2) {
-      swapped[i] = payload[i + 1]!
-      swapped[i + 1] = payload[i]!
-    }
-    return { content: new TextDecoder('utf-16le').decode(swapped), binary: false }
-  }
-
-  const payload =
-    bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf
-      ? bytes.subarray(3)
-      : bytes
-  const sniffLength = Math.min(payload.length, 8192)
-  for (let i = 0; i < sniffLength; i += 1) {
-    if (payload[i] === 0) return { content: '', binary: true }
-  }
-  try {
-    return { content: new TextDecoder('utf-8', { fatal: true }).decode(payload), binary: false }
-  } catch {
-    return { content: '', binary: true }
-  }
-}
-
 export async function registerPickedDirectory(handle: BrowserDirectoryHandle): Promise<string> {
   for (const root of pickedRoots.values()) {
     if (root.handle === handle) return root.rootPath
@@ -274,7 +250,7 @@ export async function readPickedLocalFile(
     }
 
     const buffer = await file.arrayBuffer()
-    const { content, binary } = decodeTextBuffer(buffer)
+    const { content, binary, textFormat } = decodeTextBytes(new Uint8Array(buffer))
     if (binary) {
       return {
         ok: true,
@@ -288,6 +264,7 @@ export async function readPickedLocalFile(
       ok: true,
       path: target.path,
       kind: 'text',
+      textFormat,
       content,
       size: buffer.byteLength,
       modifiedAt: file.lastModified
@@ -300,7 +277,8 @@ export async function readPickedLocalFile(
 export async function writePickedLocalFile(
   rawPath: string,
   content: string,
-  baseDir?: string
+  baseDir?: string,
+  textFormat?: LocalTextFormat
 ): Promise<WriteLocalFileResult | null> {
   const target = resolvePickedTarget(rawPath, baseDir)
   if (!target) return null
@@ -321,8 +299,16 @@ export async function writePickedLocalFile(
         error: translate("当前浏览器不支持保存本地文件，请在桌面端编辑")
       }
     }
+    if (textFormat === undefined) {
+      const original = await readPickedLocalFile(rawPath, baseDir)
+      if (!original?.textFormat) {
+        return { ok: false, path: target.path, error: translate("写入内容格式无效") }
+      }
+      textFormat = original.textFormat
+    }
+    const bytes = encodeTextBytes(content, textFormat)
     const writable = await fileHandle.createWritable()
-    await writable.write(content)
+    await writable.write(bytes)
     await writable.close()
     const file = await fileHandle.getFile()
     return {

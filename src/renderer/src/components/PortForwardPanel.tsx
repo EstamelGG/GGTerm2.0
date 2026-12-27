@@ -332,8 +332,8 @@ export function PortForwardPanel({
   const shownError = actionError ?? externalError
 
   return (
-    <div className="mx-auto w-full max-w-[680px] p-2.5">
-      <div className="flex items-center justify-between gap-2 px-1 text-[11.5px] text-[var(--ink-secondary)]">
+    <div className="@container mx-auto w-full max-w-[680px] p-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-2 px-1 ui-metadata text-[var(--ink-secondary)]">
         <span className="inline-flex min-w-0 items-center gap-1.5">
           <span
             aria-hidden="true"
@@ -347,7 +347,7 @@ export function PortForwardPanel({
           <span className="font-mono tabular-nums">{forwards.length}</span>
           {loading && <ActivityRingIcon size={10} className="shrink-0" />}
         </span>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex min-w-0 flex-wrap items-center gap-1">
           <button
             type="button"
             onClick={() => {
@@ -360,7 +360,7 @@ export function PortForwardPanel({
                 ? translate("请先添加主机资产")
                 : translate("添加转发规则")
             }
-            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 text-[11.5px] font-medium text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-45"
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-1.5 py-0.5 ui-action-label text-[var(--ink-secondary)] transition-colors hover:border-[var(--border-control)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-45"
           >
             <PlusIcon size={11} />
             <span>{translate("新增转发")}</span>
@@ -370,7 +370,7 @@ export function PortForwardPanel({
             onClick={() => void handleCloseAll()}
             disabled={runningForwards.length === 0 || busyClosing}
             title={translate("停用全部运行中的端口转发")}
-            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
+            className="inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 ui-action-label text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:cursor-default disabled:opacity-40 disabled:hover:bg-transparent"
           >
             {closingAll && <ActivityRingIcon size={10} />}
             <span>{translate("全部关闭")}</span>
@@ -381,7 +381,7 @@ export function PortForwardPanel({
             disabled={selectedForwards.length === 0 || busyClosing}
             aria-label={translate("删除所选端口转发")}
             title={translate("删除所选端口转发")}
-            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] transition-colors disabled:cursor-default disabled:opacity-40 ${
+            className={`inline-flex items-center gap-1 rounded-md px-1.5 py-0.5 ui-action-label transition-colors disabled:cursor-default disabled:opacity-40 ${
               selectedForwards.length > 0
                 ? 'text-[var(--status-err-ink)] hover:bg-[var(--status-err-bg)]'
                 : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]'
@@ -392,17 +392,20 @@ export function PortForwardPanel({
             ) : (
               <TrashIcon size={11} />
             )}
-            <span>
+            <span className="hidden @[300px]:inline">
               {selectedForwards.length > 0
                 ? translate("删除 ({0})", { 0: selectedForwards.length })
                 : translate("删除")}
             </span>
+            {selectedForwards.length > 0 && (
+              <span className="ui-count @[300px]:hidden">{selectedForwards.length}</span>
+            )}
           </button>
         </div>
       </div>
 
       {hosts.length === 0 && (
-        <div className="mt-2 rounded-xl border border-dashed border-[var(--border-hairline)] px-3 py-4 text-center text-[12px] text-[var(--ink-secondary)]">
+        <div className="mt-2 rounded-xl border border-dashed border-[var(--border-hairline)] px-3 py-4 text-center ui-help-text text-[var(--ink-secondary)]">
           {translate("还没有可用主机，请先在「主机资产」中添加主机。")}
         </div>
       )}
@@ -410,7 +413,7 @@ export function PortForwardPanel({
       {shownError && (
         <p
           role="alert"
-          className="mt-2 rounded-lg border border-[var(--field-err-border)] bg-[var(--field-err-bg)] px-2.5 py-2 text-[11.5px] leading-snug text-[var(--status-err-ink)]"
+          className="mt-2 rounded-lg border border-[var(--field-err-border)] bg-[var(--field-err-bg)] px-2.5 py-2 ui-feedback text-[var(--status-err-ink)]"
         >
           {shownError}
         </p>
@@ -418,12 +421,12 @@ export function PortForwardPanel({
 
       <section className="mt-2" aria-label={translate("转发规则")}>
         {loading && forwards.length === 0 ? (
-          <div className="flex items-center gap-2 rounded-xl border border-[var(--border-hairline)] px-3 py-3 text-[12px] text-[var(--ink-secondary)]">
+          <div className="flex items-center gap-2 rounded-xl border border-[var(--border-hairline)] px-3 py-3 ui-status-label text-[var(--ink-secondary)]">
             <ActivityRingIcon size={12} />
             <span>{translate("读取端口映射…")}</span>
           </div>
         ) : sortedForwards.length === 0 ? (
-          <div className="rounded-xl border border-dashed border-[var(--border-hairline)] px-3 py-5 text-center text-[12px] text-[var(--ink-secondary)]">
+          <div className="rounded-xl border border-dashed border-[var(--border-hairline)] px-3 py-5 text-center ui-help-text text-[var(--ink-secondary)]">
             {hosts.length === 0
               ? translate("添加主机后即可创建转发规则")
               : translate("暂无转发规则，点击右上角「新增转发」开始")}
@@ -440,7 +443,7 @@ export function PortForwardPanel({
               const active = forward.status === 'active'
               const starting = forward.status === 'starting'
               const failed = forward.status === 'error'
-              const rowError = forward.error ?? rowErrors[forward.id]
+              const rowError = rowErrors[forward.id] ?? forward.error
               const hasError = failed || Boolean(rowErrors[forward.id])
               const checked = active || starting
               const displayName = forward.name?.trim() || forward.hostAlias
@@ -534,7 +537,7 @@ export function PortForwardPanel({
                                 }
                                 void saveName(forward)
                               }}
-                              className="h-6 min-w-[90px] flex-1 rounded-md border border-[var(--accent)]/60 bg-[var(--bg-elevated)] px-1.5 text-[12px] text-[var(--ink-primary)] outline-none focus:ring-2 focus:ring-[var(--accent)]/15 disabled:opacity-60"
+                              className="h-6 min-w-[90px] flex-1 rounded-md border border-[var(--accent)]/60 bg-[var(--bg-elevated)] px-1.5 ui-field-value text-[var(--ink-primary)] outline-none focus:ring-2 focus:ring-[var(--accent)]/15 disabled:opacity-60"
                             />
                           ) : (
                             <button
@@ -544,7 +547,7 @@ export function PortForwardPanel({
                               title={translate("编辑转发规则名称")}
                               className="group inline-flex min-w-0 max-w-full items-center gap-1 rounded px-0.5 text-left disabled:cursor-default disabled:opacity-60"
                             >
-                              <span className="truncate text-[12.5px] font-medium text-[var(--ink-primary)]">
+                              <span className="truncate ui-item-title text-[var(--ink-primary)]">
                                 {displayName}
                               </span>
                               {savingName ? (
@@ -560,11 +563,11 @@ export function PortForwardPanel({
                               )}
                             </button>
                           )}
-                          <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-[10.5px] font-medium text-[var(--ink-secondary)]">
+                          <span className="max-w-full rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 text-center ui-metadata text-[var(--ink-secondary)]">
                             {describePortForwardDirection(forward.direction)}
                           </span>
                         </div>
-                        <div className="mt-1 flex flex-wrap items-center gap-1.5 text-[10.5px] text-[var(--ink-secondary)]">
+                        <div className="mt-1 flex flex-wrap items-center gap-1.5 ui-status-label text-[var(--ink-secondary)]">
                           <span>{statusLabel(hasError ? 'error' : forward.status)}</span>
                           {forward.name?.trim() && (
                             <>
@@ -572,9 +575,6 @@ export function PortForwardPanel({
                               <span className="truncate">{forward.hostAlias}</span>
                             </>
                           )}
-                        </div>
-                        <div className="mt-0.5 break-all font-mono text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                          {describePortForwardEndpoint(forward)}
                         </div>
                       </div>
                     </div>
@@ -601,6 +601,16 @@ export function PortForwardPanel({
                         )}
                       </button>
                       </div>
+                    </div>
+                    <div className="mt-1 @[300px]:pl-6">
+                      <div className="ui-code font-mono text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
+                        {describePortForwardEndpoint(forward)}
+                      </div>
+                      {rowError && (
+                        <div role="status" className="ui-feedback mt-1 text-[var(--status-err-ink)] [overflow-wrap:anywhere]">
+                          {rowError}
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>

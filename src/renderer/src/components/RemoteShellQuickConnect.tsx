@@ -1,7 +1,7 @@
 import { translate } from '@shared/i18n'
 import { useI18n } from '../i18n'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { buildFolderPath } from '@shared/host-utils'
+import { buildFolderIndex, buildFolderPath } from '@shared/host-utils'
 import type { HostFolder, HostRecord } from '@shared/types'
 import {
   CloseIcon,
@@ -38,15 +38,16 @@ export function RemoteShellQuickConnect({
     inputRef.current?.focus()
   }, [])
 
+  const { byId } = useMemo(() => buildFolderIndex(folders), [folders])
   const folderPathById = useMemo(
     () =>
       new Map(
         hosts.map((host) => [
           host.id,
-          buildFolderPath(folders, host.folderId, translate("未分组"))
+          buildFolderPath(byId, host.folderId)
         ])
       ),
-    [hosts, folders, language]
+    [hosts, byId, language]
   )
 
   const preferredOrder = useMemo(

@@ -1,8 +1,9 @@
 import { translate } from '@shared/i18n'
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
-import { Check, Eye, EyeOff, Lock, ShieldAlert } from 'lucide-react'
+import { useEffect, useRef, useState, type FormEvent } from 'react'
+import { ShieldAlert } from 'lucide-react'
 import { getBridge } from '../state/bridge'
-import { CloseIcon } from './Icons'
+import { Button } from './Button'
+import { AssetPasswordField, AssetTransferError, AssetTransferSuccess } from './HostAssetFields'
 import { Modal } from './Modal'
 
 interface HostAssetsExportDialogProps {
@@ -13,13 +14,17 @@ interface HostAssetsExportDialogProps {
   onClose: () => void
 }
 
-export function HostAssetsExportDialog({
-  open,
+export function HostAssetsExportDialog({ open, ...props }: HostAssetsExportDialogProps) {
+  // Each opening owns its password fields and any in-flight file picker.
+  return open ? <HostAssetsExportForm {...props} /> : null
+}
+
+function HostAssetsExportForm({
   hostCount,
   folderCount,
   projectCount,
   onClose
-}: HostAssetsExportDialogProps) {
+}: Omit<HostAssetsExportDialogProps, 'open'>) {
   const bridge = getBridge()
   const [password, setPassword] = useState('')
   const [confirmPassword, setConfirmPassword] = useState('')
@@ -33,22 +38,11 @@ export function HostAssetsExportDialog({
     projects?: number
   } | null>(null)
   const passwordRef = useRef<HTMLInputElement>(null)
-  const passwordId = useId()
-  const confirmId = useId()
+  const doneRef = useRef<HTMLButtonElement>(null)
 
   useEffect(() => {
-    if (!open) return
-    setPassword('')
-    setConfirmPassword('')
-    setShowPassword(false)
-    setExporting(false)
-    setError(null)
-    setResult(null)
-    const timer = window.setTimeout(() => {
-      if (document.hasFocus()) passwordRef.current?.focus()
-    }, 0)
-    return () => window.clearTimeout(timer)
-  }, [open])
+    if (result) doneRef.current?.focus()
+  }, [result])
 
   const handleSubmit = async (event: FormEvent) => {
     event.preventDefault()
@@ -88,161 +82,82 @@ export function HostAssetsExportDialog({
 
   return (
     <Modal
-      open={open}
-      onClose={() => {
-        if (!exporting) onClose()
-      }}
-      ariaLabelledBy="host-assets-export-title"
-      className="max-w-[440px] p-5"
+      open
+      onClose={onClose}
+      title={translate("导出主机资产")}
+      titleAside={<p className="ui-help-text mt-1 w-full text-[var(--ink-secondary)]">{translate("加密导出 · 用于迁移到其他设备")}</p>}
+      initialFocusRef={passwordRef}
+      dismissible={!exporting}
+      ariaBusy={exporting}
+      className="max-h-[calc(100dvh-2rem)] max-w-[440px] overflow-y-auto p-5"
     >
-        <div className="flex items-start justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
-              <Lock size={15} />
-            </span>
-            <div className="min-w-0">
-              <h2
-                id="host-assets-export-title"
-                className="text-[16px] font-semibold leading-snug text-[var(--ink-primary)]"
-              >{translate("导出主机资产")}</h2>
-              <p className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]">{translate("加密导出 · 用于迁移到其他设备")}</p>
-            </div>
-          </div>
-          <button
-            type="button"
-            onClick={onClose}
-            disabled={exporting}
-            aria-label={translate("关闭")}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
-          >
-            <CloseIcon size={14} />
-          </button>
-        </div>
-
-        {result ? (
-          <div className="mt-4">
-            <div className="flex items-start gap-2.5 rounded-xl border border-[var(--status-ok-dot)]/30 bg-[var(--status-ok-bg)] px-3 py-3 text-[var(--status-ok-ink)]">
-              <Check size={15} className="mt-0.5 shrink-0" />
-              <div className="min-w-0 text-[12.5px] leading-relaxed">
-                <div className="font-medium">{translate("加密资产文件已导出")}</div>
-                <div className="mt-1 break-all font-mono text-[11.5px]">
-                  {result.filePath}
-                </div>
-                <div className="mt-1 text-[11.5px] opacity-85">
-                  {translate("主机：{0} 台 · 分组：{1} 个 · 项目：{2} 个", {
-                    0: result.hosts ?? 0,
-                    1: result.folders ?? 0,
-                    2: result.projects ?? 0
-                  })}
-                </div>
-              </div>
-            </div>
-            <p className="mt-3 text-[12px] leading-relaxed text-[var(--ink-secondary)]">{translate("请妥善保管导出文件和密码；没有密码无法解密恢复。")}</p>
-            <div className="mt-4 flex justify-end">
-              <button
-                type="button"
-                onClick={onClose}
-                className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-              >{translate("完成")}</button>
-            </div>
-          </div>
-        ) : (
-          <form onSubmit={(event) => void handleSubmit(event)} className="mt-4">
-            <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5 text-[12.5px] text-[var(--ink-secondary)]">
-              {translate("将导出：{0} 台主机 · {1} 个分组 · {2} 个关联项目", {
-                0: hostCount,
-                1: folderCount,
-                2: projectCount
+      {result ? (
+        <div className="mt-4">
+          <AssetTransferSuccess title={translate("加密资产文件已导出")}>
+            <div className="ui-metadata mt-1 break-all font-mono">{result.filePath}</div>
+            <div className="ui-count mt-1 opacity-85">
+              {translate("主机：{0} 台 · 分组：{1} 个 · 项目：{2} 个", {
+                0: result.hosts ?? 0,
+                1: result.folders ?? 0,
+                2: result.projects ?? 0
               })}
             </div>
-
-            <div className="mt-3 flex items-start gap-2 rounded-xl bg-[var(--warning-bg)] px-3 py-2.5 text-[12px] leading-relaxed text-[var(--warning-ink)]">
-              <ShieldAlert size={14} className="mt-0.5 shrink-0" />
-              <span>{translate("导出内容包含主机地址、账号、密码、私钥等敏感信息，忘记密码无法恢复")}</span>
-            </div>
-
-            <div className="mt-4 space-y-3">
-              <div>
-                <label
-                  htmlFor={passwordId}
-                  className="mb-1.5 block text-[12.5px] font-medium text-[var(--ink-primary)]"
-                >{translate("导出密码")}</label>
-                <div className="relative">
-                  <input
-                    ref={passwordRef}
-                    id={passwordId}
-                    type={showPassword ? 'text' : 'password'}
-                    value={password}
-                    onChange={(event) => {
-                      setPassword(event.target.value)
-                      if (error) setError(null)
-                    }}
-                    autoComplete="new-password"
-                    spellCheck={false}
-                    placeholder={translate("输入任意长度密码")}
-                    className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-3 pr-9 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft-bg)]"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowPassword((value) => !value)}
-                    aria-label={showPassword ? translate("隐藏密码") : translate("显示密码")}
-                    className="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    {showPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-
-              <div>
-                <label
-                  htmlFor={confirmId}
-                  className="mb-1.5 block text-[12.5px] font-medium text-[var(--ink-primary)]"
-                >{translate("确认密码")}</label>
-                <input
-                  id={confirmId}
-                  type={showPassword ? 'text' : 'password'}
-                  value={confirmPassword}
-                  onChange={(event) => {
-                    setConfirmPassword(event.target.value)
-                    if (error) setError(null)
-                  }}
-                  autoComplete="new-password"
-                  spellCheck={false}
-                  placeholder={translate("再次输入密码")}
-                  className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft-bg)]"
-                />
-              </div>
-            </div>
-
-            {error && (
-              <div
-                role="alert"
-                className="mt-3 rounded-lg bg-[var(--status-err-bg)] px-3 py-2 text-[12px] text-[var(--status-err-ink)]"
-              >
-                {error}
-              </div>
-            )}
-
-            <div className="mt-5 flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={onClose}
-                disabled={exporting}
-                className="h-9 rounded-xl bg-[var(--bg-subtle)] px-4 text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              >{translate("取消")}</button>
-              <button
-                type="submit"
-                disabled={exporting}
-                className="inline-flex h-9 items-center gap-1.5 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:opacity-50"
-              >
-                {exporting && (
-                  <span className="h-3 w-3 animate-spin rounded-full border-[1.5px] border-current border-t-transparent" />
-                )}
-                <span>{exporting ? translate("正在加密…") : translate("选择位置并导出")}</span>
-              </button>
-            </div>
-          </form>
-        )}
+          </AssetTransferSuccess>
+          <p className="ui-body mt-3 text-[var(--ink-secondary)]">
+            {translate("请妥善保管导出文件和密码；没有密码无法解密恢复。")}
+          </p>
+          <div className="mt-4 flex justify-end">
+            <Button ref={doneRef} variant="primary" onClick={onClose}>{translate("完成")}</Button>
+          </div>
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} className="mt-4 space-y-3">
+          <div className="ui-count rounded-xl bg-[var(--bg-subtle)] px-3 py-2 text-[var(--ink-secondary)]">
+            {translate("将导出：{0} · {1} · {2}", {
+              0: translate("{count} 台主机", { count: hostCount }),
+              1: translate("{count} 个分组", { count: folderCount }),
+              2: translate("{count} 个关联项目", { count: projectCount })
+            })}
+          </div>
+          <div className="ui-body flex items-start gap-2 rounded-xl bg-[var(--status-warn-bg)] px-3 py-2.5 text-[var(--status-warn-ink)]">
+            <ShieldAlert size={14} className="mt-1 shrink-0" />
+            <span>{translate("导出内容包含主机地址、账号、密码、私钥等敏感信息，忘记密码无法恢复")}</span>
+          </div>
+          <AssetPasswordField
+            ref={passwordRef}
+            label={translate("导出密码")}
+            revealed={showPassword}
+            onToggle={() => setShowPassword((value) => !value)}
+            value={password}
+            disabled={exporting}
+            onChange={(event) => {
+              setPassword(event.target.value)
+              if (error) setError(null)
+            }}
+            autoComplete="new-password"
+            placeholder={translate("输入任意长度密码")}
+          />
+          <AssetPasswordField
+            label={translate("确认密码")}
+            revealed={showPassword}
+            value={confirmPassword}
+            disabled={exporting}
+            onChange={(event) => {
+              setConfirmPassword(event.target.value)
+              if (error) setError(null)
+            }}
+            autoComplete="new-password"
+            placeholder={translate("再次输入密码")}
+          />
+          <AssetTransferError message={error} />
+          <div className="flex flex-wrap justify-end gap-2 pt-1">
+            <Button variant="ghost" onClick={onClose} disabled={exporting}>{translate("取消")}</Button>
+            <Button type="submit" variant="primary" loading={exporting}>
+              {exporting ? translate("正在加密…") : translate("选择位置并导出")}
+            </Button>
+          </div>
+        </form>
+      )}
     </Modal>
   )
 }

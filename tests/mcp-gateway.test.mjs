@@ -202,6 +202,16 @@ test('MCP Gateway registers the first-priority SSH and port-forward tools', () =
   }
   assert.equal(tools.sftp_remove.annotations.destructiveHint, true)
   assert.equal(tools.list_port_forwards.annotations.readOnlyHint, true)
+  assert.equal(tools.close_port_forward.annotations.destructiveHint, true)
+  assert.match(tools.close_port_forward.description, /permanently delete/)
+  assert.match(tools.create_port_forward.description, /restart/)
+  const schema = tools.create_port_forward.inputSchema
+  const fields = schema.shape ?? schema
+  assert.ok(fields.accountId && fields.jumpChainId && fields.connectTimeoutMs)
+  assert.equal(fields.reason, undefined)
+  assert.equal(fields.secretId, undefined)
+  assert.equal(fields.targetPort.safeParse(65536).success, false)
+  assert.equal(fields.name.safeParse('n'.repeat(101)).success, false)
 })
 
 test('port forward tools list active rules, create tunnels and close them', async () => {
@@ -340,4 +350,29 @@ test('MCP exec sessions are tagged for discovery by list_exec_sessions', async (
   assert.equal(listed.data.sessions.length, 1)
   assert.equal(listed.data.sessions[0].sessionId, 'remote-exec-1')
   assert.equal(listed.data.sessions[0].hostId, HOST.id)
+})
+
+test('get_thread reads only the requested tail and preserves chronological tie order before filtering', async t => {
+  const { GGTermDatabase } = await loader.load('/src/main/db/database.ts')
+  const { createThreadRecord } = await loader.load('/src/shared/records.ts')
+  const db = new GGTermDatabase(':memory:')
+  t.after(() => db.close())
+  const threadId = 'recent'
+  db.insertThread(createThreadRecord(threadId,
+    { projectId: null, title: 'recent', localDirs: [], localFiles: [], hostIds: [] }, db.getSettings()))
+  for (let i = 0; i < 1000; i++) {
+    db.upsertMessage({ id: 'row-' + i, threadId, createdAt: 1, role: 'assistant', parts: [
+      { id: 'content', type: i === 998 ? 'reasoning' : 'text', text: String(i) }
+    ] })
+  }
+  const decode = t.mock.method(db, 'decodeMessage')
+  t.mock.method(db, 'listMessagesByThread', () => assert.fail('read entire conversation'))
+  t.mock.method(db, 'listThreads', () => assert.fail('read all threads'))
+  const server = new McpGatewayServer(db, {}, {}).createMcpServer()
+  const handler = server._registeredTools.get_thread.handler
+  const result = parseToolResult(await handler({ threadId, messageLimit: 3 }, {}))
+  assert.equal(result.isError, false, result.text)
+  assert.deepEqual(result.data.messages.map(message => message.text), ['997', '999'])
+  assert.equal(decode.mock.callCount(), 3)
+  assert.equal(db.updateThread(threadId, { isUnread: true }).isUnread, true)
 })

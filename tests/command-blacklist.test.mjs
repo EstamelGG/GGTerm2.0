@@ -81,18 +81,19 @@ test('blacklisted commands force approval even in full-auto mode', async t => {
   assert.equal(executions, 1)
   assert.equal(parts.some((part) => part.type === 'approval-request'), false)
 
+  const scope = { threadId: 'thread', messageId: 'message' }
   const pending = run('tool-danger', 'sudo rm -rf /tmp/example')
-  for (let index = 0; index < 20 && !gate.isActive('tool-danger'); index += 1) {
+  for (let index = 0; index < 20 && !gate.isActive('tool-danger', scope); index += 1) {
     await new Promise((resolve) => setTimeout(resolve, 0))
   }
-  assert.equal(gate.isActive('tool-danger'), true)
+  assert.equal(gate.isActive('tool-danger', scope), true)
   assert.equal(executions, 1)
   const approval = parts.findLast((part) => part.type === 'approval-request')
   assert.match(approval.reason, /命中命令黑名单「rm」/)
   assert.equal(approval.status, 'pending')
 
-  assert.equal(gate.approvePending(), 0)
-  assert.equal(gate.isActive('tool-danger'), true)
+  assert.equal(gate.approvePending(scope), 0)
+  assert.equal(gate.isActive('tool-danger', scope), true)
   const context = gate.decide('tool-danger', 'approved', {
     threadId: 'thread',
     messageId: 'message'

@@ -36,6 +36,55 @@ test('switches to English and falls back to the source key', () => {
   assert.equal(translate('连接 {0}？', { 0: 'prod' }), '连接 prod？')
 })
 
+test('host assets pluralize each count independently and keep Chinese units', () => {
+  const examples = [
+    ['台', 'host'],
+    ['台主机', 'host'],
+    ['个目录', 'folder'],
+    ['个分组', 'group'],
+    ['个关联项目', 'linked project'],
+    ['条', 'item'],
+    ['个活跃 Agent 会话', 'active Agent session']
+  ]
+  for (const count of [0, 1, 2]) {
+    for (const [unit, noun] of examples) {
+      const key = '{count} ' + unit
+      setLanguage('zh-CN')
+      assert.equal(translate(key, { count }), count + ' ' + unit)
+      setLanguage('en-US')
+      assert.equal(translate(key, { count }), count + ' ' + noun + (count === 1 ? '' : 's'))
+    }
+  }
+})
+
+test('asset import warnings retain singular and plural counts in both languages', async () => {
+  const { parseHostAssetsExportPayload } = await loader.load('/src/main/local/host-assets-import.ts')
+  const { HOST_ASSETS_EXPORT_VERSION } = await loader.load('/src/main/local/host-assets-export.ts')
+  const payload = { formatVersion: HOST_ASSETS_EXPORT_VERSION, folders: [null, null], hosts: [null], projects: [] }
+  assert.deepEqual(parseHostAssetsExportPayload(payload).warnings, [
+    '有 2 个目录条目格式无效或缺少 id，已跳过',
+    '有 1 台主机条目格式无效或缺少 id，已跳过'
+  ])
+  setLanguage('en-US')
+  assert.deepEqual(parseHostAssetsExportPayload(payload).warnings, [
+    'Folders skipped due to invalid data or missing IDs: 2',
+    'Hosts skipped due to invalid data or missing IDs: 1'
+  ])
+})
+
+test('web settings keep the startup language until the user changes it', async () => {
+  const { getBridge } = await loader.load('/src/renderer/src/state/bridge.ts')
+  setLanguage('en-US')
+  const bridge = getBridge()
+  assert.equal((await bridge.bootstrap()).settings.language, 'en-US')
+  assert.equal((await bridge.updateSettings({ theme: 'dark' })).language, 'en-US')
+
+  const saved = await bridge.updateSettings({ language: 'zh-CN' })
+  setLanguage(saved.language)
+  assert.equal(getLanguage(), 'zh-CN')
+  assert.equal((await bridge.bootstrap()).settings.language, 'zh-CN')
+})
+
 test('browser placeholder titles are recognized across locales', () => {
   assert.equal(formatBrowserTabTitle('not-a-url'), '网页')
   for (const title of ['网页', 'Web Page', '新标签页', 'New Tab']) {

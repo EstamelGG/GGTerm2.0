@@ -528,7 +528,7 @@ app.whenReady().then(async () => {
   )
   mcpGateway = new McpGatewayServer(db, sshManager, portForwardManager)
 
-  registerIpcHandlers(
+  const disposeIpc = registerIpcHandlers(
     db,
     runtime,
     subAgentManager,
@@ -541,6 +541,7 @@ app.whenReady().then(async () => {
     mcpGateway,
     portForwardManager
   )
+  app.once('before-quit', disposeIpc)
   portForwardManager.subscribe((event) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send(IPC_CHANNELS.PORT_FORWARD_UPDATE, event)

@@ -25,7 +25,6 @@ import {
 import {
   bindInteractiveTerminalHost,
   closeInteractiveTerminalSessions,
-  closeReadonlyTerminalSession,
   closeReadonlyTerminalSessions,
   createInteractiveTerminalSession,
   duplicateInteractiveTerminalSession,
@@ -35,6 +34,8 @@ import {
   type InteractiveTerminalSession
 } from '../state/terminal-workspace'
 import { ConfirmDialog } from './ConfirmDialog'
+import { Button, IconButton } from './Button'
+import { handleTabKey } from './TabContextMenu'
 import {
   CloseIcon,
   HostNodeIcon,
@@ -358,14 +359,6 @@ export function TerminalPanel({
     })
   }
 
-  const requestCloseInteractive = (
-    session: InteractiveTerminalSession,
-    anchor?: HTMLElement
-  ) => {
-    if (!anchor) return
-    requestCloseTabs([{ kind: 'interactive', id: session.id }], anchor)
-  }
-
   const requestDuplicateTab = (target: TerminalTabTarget) => {
     if (target.kind !== 'interactive') return
     duplicateInteractiveTerminalSession(workspaceKey, target.id)
@@ -441,187 +434,105 @@ export function TerminalPanel({
   }, [contextTargetIndex, tabContextMenu])
 
   const renderCreateButtons = (prominent = false) => (
-    <div className="flex shrink-0 items-center gap-1">
-      <button
-        type="button"
-        onClick={() => createInteractiveTerminalSession(workspaceKey, { mode: 'local' })}
-        className={
-          prominent
-            ? 'inline-flex h-7 items-center gap-1 rounded-md bg-[var(--btn-solid-bg)] px-2.5 text-[11.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]'
-            : 'inline-flex h-6 items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]'
-        }
-      >
-        <PlusIcon size={prominent ? 10 : 9} />
-        <span>{translate("本地")}</span>
-      </button>
-      <button
-        type="button"
-        onClick={() => createInteractiveTerminalSession(workspaceKey, { mode: 'remote' })}
-        className={
-          prominent
-            ? 'inline-flex h-7 items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-2.5 text-[11.5px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]'
-            : 'inline-flex h-6 items-center gap-1 rounded-md bg-[var(--bg-subtle)] px-1.5 text-[11px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]'
-        }
-      >
-        <PlusIcon size={prominent ? 10 : 9} />
-        <span>{translate("远程")}</span>
-      </button>
+    <div className="flex shrink-0 flex-wrap items-center justify-center gap-1" data-density="dense">
+      {(['local', 'remote'] as const).map(mode => (
+        <Button
+          key={mode}
+          compact
+          variant={prominent && mode === 'local' ? 'primary' : 'subtle'}
+          onClick={() => createInteractiveTerminalSession(workspaceKey, { mode })}
+        >
+          <PlusIcon size={10} />
+          {mode === 'local' ? translate("本地") : translate("远程")}
+        </Button>
+      ))}
     </div>
   )
 
+  const renderTab = (
+    target: TerminalTabTarget,
+    title: string,
+    description: string,
+    statusClass: string,
+    Icon: typeof TerminalPromptIcon | typeof LockKeyhole
+  ) => {
+    const readonly = target.kind === 'readonly'
+    const selected = readonly
+      ? target.id === selectedReadonlyId
+      : !selectedReadonlyId && selectedInteractive?.id === target.id
+    const select = () => selectTerminalSession(workspaceKey, target)
+    const openMenu = (anchor: HTMLElement, x: number, y: number) =>
+      setTabContextMenu({ target, anchor, x, y })
+
+    return (
+      <div
+        key={target.kind + ':' + target.id}
+        className={`inline-flex shrink-0 items-center rounded-lg border transition-colors ${
+          readonly ? 'max-w-[230px]' : 'max-w-[190px]'
+        } ${!readonly && enteringSessionIds.has(target.id) ? 'terminal-tab-enter' : ''} ${
+          selected
+            ? 'border-[var(--accent)]/50 bg-[var(--accent-soft-bg)] text-[var(--ink-primary)]'
+            : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]'
+        }`}
+        onContextMenu={(event) => {
+          event.preventDefault()
+          event.stopPropagation()
+          openMenu(event.currentTarget, event.clientX, event.clientY)
+        }}
+      >
+        <button
+          type="button"
+          role="tab"
+          aria-selected={selected}
+          aria-haspopup="menu"
+          title={description}
+          data-density="compact"
+          className="ui-tab-label flex min-h-7 min-w-0 flex-1 items-center gap-1.5 rounded-lg pl-2 text-left focus-visible:ring-2 focus-visible:ring-[var(--accent)]"
+          onClick={select}
+          onKeyDown={(event) => handleTabKey(event, select, (x, y) => openMenu(event.currentTarget, x, y))}
+        >
+          <span aria-hidden="true" className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusClass}`} />
+          <Icon size={10} className="shrink-0" />
+          <span className="truncate">{title}</span>
+        </button>
+        <IconButton
+          onClick={(event) => requestCloseTabs([target], event.currentTarget)}
+          aria-label={readonly ? translate("关闭只读标签页 {0}", { 0: title }) : translate("关闭 {0}", { 0: title })}
+          title={readonly ? translate("关闭只读标签页") : translate("关闭终端")}
+        >
+          <CloseIcon size={9} />
+        </IconButton>
+      </div>
+    )
+  }
+
   return (
-    <div className="flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
+    <div className="@container flex h-full min-h-0 flex-col bg-[var(--bg-canvas)]">
       {totalSessions > 0 && (
-        <div className="flex shrink-0 items-center gap-1.5 border-b border-[var(--border-panel)] px-2 py-1.5">
-          <div className="terminal-tab-strip flex min-w-0 flex-1 items-start gap-1 overflow-x-auto overflow-y-hidden">
-          {workspace.sessions.map((session) => {
-            const selected =
-              selectedReadonlyId === null && selectedInteractive?.id === session.id
-            return (
-              <div
-                key={session.id}
-                role="tab"
-                tabIndex={0}
-                aria-selected={selected}
-                onClick={() =>
-                  selectTerminalSession(workspaceKey, {
-                    kind: 'interactive',
-                    id: session.id
-                  })
-                }
-                onKeyDown={(event) => {
-                  if (event.target !== event.currentTarget) return
-                  if (event.key !== 'Enter' && event.key !== ' ') return
-                  event.preventDefault()
-                  selectTerminalSession(workspaceKey, {
-                    kind: 'interactive',
-                    id: session.id
-                  })
-                }}
-                onContextMenu={(event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setTabContextMenu({
-                    target: { kind: 'interactive', id: session.id },
-                    x: event.clientX,
-                    y: event.clientY,
-                    anchor: event.currentTarget
-                  })
-                }}
-                className={`inline-flex h-7 max-w-[190px] shrink-0 cursor-pointer items-center rounded-lg border text-[11.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 ${
-                  enteringSessionIds.has(session.id)
-                    ? 'terminal-tab-enter'
-                    : ''
-                } ${
-                  selected
-                    ? 'border-[var(--accent)]/50 bg-[var(--accent-soft-bg)] text-[var(--ink-primary)]'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                <div
-                  title={`${terminalTitle(session)} · ${
-                    session.mode === 'local' ? translate("本地终端") : translate("远程终端")
-                  }`}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 px-2 text-left"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${interactiveStatusClass(session)}`}
-                  />
-                  {session.mode === 'remote' ? (
-                    <HostNodeIcon size={10} className="shrink-0" />
-                  ) : (
-                    <TerminalPromptIcon size={10} className="shrink-0" />
-                  )}
-                  <span className="truncate">{terminalTitle(session)}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    requestCloseInteractive(session, event.currentTarget)
-                  }}
-                  aria-label={translate("关闭 {0}", { 0: terminalTitle(session) })}
-                  title={translate("关闭终端")}
-                  className="mr-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <CloseIcon size={9} />
-                </button>
-              </div>
-            )
-          })}
-          {visibleReadonlySessions.map((session) => {
-            const selected = selectedReadonlyId === session.sessionId
-            const title = readonlyTerminalTitle(session)
-            return (
-              <div
-                key={session.sessionId}
-                role="tab"
-                tabIndex={0}
-                aria-selected={selected}
-                onClick={() =>
-                  selectTerminalSession(workspaceKey, {
-                    kind: 'readonly',
-                    id: session.sessionId
-                  })
-                }
-                onKeyDown={(event) => {
-                  if (event.target !== event.currentTarget) return
-                  if (event.key !== 'Enter' && event.key !== ' ') return
-                  event.preventDefault()
-                  selectTerminalSession(workspaceKey, {
-                    kind: 'readonly',
-                    id: session.sessionId
-                  })
-                }}
-                onContextMenu={(event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setTabContextMenu({
-                    target: { kind: 'readonly', id: session.sessionId },
-                    x: event.clientX,
-                    y: event.clientY,
-                    anchor: event.currentTarget
-                  })
-                }}
-                className={`inline-flex h-7 max-w-[230px] shrink-0 cursor-pointer items-center rounded-lg border text-[11.5px] outline-none transition-colors focus-visible:ring-2 focus-visible:ring-[var(--accent)]/40 ${
-                  selected
-                    ? 'border-[var(--accent)]/50 bg-[var(--accent-soft-bg)] text-[var(--ink-primary)]'
-                    : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)] text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)]'
-                }`}
-              >
-                <div
-                  title={translate("只读 · {0} · {1}", { 0: formatHostAlias(session.hostAlias), 1: session.command })}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 py-1 pl-2 text-left"
-                >
-                  <span
-                    aria-hidden="true"
-                    className={`h-1.5 w-1.5 shrink-0 rounded-full ${
-                      session.running
-                        ? 'bg-[var(--status-ok-dot)]'
-                        : session.exitCode != null && session.exitCode !== 0
-                          ? 'bg-[var(--status-err-dot)]'
-                          : 'bg-[var(--term-muted)]'
-                    }`}
-                  />
-                  <LockKeyhole size={10} className="shrink-0" />
-                  <span className="truncate">{title}</span>
-                </div>
-                <button
-                  type="button"
-                  onClick={(event) => {
-                    event.stopPropagation()
-                    closeReadonlyTerminalSession(workspaceKey, session.sessionId)
-                  }}
-                  aria-label={translate("关闭只读标签页 {0}", { 0: title })}
-                  title={translate("关闭只读标签页")}
-                  className="mr-1 inline-flex h-5 w-5 shrink-0 items-center justify-center rounded text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                >
-                  <CloseIcon size={9} />
-                </button>
-              </div>
-            )
-          })}
+        <div className="flex shrink-0 flex-col items-stretch @[380px]:flex-row @[380px]:items-center gap-1.5 border-b border-[var(--border-panel)] px-2 py-1.5">
+          <div
+            role="tablist"
+            aria-label={translate("终端")}
+            className="terminal-tab-strip flex min-h-9 min-w-0 items-start gap-1 overflow-x-auto overflow-y-hidden @[380px]:flex-1"
+          >
+            {workspace.sessions.map(session => renderTab(
+              { kind: 'interactive', id: session.id },
+              terminalTitle(session),
+              `${terminalTitle(session)} · ${session.mode === 'local' ? translate("本地终端") : translate("远程终端")}`,
+              interactiveStatusClass(session),
+              session.mode === 'remote' ? HostNodeIcon : TerminalPromptIcon
+            ))}
+            {visibleReadonlySessions.map(session => renderTab(
+              { kind: 'readonly', id: session.sessionId },
+              readonlyTerminalTitle(session),
+              translate("只读 · {0} · {1}", { 0: formatHostAlias(session.hostAlias), 1: session.command }),
+              session.running
+                ? 'bg-[var(--status-ok-dot)]'
+                : session.exitCode != null && session.exitCode !== 0
+                  ? 'bg-[var(--status-err-dot)]'
+                  : 'bg-[var(--term-muted)]',
+              LockKeyhole
+            ))}
           </div>
           {renderCreateButtons()}
         </div>
@@ -665,12 +576,12 @@ export function TerminalPanel({
           </Suspense>
         </div>
       ) : (
-        <div className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-10 text-center">
+        <div key="empty" className="flex min-h-0 flex-1 flex-col items-center justify-center px-6 py-10 text-center">
           <span className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--bg-subtle)] text-[var(--ink-secondary)]">
             <TerminalPromptIcon size={18} />
           </span>
-          <p className="mt-3 text-[13px] font-medium text-[var(--ink-primary)]">{translate("还没有终端会话")}</p>
-          <p className="mt-1 max-w-[280px] text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">{translate("新建本地或远程终端；关闭终端页后会话会清空，历史记录可在主机的“更多”菜单中查看操作审计。")}</p>
+          <p className="mt-3 ui-card-title text-[var(--ink-primary)]">{translate("还没有终端会话")}</p>
+          <p className="mt-1 max-w-[280px] ui-help-text text-[var(--ink-secondary)]">{translate("新建本地或远程终端；关闭终端页后会话会清空，历史记录可在主机的“更多”菜单中查看操作审计。")}</p>
           <div className="mt-3">{renderCreateButtons(true)}</div>
         </div>
       )}

@@ -1,5 +1,6 @@
 import { translate } from '@shared/i18n'
 import { useI18n } from '../i18n'
+import { IconButton } from './Button'
 import { Fragment, useEffect, useId, useMemo, useRef, useState, type ReactNode } from 'react'
 import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import type {
@@ -114,11 +115,11 @@ function SummarySection({
               collapsed ? '-rotate-90' : 'rotate-0'
             }`}
           />
-          <span className="truncate text-[13.5px] font-semibold text-[var(--ink-secondary)]">
+          <span className="truncate ui-section-title text-[var(--ink-secondary)]">
             {title}
           </span>
         </span>
-        <span className="shrink-0 font-mono text-[11px] tabular-nums text-[var(--ink-secondary)]">
+        <span className="shrink-0 font-mono ui-count tabular-nums text-[var(--ink-secondary)]">
           {count}
         </span>
       </button>
@@ -143,7 +144,7 @@ function SummaryOverflowButton({
       type="button"
       aria-expanded={expanded}
       onClick={onToggle}
-      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left text-[12px] font-medium text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+      className="flex w-full items-center gap-2 rounded-xl px-2 py-1.5 text-left ui-action-label text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
     >
       <span className="inline-flex h-4 w-4 shrink-0 items-center justify-center" aria-hidden="true">
         <ChevronDownIcon
@@ -229,8 +230,14 @@ export function SessionSummaryButton({
   const rootRef = useRef<HTMLDivElement>(null)
   const panelId = useId()
 
+  const panelRef = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (open) panelRef.current?.focus({ preventScroll: true })
+  }, [open])
+
   useDismissable({
     open,
+    restoreFocus: true,
     onDismiss: () => setOpen(false),
     ignoreRefs: [rootRef]
   })
@@ -423,35 +430,34 @@ export function SessionSummaryButton({
     summary.commandCount
 
   return (
-    <div ref={rootRef} className="relative">
-      <button
-        type="button"
+    <div ref={rootRef} className="flex">
+      <IconButton
+        aria-haspopup="dialog"
         onClick={() => setOpen((value) => !value)}
         aria-label={translate("会话摘要")}
         aria-expanded={open}
         aria-controls={panelId}
         title={translate("会话摘要")}
-        className={`inline-flex h-7 w-7 items-center justify-center rounded-full transition-colors ${
-          open
-            ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]'
-            : 'text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'
-        }`}
+        className={open ? 'bg-[var(--bg-active)] text-[var(--ink-primary)]' : undefined}
       >
         <ListStatusIcon size={15} />
-      </button>
+      </IconButton>
 
       <div
         id={panelId}
+        ref={panelRef}
+        tabIndex={-1}
         role="dialog"
         aria-label={translate("会话摘要")}
         aria-hidden={!open}
         inert={!open}
-        className="session-summary-panel absolute right-0 top-[calc(100%+8px)] z-50 w-[min(344px,calc(100vw-24px))] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 shadow-[var(--shadow-popover)]"
+        style={open ? { transitionProperty: 'clip-path, opacity' } : undefined}
+        className="session-summary-panel absolute right-2 top-[calc(100%+8px)] z-50 w-[min(344px,calc(100%-16px))] rounded-2xl border border-[var(--border-hairline)] bg-[var(--bg-elevated)] p-2.5 shadow-[var(--shadow-popover)]"
       >
         {itemCount === 0 ? (
           <div className="flex flex-col items-center gap-1.5 px-4 py-7 text-center">
             <ListStatusIcon size={18} className="text-[var(--ink-secondary)]" />
-            <div className="text-[12px] text-[var(--ink-secondary)]">{translate("会话中暂无需要关注的信息")}</div>
+            <div className="ui-help-text text-[var(--ink-secondary)]">{translate("会话中暂无需要关注的信息")}</div>
           </div>
         ) : (
           <div className="max-h-[min(420px,calc(100dvh-120px))] divide-y divide-[var(--border-hairline)] overflow-y-auto pr-0.5">
@@ -485,14 +491,14 @@ export function SessionSummaryButton({
                         }`}
                       />
                       {host.isActive && <span className="sr-only">{translate("活跃中")}</span>}
-                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--ink-primary)]">
+                      <span className="min-w-0 flex-1 truncate ui-item-title text-[var(--ink-primary)]">
                         {host.alias}
-                        <span className="ml-1.5 font-mono text-[11.5px] font-normal text-[var(--ink-secondary)]">
+                        <span className="ml-1.5 font-mono ui-metadata font-normal text-[var(--ink-secondary)]">
                           {host.address}
                         </span>
                       </span>
                       {host.commandCount > 0 ? (
-                        <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[10.5px] tabular-nums text-[var(--ink-secondary)]">
+                        <span className="shrink-0 rounded-full bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono ui-count tabular-nums text-[var(--ink-secondary)]">
                           {host.commandCount}{(" " + translate("次"))}</span>
                       ) : (
                         <ChevronRightIcon
@@ -532,10 +538,10 @@ export function SessionSummaryButton({
                         size={14}
                         className="shrink-0 text-[var(--ink-secondary)]"
                       />
-                      <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]">
+                      <span className="min-w-0 flex-1 truncate ui-item-title text-[var(--ink-primary)]">
                         {page.title}
                       </span>
-                      <span className="max-w-[118px] shrink-0 truncate font-mono text-[11px] text-[var(--ink-secondary)]">
+                      <span className="max-w-[118px] shrink-0 truncate font-mono ui-metadata text-[var(--ink-secondary)]">
                         {page.host}
                       </span>
                     </button>
@@ -565,7 +571,7 @@ export function SessionSummaryButton({
                         size={14}
                         className="shrink-0 text-[var(--ink-secondary)]"
                       />
-                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
+                      <span className="min-w-0 flex-1 truncate font-mono ui-inline-code text-[var(--ink-primary)]">
                         {dir}
                       </span>
                     </div>
@@ -595,7 +601,7 @@ export function SessionSummaryButton({
                         size={14}
                         className="shrink-0 text-[var(--ink-secondary)]"
                       />
-                      <span className="min-w-0 flex-1 truncate font-mono text-[12px] text-[var(--ink-primary)]">
+                      <span className="min-w-0 flex-1 truncate font-mono ui-inline-code text-[var(--ink-primary)]">
                         {file}
                       </span>
                     </div>
@@ -627,10 +633,10 @@ export function SessionSummaryButton({
                       className="flex w-full min-w-0 items-center gap-2 overflow-hidden rounded-xl px-2 py-1.5 text-left transition-colors hover:bg-[var(--bg-hover)]"
                     >
                       <SubAgentGlyph variant={index} size={14} />
-                      <span className="min-w-0 flex-1 truncate text-[13px] text-[var(--ink-primary)]">
+                      <span className="min-w-0 flex-1 truncate ui-item-title text-[var(--ink-primary)]">
                         {run.title}
                       </span>
-                      <span className="shrink-0 text-[11.5px] text-[var(--ink-secondary)]">
+                      <span className="shrink-0 ui-status-label text-[var(--ink-secondary)]">
                         {translate(SUB_AGENT_STATUS_LABELS[run.status])}
                       </span>
                     </button>
@@ -666,10 +672,10 @@ export function SessionSummaryButton({
                         className="shrink-0 text-[var(--ink-secondary)]"
                         style={{ color: getAuditStatusColor(entry) }}
                       />
-                      <span className="min-w-0 flex-1 truncate text-[12.5px] text-[var(--ink-primary)]">
+                      <span className="min-w-0 flex-1 truncate ui-item-title text-[var(--ink-primary)]">
                         {entry.summary || entry.command}
                       </span>
-                      <span className="max-w-[72px] shrink-0 truncate text-[11px] text-[var(--ink-secondary)]">
+                      <span className="max-w-[72px] shrink-0 truncate ui-metadata text-[var(--ink-secondary)]">
                         {formatHostAlias(entry.hostAlias)}
                       </span>
                     </button>

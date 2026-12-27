@@ -11,8 +11,12 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+
   preflight:
     name: Check version and tag
+    needs: verify
     runs-on: ubuntu-latest
     permissions:
       contents: write

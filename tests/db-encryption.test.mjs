@@ -543,6 +543,10 @@ test('legacy plaintext database is upgraded in place and old records are scrubbe
 
   const raw = new DatabaseSync(dbPath)
   raw.exec(SCHEMA_SQL)
+  // The old schema predates persisted subagent scope.
+  raw.exec(`ALTER TABLE subagent_runs DROP COLUMN parent_message_id;
+    ALTER TABLE subagent_runs DROP COLUMN approval_policy;
+    ALTER TABLE subagent_runs DROP COLUMN allow_local_execution;`)
   raw
     .prepare('INSERT INTO host_folders (id, name, parent_id, created_at, updated_at) VALUES (?, ?, ?, ?, ?)')
     .run('folder-legacy', secrets.folderName, null, now, now)
@@ -815,6 +819,8 @@ test('legacy plaintext database is upgraded in place and old records are scrubbe
   assert.equal(snapshot?.transcript, secrets.transcript)
   assert.equal(db.getContextSummary('thread-legacy')?.summaryText, secrets.summaryText)
   const subagent = db.listSubAgents().find((run) => run.id === 'subagent-legacy')
+  assert.equal(subagent.approvalPolicy, undefined)
+  assert.equal(subagent.allowLocalExecution, undefined)
   assert.equal(subagent?.title, secrets.subagentTitle)
   assert.equal(subagent?.resultSummary, secrets.subagentResult)
   assert.equal(subagent?.messages[0].content, secrets.subagentMessage)

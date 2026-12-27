@@ -15,6 +15,7 @@ const COMPACT_TRACK_COLOR = 'color-mix(in srgb, var(--border-control) 48%, trans
 
 interface CompactMetricSegment {
   key: string
+  label?: string
   percent: number
   color: string
 }
@@ -139,7 +140,7 @@ export function MetricCompactSummary({
       icon: <CpuIcon size={13} />,
       accent: cpuColor,
       segments: [
-        { key: 'used', percent: cpuPercent, color: cpuColor },
+        { key: 'used', label: '', percent: cpuPercent, color: cpuColor },
         { key: 'idle', percent: 100 - cpuPercent, color: COMPACT_TRACK_COLOR }
       ],
       summary: cpuSummary,
@@ -160,12 +161,13 @@ export function MetricCompactSummary({
       icon: <MemoryIcon size={13} />,
       accent: memoryColor,
       segments: [
-        { key: 'used', percent: memoryPercent, color: memoryColor },
+        { key: 'used', label: translate("已用"), percent: memoryPercent, color: memoryColor },
         ...(memoryHasCache
-          ? [{ key: 'cached', percent: memoryCachedPercent, color: METRIC_AMBER }]
+          ? [{ key: 'cached', label: translate("缓存"), percent: memoryCachedPercent, color: METRIC_AMBER }]
           : []),
         {
           key: 'available',
+          label: translate("可用"),
           percent: memoryAvailablePercent,
           color: COMPACT_TRACK_COLOR
         }
@@ -180,7 +182,7 @@ export function MetricCompactSummary({
       icon: <DiskIcon size={13} />,
       accent: diskColor,
       segments: [
-        { key: 'used', percent: diskPercent, color: diskColor },
+        { key: 'used', label: translate("已用"), percent: diskPercent, color: diskColor },
         { key: 'available', percent: 100 - diskPercent, color: COMPACT_TRACK_COLOR }
       ],
       summary: diskSummary,
@@ -206,8 +208,16 @@ export function MetricCompactSummary({
               segments={row.segments}
               valueText={row.summary}
             />
-            <div className="mt-1.5 truncate text-[10.5px] leading-tight tabular-nums text-[var(--ink-secondary)]">
-              {row.summary}
+            <div className="mt-1.5 flex flex-wrap items-baseline gap-x-2 text-[var(--ink-secondary)]" aria-hidden="true">
+              <span className="ui-metric-label">{row.label}</span>
+              {row.segments.map((segment) => segment.label !== undefined && (
+                <span key={segment.key} className="inline-flex items-baseline gap-1">
+                  {segment.label && <span className="ui-metric-label">{segment.label}</span>}
+                  <span className="ui-metric-value font-mono text-[var(--ink-primary)]">
+                    {segment.percent}%
+                  </span>
+                </span>
+              ))}
             </div>
           </div>
         </div>

@@ -58,7 +58,7 @@ test('agent can manage MCP servers without exposing saved secrets', async (t) =>
   assert.deepEqual(created.server.headerNames, ['Authorization'])
   assert.doesNotMatch(JSON.stringify(created), /url-secret|header-secret/)
   assert.equal(syncedConfigs.length, 1)
-  assert.equal(dataScopes.at(-1), 'all')
+  assert.equal(dataScopes.at(-1), 'mcp')
 
   const stored = db.getSettings().mcpClients[0]
   assert.equal(stored.url, 'https://mcp.example.com/v1?token=url-secret')
@@ -158,4 +158,5 @@ test('agent can manage MCP servers without exposing saved secrets', async (t) =>
     false
   )
   assert.equal(syncedConfigs.length, 5)
+  assert.deepEqual(dataScopes, Array(5).fill('mcp'))
 })

@@ -1,16 +1,17 @@
 import { translate } from '@shared/i18n'
 import { useI18n } from '../i18n'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useEffect, useId, useMemo, useRef, useState } from 'react'
+import { buildFolderIndex, buildFolderPath, indexHostIdsByFolder } from '@shared/host-utils'
 import type { HostFolder, HostRecord } from '@shared/types'
 import {
   CheckIcon,
   ChevronRightIcon,
-  CloseIcon,
   FolderIcon,
   FolderOpenIcon,
   HostNodeIcon,
   SearchIcon
 } from './Icons'
+import { Button } from './Button'
 import { Collapse } from './Collapse'
 import { Modal } from './Modal'
 
@@ -33,39 +34,12 @@ interface HostPickerModalProps {
 
 type FolderScope = 'all' | 'selected' | 'ungrouped' | string
 
-function getDescendantIds(folders: HostFolder[], rootId: string): Set<string> {
-  const ids = new Set<string>([rootId])
-  let added = true
-  while (added) {
-    added = false
-    for (const f of folders) {
-      if (f.parentId && ids.has(f.parentId) && !ids.has(f.id)) {
-        ids.add(f.id)
-        added = true
-      }
-    }
-  }
-  return ids
-}
-
-function getFolderPath(folders: HostFolder[], folderId: string | null): string {
-  if (!folderId) return translate("未分组")
-  const byId = new Map(folders.map((f) => [f.id, f]))
-  const parts: string[] = []
-  let cur = byId.get(folderId)
-  while (cur) {
-    parts.unshift(cur.name)
-    cur = cur.parentId ? byId.get(cur.parentId) : undefined
-  }
-  return parts.join(' / ') || translate("未分组")
-}
-
 export function HostPickerModal({
   open,
   hosts,
   folders,
   initialSelectedHostIds,
-  preferredHostIds = [],
+  preferredHostIds,
   title = translate("选择主机"),
   selectionMode = 'multi',
   confirmLabel = translate("确定"),
@@ -85,6 +59,7 @@ export function HostPickerModal({
     'folder-prod-east': true
   })
   const [query, setQuery] = useState('')
+  const searchId = useId()
   const searchRef = useRef<HTMLInputElement>(null)
   const wasOpenRef = useRef(false)
 
@@ -98,10 +73,6 @@ export function HostPickerModal({
     setDraftIds(initialSelectedHostIds)
     setScope('all')
     setQuery('')
-    setTimeout(() => {
-      if (!document.hasFocus()) return
-      searchRef.current?.focus({ preventScroll: true })
-    }, 0)
   }, [open, initialSelectedHostIds])
 
   useEffect(() => {
@@ -114,25 +85,16 @@ export function HostPickerModal({
 
   const draftSet = useMemo(() => new Set(draftIds), [draftIds])
 
-  const folderHostIdsMap = useMemo(() => {
-    const map = new Map<string, string[]>()
-    for (const f of folders) {
-      const descendants = getDescendantIds(folders, f.id)
-      map.set(
-        f.id,
-        hosts.filter((h) => h.folderId !== null && descendants.has(h.folderId)).map((h) => h.id)
-      )
-    }
-    return map
-  }, [folders, hosts])
+  const { byId, byParent } = useMemo(() => buildFolderIndex(folders), [folders])
+  const folderHostIdsMap = useMemo(() => indexHostIdsByFolder(byId, hosts), [byId, hosts])
 
   const filteredHosts = useMemo(() => {
     const q = query.trim().toLowerCase()
-    const allowedFolders =
+    const allowedHostIds =
       scope !== 'all' && scope !== 'selected' && scope !== 'ungrouped'
-        ? getDescendantIds(folders, scope)
+        ? new Set(folderHostIdsMap.get(scope))
         : null
-    const preferredRank = new Map(preferredHostIds.map((hostId, index) => [hostId, index]))
+    const preferredRank = new Map(preferredHostIds?.map((hostId, index) => [hostId, index]))
 
     return [...hosts]
       .sort((a, b) => {
@@ -148,16 +110,16 @@ export function HostPickerModal({
       .filter((h) => {
         if (scope === 'selected' && !draftSet.has(h.id)) return false
         if (scope === 'ungrouped' && h.folderId !== null) return false
-        if (allowedFolders && (!h.folderId || !allowedFolders.has(h.folderId))) return false
+        if (allowedHostIds && !allowedHostIds.has(h.id)) return false
         if (!q) return true
         return (
           h.alias.toLowerCase().includes(q) ||
           h.hostname.toLowerCase().includes(q) ||
           h.username.toLowerCase().includes(q) ||
-          getFolderPath(folders, h.folderId).toLowerCase().includes(q)
+          buildFolderPath(byId, h.folderId).toLowerCase().includes(q)
         )
       })
-  }, [hosts, folders, scope, query, draftSet, preferredHostIds, language])
+  }, [hosts, byId, folderHostIdsMap, scope, query, draftSet, preferredHostIds, language])
 
   const allVisibleSelected =
     filteredHosts.length > 0 && filteredHosts.every((h) => draftSet.has(h.id))
@@ -172,33 +134,23 @@ export function HostPickerModal({
     )
   }
 
-  const toggleAllVisible = () => {
-    const visibleIds = filteredHosts.map((h) => h.id)
-    if (visibleIds.length === 0) return
-    if (allVisibleSelected) {
-      const removeSet = new Set(visibleIds)
-      setDraftIds((prev) => prev.filter((id) => !removeSet.has(id)))
-    } else {
-      setDraftIds((prev) => Array.from(new Set([...prev, ...visibleIds])))
-    }
-  }
-
-  const toggleFolderBatch = (folderId: string) => {
-    const ids = folderHostIdsMap.get(folderId) ?? []
-    if (ids.length === 0) return
-    const allChecked = ids.every((id) => draftSet.has(id))
-    if (allChecked) {
-      const removeSet = new Set(ids)
-      setDraftIds((prev) => prev.filter((id) => !removeSet.has(id)))
-    } else {
-      setDraftIds((prev) => Array.from(new Set([...prev, ...ids])))
-    }
+  const toggleBatch = (ids: string[]) => {
+    if (isSingle || ids.length === 0) return
+    setDraftIds((prev) => {
+      const next = new Set(prev)
+      const remove = ids.every((id) => next.has(id))
+      for (const id of ids) {
+        if (remove) next.delete(id)
+        else next.add(id)
+      }
+      return [...next]
+    })
   }
 
   const renderFolderTree = (parentId: string | null) => {
-    const children = folders.filter((f) => f.parentId === parentId)
+    const children = byParent.get(parentId) ?? []
     return children.map((folder) => {
-      const hasChildren = folders.some((f) => f.parentId === folder.id)
+      const hasChildren = byParent.has(folder.id)
       const isExpanded = Boolean(expanded[folder.id])
       const isActive = scope === folder.id
       const ids = folderHostIdsMap.get(folder.id) ?? []
@@ -207,7 +159,7 @@ export function HostPickerModal({
       return (
         <div key={folder.id}>
           <div
-            className={`group flex h-8 items-center rounded-lg text-[13px] transition-colors ${
+            className={`group flex h-8 items-center rounded-lg ui-item-title transition-colors ${
               isActive
                 ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--accent-soft-ink)]'
                 : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
@@ -248,7 +200,7 @@ export function HostPickerModal({
 
             <button
               type="button"
-              onClick={() => toggleFolderBatch(folder.id)}
+              onClick={() => toggleBatch(ids)}
               title={
                 isSingle
                   ? translate("「{0}」下共 {1} 台主机", { 0: folder.name, 1: ids.length })
@@ -257,7 +209,7 @@ export function HostPickerModal({
                     : translate("全选「{0}」下全部 {1} 台主机", { 0: folder.name, 1: ids.length })
               }
               disabled={isSingle}
-              className={`mr-1 inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 font-mono text-[11.5px] leading-none tabular-nums transition-colors ${
+              className={`mr-1 inline-flex h-6 min-w-6 shrink-0 items-center justify-center rounded-md px-1.5 font-mono ui-count transition-colors ${
                 selectedCount > 0
                   ? 'font-medium text-[var(--accent-soft-ink)]'
                   : 'text-[var(--ink-secondary)]'
@@ -292,63 +244,58 @@ export function HostPickerModal({
         ? translate("已选主机")
         : scope === 'ungrouped'
           ? translate("未分组")
-          : getFolderPath(folders, scope)
+          : buildFolderPath(byId, scope)
 
   return (
     <Modal
       open={open}
       onClose={onClose}
       dismissible={!hostEditorOpen}
-      ariaLabelledBy="host-picker-title"
+      title={title}
+      initialFocusRef={searchRef}
+      closeLabel={translate("关闭主机选择器")}
+      sectioned
+      titleAside={
+        <span className="whitespace-nowrap font-mono ui-count text-[var(--ink-secondary)]">
+          {isSingle ? (translate("单选 ·") + " ") : ''}{(translate("已选") + " ")}{draftIds.length} / {hosts.length}
+        </span>
+      }
       className="@container flex h-[min(580px,84dvh)] max-w-[760px] flex-col overflow-clip"
-    >
-        {/* Header & Search */}
-        <div className="flex shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-4 py-2.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <h2
-              id="host-picker-title"
-              className="whitespace-nowrap text-[15px] font-semibold text-[var(--ink-primary)]"
-            >
-              {title}
-            </h2>
-            <span className="whitespace-nowrap font-mono text-[13px] tabular-nums text-[var(--ink-secondary)]">
-              {isSingle ? (translate("单选 ·") + " ") : ''}{(translate("已选") + " ")}{draftIds.length} / {hosts.length}
-            </span>
-          </div>
-
-          <button
-            type="button"
-            onClick={onClose}
-            aria-label={translate("关闭主机选择器")}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
+      footer={
+        <>
+          <Button compact variant="ghost" onClick={onClose}>{translate("取消")}</Button>
+          <Button
+            compact
+            variant="primary"
+            onClick={() => onConfirm(draftIds)}
+            disabled={isSingle && draftIds.length !== 1}
           >
-            <CloseIcon size={14} />
-          </button>
-        </div>
-
+            {confirmLabel} ({draftIds.length})
+          </Button>
+        </>
+      }
+    >
         <div className="flex shrink-0 items-center gap-2 border-b border-[var(--border-panel)] px-4 py-2">
           <div className="relative flex-1">
-            <label htmlFor="host-picker-search" className="sr-only">{translate("搜索主机别名、IP、用户名或文件夹")}</label>
+            <label htmlFor={searchId} className="sr-only">{translate("搜索主机别名、IP、用户名或文件夹")}</label>
             <SearchIcon
               size={14}
               className="pointer-events-none absolute left-2.5 top-1/2 -translate-y-1/2 text-[var(--ink-secondary)]"
             />
             <input
-              id="host-picker-search"
+              id={searchId}
               ref={searchRef}
               type="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder={translate("搜索主机或目录")}
-              className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-3 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
+              className="h-8 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-8 pr-3 ui-field-value text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)]"
             />
           </div>
           {onOpenCreateHost && (
-            <button
-              type="button"
-              onClick={onOpenCreateHost}
-              className="h-8 shrink-0 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-2.5 text-[13px] text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
-            >{translate("+ 新主机")}</button>
+            <Button compact variant="outline" onClick={onOpenCreateHost}>
+              {translate("+ 新主机")}
+            </Button>
           )}
         </div>
 
@@ -362,14 +309,14 @@ export function HostPickerModal({
               <button
                 type="button"
                 onClick={() => setScope('all')}
-                className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-left text-[13.5px] transition-colors ${
+                className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-left ui-item-title transition-colors ${
                   scope === 'all'
                     ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--accent-soft-ink)]'
                     : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <span>{translate("全部主机")}</span>
-                <span className="font-mono text-[12px] leading-none tabular-nums opacity-80">
+                <span className="font-mono ui-count opacity-80">
                   {hosts.length}
                 </span>
               </button>
@@ -377,14 +324,14 @@ export function HostPickerModal({
               <button
                 type="button"
                 onClick={() => setScope('selected')}
-                className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-left text-[13.5px] transition-colors ${
+                className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-left ui-item-title transition-colors ${
                   scope === 'selected'
                     ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--accent-soft-ink)]'
                     : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <span>{translate("已选主机")}</span>
-                <span className="font-mono text-[12px] leading-none tabular-nums opacity-80">
+                <span className="font-mono ui-count opacity-80">
                   {draftIds.length}
                 </span>
               </button>
@@ -392,14 +339,14 @@ export function HostPickerModal({
               <button
                 type="button"
                 onClick={() => setScope('ungrouped')}
-                className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-left text-[13.5px] transition-colors ${
+                className={`flex h-8 w-full items-center justify-between rounded-lg px-2.5 text-left ui-item-title transition-colors ${
                   scope === 'ungrouped'
                     ? 'bg-[var(--accent-soft-bg)] font-medium text-[var(--accent-soft-ink)]'
                     : 'text-[var(--ink-primary)] hover:bg-[var(--bg-hover)]'
                 }`}
               >
                 <span>{translate("未分组")}</span>
-                <span className="font-mono text-[12px] leading-none tabular-nums opacity-80">
+                <span className="font-mono ui-count opacity-80">
                   {hosts.filter((h) => h.folderId === null).length}
                 </span>
               </button>
@@ -413,13 +360,13 @@ export function HostPickerModal({
           </aside>
 
           <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-clip">
-            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-3 text-[13px]">
+            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-[var(--border-panel)] px-3 ui-section-title">
               {isSingle ? (
                 <div className="inline-flex min-w-0 items-center gap-2 text-[var(--ink-secondary)]">
                   <span className="truncate font-medium text-[var(--ink-primary)]">
                     {currentScopeLabel}
                   </span>
-                  <span className="shrink-0 font-mono text-[12px] tabular-nums">
+                  <span className="shrink-0 font-mono ui-count">
                     ({filteredHosts.length})
                   </span>
                 </div>
@@ -429,7 +376,7 @@ export function HostPickerModal({
                     type="checkbox"
                     className="peer sr-only"
                     checked={allVisibleSelected}
-                    onChange={toggleAllVisible}
+                    onChange={() => toggleBatch(filteredHosts.map((host) => host.id))}
                     disabled={filteredHosts.length === 0}
                   />
                   <span
@@ -445,7 +392,7 @@ export function HostPickerModal({
                   <span className="truncate font-medium text-[var(--ink-primary)]">
                     {currentScopeLabel}
                   </span>
-                  <span className="shrink-0 font-mono text-[12px] tabular-nums">
+                  <span className="shrink-0 font-mono ui-count">
                     ({filteredHosts.length})
                   </span>
                 </label>
@@ -454,14 +401,14 @@ export function HostPickerModal({
 
             <div className="flex-1 overflow-y-auto px-2 py-1.5 [scrollbar-gutter:stable]">
               {filteredHosts.length === 0 ? (
-                <div className="p-8 text-center text-[13.5px] text-[var(--ink-secondary)]">
+                <div className="p-8 text-center ui-body text-[var(--ink-secondary)]">
                   {scope === 'selected' ? translate("未选主机") : translate("无匹配主机")}
                 </div>
               ) : (
                 <div className="space-y-2">
                   {Array.from(
                     filteredHosts.reduce((groups, host) => {
-                      const pathLabel = getFolderPath(folders, host.folderId)
+                      const pathLabel = buildFolderPath(byId, host.folderId)
                       const list = groups.get(pathLabel) ?? []
                       list.push(host)
                       groups.set(pathLabel, list)
@@ -469,10 +416,10 @@ export function HostPickerModal({
                     }, new Map<string, HostRecord[]>())
                   ).map(([folderLabel, groupHosts]) => (
                     <div key={folderLabel}>
-                      <div className="flex items-center gap-1.5 px-1.5 py-1 text-[12.5px] font-medium text-[var(--ink-secondary)]">
+                      <div className="flex items-center gap-1.5 px-1.5 py-1 ui-section-title text-[var(--ink-secondary)]">
                         <FolderOpenIcon size={12} className="shrink-0" />
                         <span className="truncate">{folderLabel}</span>
-                        <span className="shrink-0 font-mono text-[11.5px] tabular-nums">
+                        <span className="shrink-0 font-mono ui-count">
                           ({groupHosts.length})
                         </span>
                       </div>
@@ -483,13 +430,13 @@ export function HostPickerModal({
                           return (
                             <label
                               key={host.id}
-                              className={`relative flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 text-[13.5px] transition-colors hover:bg-[var(--bg-hover)] ${
+                              className={`relative flex h-8 cursor-pointer items-center gap-2 rounded-md px-2 ui-item-title transition-colors hover:bg-[var(--bg-hover)] ${
                                 checked ? 'bg-[var(--bg-active)]' : ''
                               }`}
                             >
                               <input
                                 type={isSingle ? 'radio' : 'checkbox'}
-                                name={isSingle ? 'host-picker-single-selection' : undefined}
+                                name={isSingle ? searchId : undefined}
                                 className="peer sr-only"
                                 checked={checked}
                                 onChange={() => toggleOne(host.id)}
@@ -524,7 +471,7 @@ export function HostPickerModal({
                               </span>
                               <span
                                 title={addr}
-                                className="hidden min-w-0 flex-1 truncate whitespace-nowrap font-mono text-[12.5px] text-[var(--ink-secondary)] @[420px]:block"
+                                className="hidden min-w-0 flex-1 truncate whitespace-nowrap font-mono ui-metadata text-[var(--ink-secondary)] @[420px]:block"
                               >
                                 {addr}
                               </span>
@@ -538,22 +485,6 @@ export function HostPickerModal({
               )}
             </div>
           </div>
-        </div>
-
-        <div className="flex shrink-0 items-center justify-end gap-1.5 border-t border-[var(--border-panel)] bg-[var(--bg-sidebar)]/40 px-4 py-2.5">
-          <button
-            type="button"
-            onClick={onClose}
-            className="h-8 whitespace-nowrap rounded-lg px-3 text-[13.5px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-          >{translate("取消")}</button>
-          <button
-            type="button"
-            onClick={() => onConfirm(draftIds)}
-            disabled={isSingle && draftIds.length !== 1}
-            className="h-8 whitespace-nowrap rounded-lg bg-[var(--btn-solid-bg)] px-3.5 text-[13.5px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-not-allowed disabled:opacity-40"
-          >
-            {confirmLabel} ({draftIds.length})
-          </button>
         </div>
     </Modal>
   )

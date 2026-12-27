@@ -1,4 +1,8 @@
 import { translate } from '@shared/i18n'
+import {
+  getDefaultHostAccount, getDefaultHostAddress, getHostAccounts, getHostAddresses,
+  resolveHostConnectionTarget
+} from '@shared/host-utils'
 import { randomUUID } from 'node:crypto'
 import net, { type Server, type Socket } from 'node:net'
 import type { Client, ClientChannel } from 'ssh2'
@@ -17,6 +21,7 @@ import type { SshFailureDetail, SshSecretOverride } from '@shared/ssh-errors'
 import type {
   HostRecord,
   PortForwardDirection,
+  PortForwardHop,
   PortForwardPersistedRule,
   PortForwardRecord
 } from '@shared/types'
@@ -54,6 +59,7 @@ interface ManagedPortForward {
   input: NormalizedPortForwardInput
   host: HostRecord
   allHosts: HostRecord[]
+  hopTargets?: PortForwardHop[] | null
   addressId?: string
   accountId?: string
   jumpChainId?: string
@@ -62,6 +68,55 @@ interface ManagedPortForward {
   secretOverride?: SshSecretOverride
   run: ForwardRun | null
   generation: number
+}
+
+// The SSH manager selects the default account of each jump host. Restrict
+// that view to the route actually chosen at creation, also on a later retry.
+function bindForwardRoute(rule: ManagedPortForward, mode: 'create' | 'resume'): HostRecord[] | null {
+  const { host, hopTargets, secretOverride } = rule
+  if (host.id !== rule.record.hostId || hopTargets === null) return null
+  const legacy = mode === 'resume' && hopTargets === undefined
+  const { account, address, jumpChain } = resolveHostConnectionTarget(host, rule)
+  // The interactive host picker allows fallback to a default. A saved
+  // forward must never substitute another account or endpoint.
+  if (rule.accountId && account.id !== rule.accountId) return null
+  if (rule.addressId && address.id !== rule.addressId) return null
+  if (rule.jumpChainId && jumpChain?.id !== rule.jumpChainId) return null
+  if (legacy && !rule.accountId && getHostAccounts(host).length > 1) return null
+  if (hopTargets && (!rule.accountId || !rule.addressId || (!rule.direct && !rule.jumpChainId))) return null
+  const ids = jumpChain?.hopHostIds ?? []
+  if (hopTargets && hopTargets.length !== ids.length) return null
+
+  const scoped = [host]
+  const targets: PortForwardHop[] = []
+  for (const [index, id] of ids.entries()) {
+    const hop = rule.allHosts.find(candidate => candidate.id === id)
+    if (!hop || (legacy && getHostAccounts(hop).length > 1)) return null
+    const saved = hopTargets?.[index]
+    if (hopTargets && saved?.hostId !== id) return null
+    const hopAccount = saved
+      ? getHostAccounts(hop).find(item => item.id === saved.accountId)
+      : getDefaultHostAccount(hop)
+    const hopAddress = saved
+      ? getHostAddresses(hop).find(item => item.id === saved.addressId)
+      : getDefaultHostAddress(hop)
+    if (!hopAccount || !hopAddress) return null
+    targets.push({ hostId: id, accountId: hopAccount.id, addressId: hopAddress.id })
+    scoped.push({ ...hop, accounts: [hopAccount], addresses: [hopAddress] })
+  }
+  // A one-time password may authenticate the bound account, but must not
+  // silently switch usernames on restart. No credentials are persisted here.
+  if (secretOverride?.username?.trim()) {
+    const selected = secretOverride.hostId === host.id ? account
+      : scoped.find(h => h.id === secretOverride.hostId)?.accounts?.[0]
+    if (selected?.username !== secretOverride.username.trim()) return null
+  }
+  rule.addressId = address.id
+  rule.accountId = account.id
+  rule.jumpChainId = jumpChain?.id
+  rule.direct = !jumpChain
+  rule.hopTargets = targets
+  return scoped
 }
 
 function formatPortForwardError(
@@ -137,6 +192,7 @@ export class PortForwardManager {
       ...(managed.addressId ? { addressId: managed.addressId } : {}),
       ...(managed.accountId ? { accountId: managed.accountId } : {}),
       ...(managed.jumpChainId ? { jumpChainId: managed.jumpChainId } : {}),
+      ...(managed.hopTargets !== undefined ? { hopTargets: managed.hopTargets } : {}),
       ...(managed.direct !== undefined ? { direct: managed.direct } : {}),
       enabled: record.status !== 'stopped',
       createdAt: record.createdAt,
@@ -178,6 +234,7 @@ export class PortForwardManager {
         input: normalized.value,
         host,
         allHosts: hosts,
+        hopTargets: rule.hopTargets,
         ...(rule.addressId ? { addressId: rule.addressId } : {}),
         ...(rule.accountId ? { accountId: rule.accountId } : {}),
         ...(rule.jumpChainId ? { jumpChainId: rule.jumpChainId } : {}),
@@ -186,10 +243,9 @@ export class PortForwardManager {
         generation: 0
       }
       this.forwards.set(rule.id, managed)
-      this.persistRecord(managed)
       this.emit({ type: 'upsert', forward: { ...managed.record } })
       if (rule.enabled) {
-        void this.startRule(managed, false)
+        void this.startRule(managed, 'resume')
       }
     }
   }
@@ -271,9 +327,8 @@ export class PortForwardManager {
       generation: 0
     }
     this.forwards.set(id, managed)
-    this.persistRecord(managed)
     this.emit({ type: 'upsert', forward: { ...managed.record } })
-    return this.startRule(managed, true)
+    return this.startRule(managed, 'create')
   }
 
   rename(forwardId: string, name: string): PortForwardCreateResult {
@@ -325,9 +380,8 @@ export class PortForwardManager {
       status: 'starting',
       error: undefined
     }
-    this.persistRecord(managed)
     this.emit({ type: 'upsert', forward: { ...managed.record } })
-    return this.startRule(managed, false)
+    return this.startRule(managed, 'resume')
   }
 
   private stopRule(managed: ManagedPortForward): void {
@@ -347,7 +401,7 @@ export class PortForwardManager {
 
   private async startRule(
     managed: ManagedPortForward,
-    removeOnFailure: boolean
+    mode: 'create' | 'resume'
   ): Promise<PortForwardCreateResult> {
     const value = managed.input
     const attempt = managed.generation + 1
@@ -355,19 +409,26 @@ export class PortForwardManager {
     const isCurrent = () =>
       this.forwards.get(managed.record.id) === managed && managed.generation === attempt
 
-    const opened = await this.openClient(managed.host, {
+    const route = bindForwardRoute(managed, mode)
+    // A later account deletion cannot disambiguate a legacy rule.
+    if (!route && managed.hopTargets === undefined) managed.hopTargets = null
+    if (route) this.persistRecord(managed)
+    const opened = route ? await this.openClient(managed.host, {
       ...(managed.addressId ? { addressId: managed.addressId } : {}),
       ...(managed.accountId ? { accountId: managed.accountId } : {}),
       ...(managed.jumpChainId ? { jumpChainId: managed.jumpChainId } : {}),
       ...(managed.direct !== undefined ? { direct: managed.direct } : {}),
       ...(managed.secretOverride ? { secretOverride: managed.secretOverride } : {}),
-      allHosts: managed.allHosts,
+      allHosts: route,
       timeoutMs:
         typeof managed.connectTimeoutMs === 'number' &&
         Number.isFinite(managed.connectTimeoutMs)
           ? Math.max(1_000, Math.min(60_000, Math.round(managed.connectTimeoutMs)))
           : 30_000
-    })
+    }) : {
+      ok: false as const,
+      error: translate("无法确认原映射的主机或跳板账号及地址，请检查配置后重新创建映射")
+    }
 
     if (!isCurrent()) {
       if (opened.ok) opened.close()
@@ -377,7 +438,7 @@ export class PortForwardManager {
       const message = opened.failure
         ? opened.error
         : translate("无法连接 SSH 主机 {0}：{1}", { 0: managed.host.alias, 1: opened.error })
-      if (removeOnFailure) {
+      if (mode === 'create') {
         this.forwards.delete(managed.record.id)
         this.persistence?.delete(managed.record.id)
         this.emit({ type: 'remove', id: managed.record.id })
@@ -474,7 +535,7 @@ export class PortForwardManager {
       run.cancelled = true
       managed.run = null
       cleanupResources()
-      if (removeOnFailure) {
+      if (mode === 'create') {
         this.forwards.delete(managed.record.id)
         this.persistence?.delete(managed.record.id)
         this.emit({ type: 'remove', id: managed.record.id })

@@ -15,6 +15,8 @@ import type {
 import {
   compareLocalFileEntries,
   decodeTextBytes,
+  encodeTextBytes,
+  type LocalTextFormat,
   getLocalFileMediaFormat,
   MAX_DIRECTORY_ENTRIES,
   MAX_EDITABLE_FILE_BYTES
@@ -230,7 +232,7 @@ export async function readLocalFile(
     }
 
     const buffer = await fs.readFile(resolved)
-    const { content, binary } = decodeTextBytes(buffer)
+    const { content, binary, textFormat } = decodeTextBytes(buffer)
     if (binary) {
       return {
         ok: true,
@@ -245,6 +247,7 @@ export async function readLocalFile(
       path: resolved,
       kind: 'text',
       content,
+      textFormat,
       size: buffer.length,
       modifiedAt: stats.mtimeMs
     }
@@ -255,7 +258,7 @@ export async function readLocalFile(
 
 async function writeResolvedFile(
   resolved: string,
-  content: string | Buffer
+  content: Uint8Array
 ): Promise<WriteLocalFileResult> {
   await fs.writeFile(resolved, content)
   const stats = await fs.stat(resolved)
@@ -265,7 +268,8 @@ async function writeResolvedFile(
 export async function writeLocalFile(
   rawPath: string,
   content: string,
-  baseDir?: string
+  baseDir?: string,
+  textFormat?: LocalTextFormat
 ): Promise<WriteLocalFileResult> {
   let resolved = ''
   try {
@@ -277,7 +281,18 @@ export async function writeLocalFile(
     if (stats.isDirectory()) {
       return { ok: false, path: resolved, error: translate("目标是目录，无法写入") }
     }
-    return await writeResolvedFile(resolved, content)
+    // Older callers omit metadata. Recover it only for editable text files.
+    if (textFormat === undefined) {
+      if (!stats.isFile() || stats.size > MAX_EDITABLE_FILE_BYTES) {
+        return { ok: false, path: resolved, error: translate("写入内容格式无效") }
+      }
+      const original = decodeTextBytes(await fs.readFile(resolved))
+      if (original.binary) {
+        return { ok: false, path: resolved, error: translate("写入内容格式无效") }
+      }
+      textFormat = original.textFormat
+    }
+    return await writeResolvedFile(resolved, encodeTextBytes(content, textFormat))
   } catch (error) {
     return { ok: false, path: resolved || undefined, error: formatFileError(error) }
   }

@@ -358,6 +358,20 @@ export class AiDebugStore {
       .map(toSummary)
   }
 
+  snapshotThreadRounds(threadId: string): Iterable<AiDebugRound> {
+    // updateRound replaces large fields, but patches individual tool outputs
+    // in place. Pin just those mutable records before the first async write.
+    const rounds = this.rounds.filter(round => round.threadId === threadId).map(round => ({
+      ...round,
+      ...(Array.isArray(round.toolCalls) ? { toolCalls: round.toolCalls.map(call => ({ ...call })) } : {})
+    }))
+    return {
+      *[Symbol.iterator]() {
+        for (const round of rounds) yield sanitizeDebugValue(round) as AiDebugRound
+      }
+    }
+  }
+
   getRound(roundId: string): AiDebugRound | null {
     const round = this.rounds.find((item) => item.id === roundId)
     if (!round) return null

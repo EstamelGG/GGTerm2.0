@@ -6,7 +6,7 @@ import type {
   UserModelMessage
 } from 'ai'
 import type { SendMessageInput } from '@shared/ipc'
-import type { MessagePart, PendingMessage } from '@shared/types'
+import type { ApprovalPolicy, ChatMessage, MessagePart, PendingMessage } from '@shared/types'
 
 type Waiting = {
   id: string
@@ -221,6 +221,8 @@ export class ThreadTurns {
   private readonly active = new Map<string, {
     controller: AbortController
     steering: CancellableSteering
+    stopWaiters?: Array<() => void>
+    message?: Pick<ChatMessage, 'id' | 'approvalPolicy'>
   }>()
   private readonly waiting = new Map<string, Waiting[]>()
 
@@ -230,9 +232,27 @@ export class ThreadTurns {
     return this.active.has(threadId)
   }
 
-  begin(threadId: string) {
+  ownsMessage(threadId: string, messageId: string): boolean {
+    return this.active.get(threadId)?.message?.id === messageId
+  }
+
+  isCurrent(threadId: string, controller: AbortController): boolean {
+    return this.active.get(threadId)?.controller === controller && !controller.signal.aborted
+  }
+
+  setActivePolicy(threadId: string, messageId: string, policy: ApprovalPolicy): void {
+    const message = this.active.get(threadId)?.message
+    if (message?.id === messageId) message.approvalPolicy = policy
+  }
+
+  withActivePolicy(message: ChatMessage): ChatMessage {
+    const active = this.active.get(message.threadId)?.message
+    return active?.id === message.id ? { ...message, approvalPolicy: active.approvalPolicy } : message
+  }
+
+  begin(threadId: string, message?: Pick<ChatMessage, 'id' | 'approvalPolicy'>) {
     if (this.has(threadId)) throw new Error('当前会话已有任务正在执行')
-    const run = { controller: new AbortController(), steering: new CancellableSteering() }
+    const run = { controller: new AbortController(), steering: new CancellableSteering(), message }
     this.active.set(threadId, run)
     return run
   }
@@ -270,16 +290,16 @@ export class ThreadTurns {
     return { type: 'steering', id, text: item.input.content, images: item.input.images }
   }
 
+  remove(threadId: string, id: string, resend: true): SendMessageInput | undefined
+  remove(threadId: string, id: string, resend: false): boolean
   remove(threadId: string, id: string, resend: boolean) {
     const items = this.waiting.get(threadId) ?? []
     const item = items.find(item => item.id === id)
-    if (!item) return
+    if (!item) return resend ? undefined : false
     if (resend && (item.mode !== 'paused' || this.has(threadId))) return
-    if (item.mode === 'steer') {
-      this.active.get(threadId)?.steering.cancel(id)
-    }
+    if (item.mode === 'steer' && !this.active.get(threadId)?.steering.cancel(id)) return false
     this.update(threadId, items.filter(entry => entry !== item))
-    return resend ? item.input : undefined
+    return resend ? item.input : true
   }
 
   edit(threadId: string, id: string, input: SendMessageInput, prompt: string): boolean {
@@ -287,11 +307,10 @@ export class ThreadTurns {
     const item = items.find((entry) => entry.id === id)
     if (!item) return false
     const nextItem: Waiting = { ...item, input, prompt }
-    if (item.mode === 'steer') {
-      this.active
-        .get(threadId)
-        ?.steering.edit(id, userModelMessage(prompt, input.images))
-    }
+    if (
+      item.mode === 'steer' &&
+      !this.active.get(threadId)?.steering.edit(id, userModelMessage(prompt, input.images))
+    ) return false
     this.update(
       threadId,
       items.map((entry) => (entry === item ? nextItem : entry))
@@ -338,6 +357,7 @@ export class ThreadTurns {
     const run = this.active.get(threadId)
     if (!run) return
     this.active.delete(threadId)
+    for (const done of run.stopWaiters ?? []) done()
     const items = this.waiting.get(threadId)
     if (!items) return
     if (failed || run.controller.signal.aborted) {
@@ -365,14 +385,18 @@ export class ThreadTurns {
     return true
   }
 
+  stopAndWait(threadId: string): Promise<void> {
+    const run = this.active.get(threadId)
+    if (!run) return Promise.resolve()
+    return new Promise(resolve => {
+      run.stopWaiters ??= []
+      run.stopWaiters.push(resolve)
+      run.controller.abort()
+    })
+  }
+
   clear(threadId: string) {
     this.waiting.delete(threadId)
     this.stop(threadId)
-  }
-
-  updateApprovalPolicy(policy: SendMessageInput['approvalPolicy']) {
-    for (const items of this.waiting.values()) {
-      for (const item of items) item.input.approvalPolicy = policy
-    }
   }
 }

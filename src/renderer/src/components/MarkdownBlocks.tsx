@@ -1,11 +1,11 @@
 import { translate } from '@shared/i18n'
 import { useLocaleSubscription } from '../i18n'
+import { CopyTextButton } from './CopyTextButton'
 import {
   Fragment,
   memo,
   useEffect,
   useMemo,
-  useRef,
   useState,
   type CSSProperties,
   type ReactNode
@@ -14,8 +14,6 @@ import { formatPathMiddleEllipsis, getPathDisplayName } from '@shared/local-path
 import { parseResourceLinkUrl, type ResourceLink } from '@shared/resource-links'
 import type { SlashCommandDef } from '@shared/composer-directives'
 import {
-  CheckIcon,
-  CopyIcon,
   ExternalLinkIcon,
   FileTextIcon,
   FolderOpenIcon,
@@ -290,7 +288,7 @@ function ResourceLinkChip({
           type="button"
           onClick={() => openHostShell(link.hostId)}
           title={title}
-          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-left text-[13px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
+          className="inline-flex min-w-0 max-w-full items-center gap-1 rounded-md border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-1.5 py-0.5 text-left ui-action-label text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)]"
         >
           <HostNodeIcon size={11} className="shrink-0 text-[var(--accent-soft-ink)]" />
           <span className="max-w-[320px] truncate">{text}</span>
@@ -304,7 +302,7 @@ function ResourceLinkChip({
     const display = formatResourceLinkLabel(label, link.path)
     const title = translate("通过 SFTP 在 {0} 上打开 {1}", { 0: host?.alias ?? link.hostId, 1: link.path })
     return (
-      <span className="group my-0.5 inline-flex max-w-full items-center rounded-md border border-[var(--remote-link-border)] bg-[var(--remote-link-bg)] py-0.5 pl-1.5 pr-1.5 align-baseline font-mono text-[12.5px] text-[var(--remote-link-ink)]">
+      <span className="group my-0.5 inline-flex max-w-full items-center rounded-md border border-[var(--remote-link-border)] bg-[var(--remote-link-bg)] py-0.5 pl-1.5 pr-1.5 align-baseline font-mono ui-inline-code text-[var(--remote-link-ink)]">
         <button
           type="button"
           onClick={() => void openRemotePath(link.path, link.hostId)}
@@ -313,7 +311,7 @@ function ResourceLinkChip({
         >
           <HostNodeIcon size={11} className="shrink-0" />
           <span className="max-w-[420px] truncate">{display}</span>
-          <span className="rounded bg-[var(--remote-link-badge-bg)] px-1 py-[1px] font-sans text-[9.5px] font-semibold uppercase leading-none tracking-wide text-[var(--remote-link-badge-ink)]">
+          <span className="rounded bg-[var(--remote-link-badge-bg)] px-1 py-[1px] font-sans ui-status-label uppercase leading-none tracking-wide text-[var(--remote-link-badge-ink)]">
             SFTP
           </span>
         </button>
@@ -328,7 +326,7 @@ function ResourceLinkChip({
     ? translate("打开本地目录 {0}", { 0: link.path })
     : translate("在本地文件查看器中打开 {0}", { 0: link.path })
   return (
-    <span className="group my-0.5 inline-flex max-w-full items-center gap-0.5 rounded-md bg-[var(--accent-soft-bg)] py-0.5 pl-1.5 pr-0.5 align-baseline font-mono text-[12.5px] text-[var(--accent-soft-ink)]">
+    <span className="group my-0.5 inline-flex max-w-full items-center gap-0.5 rounded-md bg-[var(--accent-soft-bg)] py-0.5 pl-1.5 pr-0.5 align-baseline font-mono ui-inline-code text-[var(--accent-soft-ink)]">
       <button
         type="button"
         onClick={() => void openLocalPath(link.path)}
@@ -365,7 +363,7 @@ function CommandChip({
 }) {
   const label = `/${command.command}`
   const className =
-    'inline-flex items-center rounded-[5px] bg-[var(--accent-soft-bg)] px-1.5 py-0.5 align-baseline font-mono text-[12.5px] font-medium text-[var(--accent-soft-ink)]'
+    'inline-flex max-w-full items-center [overflow-wrap:anywhere] rounded-[5px] bg-[var(--accent-soft-bg)] px-1.5 py-0.5 align-baseline font-mono ui-inline-code text-[var(--accent-soft-ink)]'
   const title = translate('{0}：{1}', {
     0: translate(command.title),
     1: translate(command.description)
@@ -605,7 +603,7 @@ function renderInline(
       nodes.push(
         <code
           key={`${keyPrefix}-code-${idx}`}
-          className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono text-[12.5px] text-[var(--ink-primary)] [overflow-wrap:anywhere]"
+          className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono ui-inline-code text-[var(--ink-primary)] [overflow-wrap:anywhere]"
         >
           {renderFadeNodes(code, `${keyPrefix}-code-${idx}`, tokenStart + 1, fade)}
         </code>
@@ -734,12 +732,10 @@ const MemoMarkdownBlock = memo(
     onSelectCommand
   }: BlockViewProps) {
     useLocaleSubscription()
-    const [copied, setCopied] = useState(false)
     const [highlightedCode, setHighlightedCode] = useState<{
       key: string
       lines: HighlightedLines | null
     } | null>(null)
-    const copiedResetTimerRef = useRef<number | null>(null)
     const highlightLanguage =
       block.kind === 'code' && !deferCodeDecor ? block.language : ''
     const highlightCodeText =
@@ -753,13 +749,6 @@ const MemoMarkdownBlock = memo(
         ? highlightedCode.lines
         : null
 
-    useEffect(() => {
-      return () => {
-        if (copiedResetTimerRef.current !== null) {
-          window.clearTimeout(copiedResetTimerRef.current)
-        }
-      }
-    }, [])
     useEffect(() => {
       if (!highlightKey) return
       let cancelled = false
@@ -779,17 +768,6 @@ const MemoMarkdownBlock = memo(
         cancelled = true
       }
     }, [highlightCodeText, highlightKey, highlightLanguage])
-    const copyWithFeedback = (text: string) => {
-      void navigator.clipboard?.writeText(text)
-      setCopied(true)
-      if (copiedResetTimerRef.current !== null) {
-        window.clearTimeout(copiedResetTimerRef.current)
-      }
-      copiedResetTimerRef.current = window.setTimeout(() => {
-        copiedResetTimerRef.current = null
-        setCopied(false)
-      }, 1500)
-    }
     const fadeFor = (suffix: string): InlineFadeOptions | undefined =>
       streamFadeFrom === undefined
         ? undefined
@@ -799,16 +777,11 @@ const MemoMarkdownBlock = memo(
           }
 
     if (block.kind === 'heading') {
-      const cls =
-        block.level === 1
-          ? 'text-[17px] font-semibold tracking-tight text-[var(--ink-primary)]'
-          : block.level === 2
-            ? 'text-[15.5px] font-semibold text-[var(--ink-primary)]'
-            : block.level >= 4
-              ? 'text-[13px] font-semibold uppercase tracking-wide text-[var(--ink-secondary)]'
-              : 'text-[14.5px] font-semibold text-[var(--ink-primary)]'
+      const Heading = (`h${block.level}`) as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
       return (
-        <p className={`${cls} [overflow-wrap:anywhere]`}>
+        <Heading className={`ui-message-heading [overflow-wrap:anywhere] ${
+          block.level >= 4 ? 'uppercase tracking-wide text-[var(--ink-secondary)]' : 'text-[var(--ink-primary)]'
+        }`}>
           {renderInline(
             block.text,
             'heading',
@@ -816,7 +789,7 @@ const MemoMarkdownBlock = memo(
             onSelectCommand,
             fadeFor('heading')
           )}
-        </p>
+        </Heading>
       )
     }
 
@@ -826,7 +799,7 @@ const MemoMarkdownBlock = memo(
 
     if (block.kind === 'quote') {
       return (
-        <blockquote className="whitespace-pre-wrap border-l-2 border-[var(--border-hairline)] pl-3 text-[14px] leading-[1.65] text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
+        <blockquote className="whitespace-pre-wrap border-l-2 border-[var(--border-hairline)] pl-3 ui-message text-[var(--ink-secondary)] [overflow-wrap:anywhere]">
           {renderInline(
             block.text,
             'quote',
@@ -839,14 +812,10 @@ const MemoMarkdownBlock = memo(
     }
 
     if (block.kind === 'table') {
-      const handleCopyTable = () => {
-        copyWithFeedback(formatTableForClipboard(block.headers, block.rows))
-      }
-
       return (
         <div className="relative">
-          <div className="overflow-x-auto rounded-xl border border-[var(--border-hairline)]">
-            <table className="w-full border-collapse text-left text-[13px]">
+          <div tabIndex={0} className="overflow-x-auto rounded-xl border border-[var(--border-hairline)]">
+            <table className="w-full border-collapse text-left ui-table-cell">
               <thead className="bg-[var(--bg-subtle)]">
                 <tr>
                   {block.headers.map((header, index) => (
@@ -886,17 +855,12 @@ const MemoMarkdownBlock = memo(
               </tbody>
             </table>
           </div>
-          <button
-            type="button"
-            onClick={handleCopyTable}
-            aria-label={copied ? translate("已复制表格") : translate("复制表格")}
-            title={copied ? translate("已复制表格") : translate("复制表格")}
-            className={`absolute right-2 top-2 z-10 inline-flex h-6 w-6 items-center justify-center rounded-md border border-[var(--border-hairline)] bg-[var(--bg-elevated)] shadow-sm transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
-              copied ? 'text-[var(--accent-link)]' : 'text-[var(--ink-secondary)]'
-            }`}
-          >
-            {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-          </button>
+          <CopyTextButton
+            iconOnly
+            label={translate("复制表格")}
+            copiedLabel={translate("已复制表格")}
+            getText={() => formatTableForClipboard(block.headers, block.rows)}
+          />
         </div>
       )
     }
@@ -905,7 +869,7 @@ const MemoMarkdownBlock = memo(
       const Tag = block.ordered ? 'ol' : 'ul'
       return (
         <Tag
-          className={`space-y-1 pl-5 text-[14px] leading-[1.65] text-[var(--ink-primary)] ${
+          className={`space-y-1 pl-5 ui-message text-[var(--ink-primary)] ${
             block.ordered ? 'list-decimal' : 'list-disc'
           }`}
         >
@@ -933,27 +897,19 @@ const MemoMarkdownBlock = memo(
     }
 
     if (block.kind === 'code') {
-      const handleCopy = () => {
-        copyWithFeedback(block.code)
-      }
-
       return (
-        <div className="overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
-          <div className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 text-[12px] text-[var(--ink-secondary)]">
-            <span className="font-mono">{block.language || 'shell'}</span>
+        <div className="min-w-0 max-w-full overflow-hidden rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)]">
+          <div data-density="dense" className="flex items-center justify-between border-b border-[var(--border-hairline)] px-3 py-1.5 ui-metadata text-[var(--ink-secondary)]">
+            <span title={block.language} className="min-w-0 truncate font-mono">{block.language || 'shell'}</span>
             {!deferCodeDecor && (
-              <button
-                type="button"
-                onClick={handleCopy}
-                className="inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[12px] text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                aria-label={translate("复制代码块")}
-              >
-                {copied ? <CheckIcon size={13} /> : <CopyIcon size={13} />}
-                <span>{copied ? translate("已复制") : translate("复制")}</span>
-              </button>
+              <CopyTextButton
+                label={translate("复制代码块")}
+                copiedLabel={translate("已复制")}
+                getText={() => block.code}
+              />
             )}
           </div>
-          <pre className="overflow-x-auto p-3 font-mono text-[13px] leading-[1.6] text-[var(--ink-primary)]">
+          <pre tabIndex={0} className="overflow-x-auto p-3 font-mono ui-code text-[var(--ink-primary)]">
             <code>
               {activeHighlightedCode
                 ? renderHighlightedCode(activeHighlightedCode, 'code', fadeFor('code'))
@@ -965,7 +921,7 @@ const MemoMarkdownBlock = memo(
     }
 
     return (
-      <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-[var(--ink-primary)] [overflow-wrap:anywhere]">
+      <p className="whitespace-pre-wrap ui-message text-[var(--ink-primary)] [overflow-wrap:anywhere]">
         {renderInline(
           block.text,
           'paragraph',

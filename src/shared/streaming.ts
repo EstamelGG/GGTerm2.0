@@ -41,7 +41,7 @@ export function applyStreamDelta(
   }
 
   const target = messages[msgIndex]
-  if (!target) {
+  if (!target || target.isStreaming === false) {
     return messages as ChatMessage[]
   }
 
@@ -113,6 +113,7 @@ export function applyStreamDone(
   nextMessages[msgIndex] = {
     ...target,
     isStreaming: false,
+    ...(event.status ? { status: event.status } : {}),
     completedAt: target.completedAt ?? event.completedAt ?? Date.now(),
     parts: nextParts
   }

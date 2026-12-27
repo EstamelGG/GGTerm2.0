@@ -1,6 +1,11 @@
 import assert from 'node:assert/strict'
-import test from 'node:test'
-import {
+import test, { after } from 'node:test'
+import { createModuleLoader } from './load-modules.mjs'
+
+const loader = await createModuleLoader()
+after(() => loader.close())
+
+const {
   buildThreadDragIds,
   getMovableThreadIds,
   hasThreadDragType,
@@ -8,7 +13,7 @@ import {
   serializeThreadDragIds,
   THREAD_DRAG_ID_MIME,
   THREAD_DRAG_IDS_MIME
-} from '../src/renderer/src/utils/thread-drag.ts'
+} = await loader.load('/src/renderer/src/utils/thread-drag.ts')
 
 test('dragging a selected thread includes all selected thread ids with a serialized payload', () => {
   const selection = new Set(['thread:a', 'thread:b', 'thread:c'])
@@ -72,4 +77,10 @@ test('drag MIME detection accepts both multi-id and legacy single-id formats', (
   assert.equal(hasThreadDragType([THREAD_DRAG_ID_MIME]), true)
   assert.equal(hasThreadDragType(['text/plain', THREAD_DRAG_ID_MIME]), true)
   assert.equal(hasThreadDragType(['text/plain']), false)
+})
+
+test('legacy thread IDs are opaque except for array payloads', () => {
+  assert.deepEqual(parseThreadDragPayload('"quoted"', 'fallback'), ['"quoted"'])
+  assert.deepEqual(parseThreadDragPayload('{"id":"x"}', 'fallback'), ['{"id":"x"}'])
+  assert.deepEqual(parseThreadDragPayload('["a",null,"a",42]', 'fallback'), ['a'])
 })

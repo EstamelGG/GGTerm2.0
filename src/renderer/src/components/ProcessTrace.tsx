@@ -200,6 +200,7 @@ export function getProcessCategory(entry: ProcessTraceEntry): ProcessCategory {
   ) {
     return 'background'
   }
+  if (toolName === 'set_asset_pinned') return entry.part.hostId ? 'host' : 'workspace'
   const exactCategory = EXACT_TOOL_CATEGORY_BY_NAME.get(toolName)
   if (exactCategory) return exactCategory
   if (toolName.startsWith('browser_')) return 'browser'
@@ -420,7 +421,7 @@ function getSectionLabel(toolName?: string, category?: ProcessCategory): string 
   if (!toolName) return 'Shell'
   if (toolName.startsWith('browser_')) return 'Browser'
   if (toolName.startsWith('sftp_')) return 'SFTP'
-  const exactCategory = EXACT_TOOL_CATEGORY_BY_NAME.get(toolName)
+  const exactCategory = EXACT_TOOL_CATEGORY_BY_NAME.get(toolName) ?? category
   if (toolName.startsWith('mcp_') || exactCategory === 'mcp') {
     return 'MCP'
   }

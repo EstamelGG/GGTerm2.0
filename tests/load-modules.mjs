@@ -1,4 +1,4 @@
-import { resolve } from 'node:path'
+import { dirname, resolve } from 'node:path'
 import { createServer } from 'vite'
 
 export async function createModuleLoader(extraPlugins = []) {
@@ -6,6 +6,23 @@ export async function createModuleLoader(extraPlugins = []) {
     configFile: false,
     ssr: { noExternal: ['electron', '@xterm/xterm', '@xterm/addon-fit'] },
     plugins: [
+      {
+        // Mirror electron-vite's worker factory. Node 24 runs the real worker
+        // source in isolation, without passing a test module graph to it.
+        name: 'node-worker',
+        enforce: 'pre',
+        resolveId(id, importer) {
+          if (importer && id.endsWith('?nodeWorker')) {
+            return '\0test-worker:' + resolve(dirname(importer), id.split('?')[0])
+          }
+        },
+        load(id) {
+          if (!id.startsWith('\0test-worker:')) return
+          const file = JSON.stringify(id.slice('\0test-worker:'.length))
+          return `import { Worker } from 'node:worker_threads'
+            export default options => new Worker(${file}, options)`
+        }
+      },
       {
         name: 'mock-electron',
         enforce: 'pre',

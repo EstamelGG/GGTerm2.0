@@ -1,0 +1,263 @@
+/* Choose a role by purpose. Density belongs to the container, user scaling to the root. */
+@layer components {
+  .ui-wordmark {
+    font-size: calc(18px * var(--font-scale));
+    font-weight: 600;
+    line-height: 1;
+  }
+
+  .ui-nav-section,
+  .ui-nav-label {
+    font-size: calc(14px * var(--font-scale));
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  .ui-nav-section {
+    font-weight: 600;
+  }
+
+  .ui-tab-label {
+    font-size: calc(13px * var(--font-scale));
+    line-height: 1.35;
+  }
+
+  .ui-tab-label[data-density='compact'] {
+    font-size: calc(11.5px * var(--font-scale));
+  }
+
+  .ui-nav-badge {
+    font-size: calc(11px * var(--font-scale));
+    font-weight: 500;
+    line-height: 1;
+  }
+
+  .ui-preview-title {
+    font-size: calc(15px * var(--font-scale));
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .ui-page-title {
+    font-size: calc(20px * var(--font-scale));
+    font-weight: 600;
+    line-height: 1.35;
+  }
+
+  .ui-welcome-title {
+    font-size: calc(24px * var(--font-scale));
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  @container (min-width: 440px) {
+    .ui-welcome-title {
+      font-size: calc(28px * var(--font-scale));
+    }
+  }
+
+  .ui-conversation-title {
+    font-size: calc(14.5px * var(--font-scale));
+    font-weight: 500;
+    line-height: 1.4;
+  }
+
+  /* The highlighted draft, completion and editable textarea must wrap together. */
+  .ui-composer,
+  .ui-message {
+    font-size: calc(14px * var(--font-scale));
+    font-weight: 400;
+    line-height: 1.65;
+  }
+
+  .ui-message-heading {
+    font-size: calc(13px * var(--font-scale));
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  h1.ui-message-heading {
+    font-size: calc(17px * var(--font-scale));
+  }
+
+  h2.ui-message-heading {
+    font-size: calc(15.5px * var(--font-scale));
+  }
+
+  h3.ui-message-heading {
+    font-size: calc(14.5px * var(--font-scale));
+  }
+
+  .ui-table-cell,
+  .ui-inline-code {
+    font-size: calc(13px * var(--font-scale));
+    line-height: 1.5;
+  }
+
+  .ui-dialog-title {
+    font-size: calc(18px * var(--font-scale));
+    font-weight: 600;
+    line-height: 1.375;
+  }
+
+  .ui-subtitle,
+  .ui-body {
+    font-size: calc(14px * var(--font-scale));
+    font-weight: 400;
+    line-height: 1.6;
+  }
+
+  .ui-section-title,
+  .ui-card-title {
+    font-size: calc(13px * var(--font-scale));
+    font-weight: 600;
+    line-height: 1.4;
+  }
+
+  .ui-item-title,
+  .ui-menu-item,
+  .ui-field-label,
+  .ui-field-value,
+  .ui-action-label {
+    font-size: calc(13.5px * var(--font-scale));
+    font-weight: 400;
+    line-height: 1.4;
+  }
+
+  .ui-field-label,
+  .ui-action-label {
+    font-weight: 500;
+  }
+
+  .ui-help-text,
+  .ui-shortcut,
+  .ui-metadata,
+  .ui-count,
+  .ui-status-label,
+  .ui-feedback {
+    font-size: calc(12px * var(--font-scale));
+    font-weight: 400;
+    line-height: 1.4;
+  }
+
+  .ui-count,
+  .ui-metric-value {
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ui-total {
+    font-size: calc(17px * var(--font-scale));
+    font-weight: 600;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* The gutter and editable text must share a baseline at every user scale. */
+  .ui-code,
+  .ui-line-number {
+    font-size: calc(13.5px * var(--font-scale));
+    line-height: calc(22px * var(--font-scale));
+    font-weight: 400;
+  }
+
+  .ui-line-number {
+    font-size: calc(12.5px * var(--font-scale));
+    font-variant-numeric: tabular-nums;
+  }
+
+  .ui-metric-label,
+  .ui-metric-value,
+  .ui-metric-unit {
+    font-size: calc(10.5px * var(--font-scale));
+    font-weight: 400;
+    line-height: 1.3;
+  }
+
+  .ui-metric-value {
+    font-weight: 500;
+  }
+
+  /* Figure captions, legends and node names follow the user's text scale. */
+  .ui-figure-legend,
+  .ui-figure-tooltip,
+  .ui-figure-note-title {
+    font-size: calc(11px * var(--font-scale));
+  }
+
+  .ui-figure-note-title {
+    font-weight: 500;
+  }
+
+  .ui-figure-note {
+    font-size: calc(11.5px * var(--font-scale));
+  }
+
+  .ui-diagram-node {
+    font-size: calc(12px * var(--font-scale));
+    font-weight: 600;
+    line-height: 1.25;
+  }
+
+  /* Fixed drawing coordinates and compact annotations scale with the figure. */
+  .ui-chart-tick,
+  .ui-chart-label,
+  .ui-diagram-edge,
+  .ui-diagram-group,
+  .ui-figure-percentage {
+    font-size: 10.5px;
+  }
+
+  .ui-chart-value {
+    font-size: 16px;
+    font-weight: 600;
+  }
+
+  .ui-diagram-group {
+    font-weight: 500;
+  }
+
+  .ui-diagram-detail {
+    font-size: 10px;
+    line-height: 1.25;
+  }
+
+  .ui-diagram-index {
+    font-size: 9.5px;
+    font-weight: 600;
+  }
+
+  /* Controls can opt into tighter spacing independently of the surrounding panel. */
+  .ui-field-value[data-density='dense'] {
+    font-size: calc(13px * var(--font-scale));
+  }
+
+  .ui-field-value[data-density='compact'] {
+    font-size: calc(12.5px * var(--font-scale));
+  }
+
+  :where([data-density='dense'], [data-density='compact']) {
+    .ui-card-title {
+      font-size: calc(12.5px * var(--font-scale));
+    }
+
+    .ui-action-label,
+    .ui-status-label,
+    .ui-feedback {
+      font-size: calc(11.5px * var(--font-scale));
+    }
+
+    .ui-field-label,
+    .ui-field-value,
+    .ui-metadata {
+      font-size: calc(10.5px * var(--font-scale));
+    }
+  }
+
+  :where([data-density='compact']) {
+    .ui-metadata,
+    .ui-metric-label,
+    .ui-metric-unit {
+      font-size: calc(10px * var(--font-scale));
+    }
+  }
+}

@@ -44,6 +44,7 @@ import {
   type ShellWriteInput,
   type SubAgentUserMessageInput,
   type TestHostConnectionInput,
+  type ThreadExportMode,
   type ThreadExportResult,
   type UpdateAgentApprovalPolicyInput,
   type UpdateThreadPatch,
@@ -78,6 +79,7 @@ function subscribe<T>(channel: string, listener: (payload: T) => void): () => vo
 
 const bridge: GGTermBridgeAPI = {
   bootstrap: () => ipcRenderer.invoke(IPC_CHANNELS.APP_BOOTSTRAP),
+  getWorkspaceChanges: scopes => ipcRenderer.invoke(IPC_CHANNELS.WORKSPACE_CHANGES, scopes),
   onAppMenuAction: (listener) => subscribe(IPC_CHANNELS.APP_MENU_ACTION, listener),
   getAppUpdateState: (): Promise<AppUpdateState> =>
     ipcRenderer.invoke(IPC_CHANNELS.APP_UPDATE_GET_STATE),
@@ -103,6 +105,8 @@ const bridge: GGTermBridgeAPI = {
   readSkill: (path: string) => ipcRenderer.invoke(IPC_CHANNELS.SKILL_READ, path),
   testMcpServer: (config: McpServerConfig) =>
     ipcRenderer.invoke(IPC_CHANNELS.MCP_SERVER_TEST, config),
+  getMcpServerTools: (serverId: string) =>
+    ipcRenderer.invoke(IPC_CHANNELS.MCP_SERVER_TOOLS, serverId),
   getMcpGatewayStatus: () => ipcRenderer.invoke(IPC_CHANNELS.MCP_GATEWAY_STATUS),
   createProject: (input: CreateProjectInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.PROJECT_CREATE, input),
@@ -154,8 +158,9 @@ const bridge: GGTermBridgeAPI = {
   updateThread: (threadId: string, patch: UpdateThreadPatch) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_UPDATE, threadId, patch),
   forkThread: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_FORK, threadId),
-  exportThread: (threadId: string): Promise<ThreadExportResult> =>
-    ipcRenderer.invoke(IPC_CHANNELS.THREAD_EXPORT, threadId),
+  exportThread: (threadId: string, mode: ThreadExportMode = 'share'): Promise<ThreadExportResult> =>
+    ipcRenderer.invoke(IPC_CHANNELS.THREAD_EXPORT, threadId, mode),
+  cancelThreadExport: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_EXPORT_CANCEL, threadId),
   deleteThread: (threadId: string) => ipcRenderer.invoke(IPC_CHANNELS.THREAD_DELETE, threadId),
   moveThreadsToProject: (input) =>
     ipcRenderer.invoke(IPC_CHANNELS.THREAD_MOVE_TO_PROJECT, input),
@@ -307,8 +312,8 @@ const bridge: GGTermBridgeAPI = {
   readLocalFile: (path, baseDir) => ipcRenderer.invoke(IPC_CHANNELS.FILE_READ, path, baseDir),
   readRemoteFile: (input: ReadRemoteFileInput) =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_READ_REMOTE, input),
-  writeLocalFile: (path, content, baseDir) =>
-    ipcRenderer.invoke(IPC_CHANNELS.FILE_WRITE, path, content, baseDir),
+  writeLocalFile: (path, content, baseDir, textFormat) =>
+    ipcRenderer.invoke(IPC_CHANNELS.FILE_WRITE, path, content, baseDir, textFormat),
   openLocalPathExternal: (path, baseDir) =>
     ipcRenderer.invoke(IPC_CHANNELS.FILE_OPEN_EXTERNAL, path, baseDir),
   revealLocalPath: (path, baseDir) => ipcRenderer.invoke(IPC_CHANNELS.FILE_REVEAL, path, baseDir),

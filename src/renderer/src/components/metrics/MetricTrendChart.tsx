@@ -299,8 +299,8 @@ export const MetricTrendChart = memo(function MetricTrendChart({
 
   return (
     <div className="metric-inset mt-1.5 overflow-hidden rounded-lg px-2 pb-1 pt-1">
-      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[10.5px] text-[var(--ink-secondary)]">
-        <div className="flex items-center gap-2.5">
+      <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 ui-metric-label text-[var(--ink-secondary)]">
+        <div className="flex flex-wrap items-center gap-x-2.5">
           {mode === 'network' ? (
             <>
               <span className="inline-flex items-center gap-1">
@@ -310,14 +310,14 @@ export const MetricTrendChart = memo(function MetricTrendChart({
                   style={{ color: METRIC_GREEN }}
                 />
                 <span>{primaryLegend.label}</span>
-                <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                <span className="ui-metric-value font-mono text-[var(--ink-primary)]">
                   {primaryLegend.value}
                 </span>
               </span>
               <span className="inline-flex items-center gap-1">
                 <ArrowUpIcon size={9} style={{ color: METRIC_RED }} />
                 <span>{secondaryLegend.label}</span>
-                <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                <span className="ui-metric-value font-mono text-[var(--ink-primary)]">
                   {secondaryLegend.value}
                 </span>
               </span>
@@ -334,14 +334,14 @@ export const MetricTrendChart = memo(function MetricTrendChart({
                   style={{ backgroundColor: item.color }}
                 />
                 <span>{item.label}</span>
-                <span className="font-mono font-medium tabular-nums text-[var(--ink-primary)]">
+                <span className="ui-metric-value font-mono text-[var(--ink-primary)]">
                   {item.value}
                 </span>
               </span>
             ))
           )}
         </div>
-        <span className="shrink-0 font-mono text-[10px] tabular-nums opacity-75">
+        <span className="shrink-0 font-mono ui-metadata tabular-nums opacity-75">
           15m
         </span>
       </div>
@@ -436,7 +436,7 @@ export const MetricTrendChart = memo(function MetricTrendChart({
           ) : (
             <div
               style={{ height }}
-              className="flex items-center justify-center rounded-md border border-dashed border-[var(--border-hairline)] text-[10.5px] text-[var(--ink-secondary)]"
+              className="flex items-center justify-center rounded-md border border-dashed border-[var(--border-hairline)] ui-status-label text-[var(--ink-secondary)]"
             >
               {emptyLabel}
             </div>
@@ -457,9 +457,9 @@ export const MetricTrendChart = memo(function MetricTrendChart({
             <span
               key={`peak-badge-${peak.key}`}
               aria-hidden="true"
-              className="pointer-events-none absolute z-20 whitespace-nowrap rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 px-1 py-[1px] font-mono text-[9px] font-medium leading-none tabular-nums shadow-[var(--shadow-inline-card)]"
+              className="pointer-events-none absolute z-20 whitespace-nowrap rounded border border-[var(--border-hairline)] bg-[var(--bg-elevated)]/95 px-1 py-[1px] font-mono ui-metric-value leading-none shadow-[var(--shadow-inline-card)]"
               style={{
-                top: stackedPeakBadges && index > 0 ? '14px' : 0,
+                top: stackedPeakBadges && index > 0 ? 'calc(1em + 5px)' : 0,
                 left:
                   peak.x > width * 0.55
                     ? `calc(${(peak.x / width) * 100}% - 3px)`
@@ -487,7 +487,7 @@ export const MetricTrendChart = memo(function MetricTrendChart({
                 aria-pressed={selected}
                 title={option.title}
                 onClick={() => setMode(option.id)}
-                className={`inline-flex h-[18px] w-10 items-center justify-center rounded-md border px-1 text-[10px] font-medium transition-[color,background-color,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                className={`inline-flex min-h-[18px] min-w-10 items-center justify-center rounded-md border px-1 ui-action-label transition-[color,background-color,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
                   selected
                     ? 'border-[var(--accent)]/25 bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
                     : 'border-transparent text-[var(--ink-secondary)] hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]'

@@ -78,7 +78,7 @@ test('agent shell policy and review payload', async (t) => {
   const result = { ok: true, exitCode: 0, output: '', durationMs: 1 }
   const manager = (kind) => ({
     getExecSession: id => id === kind ? {
-      sessionId: id, kind, hostAlias: kind, ownerThreadId: 'thread', command: 'setup --token privateValue'
+      sessionId: id, kind, hostId: kind, hostAlias: kind, ownerThreadId: 'thread', command: 'setup --token privateValue'
     } : null,
     getExecSessionTail: () => kind === 'local' ? 'Update now? [Y/n]' : '请输入密码：',
     writeExecStdin: async (id, input, options) => {
@@ -89,7 +89,7 @@ test('agent shell policy and review payload', async (t) => {
     execUnified: async command => { calls.push(command); return result }
   })
   const executor = new AgentToolExecutor({
-    initialHosts: [], localDirs: [process.cwd()], localFiles: [], threadId: 'thread',
+    initialHosts: [{ id: 'remote' }], localDirs: [process.cwd()], localFiles: [], threadId: 'thread',
     approvalPolicy: 'readonly-auto', approvalGate: gate, model, userGoal: 'test',
     localShellManager: manager('local'), sshManager: manager('remote'),
     upsertPart: part => parts.push(part), onAuditUpdate: entry => audits.push(entry)

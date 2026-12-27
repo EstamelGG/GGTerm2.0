@@ -260,7 +260,10 @@ export class LocalShellManager extends ShellSessionManager {
     const createdAt = Date.now()
 
     const input = new ShellInput((text) => ptyProcess.write(text), { tty: true })
-    ptyProcess.onData((data) => buffer.append(data))
+    ptyProcess.onData((data) => {
+      input.observe('stdout', data)
+      buffer.append(data)
+    })
     ptyProcess.onExit(({ exitCode }) => {
       buffer.append(translate("\r\n[本地 Shell 已退出，退出码 {0}]\r\n", { 0: exitCode }))
       input.close()

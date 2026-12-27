@@ -126,7 +126,7 @@ test('request_secret returns only a handle and the SSH password stays in main-pr
     }
   }
   const executor = new AgentToolExecutor({
-    db: {},
+    db: { listHosts: () => [host] },
     sshManager,
     localShellManager: {},
     browserController: null,
@@ -267,7 +267,7 @@ test('write_stdin submits a stored secret to an interactive prompt without expos
     hostId: '-1',
     hostAlias: '本机',
     command: "sudo -S -p 'SUDOPROMPT:' true",
-    cwd: '/tmp',
+    cwd: process.cwd(),
     tty: false,
     running: true,
     state: 'running',
@@ -316,7 +316,7 @@ test('write_stdin submits a stored secret to an interactive prompt without expos
     approvalPolicy: 'full-auto',
     threadId: 'thread-secret',
     messageId: 'message-secret',
-    localDirs: [],
+    localDirs: [process.cwd()],
     localFiles: [],
     initialHosts: [host],
     userGoal: '',

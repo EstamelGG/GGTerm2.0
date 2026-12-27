@@ -1,14 +1,11 @@
 import { translate } from '@shared/i18n'
 import { useEffect, useId, useRef, useState, type DragEvent } from 'react'
-import { Check, Eye, EyeOff, Upload } from 'lucide-react'
+import { Upload } from 'lucide-react'
 import type { HostAssetsEncryptedImportResult } from '@shared/ipc'
 import { getBridge } from '../state/bridge'
-import {
-  ActivityRingIcon,
-  AlertCircleIcon,
-  CloseIcon,
-  FileTextIcon
-} from './Icons'
+import { AlertCircleIcon, FileTextIcon } from './Icons'
+import { Button } from './Button'
+import { AssetPasswordField, AssetTransferError, AssetTransferSuccess } from './HostAssetFields'
 import { Modal } from './Modal'
 
 interface HostAssetsImportDialogProps {
@@ -38,14 +35,15 @@ function ImportWarnings({
 }) {
   if (warnings.length === 0) return null
   return (
-    <div className="mt-3 rounded-xl border border-[var(--warning-ink)]/20 bg-[var(--warning-bg)] px-3 py-2.5 text-[12px] text-[var(--warning-ink)]">
+    <div className="mt-3 rounded-xl border border-[var(--warning-ink)]/20 bg-[var(--warning-bg)] px-3 py-2.5 ui-feedback text-[var(--warning-ink)]">
       <div className="flex items-center justify-between gap-2">
         <span className="inline-flex items-center gap-1.5 font-medium">
           <AlertCircleIcon size={13} className="shrink-0" />
           <span>{translate("提示与警告")}</span>
         </span>
-        <span className="shrink-0 font-mono text-[11px] tabular-nums opacity-80">
-          {warnings.length}{(" " + translate("条"))}</span>
+        <span className="shrink-0 font-mono ui-count tabular-nums opacity-80">
+          {translate("{count} 条", { count: warnings.length })}
+        </span>
       </div>
       <ul
         aria-label={translate("警告列表")}
@@ -64,7 +62,7 @@ function ImportWarnings({
           type="button"
           onClick={onToggle}
           aria-expanded={expanded}
-          className="mt-2 text-[11.5px] font-medium underline underline-offset-2 transition-opacity hover:opacity-75"
+          className="mt-2 ui-action-label underline underline-offset-2 transition-opacity hover:opacity-75"
         >
           {expanded ? translate("收起提示") : translate("展开全部提示")}
         </button>
@@ -83,14 +81,11 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
   const [encryptedResult, setEncryptedResult] = useState<EncryptedImportSuccess | null>(null)
   const [warningsExpanded, setWarningsExpanded] = useState(false)
   const [isDropActive, setIsDropActive] = useState(false)
-  const closeButtonRef = useRef<HTMLButtonElement>(null)
   const completeButtonRef = useRef<HTMLButtonElement>(null)
   const encryptedPasswordRef = useRef<HTMLInputElement>(null)
   const encryptedSeqRef = useRef(0)
   const dragDepthRef = useRef(0)
-  const titleId = useId()
   const subtitleId = useId()
-  const encryptedPasswordId = useId()
 
   const focusPassword = () => {
     window.setTimeout(() => {
@@ -254,11 +249,7 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
       resetEncryptedState()
       return
     }
-    const timer = window.setTimeout(() => {
-      if (document.hasFocus()) closeButtonRef.current?.focus()
-    }, 0)
     return () => {
-      window.clearTimeout(timer)
       encryptedSeqRef.current += 1
     }
   }, [open])
@@ -276,7 +267,29 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
     <Modal
       open={open}
       onClose={closeDialog}
-      ariaLabelledBy={titleId}
+      sectioned
+      title={translate("从加密文件导入")}
+      titleAside={
+        <p id={subtitleId} className="ui-help-text mt-1 w-full text-[var(--ink-secondary)]">
+          {translate("从 GGTerm2 导出的 .ggterm 文件恢复主机、目录、项目与凭据")}
+        </p>
+      }
+      dismissible={!importingEncrypted}
+      footer={encryptedResult ? (
+        <Button ref={completeButtonRef} variant="primary" onClick={closeDialog}>{translate("完成")}</Button>
+      ) : (
+        <>
+          <Button variant="ghost" onClick={closeDialog} disabled={importingEncrypted}>{translate("取消")}</Button>
+          <Button
+            variant="primary"
+            loading={importingEncrypted}
+            onClick={() => void handleImportEncrypted()}
+            disabled={!canEncryptedImport}
+          >
+            {importingEncrypted ? translate("正在解密导入…") : translate("解密并导入")}
+          </Button>
+        </>
+      )}
       ariaDescribedBy={subtitleId}
       ariaBusy={encryptedBusy !== null}
       className="flex max-h-[calc(100vh_-_2rem)] max-w-[560px] flex-col overflow-clip"
@@ -287,243 +300,138 @@ export function HostAssetsImportDialog({ open, onClose }: HostAssetsImportDialog
         onDrop: handleDrop
       }}
     >
-        <div className="flex shrink-0 items-start justify-between gap-3 px-5 pb-3 pt-5">
-          <div className="flex min-w-0 items-center gap-2.5">
-            <span className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]">
-              <Upload size={15} />
-            </span>
-            <div className="min-w-0">
-              <h2
-                id={titleId}
-                className="text-[16px] font-semibold leading-snug text-[var(--ink-primary)]"
-              >{translate("从加密文件导入")}</h2>
-              <p
-                id={subtitleId}
-                className="mt-0.5 text-[11.5px] text-[var(--ink-secondary)]"
-              >{translate("从 GGTerm2 导出的 .ggterm 文件恢复主机、目录、项目与凭据")}</p>
-            </div>
+      <div className="min-h-0 flex-1 overflow-y-auto p-5">
+        {encryptedResult ? (
+          <div className="space-y-3">
+            <AssetTransferSuccess title={translate("导入完成")}>
+              <p className="ui-help-text mt-1">{translate("主机、目录和项目列表会在后台自动刷新。")}</p>
+            </AssetTransferSuccess>
+            <dl className="grid grid-cols-2 gap-2">
+              {[
+                [translate("已导入主机"), encryptedResult.importedHosts],
+                [translate("已导入目录"), encryptedResult.importedFolders],
+                [translate("已导入项目"), encryptedResult.importedProjects],
+                [translate("已导入含凭据主机"), encryptedResult.importedCredentialHosts]
+              ].map(([label, count]) => (
+                <div key={label} className="rounded-xl bg-[var(--bg-subtle)] px-3 py-2">
+                  <dt className="ui-field-label text-[var(--ink-secondary)]">{label}</dt>
+                  <dd className="ui-total mt-1 text-[var(--ink-primary)]">{count}</dd>
+                </div>
+              ))}
+            </dl>
+
+            <ImportWarnings
+              warnings={encryptedResult.warnings}
+              expanded={warningsExpanded}
+              onToggle={() => setWarningsExpanded((prev) => !prev)}
+            />
           </div>
-          <button
-            ref={closeButtonRef}
-            type="button"
-            onClick={closeDialog}
-            disabled={importingEncrypted}
-            aria-label={translate("关闭")}
-            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)] disabled:opacity-40"
-          >
-            <CloseIcon size={14} />
-          </button>
-        </div>
-
-        <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">
-          {encryptedResult ? (
-            <div className="space-y-3">
-              <div
-                role="status"
-                className="flex items-start gap-2.5 rounded-xl border border-[var(--status-ok-dot)]/30 bg-[var(--status-ok-bg)] px-3 py-3 text-[var(--status-ok-ink)]"
-              >
-                <Check size={15} className="mt-0.5 shrink-0" />
-                <div className="min-w-0 text-[12.5px] leading-relaxed">
-                  <div className="font-medium">{translate("导入完成")}</div>
-                  <div className="mt-0.5 opacity-85">{translate("主机、目录和项目列表会在后台自动刷新。")}</div>
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-2">
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-                  <div className="text-[11.5px] text-[var(--ink-secondary)]">{translate("已导入主机")}</div>
-                  <div className="mt-0.5 font-mono text-[17px] font-semibold tabular-nums text-[var(--ink-primary)]">
-                    {encryptedResult.importedHosts}
-                  </div>
-                </div>
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-                  <div className="text-[11.5px] text-[var(--ink-secondary)]">{translate("已导入目录")}</div>
-                  <div className="mt-0.5 font-mono text-[17px] font-semibold tabular-nums text-[var(--ink-primary)]">
-                    {encryptedResult.importedFolders}
-                  </div>
-                </div>
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-                  <div className="text-[11.5px] text-[var(--ink-secondary)]">{translate("已导入项目")}</div>
-                  <div className="mt-0.5 font-mono text-[17px] font-semibold tabular-nums text-[var(--ink-primary)]">
-                    {encryptedResult.importedProjects}
-                  </div>
-                </div>
-                <div className="rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 py-2.5">
-                  <div className="text-[11.5px] text-[var(--ink-secondary)]">{translate("已导入含凭据主机")}</div>
-                  <div className="mt-0.5 font-mono text-[17px] font-semibold tabular-nums text-[var(--ink-primary)]">
-                    {encryptedResult.importedCredentialHosts}
-                  </div>
-                </div>
-              </div>
-
-              <ImportWarnings
-                warnings={encryptedResult.warnings}
-                expanded={warningsExpanded}
-                onToggle={() => setWarningsExpanded((prev) => !prev)}
-              />
-            </div>
-          ) : (
-            <>
-              <div
-                data-drop-active={isDropActive ? 'true' : undefined}
-                className={`rounded-xl border-2 border-dashed px-4 py-4 transition-colors ${
-                  isDropActive
-                    ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]'
-                    : encryptedFilePath
-                      ? 'border-[var(--border-hairline)] bg-[var(--bg-canvas)]'
-                      : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]'
-                }`}
-              >
-                <div className="flex flex-col items-center gap-3 text-center sm:flex-row sm:text-left">
-                  <span
-                    className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
-                      isDropActive
-                        ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
-                        : 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
-                    }`}
-                  >
-                    {encryptedFilePath && !isDropActive ? (
-                      <FileTextIcon size={18} />
-                    ) : (
-                      <Upload size={19} />
-                    )}
-                  </span>
-                  <div className="min-w-0 flex-1">
-                    <div className="text-[13px] font-medium text-[var(--ink-primary)]">
-                      {isDropActive
-                        ? translate("释放以选择该加密资产文件")
-                        : encryptedFilePath
-                          ? translate("已选择加密资产文件")
-                          : translate("拖入 .ggterm 加密资产文件")}
-                    </div>
-                    <div className="mt-0.5 text-[11.5px] leading-relaxed text-[var(--ink-secondary)]">
-                      {isDropActive
-                        ? translate("松手后将自动载入文件，再输入文件密码即可导入。")
-                        : encryptedFilePath
-                          ? translate("可重新拖入文件替换，或点击右侧按钮选择其他文件")
-                          : translate("将文件拖放到此处，或点击右侧“选择文件”")}
-                    </div>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handlePickEncryptedFile()}
-                    disabled={encryptedBusy !== null}
-                    className="inline-flex h-8 shrink-0 items-center gap-1 whitespace-nowrap rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] px-3 text-[12px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-                  >
-                    {encryptedBusy === 'pick' ? (
-                      <ActivityRingIcon size={11} />
-                    ) : (
-                      <FileTextIcon size={11} />
-                    )}
-                    <span>
-                      {encryptedBusy === 'pick'
-                        ? translate("正在选择…")
-                        : encryptedBusy === 'drop'
-                          ? translate("正在读取…")
-                          : encryptedFilePath
-                            ? translate("重新选择")
-                            : translate("选择文件")}
-                    </span>
-                  </button>
-                </div>
-                {encryptedFilePath && (
-                  <div
-                    title={encryptedFilePath}
-                    className="mt-3 break-all rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 font-mono text-[11.5px] leading-relaxed text-[var(--ink-primary)]"
-                  >
-                    {encryptedFilePath}
-                  </div>
-                )}
-              </div>
-
-              <div className="mt-3">
-                <label
-                  htmlFor={encryptedPasswordId}
-                  className="mb-1.5 block text-[12.5px] font-medium text-[var(--ink-primary)]"
-                >{translate("文件密码")}</label>
-                <div className="relative">
-                  <input
-                    ref={encryptedPasswordRef}
-                    id={encryptedPasswordId}
-                    type={showEncryptedPassword ? 'text' : 'password'}
-                    value={encryptedPassword}
-                    onChange={(event) => {
-                      setEncryptedPassword(event.target.value)
-                      if (encryptedError) setEncryptedError(null)
-                    }}
-                    onKeyDown={(event) => {
-                      if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
-                        event.preventDefault()
-                        void handleImportEncrypted()
-                      }
-                    }}
-                    autoComplete="off"
-                    spellCheck={false}
-                    placeholder={translate("输入导出时设置的密码")}
-                    disabled={encryptedBusy !== null}
-                    className="h-9 w-full rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-canvas)] pl-3 pr-9 text-[13.5px] text-[var(--ink-primary)] placeholder:text-[var(--ink-secondary)] focus:border-[var(--accent)] focus:outline-none focus:ring-2 focus:ring-[var(--accent-soft-bg)] disabled:opacity-60"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => setShowEncryptedPassword((value) => !value)}
-                    aria-label={showEncryptedPassword ? translate("隐藏密码") : translate("显示密码")}
-                    className="absolute right-1 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--ink-secondary)] transition-colors hover:bg-[var(--bg-hover)] hover:text-[var(--ink-primary)]"
-                  >
-                    {showEncryptedPassword ? <EyeOff size={14} /> : <Eye size={14} />}
-                  </button>
-                </div>
-              </div>
-
-              {encryptedError && (
-                <div
-                  role="alert"
-                  className="mt-3 rounded-lg bg-[var(--status-err-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-err-ink)]"
+        ) : (
+          <>
+            <div
+              data-drop-active={isDropActive ? 'true' : undefined}
+              className={`rounded-xl border-2 border-dashed px-4 py-4 transition-colors ${
+                isDropActive
+                  ? 'border-[var(--accent)] bg-[var(--accent-soft-bg)]'
+                  : encryptedFilePath
+                    ? 'border-[var(--border-hairline)] bg-[var(--bg-canvas)]'
+                    : 'border-[var(--border-hairline)] bg-[var(--bg-subtle)]'
+              }`}
+            >
+              <div className="flex flex-col items-center gap-3 text-center sm:flex-row sm:text-left">
+                <span
+                  className={`inline-flex h-10 w-10 shrink-0 items-center justify-center rounded-xl transition-colors ${
+                    isDropActive
+                      ? 'bg-[var(--accent)] text-[var(--accent-contrast)]'
+                      : 'bg-[var(--accent-soft-bg)] text-[var(--accent-soft-ink)]'
+                  }`}
                 >
-                  {encryptedError}
+                  {encryptedFilePath && !isDropActive ? (
+                    <FileTextIcon size={18} />
+                  ) : (
+                    <Upload size={19} />
+                  )}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="ui-card-title text-[var(--ink-primary)]">
+                    {isDropActive
+                      ? translate("释放以选择该加密资产文件")
+                      : encryptedFilePath
+                        ? translate("已选择加密资产文件")
+                        : translate("拖入 .ggterm 加密资产文件")}
+                  </div>
+                  <div className="mt-0.5 ui-help-text text-[var(--ink-secondary)]">
+                    {isDropActive
+                      ? translate("松手后将自动载入文件，再输入文件密码即可导入。")
+                      : encryptedFilePath
+                        ? translate("可重新拖入文件替换，或点击右侧按钮选择其他文件")
+                        : translate("将文件拖放到此处，或点击右侧“选择文件”")}
+                  </div>
+                </div>
+                <Button
+                  compact
+                  variant="outline"
+                  loading={encryptedBusy === 'pick'}
+                  onClick={() => void handlePickEncryptedFile()}
+                  disabled={encryptedBusy !== null}
+                >
+                  {encryptedBusy !== 'pick' && <FileTextIcon size={11} />}
+                  <span>
+                    {encryptedBusy === 'pick'
+                      ? translate("正在选择…")
+                      : encryptedBusy === 'drop'
+                        ? translate("正在读取…")
+                        : encryptedFilePath
+                          ? translate("重新选择")
+                          : translate("选择文件")}
+                  </span>
+                </Button>
+              </div>
+              {encryptedFilePath && (
+                <div
+                  title={encryptedFilePath}
+                  className="mt-3 break-all rounded-lg border border-[var(--border-hairline)] bg-[var(--bg-elevated)] px-3 py-2 font-mono ui-metadata text-[var(--ink-primary)]"
+                >
+                  {encryptedFilePath}
                 </div>
               )}
-
-              <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 text-[12px] leading-relaxed text-[var(--ink-secondary)]">
-                <AlertCircleIcon
-                  size={14}
-                  className="mt-0.5 shrink-0 text-[var(--warning-ink)]"
-                />
-                <span>{translate("将导入文件中的主机、目录、关联项目，以及账号中的密码、私钥等凭据；不会覆盖现有数据，重名的主机与同级目录会自动追加编号（如 (1)、(2)）。")}</span>
-              </div>
-            </>
-          )}
-        </div>
-
-        <div className="shrink-0 border-t border-[var(--border-hairline)] px-5 py-4">
-          {encryptedResult ? (
-            <div className="flex justify-end">
-              <button
-                ref={completeButtonRef}
-                type="button"
-                onClick={closeDialog}
-                className="h-9 rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)]"
-              >{translate("完成")}</button>
             </div>
-          ) : (
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={closeDialog}
-                disabled={importingEncrypted}
-                className="h-9 rounded-xl bg-[var(--bg-subtle)] px-4 text-[14px] font-medium text-[var(--ink-primary)] transition-colors hover:bg-[var(--bg-hover)] disabled:opacity-50"
-              >{translate("取消")}</button>
-              <button
-                type="button"
-                onClick={() => void handleImportEncrypted()}
-                disabled={!canEncryptedImport}
-                className="inline-flex h-9 items-center gap-1.5 whitespace-nowrap rounded-xl bg-[var(--btn-solid-bg)] px-4 text-[14px] font-medium text-[var(--btn-solid-ink)] transition-colors hover:bg-[var(--btn-solid-hover)] disabled:cursor-not-allowed disabled:opacity-50"
-              >
-                {importingEncrypted && <ActivityRingIcon size={12} />}
-                <span>{importingEncrypted ? translate("正在解密导入…") : translate("解密并导入")}</span>
-              </button>
+
+            <div className="mt-3">
+              <AssetPasswordField
+                ref={encryptedPasswordRef}
+                label={translate("文件密码")}
+                revealed={showEncryptedPassword}
+                onToggle={() => setShowEncryptedPassword((value) => !value)}
+                value={encryptedPassword}
+                onChange={(event) => {
+                  setEncryptedPassword(event.target.value)
+                  if (encryptedError) setEncryptedError(null)
+                }}
+                onKeyDown={(event) => {
+                  if (event.key === 'Enter' && !event.nativeEvent.isComposing) {
+                    event.preventDefault()
+                    void handleImportEncrypted()
+                  }
+                }}
+                autoComplete="off"
+                placeholder={translate("输入导出时设置的密码")}
+                disabled={encryptedBusy !== null}
+              />
             </div>
-          )}
-        </div>
+
+            <AssetTransferError message={encryptedError} />
+
+            <div className="mt-3 flex items-start gap-2 rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] px-3 py-2.5 ui-body text-[var(--ink-secondary)]">
+              <AlertCircleIcon
+                size={14}
+                className="mt-0.5 shrink-0 text-[var(--warning-ink)]"
+              />
+              <span>{translate("将导入文件中的主机、目录、关联项目，以及账号中的密码、私钥等凭据；不会覆盖现有数据，重名的主机与同级目录会自动追加编号（如 (1)、(2)）。")}</span>
+            </div>
+          </>
+        )}
+      </div>
     </Modal>
   )
 }

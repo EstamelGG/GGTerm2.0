@@ -1,9 +1,14 @@
 export const enUS: Record<string, string> = {
+  '本次执行已结束或不可用，审批策略未更改': 'This run has ended or is unavailable. The approval policy was not changed.',
+  '父目录不存在或目录结构会形成循环': 'The parent folder does not exist or would create a cycle.',
+  '消息已进入发送阶段，无法再修改或撤回': 'The message is being sent and can no longer be edited or withdrawn.',
   '，部分模型的上下文窗口或思维强度仍为未检测。':
     ', some models still have undetected context windows or reasoning levels.',
   '，已用时 {0}': ', elapsed {0}',
-  '· {0} 个工具': '· {0} tools',
-  '· {0} 目录': '· {0} folders',
+  '· {count} 个工具_one': '· {count} tool',
+  '· {count} 个工具_other': '· {count} tools',
+  '{count} 个目录_one': '{count} folder',
+  '{count} 个目录_other': '{count} folders',
   '· {0} 项失败': '· {0} failed',
   '· 默认': '· default',
   '（可选）': '(optional)',
@@ -30,7 +35,8 @@ export const enUS: Record<string, string> = {
   '{0} 等 {1} 台主机操作': '{0} and {1} other hosts · actions',
   '{0} 个分片{1}': '{0} slices{1}',
   '{0} 个后台任务运行中': '{0} background tasks running',
-  '{0} 个活跃 Agent 会话': '{0} active Agent sessions',
+  '{count} 个活跃 Agent 会话_one': '{count} active Agent session',
+  '{count} 个活跃 Agent 会话_other': '{count} active Agent sessions',
   '{0} 个系列 · {1} 个数据点{2}': '{0} series · {1} data points{2}',
   '{0} 还有未保存的修改，关闭后这些修改将丢失。':
     '{0} has unsaved changes. Closing will discard them.',
@@ -61,8 +67,10 @@ export const enUS: Record<string, string> = {
   '{0}分钟 {1}秒': '{0}m {1}s',
   '{0}分钟前': '{0}m ago',
   '{0}峰值 {1}': '{0} peak {1}',
-  '{0}将被永久删除，无法恢复；其中的 {1} 台主机将移至未分组，不会被删除。':
-    '{0} will be permanently deleted. Its {1} hosts will move to Ungrouped and will not be deleted.',
+  '{0}将被永久删除，无法恢复；其中的 {count} 台主机将移至未分组，不会被删除。_one':
+    '{0} will be permanently deleted. The {count} host will move to Ungrouped and will not be deleted.',
+  '{0}将被永久删除，无法恢复；其中的 {count} 台主机将移至未分组，不会被删除。_other':
+    '{0} will be permanently deleted. The {count} hosts will move to Ungrouped and will not be deleted.',
   '{0}将被永久删除，无法恢复。': '{0} will be permanently deleted. This cannot be undone.',
   '{0}秒': '{0}s',
   '{0}年{1}月{2}日': '{0}-{1}-{2}',
@@ -115,6 +123,7 @@ export const enUS: Record<string, string> = {
   '保存中…': 'Saving…',
   '保存主机失败': 'Failed to save host',
   '保留为会话': 'Keep as Session',
+  '未能将草稿保存为会话，请重试。': 'Could not save the draft as a session. Please retry.',
   '备注': 'Notes',
   '本地': 'Local',
   '本地目录': 'Local Folders',
@@ -297,7 +306,25 @@ export const enUS: Record<string, string> = {
   '导出主机资产': 'Export Host Assets',
   '导出主机资产失败': 'Failed to export host assets',
   '导出会话': 'Export Conversation',
-  '导出完整会话（JSON）': 'Export Full Conversation (JSON)',
+  '导出会话（JSON）': 'Export Conversation (JSON)',
+  '分享版': 'Conversation only',
+  '诊断版': 'Diagnostics',
+  '导出分享版': 'Export conversation',
+  '导出诊断版': 'Export diagnostics',
+  '导出范围': 'Export contents',
+  '取消导出': 'Cancel export',
+  '正在导出…': 'Exporting…',
+  '该会话正在导出': 'This conversation is already being exported.',
+  '不支持的导出类型': 'Unsupported export type.',
+  '会话中没有可分享的正文': 'This conversation has no completed text messages to share.',
+  '仅保留已完成的对话正文，省略附件、推理、工具记录及环境信息。':
+    'Only completed messages. Excludes attachments, reasoning, tool records and environment details.',
+  '包含原始命令及输出、附件、模型历史、项目配置、子任务、调试记录和排队消息。':
+    'Includes raw commands and output, attachments, model history, project settings, subtasks, debug logs and queued messages.',
+  '正文可能包含敏感信息，分享前请检查 JSON 文件。':
+    'Messages may contain sensitive information. Check the JSON file before sharing it.',
+  '诊断文件未经加密，仅提供给可信的排障人员。':
+    'The diagnostic file is unencrypted. Only share it with trusted support staff.',
   '导出会话失败': 'Failed to export conversation',
   '会话已导出': 'Conversation exported',
   '导入加密资产文件失败': 'Failed to import encrypted asset file',
@@ -459,10 +486,12 @@ export const enUS: Record<string, string> = {
   '个后台任务': 'background tasks',
   '个会话': 'sessions',
   '个活跃聊天': 'active chats',
-  '个网站 ·': 'sites ·',
+  '{count} 个网站_one': '{count} site',
+  '{count} 个网站_other': '{count} sites',
   '个文件': 'files',
   '个项目': 'projects',
-  '个账号': 'accounts',
+  '{count} 个账号_one': '{count} account',
+  '{count} 个账号_other': '{count} accounts',
   '个执行步骤': 'steps',
   '根目录': 'Root folder',
   '更多': 'More',
@@ -635,6 +664,7 @@ export const enUS: Record<string, string> = {
     'An unhandled UI error occurred. Reloading usually fixes it.',
   '界面与动效': 'Interface & Motion',
   '界面语言': 'Language',
+  '切换语言': 'Switch language',
   '界面字号': 'UI Scale',
   '界面字体': 'UI Font',
   '今天': 'Today',
@@ -838,7 +868,8 @@ export const enUS: Record<string, string> = {
   '目录': 'Folders',
   '目录 ({0})': 'Folders ({0})',
   '目录「{0}」': 'Folder "{0}"',
-  '目录「{0}」及其中的 {1} 个子目录': 'Folder "{0}" and its {1} subfolders',
+  '目录「{0}」及其中的 {count} 个子目录_one': 'Folder "{0}" and its {count} subfolder',
+  '目录「{0}」及其中的 {count} 个子目录_other': 'Folder "{0}" and its {count} subfolders',
   '目录不会载入文件查看器，请在系统文件管理器中查看。':
     'Folders do not open in the file viewer. Use the system file manager.',
   '目录名': 'Folder name',
@@ -1013,6 +1044,8 @@ export const enUS: Record<string, string> = {
   '删除项目': 'Delete Project',
   '删除项目？': 'Delete project?',
   '删除项目失败': 'Failed to delete project',
+  '删除会话失败': 'Failed to delete conversations',
+  '有 {0} 个会话未能删除，请稍后重试。': 'Could not delete {0} conversation(s). Please try again later.',
   '删除映射 {0}': 'Delete forward {0}',
   '删除账号': 'Delete Account',
   '删除账号密码失败': 'Failed to delete account',
@@ -1156,6 +1189,8 @@ export const enUS: Record<string, string> = {
   '拓扑图': 'Topology',
   '拓扑图：{0}': 'Topology: {0}',
   '台': 'hosts',
+  '{count} 台_one': '{count} host',
+  '{count} 台_other': '{count} hosts',
   '台 · 分组': '· Groups',
   '台主机': 'hosts',
   '提供密码': 'Provide Password',
@@ -1202,6 +1237,8 @@ export const enUS: Record<string, string> = {
   '填入': 'Fill',
   '填入已保存的网站账号': 'Fill saved site account',
   '条': 'items',
+  '{count} 条_one': '{count} item',
+  '{count} 条_other': '{count} items',
   '条较早消息': 'earlier messages',
   '条命令': 'commands',
   '跳板': 'Jump Host',
@@ -1272,7 +1309,7 @@ export const enUS: Record<string, string> = {
   '网卡与 IP (': 'Interfaces & IPs (',
   '网页': 'Web Page',
   '网页视图尚未就绪': 'Browser view not ready',
-  '网站': 'Sites',
+  '网站': 'Site',
   '网站账号': 'Site Account',
   '网站账号（已保存 {0} 个）': 'Site accounts ({0} saved)',
   '网站账号密码': 'Site Account',
@@ -1418,7 +1455,7 @@ export const enUS: Record<string, string> = {
   '新建项目对话': 'New Project Chat',
   '新目录': 'New Folder',
   '新主机': 'New Host',
-  '行 · UTF-8': 'lines · UTF-8',
+  '{0} 行': '{0} lines',
   '修改会自动保存': 'Changes save automatically',
   '修改会自动保存，跳板链编辑即时生效':
     'Changes save automatically; jump chain edits apply immediately',
@@ -2279,9 +2316,9 @@ export const enUS: Record<string, string> = {
   '选择用于 {0} 的通行密钥': 'Choose a passkey for {0}',
   '选择通行密钥': 'Choose Passkey',
   '导入时发现重名，已自动为 {0}追加编号（如 (1)、(2)）':
-    'Duplicate names found during import; added numeric suffixes like (1), (2) to {0}',
-  '{0} 个目录': '{0} folders',
-  '{0} 台主机': '{0} hosts',
+    'Duplicate names received numeric suffixes such as (1) and (2). Renamed {0}',
+  '{0} 个目录': 'folders: {0}',
+  '{0} 台主机': 'hosts: {0}',
   '未命名项目': 'Untitled project',
   '未命名目录': 'Untitled folder',
   '资产迁移失败': 'Asset migration failed',
@@ -2349,10 +2386,16 @@ export const enUS: Record<string, string> = {
   '该 Agent 命令记录没有可读取的输出': 'This Agent command log has no readable output',
   '无效的 Agent 命令记录 ID': 'Invalid Agent command log ID',
   '会话已中断，命令可能未完成': 'Session interrupted; command may be incomplete',
+  'Python 粘贴未完成，已暂停后续输入。请用 raw 模式发送 Ctrl+C 清空输入后重试。':
+    'Python paste did not finish. Further input is blocked. Send Ctrl+C in raw mode to clear the input, then retry.',
   '会话已中断，该审批已失效': 'Session interrupted; approval expired',
   '无法读取加密资产文件': 'Cannot read encrypted asset file',
   '加密资产文件路径不是文件': 'Encrypted asset path is not a file',
   '仅支持 .ggterm 加密资产文件': 'Only .ggterm encrypted asset files are supported',
+  '当前会话已有任务正在执行': 'This conversation already has a running task.',
+  '计划任务已取消': 'Scheduled task cancelled',
+  '计划任务已中断': 'Scheduled task interrupted',
+  '上次执行因应用退出而中断': 'The previous run was interrupted when the application exited.',
   '计划任务执行失败': 'Scheduled task failed',
   '计划任务已完成': 'Scheduled task completed',
   '不支持的加密算法': 'Unsupported encryption algorithm',
@@ -2368,54 +2411,54 @@ export const enUS: Record<string, string> = {
   '加密资产数据版本无效': 'Invalid encrypted asset data version',
   '加密资产数据内容格式无效': 'Invalid encrypted asset content format',
   '有 {0} 个项目的创建或更新时间无效，已使用当前时间':
-    '{0} projects had invalid timestamps; current time used',
+    'Projects with invalid timestamps reset to the current time: {0}',
   '有 {0} 个项目的关联主机不存在或重复，已忽略':
-    'Ignored {0} project host links that were missing or duplicated',
+    'Missing or duplicate project host links ignored: {0}',
   '有 {0} 个项目名称为空，已使用默认名称':
-    '{0} projects had empty names; default names used',
-  '有 {0} 个项目 id 重复，已跳过后续条目': 'Skipped {0} duplicate project IDs',
+    'Unnamed projects given default names: {0}',
+  '有 {0} 个项目 id 重复，已跳过后续条目': 'Projects skipped due to duplicate IDs: {0}',
   '有 {0} 个项目条目格式无效或缺少 id，已跳过':
-    'Skipped {0} invalid or missing-ID project entries',
+    'Projects skipped due to invalid data or missing IDs: {0}',
   '有 {0} 个跳板引用无效、重复或指向主机自身，已忽略':
-    'Ignored {0} jump references that were invalid, duplicated, or self-referencing',
+    'Invalid, duplicate or self-referencing jump hosts ignored: {0}',
   '有 {0} 条跳板链无效或缺少可用跳板主机，已忽略':
-    'Ignored {0} jump chains that were invalid or lacked usable jump hosts',
-  '有 {0} 个地址条目格式无效，已忽略': 'Ignored {0} invalid address entries',
-  '有 {0} 个账号条目格式无效，已忽略': 'Ignored {0} invalid account entries',
+    'Invalid jump chains or chains without usable jump hosts ignored: {0}',
+  '有 {0} 个地址条目格式无效，已忽略': 'Invalid addresses ignored: {0}',
+  '有 {0} 个账号条目格式无效，已忽略': 'Invalid accounts ignored: {0}',
   '有 {0} 台主机的备注超过 {1} 字，已截断':
-    'Truncated notes for {0} hosts exceeding {1} characters',
+    'Hosts with notes shortened to {1} characters: {0}',
   '有 {0} 台主机的创建或更新时间无效，已使用当前时间':
-    '{0} hosts had invalid timestamps; current time used',
+    'Hosts with invalid timestamps reset to the current time: {0}',
   '有 {0} 台主机的认证方式无效，已回退为 password':
-    '{0} hosts had invalid auth methods; fell back to password',
+    'Hosts switched to password login due to invalid authentication settings: {0}',
   '有 {0} 台主机引用的目录不存在，已归入未分组':
-    '{0} hosts referenced missing folders; moved to Ungrouped',
+    'Hosts moved to Ungrouped because their folder was missing: {0}',
   '有 {0} 台主机的用户名为空，已回退为 root':
-    '{0} hosts had empty usernames; fell back to root',
+    'Hosts using root because the username was missing: {0}',
   '有 {0} 台主机的端口无效，已回退为 22':
-    '{0} hosts had invalid ports; fell back to 22',
+    'Hosts with invalid ports reset to port 22: {0}',
   '有 {0} 台主机名称为空，已使用主机地址作为名称':
-    '{0} hosts had empty names; host address used as name',
+    'Unnamed hosts given their address as a name: {0}',
   '有 {0} 台主机缺少有效地址，已跳过':
-    'Skipped {0} hosts without a valid address',
+    'Hosts skipped due to invalid or missing addresses: {0}',
   '有 {0} 台主机 id 重复，已跳过后续条目':
-    'Skipped {0} duplicate host IDs',
+    'Hosts skipped due to duplicate IDs: {0}',
   '有 {0} 台主机条目格式无效或缺少 id，已跳过':
-    'Skipped {0} invalid or missing-ID host entries',
+    'Hosts skipped due to invalid data or missing IDs: {0}',
   '有 {0} 个目录的创建或更新时间无效，已使用当前时间':
-    '{0} folders had invalid timestamps; current time used',
+    'Folders with invalid timestamps reset to the current time: {0}',
   '检测到 {0} 处目录父级循环，已断环并调整为根目录':
-    'Detected {0} folder parent cycles; moved them to root',
+    'Folder cycles resolved by moving a folder to the root: {0}',
   '有 {0} 个目录将自身设为父目录，已调整为根目录':
-    '{0} folders referenced themselves as parent; moved to root',
+    'Self-referencing folders moved to the root: {0}',
   '有 {0} 个目录引用的父目录无效或不存在，已调整为根目录':
-    '{0} folders referenced invalid or missing parents; moved to root',
+    'Folders moved to the root due to invalid or missing parents: {0}',
   '有 {0} 个目录名称为空，已使用默认名称':
-    '{0} folders had empty names; default names used',
+    'Unnamed folders given default names: {0}',
   '有 {0} 个目录 id 重复，已跳过后续条目':
-    'Skipped {0} duplicate folder IDs',
+    'Folders skipped due to duplicate IDs: {0}',
   '有 {0} 个目录条目格式无效或缺少 id，已跳过':
-    'Skipped {0} invalid or missing-ID folder entries',
+    'Folders skipped due to invalid data or missing IDs: {0}',
   '加密资产文件内容格式无效': 'Invalid encrypted asset file content',
   '加密资产文件参数无效': 'Invalid encrypted asset file parameters',
   '不支持的加密资产文件版本：{0}':
@@ -2536,6 +2579,8 @@ export const enUS: Record<string, string> = {
   '{0}小时 {1}分': '{0}h {1}m',
   '{0}天 {1}小时': '{0}d {1}h',
   '映射已取消': 'Forward cancelled',
+  '无法确认原映射的主机或跳板账号及地址，请检查配置后重新创建映射':
+    'Could not verify the original SSH account or address for the host or a jump host. Check the settings and recreate the forward.',
   'SSH 连接已断开': 'SSH connection disconnected',
   '无法连接 SSH 主机 {0}：{1}': 'Cannot connect to SSH host {0}: {1}',
   '创建远程端口转发失败': 'Failed to create remote port forward',
@@ -2711,6 +2756,11 @@ export const enUS: Record<string, string> = {
   "'未分组'": "'Ungrouped'",
   '主机：{0} 台 · 分组：{1} 个 · 项目：{2} 个':
     'Hosts: {0} · Groups: {1} · Projects: {2}',
-  '将导出：{0} 台主机 · {1} 个分组 · {2} 个关联项目':
-    'Will export: {0} hosts · {1} groups · {2} linked projects'
+  '将导出：{0} · {1} · {2}': 'Will export: {0} · {1} · {2}',
+  '{count} 台主机_one': '{count} host',
+  '{count} 台主机_other': '{count} hosts',
+  '{count} 个分组_one': '{count} group',
+  '{count} 个分组_other': '{count} groups',
+  '{count} 个关联项目_one': '{count} linked project',
+  '{count} 个关联项目_other': '{count} linked projects'
 }

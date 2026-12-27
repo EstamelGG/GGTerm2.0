@@ -22,6 +22,7 @@ import type {
 } from '@shared/types'
 import type { GGTermDatabase } from '../db/database'
 import { SHELL_INPUT_MODES } from '../shell/shell-input'
+import { listEnabledForwards, portForwardDefinitions } from '../ssh/port-forward-definitions'
 import type { PortForwardManager } from '../ssh/port-forward-manager'
 import type { SshManager, SshSftpOptions } from '../ssh/ssh-manager'
 import { getEnabledSkills, readSkillContent } from './skills'
@@ -437,7 +438,7 @@ export class McpGatewayServer {
   }
 
   private createMcpServer(): McpServer {
-    const server = new McpServer({ name: 'ggterm', version: '2.0.3' })
+    const server = new McpServer({ name: 'ggterm', version: '2.0.4' })
     const db = this.db
     const sshManager = this.sshManager
     const portForwardManager = this.portForwardManager
@@ -577,12 +578,11 @@ export class McpGatewayServer {
       },
       async (input) => {
         try {
-          const thread = db.listThreads().find((item) => item.id === input.threadId)
+          const thread = db.getThread(input.threadId)
           if (!thread) return errorResult(translate("会话不存在：{0}", { 0: input.threadId }))
           const limit = input.messageLimit ?? 20
           const messages = db
-            .listMessagesByThread(thread.id)
-            .slice(-limit)
+            .listRecentMessagesByThread(thread.id, limit)
             .map((message) => ({
               id: message.id,
               role: message.role,
@@ -1052,11 +1052,7 @@ export class McpGatewayServer {
       'list_port_forwards',
       {
         title: 'List port forwards',
-        description:
-          'List active or failed TCP port forwarding mappings in GGTerm2. Pass hostId to filter a specific host.',
-        inputSchema: {
-          hostId: z.string().min(1).optional()
-        },
+        ...portForwardDefinitions.list_port_forwards,
         annotations: { readOnlyHint: true }
       },
       async (input) => {
@@ -1068,10 +1064,7 @@ export class McpGatewayServer {
             const host = findHost(db.listHosts(), input.hostId)
             if (!host) return errorResult(translate("主机不存在：{0}", { 0: input.hostId }))
           }
-          const forwards = portForwardManager
-            .list()
-            .filter((item) => item.status !== 'stopped')
-            .filter((item) => !input.hostId || item.hostId === input.hostId)
+          const forwards = listEnabledForwards(portForwardManager.list(), input.hostId)
           return jsonResult({ ok: true, total: forwards.length, forwards })
         } catch (error) {
           return errorResult(error)
@@ -1083,34 +1076,9 @@ export class McpGatewayServer {
       'create_port_forward',
       {
         title: 'Create port forward',
-        description:
-          'Create a TCP port forwarding mapping on an SSH host. direction="local" listens on this computer and forwards through the SSH host to targetHost:targetPort as seen from that host (ssh -L). direction="remote" makes the SSH host listen on bindAddress:bindPort and forward incoming connections to targetHost:targetPort reachable from this computer (ssh -R). Use 127.0.0.1 for bindAddress unless the user explicitly wants LAN exposure. Optionally set a short name describing what the mapping is used for. The mapping stays active until closed or the app exits.',
+        ...portForwardDefinitions.create_port_forward,
         inputSchema: {
-          hostId: z.string().min(1).describe('SSH host ID that carries the tunnel.'),
-          name: z
-            .string()
-            .trim()
-            .max(100)
-            .optional()
-            .describe('Optional short rule name describing what this forwarding is used for.'),
-          direction: z
-            .enum(['local', 'remote'])
-            .describe('local = local listener to remote target; remote = remote listener to local target.'),
-          bindAddress: z
-            .string()
-            .trim()
-            .min(1)
-            .max(255)
-            .optional()
-            .describe('Listener address (default 127.0.0.1). Use 0.0.0.0 only when explicitly requested.'),
-          bindPort: z.number().int().min(1).max(65535).describe('Listener port.'),
-          targetHost: z
-            .string()
-            .trim()
-            .min(1)
-            .max(255)
-            .describe('Target host resolved from the side that receives the forwarded connection.'),
-          targetPort: z.number().int().min(1).max(65535).describe('Target port.'),
+          ...portForwardDefinitions.create_port_forward.inputSchema,
           ...gatewayRemoteTargetSchema
         },
         annotations: { readOnlyHint: false }
@@ -1152,16 +1120,7 @@ export class McpGatewayServer {
       'update_port_forward',
       {
         title: 'Update port forward name',
-        description:
-          'Update the display name/description of an existing TCP port forwarding mapping. Pass an empty name to clear it. This does not restart or interrupt the tunnel.',
-        inputSchema: {
-          forwardId: z.string().min(1),
-          name: z
-            .string()
-            .trim()
-            .max(100)
-            .describe('New rule name describing what the mapping is used for. Pass an empty string to clear the name.')
-        },
+        ...portForwardDefinitions.update_port_forward,
         annotations: { readOnlyHint: false }
       },
       async (input) => {
@@ -1179,13 +1138,9 @@ export class McpGatewayServer {
     server.registerTool(
       'close_port_forward',
       {
-        title: 'Close port forward',
-        description:
-          'Stop and remove a TCP port forwarding mapping created in GGTerm2. Requires the mapping ID returned by list_port_forwards or create_port_forward.',
-        inputSchema: {
-          forwardId: z.string().min(1)
-        },
-        annotations: { readOnlyHint: false }
+        title: 'Stop and delete port forward',
+        ...portForwardDefinitions.close_port_forward,
+        annotations: { readOnlyHint: false, destructiveHint: true }
       },
       async (input) => {
         try {
