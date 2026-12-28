@@ -82,6 +82,22 @@ async function modelRound(tools, collector, name, input) {
   return { raw, value: output.type === 'text' ? JSON.parse(output.value) : output.value }
 }
 
+test('agent sees popup IDs and closes only the specified popup through the tool gate', async t => {
+  const { controller, tools, project, actions, collector } = await fixture(t)
+  const tabId = 'popup-a'
+  const click = await project('browser_click', { ...page, popupTabId: tabId })
+  assert.equal(click.popupTabId, tabId)
+  const list = await project('browser_list_tabs', {
+    ok: true, tabs: [{ ...page, tabId, openerTabId: page.tabId }]
+  })
+  assert.equal(list.tabs[0].openerTabId, page.tabId)
+  controller.closePopup = t.mock.fn(() => ({ ok: true, tabId }))
+  const { value } = await modelRound(tools, collector, 'browser_close_popup', { tabId, reason: 'done' })
+  assert.equal(value.tabId, tabId)
+  assert.equal(actions[0][2].tabId, tabId)
+  assert.deepEqual(controller.closePopup.mock.calls[0].arguments, ['browser-t:owner', tabId])
+})
+
 for (const name of ['browser_query', 'browser_eval']) {
   test(name + ' preserves the UI, saves only selected rows and supports paged SDK and replay output', async t => {
     const { tools, parts, actions, collector } = await fixture(t)
@@ -302,7 +318,7 @@ test('duplicate pending calls with the same provider ID cannot change their inpu
   assert.equal(actions.length, 1)
 })
 
-test('browser tool names and page-dependent visibility are unchanged', async t => {
+test('browser popup controls require a browser page like other advanced tools', async t => {
   const { tools, load } = await fixture(t)
   const { prepareToolsForLoading, getActiveToolNames } = await load('/src/main/agent/tool-loading.ts')
   const visible = hasBrowserPages => getActiveToolNames(prepareToolsForLoading(tools), {
@@ -313,7 +329,7 @@ test('browser tool names and page-dependent visibility are unchanged', async t =
     'browser_list_tabs', 'browser_open', 'browser_navigate', 'browser_history', 'browser_inspect',
     'browser_query', 'browser_eval', 'browser_click', 'browser_type', 'browser_press_key',
     'browser_copy', 'browser_paste', 'browser_scroll', 'browser_wait_for', 'browser_screenshot',
-    'browser_release_control'
+    'browser_close_popup', 'browser_release_control'
   ])
 })
 

@@ -126,7 +126,7 @@ function selectedRow(row: BrowserQueryElement) {
 function action({ output }: { output: BrowserActionResult }) {
   return json({
     ...pageInfo(output), summary: label(output.summary), matched: label(output.matched),
-    viewport: output.viewport
+    viewport: output.viewport, popupTabId: output.popupTabId
   })
 }
 
@@ -233,8 +233,8 @@ export function createBrowserResultOutputs(executor: AgentToolExecutor) {
     if (!output.ok) return json(pageInfo(output))
     const all = output.tabs ?? []
     const offset = input?.offset ?? 0
-    const visible = pageOf(all.map(({ tabId, title, url, active, agentActive }) => ({
-      tabId, title: label(title, 100), url: label(url, 200), active, agentActive
+    const visible = pageOf(all.map(({ tabId, title, url, active, agentActive, openerTabId, popupVisible }) => ({
+      tabId, title: label(title, 100), url: label(url, 200), active, agentActive, openerTabId, popupVisible
     })), 3400, offset)
     const next = offset + visible.length
     return json({

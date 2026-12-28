@@ -30,27 +30,48 @@ async function fixture(t) {
     isVisible: () => true, webContents: Object.assign(new EventEmitter(), { send: (channel, payload) => sent.push({ channel, payload }) })
   }
   const controller = new BrowserController(() => win)
-  installBrowserWindowPolicy(win.webContents, 'guard.cjs', page => controller.interactiveWindow(page))
-  function guest() {
+  installBrowserWindowPolicy(win.webContents, 'guard.cjs', controller)
+  let nextId = 1
+  function guest(type = 'webview') {
     const contents = Object.assign(new EventEmitter(), {
       mainFrame: { origin: 'https://example.invalid' }, ipc: new EventEmitter(),
-      id: guests.size + 1, getType: () => 'webview', isFocused: () => true,
+      id: nextId++, getType: () => type, isFocused: () => true,
       isDestroyed: () => false, isLoadingMainFrame: () => false, getURL: () => url,
       getTitle: () => 'Page', setBackgroundThrottling() {},
       setWindowOpenHandler(handler) { this.open = handler }
     })
     guests.set(contents.id, contents)
-    win.webContents.emit('did-attach-webview', {}, contents)
+    if (type === 'webview') win.webContents.emit('did-attach-webview', {}, contents)
     return contents
+  }
+  electron.BrowserWindow.fromWebContents = contents => contents.window
+  function createPopup() {
+    const contents = guest('window')
+    const child = Object.assign(new EventEmitter(), {
+      webContents: contents, isFocused: () => true, isVisible: () => true, isMinimized: () => false,
+      isDestroyed: () => !guests.has(contents.id), show: t.mock.fn(),
+      setFocusable: t.mock.fn(), setSkipTaskbar: t.mock.fn(),
+      destroy: t.mock.fn(() => {
+        if (!guests.delete(contents.id)) return
+        contents.emit('destroyed')
+        child.emit('closed')
+      }),
+      close: t.mock.fn(() => {
+        child.emit('close')
+        child.destroy()
+      })
+    })
+    contents.window = child
+    return child
   }
   function register(contents, tabId) {
     return controller.registerView({ tabId, webContentsId: contents.id, sessionKey: 'one' })
   }
-  return { win, guest, register, controller, sent, IPC_CHANNELS, load, electron }
+  return { win, guest, createPopup, register, controller, sent, IPC_CHANNELS, load, electron }
 }
 
 test('native popups require an active manual page, including at the moment of display', async t => {
-  const { win, guest, register, controller } = await fixture(t)
+  const { win, guest, createPopup, register, controller } = await fixture(t)
   const page = guest()
   const open = () => page.open({ url })
   assert.equal(open().action, 'deny', 'before registration')
@@ -63,12 +84,12 @@ test('native popups require an active manual page, including at the moment of di
   assert.equal(allowed.overrideBrowserWindowOptions.parent, win)
   assert.equal(page.open({ url: 'file:///blocked' }).action, 'deny')
   assert.equal(page.open({ url: 'about:blank' }).action, 'allow')
-  const popup = { webContents: guest(), show: t.mock.fn(), destroy: t.mock.fn() }
+  const popup = createPopup()
   page.emit('did-create-window', popup)
   assert.equal(popup.show.mock.callCount(), 1)
   win.isFocused = () => false
   assert.equal(open().action, 'deny')
-  const late = { webContents: guest(), show: t.mock.fn(), destroy: t.mock.fn() }
+  const late = createPopup()
   page.emit('did-create-window', late)
   assert.equal(late.destroy.mock.callCount(), 1)
   assert.equal(late.show.mock.callCount(), 0)
@@ -83,6 +104,70 @@ test('native popups require an active manual page, including at the moment of di
   assert.equal(open().action, 'deny')
   controller.releaseAgentControlForThread('one')
   assert.equal(open().action, 'allow')
+})
+
+test('manual popups stay in the opener session and close together with nested windows', async t => {
+  const { guest, createPopup, register, controller } = await fixture(t)
+  const page = guest()
+  register(page, 'manual')
+  controller.activateView('manual')
+  const child = createPopup()
+  page.emit('did-create-window', child)
+  const popup = controller.listOpenPages(ownerKey).find(p => p.openerTabId === 'manual')
+  assert.ok(popup.active)
+  assert.deepEqual(controller.listOpenPages('thread:other'), [])
+  assert.equal(controller.closePopup('thread:other', popup.tabId).ok, false)
+  assert.equal(controller.closePopup(ownerKey, 'manual').ok, false)
+  assert.equal(child.close.mock.callCount(), 0)
+
+  const event = { preventDefault: t.mock.fn() }
+  child.webContents.emit('will-prevent-unload', event)
+  assert.equal(event.preventDefault.mock.callCount(), 0, 'normal navigation still respects beforeunload')
+  child.webContents.emit('will-redirect', event, 'file:///blocked')
+  assert.equal(event.preventDefault.mock.callCount(), 1)
+  assert.equal(child.webContents.open({ url }).action, 'allow')
+  const nested = createPopup()
+  child.webContents.emit('did-create-window', nested)
+  assert.ok(controller.listOpenPages(ownerKey).some(p => p.openerTabId === popup.tabId))
+  controller.unregisterView('manual')
+  assert.ok(child.isDestroyed() && nested.isDestroyed())
+  assert.deepEqual(controller.listOpenPages(ownerKey), [])
+})
+
+test('a stalled popup is destroyed if a native close never finishes', async t => {
+  const { guest, createPopup, register, controller } = await fixture(t)
+  const page = guest()
+  register(page, 'manual')
+  controller.activateView('manual')
+  const popup = createPopup()
+  page.emit('did-create-window', popup)
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  popup.emit('close')
+  assert.equal(popup.isDestroyed(), false)
+  t.mock.timers.tick(1500)
+  assert.equal(popup.isDestroyed(), true)
+  assert.deepEqual(controller.listOpenPages(ownerKey).map(p => p.tabId), ['manual'])
+})
+
+test('only an explicit foreground reveal shows a hidden popup to the user', async t => {
+  const { win, guest, createPopup, register, controller } = await fixture(t)
+  const page = guest()
+  register(page, 'manual')
+  controller.activateView('manual')
+  const popup = createPopup()
+  popup.isVisible = () => popup.show.mock.callCount() > 0
+  popup.isFocused = () => false
+  assert.ok(controller.registerPopup(page, popup))
+  const { tabId, popupVisible } = controller.listOpenPages(ownerKey).find(p => p.openerTabId)
+  assert.equal(popupVisible, false)
+  win.isFocused = () => false
+  assert.equal((await controller.revealTab(ownerKey, { tabId })).popupVisible, false)
+  win.isFocused = () => true
+  assert.equal((await controller.revealTab('thread:other', { tabId })).ok, false)
+  assert.equal(popup.show.mock.callCount(), 0)
+  assert.equal((await controller.revealTab(ownerKey, { tabId })).popupVisible, true)
+  assert.equal(popup.setFocusable.mock.calls[0].arguments[0], true)
+  assert.equal(popup.show.mock.callCount(), 1)
 })
 
 test('a concurrent manual tab cannot consume an Agent open or lose focus to its reveal', async t => {

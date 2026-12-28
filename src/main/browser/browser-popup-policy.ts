@@ -1,5 +1,10 @@
-import { dialog, type BrowserWindow, type WebContents } from 'electron'
-import { BROWSER_DIALOG_CHANNEL } from '@shared/browser-dialog'
+import { dialog, type WebContents } from 'electron'
+import type { BrowserController } from './browser-controller'
+import {
+  BROWSER_DIALOG_CHANNEL,
+  BROWSER_POPUP_ARGUMENT,
+  BROWSER_POPUP_CLOSE_CHANNEL
+} from '@shared/browser-dialog'
 import { translate } from '@shared/i18n'
 
 export function isAllowedBrowserPopupUrl(rawUrl: string): boolean {
@@ -18,7 +23,7 @@ export function isAllowedBrowserPopupUrl(rawUrl: string): boolean {
 export function installBrowserWindowPolicy(
   host: WebContents,
   preload: string,
-  interactiveWindow: (source: WebContents) => BrowserWindow | null
+  browser: BrowserController
 ): void {
   host.on('will-attach-webview', (_event, prefs) => {
     prefs.preload = preload
@@ -27,13 +32,21 @@ export function installBrowserWindowPolicy(
 
   function bindPage(source: WebContents) {
     source.setWindowOpenHandler(({ url }) => {
-      const parent = interactiveWindow(source)
-      if (!parent || !isAllowedBrowserPopupUrl(url)) return { action: 'deny' }
+      const parent = browser.interactiveWindow(source)
+      const background = browser.canOpenAgentPopup(source)
+      if ((!parent && !background) || !isAllowedBrowserPopupUrl(url)) return { action: 'deny' }
       return {
         action: 'allow',
         overrideBrowserWindowOptions: {
-          parent,
+          ...(parent ? { parent } : {}),
           show: false,
+          focusable: !background,
+          closable: true,
+          frame: true,
+          modal: false,
+          alwaysOnTop: false,
+          fullscreen: false,
+          skipTaskbar: background,
           width: 540,
           height: 760,
           minWidth: 360,
@@ -41,7 +54,9 @@ export function installBrowserWindowPolicy(
           autoHideMenuBar: true,
           backgroundColor: '#ffffff',
           webPreferences: {
+            additionalArguments: [BROWSER_POPUP_ARGUMENT],
             contextIsolation: true,
+            webviewTag: false,
             nodeIntegration: false,
             sandbox: true,
             webSecurity: true,
@@ -52,19 +67,40 @@ export function installBrowserWindowPolicy(
       }
     })
     source.on('did-create-window', (popup) => {
-      if (!interactiveWindow(source)) {
+      const background = browser.canOpenAgentPopup(source)
+      if ((!background && !browser.interactiveWindow(source)) || !browser.registerPopup(source, popup)) {
         popup.destroy()
         return
       }
-      bindPage(popup.webContents)
-      popup.webContents.on('will-navigate', (event, url) => {
+      const contents = popup.webContents
+      bindPage(contents)
+      const guardNavigation = (event: Electron.Event, url: string) => {
         if (!isAllowedBrowserPopupUrl(url)) event.preventDefault()
+      }
+      contents.on('will-navigate', guardNavigation)
+      contents.on('will-redirect', guardNavigation)
+
+      // Let normal unload handlers notify the opener. A page cannot veto a
+      // window close or keep the app alive by hanging during unload.
+      let closing: NodeJS.Timeout | undefined
+      popup.once('close', () => {
+        closing = setTimeout(() => {
+          if (!popup.isDestroyed()) popup.destroy()
+        }, 1500)
+        closing.unref()
       })
-      popup.show()
+      contents.on('will-prevent-unload', event => {
+        if (closing) event.preventDefault()
+      })
+      contents.ipc.on(BROWSER_POPUP_CLOSE_CHANNEL, event => {
+        if (!closing && event.senderFrame === contents.mainFrame) popup.close()
+      })
+      popup.once('closed', () => clearTimeout(closing))
+      if (!background) popup.show()
     })
 
     source.ipc.on(BROWSER_DIALOG_CHANNEL, (event, kind, message) => {
-      const parent = interactiveWindow(source)
+      const parent = browser.interactiveWindow(source)
       if (!parent || event.senderFrame !== source.mainFrame || typeof message !== 'string') {
         event.returnValue = false
         return

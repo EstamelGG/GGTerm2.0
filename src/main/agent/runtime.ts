@@ -250,7 +250,8 @@ function buildScopePreamble(
           ...browserPages.slice(0, 12).map((page) => {
             const marks = [
               page.agentActive ? '[Agent 目标]' : '',
-              page.active ? '[用户前台]' : ''
+              page.active ? '[用户前台]' : '',
+              page.openerTabId ? `[${page.popupVisible ? '弹窗' : '后台弹窗'}，来源 ${page.openerTabId}]` : ''
             ]
               .filter(Boolean)
               .join('')

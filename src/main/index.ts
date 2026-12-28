@@ -148,7 +148,8 @@ function interactiveBrowserWindow(contents: WebContents): BrowserWindow | null {
 }
 
 function createMainWindow(
-  appearance: Pick<AppSettings, 'theme' | 'themePreset' | 'language'>
+  appearance: Pick<AppSettings, 'theme' | 'themePreset' | 'language'>,
+  browser: BrowserController
 ): BrowserWindow {
   nativeTheme.themeSource = appearance.theme
   const resolvedTheme: 'light' | 'dark' = nativeTheme.shouldUseDarkColors ? 'dark' : 'light'
@@ -219,12 +220,12 @@ function createMainWindow(
   installBrowserWindowPolicy(
     win.webContents,
     join(__dirname, '../preload/webview-guard.cjs'),
-    interactiveBrowserWindow
+    browser
   )
   win.webContents.on('did-attach-webview', (_event, guestContents) => {
     guestContents.on('before-input-event', (event, input) => {
       if (input.type !== 'keyDown') return
-      if (browserController?.isContentsAgentLocked(guestContents.id)) return
+      if (browser.isContentsAgentLocked(guestContents.id)) return
       const action = resolveBrowserShortcut(
         {
           key: input.key,
@@ -348,6 +349,7 @@ function createMainWindow(
   })
 
   win.on('close', () => {
+    browser.destroyPopups()
     windowClosed = true
     clearRecoveryTimers()
   })
@@ -543,7 +545,7 @@ app.whenReady().then(async () => {
       callback(true)
     }
   })
-  mainWindow = createMainWindow(db.getSettings())
+  mainWindow = createMainWindow(db.getSettings(), browserController)
   initializeAppUpdater()
 
   const repaintAllWindows = (reason: string) => {
@@ -562,8 +564,8 @@ app.whenReady().then(async () => {
   })
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0 && db) {
-      mainWindow = createMainWindow(db.getSettings())
+    if (BrowserWindow.getAllWindows().length === 0 && db && browserController) {
+      mainWindow = createMainWindow(db.getSettings(), browserController)
     }
   })
 })
@@ -576,6 +578,7 @@ app.on('window-all-closed', () => {
 
 app.on('before-quit', () => {
   isQuitting = true
+  browserController?.destroyPopups()
   subAgentManager?.disposeAll()
   runtime?.dispose()
   void mcpGateway?.dispose()

@@ -45,6 +45,8 @@ export interface BrowserPageSnapshot {
   title: string
   active: boolean
   agentActive?: boolean
+  openerTabId?: string
+  popupVisible?: boolean
 }
 
 export interface BrowserElementSummary {
@@ -114,6 +116,7 @@ export interface BrowserEvalResult extends BrowserPageInfo {
 }
 
 export interface BrowserActionResult extends BrowserPageInfo {
+  popupTabId?: string
   summary?: string
   matched?: string
   viewport?: BrowserViewportInfo
@@ -555,6 +558,8 @@ function normalizeModifiers(modifiers?: string[]): Array<'control' | 'shift' | '
 
 export class BrowserController {
   private readonly views = new Map<string, ViewEntry>()
+  private readonly popups = new Map<string, { window: BrowserWindow; openerTabId: string }>()
+  private readonly popupGestures = new Map<number, { popupTabId?: string }>()
   private readonly pageRuntimeByContents = new Set<number>()
   private readonly backendNodeByRefByContents = new Map<number, Map<string, number>>()
   private readonly inspectedUrlByContents = new Map<number, string>()
@@ -603,6 +608,8 @@ export class BrowserController {
   }
 
   private broadcastAgentControl(tabId: string, state: BrowserAgentControlState): void {
+    // Native popups have no renderer tab or control overlay.
+    if (this.popups.has(tabId)) return
     const win = this.getWindow()
     if (!win || win.isDestroyed()) return
     win.webContents.send(IPC_CHANNELS.BROWSER_AGENT_CONTROL, { tabId, ...state })
@@ -612,7 +619,66 @@ export class BrowserController {
     for (const entry of this.views.values()) {
       if (entry.webContentsId === contents.id) return entry.tabId
     }
-    return this.activeTabId
+    return null
+  }
+
+  // A control lock can outlive a click by minutes. Only the actual input
+  // dispatch may open a background window, and only one per gesture.
+  canOpenAgentPopup(source: WebContents): boolean {
+    const gesture = this.popupGestures.get(source.id)
+    return Boolean(gesture && !gesture.popupTabId && this.isContentsAgentLocked(source.id))
+  }
+
+  private async dispatchGesture(contents: WebContents, script: string, settleMs: number) {
+    const gesture: { popupTabId?: string } = {}
+    const id = contents.id
+    if (this.popupGestures.has(id)) throw new Error('页面正在处理另一次输入')
+    this.popupGestures.set(id, gesture)
+    try {
+      const dispatched = await contents.executeJavaScript(script, false)
+      if (dispatched) await delay(settleMs)
+      const popupTabId = gesture.popupTabId
+      return { dispatched, popupTabId: popupTabId && this.popups.has(popupTabId) ? popupTabId : undefined }
+    } finally {
+      this.popupGestures.delete(id)
+    }
+  }
+
+  registerPopup(source: WebContents, popup: BrowserWindow): boolean {
+    const openerTabId = this.findTabIdForContents(source)
+    if (!openerTabId) return false
+    const opener = this.views.get(openerTabId)
+    if (!opener) return false
+    const tabId = 'popup-' + randomUUID()
+    const contents = popup.webContents
+    const result = this.registerView({
+      tabId, webContentsId: contents.id, sessionKey: opener.sessionKey
+    })
+    if (!result.ok) return false
+    this.popups.set(tabId, { window: popup, openerTabId })
+    const gesture = this.popupGestures.get(source.id)
+    const control = this.agentControlByTab.get(openerTabId)
+    if (gesture && control) {
+      gesture.popupTabId = tabId
+      this.lockAgentControl(tabId, control)
+    }
+    popup.once('closed', () => this.unregisterView(tabId))
+    return true
+  }
+
+  destroyPopups(openerTabId?: string): void {
+    for (const [tabId, popup] of [...this.popups]) {
+      if (!openerTabId || popup.openerTabId === openerTabId) this.unregisterView(tabId)
+    }
+  }
+
+  closePopup(ownerKey: string, tabId: string): BrowserActionResult {
+    const popup = this.popups.get(tabId)
+    if (!popup || popup.window.isDestroyed()) return { ok: false, error: '目标弹窗不存在或已关闭' }
+    const target = this.resolveTarget(ownerKey, tabId)
+    if (!target.contents) return { ok: false, error: target.error }
+    popup.window.close()
+    return { ok: true, tabId, summary: '已请求关闭网页弹窗' }
   }
 
   private getContentsForTab(tabId: string | null | undefined): WebContents | null {
@@ -621,14 +687,14 @@ export class BrowserController {
     if (!entry) return null
     const contents = webContents.fromId(entry.webContentsId)
     if (contents && !contents.isDestroyed()) return contents
-    this.views.delete(tabId)
+    this.unregisterView(tabId)
     return null
   }
 
   private getActiveTabId(): string | null {
     if (this.activeTabId && this.getContentsForTab(this.activeTabId)) return this.activeTabId
     for (const entry of Array.from(this.views.values()).reverse()) {
-      if (this.getContentsForTab(entry.tabId)) {
+      if (!this.popups.has(entry.tabId) && this.getContentsForTab(entry.tabId)) {
         this.activeTabId = entry.tabId
         return entry.tabId
       }
@@ -659,7 +725,7 @@ export class BrowserController {
       if (activeEntry && matches(activeEntry)) return activeTabId
     }
     for (const entry of Array.from(this.views.values()).reverse()) {
-      if (matches(entry) && this.getContentsForTab(entry.tabId)) return entry.tabId
+      if (!this.popups.has(entry.tabId) && matches(entry) && this.getContentsForTab(entry.tabId)) return entry.tabId
     }
     return null
   }
@@ -776,18 +842,23 @@ export class BrowserController {
     }
     const agentTabId = ownerKey ? this.agentTabByOwner.get(ownerKey) ?? null : null
     const ownerSessionKey = ownerKey ? sessionKeyFromBrowserOwnerKey(ownerKey) : null
+    const focusedPopup = [...this.popups].find(([, popup]) =>
+      !popup.window.isDestroyed() && popup.window.isFocused()
+    )?.[0]
     const pages: BrowserPageSnapshot[] = []
     for (const [tabId, entry] of this.views) {
       if (ownerSessionKey && entry.sessionKey && entry.sessionKey !== ownerSessionKey) continue
       const contents = webContents.fromId(entry.webContentsId)
       if (!contents || contents.isDestroyed()) continue
       const url = contents.getURL()
-      if (!options?.includeBlank && isBlankUrl(url)) continue
+      const popup = this.popups.get(tabId)
+      if (!popup && !options?.includeBlank && isBlankUrl(url)) continue
       pages.push({
         tabId,
         url,
         title: contents.getTitle() || (isBlankUrl(url) ? '空白页' : '未命名页面'),
-        active: tabId === this.activeTabId,
+        active: tabId === (focusedPopup ?? this.activeTabId),
+        ...(popup ? { openerTabId: popup.openerTabId, popupVisible: popup.window.isVisible() } : {}),
         ...(ownerKey ? { agentActive: tabId === agentTabId } : {})
       })
     }
@@ -814,11 +885,11 @@ export class BrowserController {
   // A hidden guest and the visible page share a host window. Only the page the
   // user is interacting with may create a native popup, picker or save sheet.
   interactiveWindow(contents: WebContents): BrowserWindow | null {
-    if (!contents || contents.isDestroyed() || !contents.isFocused()) return null
+    if (!contents || contents.isDestroyed() || !contents.isFocused() || this.isContentsAgentLocked(contents.id)) return null
     let win: BrowserWindow | null
     if (contents.getType() === 'webview') {
       const active = this.activeTabId ? this.views.get(this.activeTabId) : undefined
-      if (active?.webContentsId !== contents.id || this.agentControlByTab.has(active.tabId)) {
+      if (active?.webContentsId !== contents.id) {
         return null
       }
       win = this.getWindow()
@@ -909,19 +980,24 @@ export class BrowserController {
     const existing = this.views.get(input.tabId)
     const isNewView = !existing || existing.webContentsId !== input.webContentsId
     const sessionKey = input.sessionKey ?? existing?.sessionKey
+    if (existing && (isNewView || existing.sessionKey !== sessionKey)) this.destroyPopups(input.tabId)
     this.views.set(input.tabId, {
       tabId: input.tabId,
       webContentsId: input.webContentsId,
       ...(sessionKey ? { sessionKey } : {})
     })
     if (isNewView) {
+      const contentsId = contents.id
       const resetPageRuntime = () => {
-        this.pageRuntimeByContents.delete(contents.id)
-        this.backendNodeByRefByContents.delete(contents.id)
-        this.inspectedUrlByContents.delete(contents.id)
+        this.pageRuntimeByContents.delete(contentsId)
+        this.backendNodeByRefByContents.delete(contentsId)
+        this.inspectedUrlByContents.delete(contentsId)
       }
       contents.on('did-navigate', resetPageRuntime)
-      contents.once('destroyed', resetPageRuntime)
+      contents.once('destroyed', () => {
+        if (this.views.get(input.tabId)?.webContentsId === contentsId) this.unregisterView(input.tabId)
+        else resetPageRuntime()
+      })
     }
     if (!isNewView) {
       const agentControl = this.agentControlByTab.get(input.tabId) ?? null
@@ -951,22 +1027,25 @@ export class BrowserController {
 
   unregisterView(tabId: string): void {
     const existing = this.views.get(tabId)
-    if (existing) {
-      this.lastCursorPos.delete(existing.webContentsId)
-      this.pageRuntimeByContents.delete(existing.webContentsId)
-      this.backendNodeByRefByContents.delete(existing.webContentsId)
-      this.inspectedUrlByContents.delete(existing.webContentsId)
-    }
+    if (!existing) return
+    const popup = this.popups.get(tabId)
     this.views.delete(tabId)
+    this.popups.delete(tabId)
+    this.destroyPopups(tabId)
+    if (popup && !popup.window.isDestroyed()) popup.window.destroy()
+    this.lastCursorPos.delete(existing.webContentsId)
+    this.pageRuntimeByContents.delete(existing.webContentsId)
+    this.backendNodeByRefByContents.delete(existing.webContentsId)
+    this.inspectedUrlByContents.delete(existing.webContentsId)
     this.agentControlByTab.delete(tabId)
     if (this.activeTabId === tabId) {
-      const remaining = Array.from(this.views.keys())
+      const remaining = Array.from(this.views.keys()).filter(id => !this.popups.has(id))
       this.activeTabId = remaining.length > 0 ? remaining[remaining.length - 1]! : null
     }
   }
 
   activateView(tabId: string): void {
-    if (this.views.has(tabId)) this.activeTabId = tabId
+    if (this.views.has(tabId) && !this.popups.has(tabId)) this.activeTabId = tabId
   }
 
   private getActiveWebContents(): WebContents | null {
@@ -1020,6 +1099,15 @@ export class BrowserController {
   ): void {
     const win = this.getWindow()
     if (!win || win.isDestroyed() || !win.isFocused()) return
+    const popup = this.popups.get(tabId)
+    if (popup) {
+      if (!popup.window.isDestroyed()) {
+        popup.window.setFocusable(true)
+        if (process.platform === 'win32') popup.window.setSkipTaskbar(false)
+        popup.window.show()
+      }
+      return
+    }
     const sessionKey = ownerKey ? sessionKeyFromBrowserOwnerKey(ownerKey) : null
     win.webContents.send(IPC_CHANNELS.BROWSER_REVEAL_REQUEST, {
       tabId,
@@ -1045,11 +1133,8 @@ export class BrowserController {
   private async getPageInfo(
     contents: WebContents
   ): Promise<Omit<BrowserPageInfo, 'ok'>> {
-    const entry =
-      Array.from(this.views.values()).find((view) => view.webContentsId === contents.id) ??
-      this.views.get(this.activeTabId ?? '')
     return {
-      tabId: entry?.tabId ?? this.activeTabId ?? undefined,
+      tabId: this.findTabIdForContents(contents) ?? undefined,
       url: contents.getURL(),
       title: contents.getTitle()
     }
@@ -1275,10 +1360,14 @@ export class BrowserController {
       highlightSelector?: string
       highlightLabel?: string
     }
-  ): Promise<{ ok: boolean; tabId?: string; highlighted?: boolean; error?: string }> {
+  ): Promise<{ ok: boolean; tabId?: string; highlighted?: boolean; popupVisible?: boolean; error?: string }> {
     const target = await this.ensureTargetContents(ownerKey, options?.tabId)
     if ('error' in target) return { ok: false, error: target.error }
     this.sendRendererRevealRequest(target.tabId, ownerKey, true)
+    const popup = this.popups.get(target.tabId)
+    if (popup && !popup.window.isVisible()) {
+      return { ok: true, tabId: target.tabId, popupVisible: false }
+    }
     let highlighted = false
     if (options?.highlightRef || options?.highlightSelector) {
       highlighted = await this.highlightElement(target.contents, {
@@ -1287,7 +1376,7 @@ export class BrowserController {
         label: options.highlightLabel
       })
     }
-    return { ok: true, tabId: target.tabId, highlighted }
+    return { ok: true, tabId: target.tabId, highlighted, ...(popup ? { popupVisible: true } : {}) }
   }
 
   async open(
@@ -1869,16 +1958,10 @@ export class BrowserController {
           if (!state.ok) return { ok: false, reason: state.reason };
           const rect = target.getBoundingClientRect();
           const label = helpers.describe(target);
-          const tag = target.tagName.toLowerCase();
-          const href = target.getAttribute && target.getAttribute('href');
-          const anchorTarget = target.getAttribute && target.getAttribute('target');
           return {
             ok: rect.width > 0 && rect.height > 0,
             rect: { x: rect.left, y: rect.top, width: rect.width, height: rect.height },
-            label,
-            tag,
-            href,
-            anchorTarget
+            label
           };
         })()
       `
@@ -1887,9 +1970,6 @@ export class BrowserController {
         reason?: string
         rect?: { x: number; y: number; width: number; height: number }
         label?: string
-        tag?: string
-        href?: string | null
-        anchorTarget?: string | null
       }
       if (!resolved.ok || !resolved.rect) {
         return {
@@ -1911,23 +1991,10 @@ export class BrowserController {
       })
       await delay(60)
 
-      if (resolved.href && resolved.anchorTarget === '_blank') {
-        const nextUrl = normalizeBrowserUrl(resolved.href)
-        if (nextUrl) {
-          await this.loadUrlOn(contents, nextUrl)
-          await delay(80)
-          return {
-            ok: true,
-            ...(await this.getPageInfo(contents)),
-            matched: resolved.label,
-            summary: `已点击并打开 ${nextUrl}`
-          }
-        }
-      }
-
       const button = input.button ?? 'left'
       const clickCount = Math.max(1, Math.min(3, input.clickCount ?? 1))
-      const clicked = await contents.executeJavaScript(
+      const { dispatched, popupTabId } = await this.dispatchGesture(
+        contents,
         String.raw`
           (() => {
             const helpers = window.__ggtermBrowserRuntime;
@@ -1937,16 +2004,19 @@ export class BrowserController {
             return helpers.clickElement(target, ${JSON.stringify(button)}, ${clickCount});
           })()
         `,
-        false
+        clickCount > 1 ? 120 : 80
       )
-      if (!clicked) return { ok: false, error: '页面元素无法执行点击，请重新调用 browser_inspect' }
-      await delay(clickCount > 1 ? 120 : 80)
+      if (!dispatched) return { ok: false, error: '页面元素无法执行点击，请重新调用 browser_inspect' }
+      if (contents.isDestroyed()) {
+        return { ok: true, tabId: target.tabId, summary: '已点击，目标页面已关闭' }
+      }
       if (contents.isLoading()) {
         await this.waitForNavigation(contents, () => {}).catch(() => {})
       }
       return {
         ok: true,
         ...(await this.getPageInfo(contents)),
+        ...(popupTabId ? { popupTabId } : {}),
         matched: resolved.label,
         summary: `已点击${resolved.label ? `「${resolved.label}」` : '页面元素'}`
       }
@@ -2055,9 +2125,11 @@ export class BrowserController {
         kind: 'key',
         label: `按键 ${modifiers.length ? `${modifiers.join('+')}+` : ''}${input.key}`
       })
+      let popupTabId: string | undefined
       const keyPayload = JSON.stringify({ key: input.key, modifiers })
       for (let i = 0; i < repeat; i += 1) {
-        const dispatched = await contents.executeJavaScript(
+        const gesture = await this.dispatchGesture(
+          contents,
           String.raw`
             (() => {
               const input = ${keyPayload};
@@ -2086,14 +2158,16 @@ export class BrowserController {
               return window.__ggtermBrowserRuntime.dispatchKey(key, input.modifiers || []);
             })()
           `,
-          false
+          i === repeat - 1 ? 75 : 15
         )
-        if (!dispatched) return { ok: false, error: '页面未接受该按键' }
-        await delay(15)
+        if (!gesture.dispatched) return { ok: false, error: '页面未接受该按键' }
+        popupTabId = gesture.popupTabId
+        if (popupTabId || contents.isDestroyed()) break
       }
-      await delay(60)
+      if (contents.isDestroyed()) return { ok: true, tabId: target.tabId, summary: '按键后目标页面已关闭' }
       return {
         ok: true,
+        ...(popupTabId ? { popupTabId } : {}),
         ...(await this.getPageInfo(contents)),
         summary: `已发送按键 ${input.key}${modifiers.length ? `（${modifiers.join('+')}）` : ''}`
       }

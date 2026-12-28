@@ -16,6 +16,7 @@ const BROWSER_ADVANCED_TOOL_NAMES = new Set([
   'browser_scroll',
   'browser_wait_for',
   'browser_screenshot',
+  'browser_close_popup',
   'browser_release_control'
 ])
 

@@ -28,7 +28,7 @@ export function createBrowserTools(executor: AgentToolExecutor): ToolSet {
     browser_list_tabs: tool({
       toModelOutput: project.tabs,
       description:
-        'List all open embedded browser tabs in the current session with their tabId, URL, title, whether it is your current target tab, and whether it is the user foreground tab. Use tabIds from this list to operate specific pages.',
+        'List embedded browser tabs and popups (openerTabId identifies their parent) in the current session with their tabId, URL, title, whether it is your current target tab, and whether it is the user foreground tab. Use tabIds from this list to operate specific pages.',
       inputSchema: z.object({
         offset: z.number().int().min(0).optional().describe('Continue a long tab list from nextOffset.'),
         reason: z.string().min(1)
@@ -402,7 +402,7 @@ export function createBrowserTools(executor: AgentToolExecutor): ToolSet {
     browser_click: tool({
       toModelOutput: project.action,
       description:
-        'Click an element in your target embedded browser page (or the tab specified by tabId). Prefer ref from browser_inspect; selector or visible text are also accepted. Check the topmost visible UI layer first: do not click elements covered by a modal, backdrop, loading mask, dropdown, or sticky overlay even if they exist in the DOM; resolve the visible overlay first.',
+        'Click an element in your target embedded browser page (or the tab specified by tabId). If popupTabId is returned, inspect it using that tabId. Prefer ref from browser_inspect; selector or visible text are also accepted. Check the topmost visible UI layer first: do not click elements covered by a modal, backdrop, loading mask, dropdown, or sticky overlay even if they exist in the DOM; resolve the visible overlay first.',
       inputSchema: z.object({
         ref: z.string().optional(),
         selector: z.string().optional(),
@@ -737,10 +737,28 @@ export function createBrowserTools(executor: AgentToolExecutor): ToolSet {
       },
       toModelOutput: project.screenshot
     }),
+    browser_close_popup: tool({
+      toModelOutput: project.action,
+      description: 'Close a website popup by its exact tabId from browser_list_tabs or popupTabId from a click. Cannot close normal browser tabs.',
+      inputSchema: z.object({ tabId: z.string().trim().min(1), reason: z.string().min(1) }),
+      execute: async (input, { toolCallId, abortSignal }) => executor.runGated({
+        toolName: 'browser_close_popup',
+        toolCallId,
+        callIdentity: input,
+        abortSignal,
+        action: `关闭网页弹窗 ${input.tabId}`,
+        reason: input.reason,
+        category: 'mutation',
+        hostAlias: '内嵌浏览器',
+        browserTargetTabId: input.tabId,
+        execute: async () => browserController?.closePopup(browserOwnerKey, input.tabId)
+          ?? { ok: false, error: '当前运行环境未启用内嵌浏览器控制器' }
+      })
+    }),
     browser_release_control: tool({
       toModelOutput: project.action,
       description:
-        'Release the manual browser control lock so the user can interact with the embedded webpage again. Call this when you finish operating the page or need the user to take over (for example login, CAPTCHA, or manual confirmation). Pass reveal=true (and optional highlightRef/highlightSelector + highlightLabel) when you want to expand the right panel and flash-highlight a specific DOM element for the user.',
+        'Release the manual browser control lock so the user can interact with the embedded webpage again. Call this when you finish operating the page or need the user to take over (for example login, CAPTCHA, or manual confirmation). Pass reveal=true with tabId to show a background popup or expand the right panel while the app is focused. Optionally pass highlightRef/highlightSelector + highlightLabel to highlight an element.',
       inputSchema: z.object({
         reason: z.string().optional(),
         tabId: z.string().optional(),
@@ -773,6 +791,16 @@ export function createBrowserTools(executor: AgentToolExecutor): ToolSet {
                 highlightSelector: input.highlightSelector,
                 highlightLabel: input.highlightLabel
               })
+              if (!revealed.ok) return { ok: false, error: revealed.error ?? '已释放网页控制权，目标页面不可用' }
+              if (revealed.popupVisible !== undefined) {
+                return {
+                  ok: true,
+                  tabId: revealed.tabId,
+                  summary: revealed.popupVisible
+                    ? '已释放网页控制权并显示弹窗'
+                    : '已释放网页控制权，应用处于后台，弹窗仍隐藏'
+                }
+              }
               return {
                 ok: true,
                 summary: revealed.highlighted
