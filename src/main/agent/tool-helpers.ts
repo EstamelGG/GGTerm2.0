@@ -25,7 +25,7 @@ const remoteTargetFields = {
     .min(1_000)
     .max(60_000)
     .optional()
-    .describe('Total connection budget in milliseconds, including retries (default 50000).')
+    .describe('Optional total cap in milliseconds across all hops and retries. Omit for separate TCP retries and 60s SSH handshake/authentication per hop.')
 }
 
 export const CHILD_SECRET_GUIDANCE =

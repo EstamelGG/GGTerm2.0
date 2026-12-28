@@ -38,6 +38,18 @@ export class ShellConnectionProgressTracker {
     return translate("正在连接 {0}", { 0: targetLabel })
   }
 
+  phase(event: ShellRemoteProgressEvent): string | null {
+    if (!this.activeAttempt || event.attemptId !== this.activeAttempt.attemptId || !event.phase) return null
+    const labels = {
+      tcp: translate("正在建立 TCP 连接"),
+      handshake: translate("TCP 已连接，正在进行 SSH 握手"),
+      authentication: translate("正在进行 SSH 身份认证"),
+      shell: translate("认证成功，正在启动终端")
+    }
+    const label = labels[event.phase]
+    return event.hopAlias ? translate("跳板 {0} · {1}", { 0: event.hopAlias, 1: label }) : label
+  }
+
   retry(event: ShellRemoteProgressEvent): string | null {
     const active = this.activeAttempt
     if (!active || active.attemptId !== event.attemptId) return null

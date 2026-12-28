@@ -528,7 +528,7 @@ export function createHostManagementTools(
     }),
     test_host_connection: tool({
       description:
-        'Test SSH connectivity and authentication for a configured host, optionally using a specific address, account, or jump chain. Connection attempts use safe retries (5s/15s/30s) within timeoutMs/connectTimeoutMs.',
+        'Test SSH connectivity and authentication for a configured host, optionally using a specific address, account, or jump chain. TCP retries and SSH handshake/authentication have separate timeouts by default.',
       inputSchema: z.object({
         hostId: z.string().min(1),
         timeoutMs: z
@@ -538,7 +538,7 @@ export function createHostManagementTools(
           .max(60_000)
           .optional()
           .describe(
-            'Connection budget in milliseconds, including safe retries (default 50000). connectTimeoutMs is preferred when both are provided.'
+            'Optional total cap in milliseconds across all hops and retries. connectTimeoutMs is preferred when both are provided.'
           ),
         reason: z.string().min(1),
         ...remoteTargetSchema

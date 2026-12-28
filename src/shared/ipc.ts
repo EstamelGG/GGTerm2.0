@@ -305,7 +305,11 @@ export interface ShellStartResult {
   failure?: SshFailureDetail
 }
 
+export type SshConnectPhase = 'tcp' | 'handshake' | 'authentication' | 'shell'
+
 export interface ShellRemoteProgressEvent {
+  phase?: SshConnectPhase
+  hopAlias?: string
   attemptId: string
   hostId: string
   attempt: number

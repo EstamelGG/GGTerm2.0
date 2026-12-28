@@ -1,5 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
+import { setImmediate as nextTurn } from 'node:timers/promises'
+import ssh2 from 'ssh2'
 import { loadModules } from './load-modules.mjs'
 
 const hostInput = {
@@ -18,14 +20,14 @@ const hopInput = {
   authMethod: 'password'
 }
 
-test('SSH connection retry schedule uses 5s, 15s, and 30s within a total budget', async t => {
+test('TCP retries are capped independently from the SSH handshake and authentication', async t => {
   const load = await loadModules(t)
   const { buildSshConnectAttemptTimeouts, isRetryableSshConnectError } = await load(
     '/src/main/ssh/ssh-manager.ts'
   )
-  assert.deepEqual(buildSshConnectAttemptTimeouts(), [5_000, 15_000, 30_000])
+  assert.deepEqual(buildSshConnectAttemptTimeouts(), [5_000, 10_000, 10_000])
   assert.deepEqual(buildSshConnectAttemptTimeouts(10_000), [5_000, 5_000])
-  assert.deepEqual(buildSshConnectAttemptTimeouts(60_000), [5_000, 15_000, 40_000])
+  assert.deepEqual(buildSshConnectAttemptTimeouts(60_000), [5_000, 10_000, 10_000])
   assert.deepEqual(buildSshConnectAttemptTimeouts(1_000), [1_000])
 
   assert.equal(isRetryableSshConnectError('连接超时'), true)
@@ -34,6 +36,114 @@ test('SSH connection retry schedule uses 5s, 15s, and 30s within a total budget'
   assert.equal(isRetryableSshConnectError('认证失败'), false)
   assert.equal(isRetryableSshConnectError('连接被拒绝'), false)
   assert.equal(isRetryableSshConnectError('域名解析失败'), false)
+})
+
+async function timedConnections(t) {
+  const load = await loadModules(t)
+  const { SshManager } = await load('/src/main/ssh/ssh-manager.ts')
+  const manager = new SshManager()
+  const clients = []
+  t.mock.method(ssh2.Client.prototype, 'connect', function (config) {
+    assert.equal(config.readyTimeout, 0, 'ssh2 must not run its own timer during TCP')
+    clients.push(this)
+    return this
+  })
+  const destroyed = t.mock.method(ssh2.Client.prototype, 'destroy', function () { return this })
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] })
+  return { manager, clients, destroyed }
+}
+
+test('a slow TCP connection still gets the full 60s for SSH on the same socket', async t => {
+  const { manager, clients, destroyed } = await timedConnections(t)
+  const result = manager.testConnection({ target: hostInput })
+  t.mock.timers.tick(4_900)
+  clients[0].emit('connect')
+  t.mock.timers.tick(25_000)
+  clients[0].emit('handshake')
+  t.mock.timers.tick(34_900)
+  clients[0].emit('ready')
+  const connected = await result
+  assert.ok(connected.ok, connected.summary)
+  assert.equal(connected.totalMs, 64_800)
+  t.mock.timers.tick(60_000)
+  assert.equal(destroyed.mock.callCount(), 0)
+  assert.equal(clients.length, 1)
+})
+
+test('SSH handshake and authentication share a single 60s timer without reconnects', async t => {
+  const { manager, clients, destroyed } = await timedConnections(t)
+  const result = manager.testConnection({ target: hostInput })
+  clients[0].emit('connect')
+  t.mock.timers.tick(40_000)
+  clients[0].emit('handshake')
+  t.mock.timers.tick(20_000)
+  const failure = (await result).failure
+  assert.equal(failure.code, 'timeout')
+  assert.match(failure.reason, /SSH 握手或身份认证超时/)
+  assert.equal(failure.retryable, false)
+  assert.equal(clients.length, 1)
+  assert.equal(destroyed.mock.callCount(), 1)
+})
+
+test('only TCP stalls retry and an explicit deadline bounds the following SSH wait', async t => {
+  const { manager, clients, destroyed } = await timedConnections(t)
+  const result = manager.testConnection({ target: hostInput, timeoutMs: 10_000 })
+  t.mock.timers.tick(5_000)
+  await nextTurn()
+  assert.equal(clients.length, 2)
+  t.mock.timers.tick(1_000)
+  clients[1].emit('connect')
+  t.mock.timers.tick(4_000)
+  const failure = await result
+  assert.equal(failure.totalMs, 10_000)
+  assert.match(failure.summary, /SSH 握手或身份认证超时/)
+  assert.equal(destroyed.mock.callCount(), 2)
+})
+
+test('a forwarded socket gets its own SSH timer after jump authentication and TCP forwarding', async t => {
+  const { manager, clients } = await timedConnections(t)
+  const { PassThrough } = await import('node:stream')
+  const result = manager.testConnection({ hops: [hopInput], target: hostInput })
+  clients[0].emit('connect')
+  t.mock.timers.tick(45_000)
+  clients[0].forwardOut = (_host, _port, _dest, _destPort, done) => done(null, new PassThrough())
+  clients[0].emit('ready')
+  await nextTurn()
+  assert.equal(clients.length, 2)
+  t.mock.timers.tick(45_000)
+  clients[1].emit('ready')
+  const connected = await result
+  assert.ok(connected.ok, connected.summary)
+  assert.deepEqual(connected.steps.map(step => step.latencyMs), [45_000, 45_000])
+})
+
+test('a manual connection shares the Agent handshake without inheriting a shorter timeout', async t => {
+  const { manager, clients, destroyed } = await timedConnections(t)
+  const host = { ...hostInput, id: 'test', password: 'local-only' }
+  const agent = manager.acquirePooledChain(host, {}, Infinity)
+  const short = manager.acquirePooledChain(host, {}, 1_000)
+  await nextTurn()
+  assert.equal(clients.length, 2)
+  for (const client of clients) client.emit('connect')
+  const phases = []
+  const manual = manager.acquirePooledChain(host, {
+    onConnectProgress: progress => phases.push(progress.phase)
+  }, Infinity)
+  assert.deepEqual(phases, ['handshake'])
+  t.mock.timers.tick(1_000)
+  assert.equal((await short).failure.code, 'timeout')
+  assert.equal(destroyed.mock.callCount(), 1)
+  clients[0].emit('handshake')
+  t.mock.timers.tick(32_000)
+  clients[0].emit('ready')
+  const results = await Promise.all([agent, manual])
+  assert.deepEqual(phases, ['handshake', 'authentication', 'shell'])
+  for (const result of results) {
+    assert.ok(result.ok, result.error)
+    assert.equal(result.lease.targetClient, clients[0])
+    result.lease.release()
+  }
+  manager.disposeAll()
 })
 
 test('SSH connection reports each real retry attempt once and stays silent for non-retryable failures', async t => {
@@ -101,7 +211,7 @@ test('SSH connection retries only retryable failures within the requested budget
   assert.equal(retried.ok, true)
   assert.equal(calls.length, 2)
   assert.equal(calls[0], 5_000)
-  assert.ok(calls[1] > 14_000 && calls[1] <= 15_000)
+  assert.ok(calls[1] > 9_000 && calls[1] <= 10_000)
   retried.close()
 
   const authManager = new SshManager()

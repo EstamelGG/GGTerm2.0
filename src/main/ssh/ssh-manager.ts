@@ -26,6 +26,8 @@ import {
   resolveHostConnectionTarget
 } from '@shared/host-utils'
 import type {
+  SshConnectPhase,
+  ShellRemoteProgressEvent,
   TestConnectionHopInput,
   TestConnectionStepResult,
   TestHostConnectionInput,
@@ -39,6 +41,8 @@ import { isPythonRepl } from '../shell/exec-transcript'
 import { ShellSessionBuffer } from '../shell/session-buffer'
 import type { ManagedShellSession, UnifiedExecResult } from '../shell/types'
 
+type ConnectionProgress = Omit<ShellRemoteProgressEvent, 'attemptId' | 'hostId'>
+
 export interface SshSftpOptions {
   addressId?: string
   accountId?: string
@@ -50,6 +54,7 @@ export interface SshSftpOptions {
   connectTimeoutMs?: number
   timeoutMs?: number
   operationTimeoutMs?: number
+  onConnectProgress?: (event: ConnectionProgress) => void
   onConnectRetry?: (attempt: number, totalAttempts: number) => void
   /** Main-process-only one-time password override. Never serialize or return to the model. */
   secretOverride?: SshSecretOverride
@@ -158,14 +163,28 @@ const MAX_SFTP_LIST_ENTRIES = 500
 const MAX_SFTP_READ_BYTES = 4 * 1024 * 1024
 const SSH_POOL_IDLE_TTL_MS = 180_000
 const KEYBOARD_PASSWORD_PROMPT_PATTERN = /password|passwd|passphrase|密码|口令/i
-export const SSH_CONNECT_ATTEMPT_TIMEOUTS_MS = [5_000, 15_000, 30_000] as const
-export const DEFAULT_SSH_CONNECT_TIMEOUT_MS = 50_000
+const TCP_ATTEMPT_TIMEOUTS_MS = [5_000, 10_000, 10_000] as const
+const SSH_READY_TIMEOUT_MS = 60_000
+
+class SshConnectTimeoutError extends Error {
+  constructor(readonly phase: 'tcp' | 'ssh') {
+    super(phase === 'tcp' ? translate("TCP 连接超时") : translate("SSH 握手或身份认证超时"))
+  }
+}
+
+interface ConnectionAttempt {
+  tcpTimeoutMs: number
+  deadline: number
+  progress?: (phase: SshConnectPhase, hopAlias?: string) => void
+}
+
 export const MIN_SSH_CONNECT_TIMEOUT_MS = 1_000
 export const MAX_SSH_CONNECT_TIMEOUT_MS = 60_000
 
 export function clampSshConnectTimeout(value: number | undefined): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
-    return DEFAULT_SSH_CONNECT_TIMEOUT_MS
+    // No caller-specified total deadline. Each hop still has finite TCP and SSH timers.
+    return Infinity
   }
   return Math.max(
     MIN_SSH_CONNECT_TIMEOUT_MS,
@@ -176,14 +195,11 @@ export function clampSshConnectTimeout(value: number | undefined): number {
 export function buildSshConnectAttemptTimeouts(totalTimeoutMs?: number): number[] {
   let remaining = clampSshConnectTimeout(totalTimeoutMs)
   const attempts: number[] = []
-  for (const cap of SSH_CONNECT_ATTEMPT_TIMEOUTS_MS) {
+  for (const cap of TCP_ATTEMPT_TIMEOUTS_MS) {
     if (remaining <= 0) break
     const timeout = Math.min(cap, remaining)
     attempts.push(timeout)
     remaining -= timeout
-  }
-  if (remaining > 0 && attempts.length > 0) {
-    attempts[attempts.length - 1] = (attempts[attempts.length - 1] ?? 0) + remaining
   }
   return attempts
 }
@@ -206,9 +222,11 @@ function connectFailureForHop(params: {
   timeout?: boolean
 }): SshFailureDetail {
   return createSshFailure({
-    ...(params.timeout
-      ? { code: 'timeout' as const, reason: translate("连接超时"), retryable: true }
-      : { error: params.error }),
+    ...(params.error instanceof SshConnectTimeoutError
+      ? { code: 'timeout' as const, reason: params.error.message, retryable: params.error.phase === 'tcp' }
+      : params.timeout
+        ? { code: 'timeout' as const, reason: translate("连接超时"), retryable: true }
+        : { error: params.error }),
     stage: params.role === 'hop' ? 'hop_connect' : 'target_connect',
     endpoint: hopEndpoint(params.hop),
     username: params.hop.username,
@@ -429,7 +447,11 @@ export class SshManager extends ShellSessionManager {
   protected readonly kind = 'remote'
   private readonly activeClients = new Set<Client>()
   private readonly connectionPool = new Map<string, PooledSshChain>()
-  private readonly pendingPoolOpens = new Map<string, Promise<OpenChainResult>>()
+  private readonly pendingPoolOpens = new Map<string, {
+    promise: Promise<OpenChainResult>
+    listeners: Set<(event: ConnectionProgress) => void>
+    latest?: ConnectionProgress
+  }>()
 
   private buildPoolKey(host: HostRecord, opts: SshSftpOptions): string | null {
     const { address, account, jumpChain } = resolveHostConnectionTarget(host, {
@@ -509,7 +531,7 @@ export class SshManager extends ShellSessionManager {
   private async acquirePooledChain(
     host: HostRecord,
     opts: SshSftpOptions,
-    timeoutMs = DEFAULT_SSH_CONNECT_TIMEOUT_MS
+    timeoutMs: number
   ): Promise<AcquirePoolResult> {
     const key = this.buildPoolKey(host, opts)
     if (!key) {
@@ -530,22 +552,41 @@ export class SshManager extends ShellSessionManager {
       return { ok: true, lease: this.createLease(existing) }
     }
 
-    let pending = this.pendingPoolOpens.get(key)
+    // A short explicit limit must not cut off other callers negotiating the same route.
+    const pendingKey = timeoutMs + ':' + key
+    let pending = this.pendingPoolOpens.get(pendingKey)
     if (!pending) {
-      pending = this.openChain(host, opts, timeoutMs)
-      this.pendingPoolOpens.set(key, pending)
-      void pending.finally(() => {
-        if (this.pendingPoolOpens.get(key) === pending) {
-          this.pendingPoolOpens.delete(key)
+      const listeners = new Set<(event: ConnectionProgress) => void>()
+      const promise = Promise.resolve().then(() => this.openChain(host, {
+        ...opts,
+        onConnectProgress: event => {
+          if (pending) pending.latest = event
+          for (const listener of listeners) {
+            try { listener(event) } catch {}
+          }
         }
-      })
+      }, timeoutMs))
+      pending = { promise, listeners }
+      this.pendingPoolOpens.set(pendingKey, pending)
     }
-
-    const opened = await pending
+    if (opts.onConnectProgress) {
+      pending.listeners.add(opts.onConnectProgress)
+      if (pending.latest) {
+        try { opts.onConnectProgress(pending.latest) } catch {}
+      }
+    }
+    let opened: OpenChainResult
+    try {
+      opened = await pending.promise
+    } finally {
+      pending.listeners.clear()
+      if (this.pendingPoolOpens.get(pendingKey) === pending) this.pendingPoolOpens.delete(pendingKey)
+    }
     if (!opened.ok) return opened
 
     const alreadyRegistered = this.connectionPool.get(key)
     if (alreadyRegistered && !alreadyRegistered.closed) {
+      if (alreadyRegistered.chain !== opened.chain) opened.chain.cleanup()
       return { ok: true, lease: this.createLease(alreadyRegistered) }
     }
 
@@ -764,8 +805,9 @@ export class SshManager extends ShellSessionManager {
   private async openChain(
     host: HostRecord,
     opts: SshSftpOptions,
-    totalTimeoutMs = DEFAULT_SSH_CONNECT_TIMEOUT_MS
+    totalTimeoutMs: number
   ): Promise<OpenChainResult> {
+    const deadline = Date.now() + totalTimeoutMs
     const attempts = buildSshConnectAttemptTimeouts(totalTimeoutMs)
     let lastFailure = createSshFailure({
       code: 'timeout',
@@ -780,10 +822,18 @@ export class SshManager extends ShellSessionManager {
           opts.onConnectRetry?.(index + 1, attempts.length)
         } catch {}
       }
-      const result = await this.openChainAttempt(host, opts, attempts[index]!)
+      const result = await this.openChainAttempt(host, opts, {
+        tcpTimeoutMs: attempts[index]!,
+        deadline,
+        progress: (phase, hopAlias) => {
+          try {
+            opts.onConnectProgress?.({ phase, hopAlias, attempt: index + 1, totalAttempts: attempts.length })
+          } catch {}
+        }
+      })
       if (result.ok) return result
       lastFailure = result.failure
-      if (index === attempts.length - 1 || !result.failure.retryable) {
+      if (index === attempts.length - 1 || !result.failure.retryable || Date.now() >= deadline) {
         const message = formatSshFailure(result.failure)
         return {
           ok: false,
@@ -802,7 +852,7 @@ export class SshManager extends ShellSessionManager {
   private async openChainAttempt(
     host: HostRecord,
     opts: SshSftpOptions,
-    timeoutMs: number
+    attempt: ConnectionAttempt
   ): Promise<OpenChainResult> {
     if (opts.addressId && !getHostAddresses(host).some((item) => item.id === opts.addressId)) {
       const failure = createSshFailure({
@@ -870,9 +920,19 @@ export class SshManager extends ShellSessionManager {
       host.id,
       opts.secretOverride
     )
+    return this.connectChain({ target: targetInput, hops: hopInputs }, attempt)
+  }
+
+  // Connection tests and live sessions must exercise the same route and timing.
+  private async connectChain(
+    input: TestHostConnectionInput,
+    attempt: ConnectionAttempt,
+    steps?: TestConnectionStepResult[]
+  ): Promise<OpenChainResult> {
+    const { target, hops = [] } = input
     const chain: Array<{ role: 'hop' | 'target'; hop: TestConnectionHopInput }> = [
-      ...hopInputs.map((hop) => ({ role: 'hop' as const, hop })),
-      { role: 'target' as const, hop: targetInput }
+      ...hops.map((hop) => ({ role: 'hop' as const, hop })),
+      { role: 'target' as const, hop: target }
     ]
 
     const openedClients: Client[] = []
@@ -898,93 +958,61 @@ export class SshManager extends ShellSessionManager {
       openedClients.length = 0
     }
 
-    const deadline = Date.now() + timeoutMs
     let previousClient: Client | null = null
     for (let index = 0; index < chain.length; index += 1) {
       const { role, hop } = chain[index]!
-      const hopCount = hopInputs.length
-      const fromAlias = index > 0 ? chain[index - 1]?.hop.alias : undefined
+      const context = {
+        role, hop, hopIndex: index, hopCount: hops.length, hostAlias: target.alias,
+        fromAlias: index > 0 ? chain[index - 1]?.hop.alias : undefined
+      }
+      const stepStart = Date.now()
+      const record = (failure?: SshFailureDetail) => {
+        steps?.push({
+          index, role, alias: hop.alias, endpoint: hopEndpoint(hop), username: hop.username,
+          ok: !failure, latencyMs: Date.now() - stepStart,
+          ...(failure ? { error: failure.reason, failure } : {})
+        })
+      }
+      const fail = (failure: SshFailureDetail): OpenChainResult => {
+        record(failure)
+        cleanup()
+        return { ok: false, error: formatSshFailure(failure), failure }
+      }
+      const progress = (phase: SshConnectPhase) => {
+        attempt.progress?.(phase, role === 'hop' ? hop.alias : undefined)
+      }
+      progress('tcp')
       let tunnelSock: Duplex | undefined
       if (previousClient) {
-        const remaining = deadline - Date.now()
-        if (remaining <= 0) {
-          cleanup()
-          const failure = forwardFailureForHop({
-            role,
-            hop,
-            hopIndex: index,
-            hopCount,
-            hostAlias: host.alias,
-            fromAlias,
-            timeout: true
-          })
-          return { ok: false, error: formatSshFailure(failure), failure }
-        }
+        const remaining = attempt.deadline - Date.now()
+        if (remaining <= 0) return fail(forwardFailureForHop({ ...context, timeout: true }))
         try {
           tunnelSock = await this.forwardHop(
-            previousClient,
-            hop.hostname.trim(),
-            hop.port,
-            remaining
+            previousClient, hop.hostname.trim(), hop.port, Math.min(attempt.tcpTimeoutMs, remaining)
           )
           tunnels.push(tunnelSock)
         } catch (error) {
-          cleanup()
-          const failure = forwardFailureForHop({
-            role,
-            hop,
-            hopIndex: index,
-            hopCount,
-            hostAlias: host.alias,
-            fromAlias,
-            error
-          })
-          return { ok: false, error: formatSshFailure(failure), failure }
+          return fail(forwardFailureForHop({ ...context, error }))
         }
       }
 
-      const remaining = deadline - Date.now()
-      if (remaining <= 0) {
-        cleanup()
-        const failure = connectFailureForHop({
-          role,
-          hop,
-          hopIndex: index,
-          hopCount,
-          hostAlias: host.alias,
-          timeout: true
-        })
-        return { ok: false, error: formatSshFailure(failure), failure }
-      }
-      const built = this.buildConnectConfig(hop, remaining, tunnelSock)
+      const built = this.buildConnectConfig(hop, tunnelSock)
       if (!built.config) {
-        cleanup()
-        const failure = configFailureForHop({
-          role,
-          hop,
-          hopIndex: index,
-          hopCount,
-          hostAlias: host.alias,
-          reason: built.error ?? translate("配置无效")
-        })
-        return { ok: false, error: formatSshFailure(failure), failure }
+        return fail(configFailureForHop({ ...context, reason: built.error ?? translate("配置无效") }))
       }
+      const remaining = attempt.deadline - Date.now()
+      if (remaining <= 0) return fail(connectFailureForHop({ ...context, timeout: true }))
       try {
-        const nextClient = await this.connectClient(built.config, remaining)
-        openedClients.push(nextClient)
-        this.activeClients.add(nextClient)
-        previousClient = nextClient
+        const client = await this.connectClient(
+          built.config, Math.min(attempt.tcpTimeoutMs, remaining), attempt.deadline, progress
+        )
+        openedClients.push(client)
+        this.activeClients.add(client)
+        previousClient = client
+        record()
+        if (role === 'target') progress('shell')
       } catch (error) {
-        cleanup()
-        const failure = connectFailureForHop({
-          role,
-          hop,
-          hopIndex: index,
-          hopCount,
-          hostAlias: host.alias,
-          error
-        })
-        return { ok: false, error: formatSshFailure(failure), failure }
+        return fail(connectFailureForHop({ ...context, error }))
       }
     }
 
@@ -996,7 +1024,7 @@ export class SshManager extends ShellSessionManager {
         reason: translate("未能建立目标主机连接"),
         stage: 'target_connect',
         retryable: false,
-        hostAlias: host.alias
+        hostAlias: target.alias
       })
       return { ok: false, error: formatSshFailure(failure), failure }
     }
@@ -1011,7 +1039,6 @@ export class SshManager extends ShellSessionManager {
 
   private buildConnectConfig(
     hop: TestConnectionHopInput,
-    timeoutMs: number,
     sock?: Duplex
   ): { config?: ConnectConfig; error?: string } {
     if (!hop.hostname.trim()) {
@@ -1028,7 +1055,8 @@ export class SshManager extends ShellSessionManager {
       host: hop.hostname.trim(),
       port: hop.port,
       username: hop.username.trim(),
-      readyTimeout: timeoutMs,
+      // ssh2 starts readyTimeout before TCP connect. Our timer switches on 'connect'.
+      readyTimeout: 0,
       keepaliveInterval: 15_000,
       keepaliveCountMax: 4,
       ...(sock ? { sock } : {})
@@ -1075,17 +1103,44 @@ export class SshManager extends ShellSessionManager {
     return { config }
   }
 
-  private connectClient(config: ConnectConfig, timeoutMs: number): Promise<Client> {
+  private connectClient(
+    config: ConnectConfig,
+    tcpTimeoutMs: number,
+    deadline: number,
+    progress: (phase: SshConnectPhase) => void
+  ): Promise<Client> {
     return new Promise((resolve, reject) => {
       const client = new Client()
       const keyboardPassword = config.password
       let settled = false
-      const timer = setTimeout(() => {
+      let timer: NodeJS.Timeout
+      const fail = (error: unknown) => {
         if (settled) return
         settled = true
-        client.end()
-        reject(new Error(translate("连接超时")))
-      }, timeoutMs)
+        clearTimeout(timer)
+        client.destroy()
+        reject(error)
+      }
+      const startSshTimer = () => {
+        if (settled) return
+        clearTimeout(timer)
+        const remaining = Math.min(SSH_READY_TIMEOUT_MS, deadline - Date.now())
+        const timedOut = () => fail(new SshConnectTimeoutError('ssh'))
+        if (remaining <= 0) return timedOut()
+        timer = setTimeout(timedOut, remaining)
+        progress('handshake')
+      }
+      // forwardOut has already established the target's TCP connection.
+      if (config.sock) {
+        startSshTimer()
+        if (settled) return
+      } else {
+        timer = setTimeout(() => fail(new SshConnectTimeoutError('tcp')), tcpTimeoutMs)
+        client.once('connect', startSshTimer)
+      }
+      client.once('handshake', () => {
+        if (!settled) progress('authentication')
+      })
 
       if (config.tryKeyboard && keyboardPassword) {
         let promptRounds = 0
@@ -1108,21 +1163,21 @@ export class SshManager extends ShellSessionManager {
         )
       }
 
-      client
-        .on('ready', () => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          resolve(client)
-        })
-        .on('error', (error) => {
-          if (settled) return
-          settled = true
-          clearTimeout(timer)
-          client.end()
-          reject(error)
-        })
-        .connect(config)
+      client.once('ready', () => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        resolve(client)
+      })
+      client.on('error', fail)
+      client.once('close', () => {
+        if (!settled) fail(new Error('Connection lost before SSH authentication completed'))
+      })
+      try {
+        client.connect(config)
+      } catch (error) {
+        fail(error)
+      }
     })
   }
 
@@ -1130,7 +1185,7 @@ export class SshManager extends ShellSessionManager {
     client: Client,
     dstHost: string,
     dstPort: number,
-    timeoutMs = DEFAULT_SSH_CONNECT_TIMEOUT_MS
+    timeoutMs: number
   ): Promise<Duplex> {
     return new Promise((resolve, reject) => {
       let settled = false
@@ -1820,225 +1875,31 @@ export class SshManager extends ShellSessionManager {
 
   async testConnection(input: TestHostConnectionInput): Promise<TestHostConnectionResult> {
     const startedAt = Date.now()
+    const deadline = startedAt + clampSshConnectTimeout(input.timeoutMs)
     const attempts = buildSshConnectAttemptTimeouts(input.timeoutMs)
-    let lastResult: TestHostConnectionResult | null = null
     for (let index = 0; index < attempts.length; index += 1) {
-      const result = await this.testConnectionAttempt(input, attempts[index]!)
-      lastResult = result
+      const steps: TestConnectionStepResult[] = []
+      const result = await this.connectChain(input, { tcpTimeoutMs: attempts[index]!, deadline }, steps)
       const totalMs = Date.now() - startedAt
       if (result.ok) {
+        result.chain.cleanup()
         return {
-          ...result,
-          totalMs,
-          summary:
-            index > 0
-              ? translate("连通 · {0}ms（第 {1} 次尝试）", { 0: totalMs, 1: index + 1 })
-              : translate("连通 · {0}ms", { 0: totalMs })
+          ok: true, steps, totalMs,
+          summary: index > 0
+            ? translate("连通 · {0}ms（第 {1} 次尝试）", { 0: totalMs, 1: index + 1 })
+            : translate("连通 · {0}ms", { 0: totalMs })
         }
       }
-      const lastStep = result.steps.at(-1)
-      const retryable =
-        lastStep?.failure?.retryable ??
-        isRetryableSshConnectError(lastStep?.error ?? result.summary)
-      if (index === attempts.length - 1 || !retryable) {
+      if (index === attempts.length - 1 || !result.failure.retryable || Date.now() >= deadline) {
         return {
-          ...result,
-          totalMs,
-          summary: index > 0 ? translate("{0}（已重试 {1} 次）", { 0: result.summary, 1: index }) : result.summary
+          ok: false, steps, totalMs, failure: result.failure,
+          summary: index > 0
+            ? translate("{0}（已重试 {1} 次）", { 0: result.error, 1: index })
+            : result.error
         }
       }
     }
-    return lastResult ?? {
-      ok: false,
-      totalMs: Date.now() - startedAt,
-      steps: [],
-      summary: translate("连接失败")
-    }
-  }
-
-  private async testConnectionAttempt(
-    input: TestHostConnectionInput,
-    timeoutMs: number
-  ): Promise<TestHostConnectionResult> {
-    const startedAt = Date.now()
-    const hops = input.hops ?? []
-    const chain: Array<{ role: 'hop' | 'target'; hop: TestConnectionHopInput }> = [
-      ...hops.map((hop) => ({ role: 'hop' as const, hop })),
-      { role: 'target' as const, hop: input.target }
-    ]
-
-    const openedClients: Client[] = []
-    const steps: TestConnectionStepResult[] = []
-    const failStep = (
-      index: number,
-      role: 'hop' | 'target',
-      hop: TestConnectionHopInput,
-      endpoint: string,
-      stepStart: number,
-      failure: SshFailureDetail
-    ): TestHostConnectionResult => {
-      steps.push({
-        index,
-        role,
-        alias: hop.alias,
-        endpoint,
-        username: hop.username,
-        ok: false,
-        latencyMs: Date.now() - stepStart,
-        error: failure.reason,
-        failure
-      })
-      return {
-        ok: false,
-        totalMs: Date.now() - startedAt,
-        steps,
-        summary: formatSshFailure(failure),
-        failure
-      }
-    }
-
-    try {
-      const deadline = Date.now() + timeoutMs
-      let prevClient: Client | null = null
-      for (let i = 0; i < chain.length; i += 1) {
-        const { role, hop } = chain[i]!
-        const hopCount = hops.length
-        const fromAlias = i > 0 ? chain[i - 1]?.hop.alias : undefined
-        const stepStart = Date.now()
-        const endpoint = hopEndpoint(hop)
-
-        let tunnelSock: Duplex | undefined
-        if (prevClient) {
-          const remaining = deadline - Date.now()
-          if (remaining <= 0) {
-            return failStep(
-              i,
-              role,
-              hop,
-              endpoint,
-              stepStart,
-              forwardFailureForHop({
-                role,
-                hop,
-                hopIndex: i,
-                hopCount,
-                hostAlias: input.target.alias,
-                fromAlias,
-                timeout: true
-              })
-            )
-          }
-          try {
-            tunnelSock = await this.forwardHop(
-              prevClient,
-              hop.hostname.trim(),
-              hop.port,
-              remaining
-            )
-          } catch (error) {
-            return failStep(
-              i,
-              role,
-              hop,
-              endpoint,
-              stepStart,
-              forwardFailureForHop({
-                role,
-                hop,
-                hopIndex: i,
-                hopCount,
-                hostAlias: input.target.alias,
-                fromAlias,
-                error
-              })
-            )
-          }
-        }
-
-        const remaining = deadline - Date.now()
-        if (remaining <= 0) {
-          return failStep(
-            i,
-            role,
-            hop,
-            endpoint,
-            stepStart,
-            connectFailureForHop({
-              role,
-              hop,
-              hopIndex: i,
-              hopCount,
-              hostAlias: input.target.alias,
-              timeout: true
-            })
-          )
-        }
-        const built = this.buildConnectConfig(hop, remaining, tunnelSock)
-        if (!built.config) {
-          return failStep(
-            i,
-            role,
-            hop,
-            endpoint,
-            stepStart,
-            configFailureForHop({
-              role,
-              hop,
-              hopIndex: i,
-              hopCount,
-              hostAlias: input.target.alias,
-              reason: built.error ?? translate("配置无效")
-            })
-          )
-        }
-
-        try {
-          const client = await this.connectClient(built.config, remaining)
-          openedClients.push(client)
-          this.activeClients.add(client)
-          prevClient = client
-          steps.push({
-            index: i,
-            role,
-            alias: hop.alias,
-            endpoint,
-            username: hop.username,
-            ok: true,
-            latencyMs: Date.now() - stepStart
-          })
-        } catch (error) {
-          return failStep(
-            i,
-            role,
-            hop,
-            endpoint,
-            stepStart,
-            connectFailureForHop({
-              role,
-              hop,
-              hopIndex: i,
-              hopCount,
-              hostAlias: input.target.alias,
-              error
-            })
-          )
-        }
-      }
-
-      const totalMs = Date.now() - startedAt
-      return {
-        ok: true,
-        totalMs,
-        steps,
-        summary: translate("连通 · {0}ms", { 0: totalMs })
-      }
-    } finally {
-      for (let i = openedClients.length - 1; i >= 0; i -= 1) {
-        const client = openedClients[i]!
-        this.activeClients.delete(client)
-        client.end()
-      }
-    }
+    return { ok: false, totalMs: Date.now() - startedAt, steps: [], summary: translate("连接失败") }
   }
 
   disposeAll(): void {

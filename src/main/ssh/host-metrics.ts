@@ -982,7 +982,6 @@ export class HostMetricsCollector {
         )
         const res = await sshManager.execProbe(host, command, {
           ...options,
-          connectTimeoutMs: options.connectTimeoutMs ?? 20_000,
           timeoutMs: 9_000
         })
         if (!res.ok) {

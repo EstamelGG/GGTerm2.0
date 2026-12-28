@@ -1457,13 +1457,12 @@ export function registerIpcHandlers(
           cols: input.cols,
           rows: input.rows,
           term: input.term,
-          onConnectRetry: (attempt, totalAttempts) => {
+          onConnectProgress: (progress) => {
             if (!attemptId || event.sender.isDestroyed()) return
             event.sender.send(IPC_CHANNELS.SHELL_REMOTE_PROGRESS, {
               attemptId,
               hostId: host.id,
-              attempt,
-              totalAttempts
+              ...progress
             })
           }
         })

@@ -84,6 +84,22 @@ function clampRows(value: number): number {
   return Math.max(5, Math.min(80, Math.round(value)))
 }
 
+function ConnectionDetail({ phase }: { phase: string | null }) {
+  const [seconds, setSeconds] = useState(0)
+  useEffect(() => {
+    if (!phase) return
+    const started = Date.now()
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - started) / 1000)), 1000)
+    return () => window.clearInterval(timer)
+  }, [phase])
+  return (
+    <p className="mt-1 break-words text-[11.5px] text-[var(--ink-secondary)]">
+      {phase ?? translate("正在建立终端会话，请稍候")}
+      {seconds > 0 && <span aria-live="off">{translate(" · 已等待 {0} 秒", { 0: seconds })}</span>}
+    </p>
+  )
+}
+
 export function ShellPane({
   paneKey,
   mode,
@@ -168,6 +184,7 @@ export function ShellPane({
   const [networkRelatedFailure, setNetworkRelatedFailure] = useState(
     rememberedNetworkRelatedFailure
   )
+  const [connectionPhase, setConnectionPhase] = useState<string | null>(null)
   const [connectionNotice, setConnectionNotice] = useState<string | null>(null)
   const [connectionEnabled, setConnectionEnabled] = useState(true)
   const [connectionStoppedByUser, setConnectionStoppedByUser] = useState(false)
@@ -460,6 +477,8 @@ export function ShellPane({
   useEffect(() => {
     if (!isElectronRuntime) return
     return bridge.onShellRemoteProgress((event) => {
+      const phase = connectionProgressRef.current?.phase(event)
+      if (phase) setConnectionPhase(phase)
       const notice = connectionProgressRef.current?.retry(event)
       if (notice) setConnectionNotice(notice)
     })
@@ -527,6 +546,7 @@ export function ShellPane({
     const attemptId = createShellConnectionAttemptId(paneKey)
     setSessionError(null)
     setNetworkRelatedFailure(false)
+    setConnectionPhase(null)
     setSessionStatus('connecting')
     setSessionId(null)
 
@@ -842,7 +862,7 @@ export function ShellPane({
                       {connectionNotice ??
                         (mode === 'remote' ? translate("正在连接远程终端…") : translate("正在启动本地终端…"))}
                     </p>
-                    <p className="mt-1 text-[11.5px] text-[var(--ink-secondary)]">{translate("正在建立终端会话，请稍候")}</p>
+                    <ConnectionDetail key={connectionPhase} phase={connectionPhase} />
                     <button
                       type="button"
                       onClick={handleCancelConnection}

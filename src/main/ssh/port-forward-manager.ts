@@ -420,11 +420,7 @@ export class PortForwardManager {
       ...(managed.direct !== undefined ? { direct: managed.direct } : {}),
       ...(managed.secretOverride ? { secretOverride: managed.secretOverride } : {}),
       allHosts: route,
-      timeoutMs:
-        typeof managed.connectTimeoutMs === 'number' &&
-        Number.isFinite(managed.connectTimeoutMs)
-          ? Math.max(1_000, Math.min(60_000, Math.round(managed.connectTimeoutMs)))
-          : 30_000
+      timeoutMs: managed.connectTimeoutMs
     }) : {
       ok: false as const,
       error: translate("无法确认原映射的主机或跳板账号及地址，请检查配置后重新创建映射")

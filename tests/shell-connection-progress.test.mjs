@@ -104,6 +104,19 @@ test('connection progress emits one start per attempt and one notice per real re
   )
 })
 
+test('SSH phase notices identify the current jump and ignore stale connections', async t => {
+  const load = await loadModules(t)
+  const { ShellConnectionProgressTracker } = await load('/src/renderer/src/utils/shell-connection-progress.ts')
+  const tracker = new ShellConnectionProgressTracker()
+  tracker.start('second', 'server')
+  assert.equal(tracker.phase({ attemptId: 'first', phase: 'tcp' }), null)
+  assert.equal(tracker.phase({ attemptId: 'second', phase: 'tcp' }), '正在建立 TCP 连接')
+  assert.match(tracker.phase({ attemptId: 'second', phase: 'handshake', hopAlias: 'jump' }), /jump.*SSH 握手/)
+  assert.match(tracker.phase({ attemptId: 'second', phase: 'authentication' }), /身份认证/)
+  tracker.clear('second')
+  assert.equal(tracker.phase({ attemptId: 'second', phase: 'shell' }), null)
+})
+
 test('classifies network-related shell failures', async t => {
   const load = await loadModules(t)
   const { isNetworkRelatedShellFailure } = await load(
