@@ -223,3 +223,40 @@ test('a regular model-generated answer does not establish a target, even for the
   assert.equal((await f.exec(b.id)).ok, false)
   assert.deepEqual(f.calls, [])
 })
+
+test('editing around equal labels keeps the identity at each position, even when one is deleted', async t => {
+  const load = await loadModules(t)
+  const { hostMentionView, formatHostMentions } = await load('/src/shared/host-mentions.ts')
+  const { hostMentionToken, parseComposerInput, deriveThreadTitleFromPrompt } = await load('/src/shared/composer-directives.ts')
+  const hosts = [a, { ...b, alias: a.alias }]
+  const [first, second] = hosts.map(h => '@' + hostMentionToken(h))
+  const alias = '@' + a.alias
+  const source = first + ' ' + second
+  const view = hostMentionView(source)
+  assert.equal(view.text, alias + ' ' + alias)
+  assert.equal(view.toDisplay(first.length), alias.length)
+  assert.equal(view.toSource(alias.length + 1), first.length + 1)
+  assert.equal(view.toSource(view.text.length), source.length)
+  assert.equal(view.edit(alias, 0).source, second)
+  assert.equal(view.edit(alias, alias.length).source, first)
+  const edit = view.edit(alias + ' 和 ' + alias, alias.length + 3)
+  assert.equal(edit.source, first + ' 和 ' + second)
+  assert.equal(edit.caret, first.length + 3)
+  assert.deepEqual(parseComposerInput(edit.source, hosts).mentionedHostIds, [a.id, b.id])
+  assert.equal(formatHostMentions(edit.source, 'id'), '@host-123 和 @host-456')
+  assert.equal(deriveThreadTitleFromPrompt(second + ' 查看 CPU', hosts), alias + ' 查看 CPU')
+})
+
+test('bound names are atomic and special characters stay readable without changing saved IDs', async t => {
+  const load = await loadModules(t)
+  const { hostMentionView, formatHostMentions } = await load('/src/shared/host-mentions.ts')
+  const { hostMentionToken } = await load('/src/shared/composer-directives.ts')
+  const label = '网关 | 北京 @ 50% {A}'
+  const raw = '@' + hostMentionToken({ ...a, alias: label })
+  const view = hostMentionView(raw + ' 检查')
+  assert.equal(view.text, '@' + label + ' 检查')
+  assert.equal(view.edit('请' + view.text, 1).source, '请' + raw + ' 检查')
+  assert.equal(formatHostMentions(raw, 'id'), '@host-123')
+  assert.equal(hostMentionView('@' + hostMentionToken(b)).edit('@' + a.alias, a.alias.length + 1).source, '')
+  assert.equal(formatHostMentions('@{broken} @foo'), '@{broken} @foo')
+})

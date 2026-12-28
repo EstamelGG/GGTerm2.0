@@ -45,7 +45,8 @@ function renderPlainSegment(
 
 export function renderComposerBackdrop(
   text: string,
-  parsed: ParsedComposerInput
+  parsed: ParsedComposerInput,
+  toDisplay: (offset: number) => number
 ): ReactNode {
   if (!text) return null
   const spans: HighlightSpan[] = []
@@ -53,7 +54,7 @@ export function renderComposerBackdrop(
     spans.push(parsed.commandSpan)
   }
   for (const mention of parsed.mentions) {
-    spans.push({ start: mention.start, end: mention.end })
+    spans.push({ start: toDisplay(mention.start), end: toDisplay(mention.end) })
   }
   spans.sort((left, right) => left.start - right.start)
 

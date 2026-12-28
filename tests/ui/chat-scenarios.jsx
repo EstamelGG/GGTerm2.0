@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client'
 import { flushSync } from 'react-dom'
 import '@renderer/styles/app.css'
 import { translate, setLanguage } from '@shared/i18n'
+import { hostMentionToken, parseComposerInput } from '@shared/composer-directives'
 import { createHostRecord } from '@shared/records'
 import { CenterStage } from '@renderer/components/CenterStage'
 import { LocalFileActionsProvider } from '@renderer/components/LocalFileActions'
@@ -231,7 +232,15 @@ async function suggestions() {
   visible(popup(), 'mention menu')
   assert(active()?.innerText.includes('Gateway'), 'host match')
   key('Tab')
-  assert(composer.value.includes('Gateway') && !popup(), 'insert host')
+  await pause()
+  assert(composer.value === '@Gateway ' && !popup(), 'only the host name is visible in the textarea')
+  assert(backdrop.querySelector('mark')?.textContent === '@Gateway', 'backdrop uses the visible host name')
+  assert(composer.selectionStart === composer.value.length, 'caret after the visible mention')
+  input(composer, composer.value + '查看 CPU')
+  key('Enter')
+  const sent = calls.sent.at(-1)[0]
+  assert(parseComposerInput(sent, [host]).mentionedHostIds[0] === host.id &&
+    sent.startsWith('@{Gateway|gateway|') && sent.endsWith(' 查看 CPU'), 'send keeps the selected ID and address')
   input(composer, '1. logs')
   key('Enter', { shiftKey: true })
   assert(composer.value === '1. logs\n2. ', 'ordered list continuation')
@@ -276,6 +285,32 @@ async function menus() {
   key('Escape')
   await pause()
   assert(document.activeElement === model, 'focus after model dialog')
+}
+
+async function hostMentionEditing() {
+  const other = { ...host, id: 'host-2597284a', hostname: '192.0.2.58' }
+  const raw = '@' + hostMentionToken(other) + ' 查 CPU'
+  await show('bound-host', {
+    hosts: [host, other],
+    messages: [message('user', raw), message('assistant', 'ok')],
+    pendingMessages: [{ ...pending[0], content: raw }]
+  })
+  assert(!document.body.innerText.includes('host-2597284a'), 'internal ID hidden in history and queue')
+  assert(document.body.innerText.includes('@Gateway'), 'saved host name in history')
+  const composer = get('#composer-input')
+  click(button('编辑上一条消息'))
+  await pause()
+  assert(composer.value === '@Gateway 查 CPU', 'history edit restores only the label')
+  input(composer, '@Gateway 查内存')
+  key('Enter')
+  assert(calls.sent.at(-1)[0] === '@' + hostMentionToken(other) + ' 查内存', 'history edit keeps the second ID')
+  click(button('编辑待处理消息'))
+  const field = get('textarea:not(#composer-input)')
+  assert(field.value === '@Gateway 查 CPU', 'queue edit shows only the label')
+  input(field, '@Gateway 查看磁盘')
+  key('Enter')
+  await pause()
+  assert(calls.pending.at(-1)[2] === '@' + hostMentionToken(other) + ' 查看磁盘', 'queue edit keeps the second ID')
 }
 
 async function hostTargetTrace() {
@@ -382,5 +417,6 @@ await inViewport(async () => {
   await menus()
   await hostTargetTrace()
   await pendingActions()
+  await hostMentionEditing()
   await terminal()
 }, () => scenario)

@@ -40,13 +40,13 @@ async function fixture(t, onGenerate) {
   })
   return {
     settings,
-    async main(allowLocalExecution, withManager = true) {
+    async main(allowLocalExecution, withManager = true, overrides = {}) {
       const runtime = new AgentRuntime(db, {}, {}, null, withManager ? manager : null, mcp)
       t.after(() => runtime.dispose())
       const params = {
         ...parent, allowLocalExecution, config, model: new MockLanguageModelV4(), contextWindow: 64000,
         maxSteps: 10, getApprovalPolicy: () => 'confirm-all', userGoal: 'test',
-        history: [], upsertPart() {}, onFirstStepEstimate() {}
+        history: [], upsertPart() {}, onFirstStepEstimate() {}, ...overrides
       }
       const agent = runtime.createAgent(params)
       const { messages } = await runtime.prepareModelMessages(params, params.model, params.upsertPart)
@@ -190,4 +190,21 @@ test('child remote and interactive schemas refer credential requests to the pare
     assert.match(child.tools.write_stdin.description, /report_to_parent/)
     assert.match(main.tools.write_stdin.description, /request_secret/)
   }
+})
+
+test('the model receives the selected ID while the persisted draft retains its alias and address binding', async t => {
+  const f = await fixture(t)
+  const text = '@{ecology-0001|host-2597284a|lan|192.0.2.12|2222} 查看 CPU'
+  const hosts = [{
+    id: 'host-2597284a', alias: 'ecology-0001', username: 'ops', hostname: '192.0.2.11', port: 22,
+    addresses: [{ id: 'lan', hostname: '192.0.2.12', port: 2222, isDefault: true }]
+  }]
+  const { parseComposerInput } = await (await loadModules(t))('/src/shared/composer-directives.ts')
+  const history = [{ id: 'user', role: 'user', parts: [{ type: 'text', text }] }]
+  const { scope } = await f.main(true, true, { hosts, history, parsedDirective: parseComposerInput(text, hosts) })
+  assert.match(scope, /@host-2597284a 查看 CPU/)
+  assert.match(scope, /hostId: host-2597284a/)
+  assert.match(scope, /addressId: lan/)
+  assert.doesNotMatch(scope, /ecology-0001|@\{/)
+  assert.equal(history[0].parts[0].text, text)
 })

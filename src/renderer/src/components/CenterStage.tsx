@@ -61,6 +61,7 @@ import {
   getReasoningEffortColor,
   getReasoningEffortLabel
 } from '@shared/reasoning-effort'
+import { hostMentionView } from '@shared/host-mentions'
 import { isUserStoppedAssistantMessage } from '@shared/streaming'
 import {
   applyAutocompleteInsertion,
@@ -360,6 +361,9 @@ export function CenterStage({
   const backdropRef = useRef<HTMLDivElement>(null)
   const composerAreaRef = useRef<HTMLDivElement>(null)
   const modelPopoverRef = useRef<HTMLDivElement>(null)
+  const draftView = useMemo(() => hostMentionView(composerDraft), [composerDraft])
+  const draftViewRef = useRef(draftView)
+  draftViewRef.current = draftView
   const composerDraftRef = useRef(composerDraft)
   composerDraftRef.current = composerDraft
   const fileDragDepthRef = useRef(0)
@@ -458,7 +462,10 @@ export function CenterStage({
     [composerDraft, effectiveCaret]
   )
   const mentionTrigger = useMemo(
-    () => (slashTrigger ? null : getMentionTrigger(composerDraft, effectiveCaret)),
+    () => {
+      const trigger = slashTrigger ? null : getMentionTrigger(composerDraft, effectiveCaret)
+      return trigger?.query.startsWith('{') ? null : trigger
+    },
     [composerDraft, effectiveCaret, slashTrigger]
   )
 
@@ -646,7 +653,7 @@ export function CenterStage({
       el.focus({ preventScroll: true })
       const end = el.value.length
       el.setSelectionRange(end, end)
-      setCaretPos(end)
+      setCaretPos(draftViewRef.current.toSource(end))
     })
     return () => cancelAnimationFrame(frame)
   }, [composerFocusSignal])
@@ -839,8 +846,16 @@ export function CenterStage({
       const el = textareaRef.current
       if (!el) return
       el.focus({ preventScroll: true })
-      el.setSelectionRange(nextCaret, nextCaret)
+      const position = draftViewRef.current.toDisplay(nextCaret)
+      el.setSelectionRange(position, position)
     })
+  }
+
+  const editDraft = (text: string, caret: number) => {
+    const next = draftView.edit(text, caret)
+    onComposerDraftChange(next.source)
+    if (hostMentionView(next.source).text !== text) focusComposerAt(next.caret)
+    else setCaretPos(next.caret)
   }
 
   const insertResourceLinks = (paths: string[]) => {
@@ -850,10 +865,10 @@ export function CenterStage({
     const textarea = textareaRef.current
     const focused = textarea && document.activeElement === textarea
     const start = focused
-      ? (textarea.selectionStart ?? currentDraft.length)
+      ? draftViewRef.current.toSource(textarea.selectionStart, 'start')
       : currentDraft.length
     const end = focused
-      ? (textarea.selectionEnd ?? currentDraft.length)
+      ? draftViewRef.current.toSource(textarea.selectionEnd)
       : currentDraft.length
     const before = currentDraft.slice(0, start)
     const after = currentDraft.slice(end)
@@ -1078,8 +1093,8 @@ export function CenterStage({
     if (!pastedText) return
 
     const el = e.currentTarget
-    const selStart = el.selectionStart ?? composerDraft.length
-    const selEnd = el.selectionEnd ?? selStart
+    const selStart = draftView.toSource(el.selectionStart, 'start')
+    const selEnd = draftView.toSource(el.selectionEnd)
 
     // Hydrate copied messages containing `[Title](https://...)` back into clean `@Title` mentions
     const persistedUrlRe = /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi
@@ -1165,7 +1180,9 @@ export function CenterStage({
         currentDraft.slice(0, tokenIdx) +
         newToken +
         currentDraft.slice(tokenIdx + oldToken.length)
-      const activeCaret = textareaRef.current?.selectionStart ?? updatedDraft.length
+      const activeCaret = textareaRef.current
+        ? draftViewRef.current.toSource(textareaRef.current.selectionStart)
+        : currentDraft.length
       const delta = newToken.length - oldToken.length
       const adjustedCaret =
         activeCaret > tokenIdx + oldToken.length
@@ -1179,7 +1196,7 @@ export function CenterStage({
       requestAnimationFrame(() => {
         const node = textareaRef.current
         if (!node || document.activeElement !== node) return
-        const pos = Math.max(0, Math.min(adjustedCaret, updatedDraft.length))
+        const pos = draftViewRef.current.toDisplay(Math.max(0, Math.min(adjustedCaret, updatedDraft.length)))
         node.setSelectionRange(pos, pos)
       })
     })
@@ -1911,7 +1928,7 @@ export function CenterStage({
                 aria-hidden="true"
                 className="pointer-events-none absolute inset-0 overflow-hidden whitespace-pre-wrap [overflow-wrap:anywhere] ui-composer text-[var(--ink-primary)] select-none"
               >
-                {renderComposerBackdrop(composerDraft, parsedDraft)}
+                {renderComposerBackdrop(draftView.text, parsedDraft, draftView.toDisplay)}
               </div>
               {visiblePrediction && (
                 <div
@@ -1934,28 +1951,20 @@ export function CenterStage({
                   : mentionMenuOpen ? `composer-mention-${safeMentionIndex}` : undefined}
                 ref={textareaRef}
                 rows={1}
-                value={composerDraft}
+                value={draftView.text}
                 spellCheck={spellCheck}
-                onChange={(e) => {
-                  onComposerDraftChange(e.target.value)
-                  setCaretPos(e.target.selectionStart ?? e.target.value.length)
-                }}
+                onChange={e => editDraft(e.currentTarget.value, e.currentTarget.selectionStart)}
                 onPaste={handlePaste}
                 onCompositionUpdate={() => syncComposerTextarea()}
-                onCompositionEnd={(event) => {
-                  onComposerDraftChange(event.currentTarget.value)
-                  setCaretPos(
-                    event.currentTarget.selectionStart ?? event.currentTarget.value.length
-                  )
-                }}
+                onCompositionEnd={e => editDraft(e.currentTarget.value, e.currentTarget.selectionStart)}
                 onScroll={(e) => {
                   if (backdropRef.current) {
                     backdropRef.current.scrollTop = e.currentTarget.scrollTop
                   }
                 }}
-                onClick={(e) => setCaretPos(e.currentTarget.selectionStart ?? composerDraft.length)}
-                onKeyUp={(e) => setCaretPos(e.currentTarget.selectionStart ?? composerDraft.length)}
-                onSelect={(e) => setCaretPos(e.currentTarget.selectionStart ?? composerDraft.length)}
+                onClick={(e) => setCaretPos(draftView.toSource(e.currentTarget.selectionStart))}
+                onKeyUp={(e) => setCaretPos(draftView.toSource(e.currentTarget.selectionStart))}
+                onSelect={(e) => setCaretPos(draftView.toSource(e.currentTarget.selectionStart))}
                 onKeyDown={(e) => {
                   if (e.nativeEvent.isComposing) return
                   if (slashMenuOpen && handleSuggestionKey(
@@ -1984,13 +1993,7 @@ export function CenterStage({
                     const suggestion = visiblePrediction
                     setReplyPrediction(null)
                     onComposerDraftChange(suggestion)
-                    setCaretPos(suggestion.length)
-                    requestAnimationFrame(() => {
-                      const el = textareaRef.current
-                      if (!el) return
-                      el.focus({ preventScroll: true })
-                      el.setSelectionRange(suggestion.length, suggestion.length)
-                    })
+                    focusComposerAt(suggestion.length)
                     return
                   }
 
@@ -2006,9 +2009,9 @@ export function CenterStage({
                   if (!shouldSend) {
                     const el = e.currentTarget
                     const continuation = continueOrderedList(
-                      el.value,
-                      el.selectionStart,
-                      el.selectionEnd
+                      composerDraft,
+                      draftView.toSource(el.selectionStart, 'start'),
+                      draftView.toSource(el.selectionEnd)
                     )
                     if (!continuation) return
                     e.preventDefault()

@@ -1,6 +1,7 @@
 import type { ReactNode } from 'react'
 import { getLanguage, translate } from '@shared/i18n'
 import { parseComposerInput, type ResolvedMention, type SlashCommandDef } from '@shared/composer-directives'
+import { formatHostMentions } from '@shared/host-mentions'
 import { SUB_AGENT_STATUS_LABELS } from '@shared/subagent-status'
 import type { UserChoiceResponsePayload, UserChoiceResponseResult } from '@shared/ipc'
 import type {
@@ -68,7 +69,7 @@ function renderHighlightedUserMessage(
     })
   }
 
-  if (spans.length === 0) return text
+  if (spans.length === 0) return formatHostMentions(text)
   spans.sort((a, b) => a.start - b.start)
 
   const nodes: ReactNode[] = []
@@ -76,7 +77,7 @@ function renderHighlightedUserMessage(
   spans.forEach((span, idx) => {
     if (span.start < cursor) return
     if (span.start > cursor) {
-      nodes.push(text.slice(cursor, span.start))
+      nodes.push(formatHostMentions(text.slice(cursor, span.start)))
     }
     const rawSlice = text.slice(span.start, span.end)
     if (span.kind === 'command') {
@@ -109,7 +110,7 @@ function renderHighlightedUserMessage(
           title={`${m.alias} (${m.hostname}:${m.port}) · ${m.hostId}`}
           className="cursor-pointer select-text rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-85"
         >
-          {rawSlice.startsWith('@{') ? `@${m.alias}${m.matchedAddressId ? ` (${m.hostname}:${m.port})` : ''}` : rawSlice}
+          {`@${m.alias}`}
         </span>
       )
     } else {
@@ -131,7 +132,7 @@ function renderHighlightedUserMessage(
   })
 
   if (cursor < text.length) {
-    nodes.push(text.slice(cursor))
+    nodes.push(formatHostMentions(text.slice(cursor)))
   }
   return nodes
 }

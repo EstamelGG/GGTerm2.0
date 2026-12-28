@@ -1,3 +1,4 @@
+import { formatHostMentions } from './host-mentions'
 import { translate } from './i18n'
 import {
   buildFolderPath,
@@ -1225,7 +1226,7 @@ export function buildTurnDirectiveLines(
         if (mention.matchedAddressId) extras.push(`addressId: ${mention.matchedAddressId}`)
         if (mention.requestedUsername) extras.push(translate("指定账号: {0}", { 0: mention.requestedUsername }))
         else if (defaultAcc) extras.push(translate("默认账号: {0}", { 0: defaultAcc.username }))
-        mentionLines.push(("  " + translate("- {0} -> 已保存主机（{1}）", { 0: mention.raw, 1: extras.join(translate("，")) })))
+        mentionLines.push(("  " + translate("- {0} -> 已保存主机（{1}）", { 0: formatHostMentions(mention.raw, 'id'), 1: extras.join(translate("，")) })))
       } else if (mention.kind === 'adhoc-host') {
         const targetDesc = [
           mention.username ? translate("账号: {0}", { 0: mention.username }) : null,
@@ -1295,7 +1296,7 @@ export function deriveThreadTitleFromPrompt(
   projectCommands: readonly ProjectCustomCommand[] = []
 ): string {
   const parsed = parseComposerInput(raw, hosts, localDirs, [], [], [], projectCommands)
-  const cleanPrompt = parsed.cleanPrompt.replace(
+  const cleanPrompt = formatHostMentions(parsed.cleanPrompt).replace(
     /\[([^\]\n]+)\]\((https?:\/\/[^\s)]+)\)/gi,
     '$1'
   ).trim()

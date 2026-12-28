@@ -9,6 +9,7 @@ import {
   type ModelMessage,
   type ToolSet
 } from 'ai'
+import { formatHostMentions } from '@shared/host-mentions'
 import { getApprovalPolicyLabel } from '@shared/approval-policy'
 import {
   buildTurnDirectiveLines,
@@ -491,7 +492,7 @@ function buildCompactableMessages(
     compact.push({
       id: message.id,
       role: message.role,
-      content,
+      content: message.role === 'user' ? formatHostMentions(content, 'id') : content,
       sourceIds: [message.id],
       ...(images.length > 0 ? { images } : {}),
       ...(modelMessages && modelMessages.length > 0 ? { modelMessages } : {})
@@ -1162,10 +1163,12 @@ export class AgentRuntime {
     }
 
     const lastUserMessage = [...params.history].reverse().find((message) => message.role === 'user')
-    const userGoal =
+    const userGoal = formatHostMentions(
       params.userGoalOverride?.trim() ||
       params.parsedDirective?.cleanPrompt ||
-      (lastUserMessage ? formatMessagePartsForHistory(lastUserMessage.parts) : '')
+      (lastUserMessage ? formatMessagePartsForHistory(lastUserMessage.parts) : ''),
+      'id'
+    )
 
     const key = JSON.stringify([params.threadId, params.messageId])
     if (this.activeApprovals.has(key)) throw new Error('该消息已经在执行中')

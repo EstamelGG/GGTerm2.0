@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { formatHostMentions, hostMentionView } from '@shared/host-mentions'
 import { translate } from '@shared/i18n'
 import type { PendingMessage, PendingMessageAction } from '@shared/types'
 import { Button } from './Button'
@@ -71,7 +72,9 @@ export function PendingMessageQueue({ pendingMessages, onPendingAction, onError 
     <div data-density="dense" aria-label={translate("待处理消息")} aria-live="polite" className="mb-2 max-h-32 overflow-y-auto rounded-xl border border-[var(--border-hairline)] bg-[var(--bg-subtle)] p-1">
       {pendingMessages.map(item => {
         const modeLabel = { steer: translate("等待引导"), queue: translate("已排队"), paused: translate("已暂停") }[item.mode]
+        const label = formatHostMentions(item.content)
         if (editingPendingId === item.id) {
+          const view = hostMentionView(pendingEditDraft)
           return (
             <div key={item.id} className="flex flex-wrap items-center gap-1.5 px-2 py-1 ui-status-label">
               <span className="shrink-0 text-[var(--ink-secondary)]">{modeLabel}</span>
@@ -79,8 +82,10 @@ export function PendingMessageQueue({ pendingMessages, onPendingAction, onError 
                 ref={pendingEditInputRef}
                 rows={1}
                 aria-label={translate("编辑待处理消息")}
-                value={pendingEditDraft}
-                onChange={(event) => setPendingEditDraft(event.target.value)}
+                value={view.text}
+                onChange={({ currentTarget }) => {
+                  setPendingEditDraft(view.edit(currentTarget.value, currentTarget.selectionStart).source)
+                }}
                 onKeyDown={(event) => {
                   if (busy || event.nativeEvent.isComposing) return
                   if (event.key === 'Enter' && !event.shiftKey) {
@@ -116,7 +121,7 @@ export function PendingMessageQueue({ pendingMessages, onPendingAction, onError 
         return (
           <div key={item.id} className="flex flex-wrap items-center gap-x-2 gap-y-1 px-2 py-1 ui-item-title">
             <span className="ui-status-label shrink-0 text-[var(--ink-secondary)]">{modeLabel}</span>
-            <span className="min-w-0 basis-20 flex-1 truncate" title={item.content}>{item.content}</span>
+            <span className="min-w-0 basis-20 flex-1 truncate" title={label}>{label}</span>
             {item.imageCount > 0 && (
               <span className="shrink-0 ui-count text-[var(--ink-secondary)]">
                 {item.imageCount}{(" " + translate("张图片"))}</span>

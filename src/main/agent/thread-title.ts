@@ -4,6 +4,7 @@ import {
   expandComposerCommandContext,
   parseComposerInput
 } from '@shared/composer-directives'
+import { formatHostMentions } from '@shared/host-mentions'
 import type { ProjectCustomCommand } from '@shared/types'
 import { buildReasoningProviderOptions, createOpenAICompatibleModel } from './llm-helpers'
 import type {
@@ -91,7 +92,7 @@ export function expandThreadTitleMessageContexts(
     message.role === 'user'
       ? {
           ...message,
-          content: expandComposerCommandContext(message.content, projectCommands)
+          content: expandComposerCommandContext(formatHostMentions(message.content), projectCommands)
         }
       : message
   )
