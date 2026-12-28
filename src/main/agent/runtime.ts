@@ -82,6 +82,7 @@ import type { SubAgentManager } from './subagent-manager'
 import { userModelMessage, type SteeringPart } from './thread-turns'
 import { AgentBudgets } from './step-budget'
 import { getActiveToolNames, prepareToolsForLoading } from './tool-loading'
+import { HostTargetGate } from './host-targets'
 import { AgentToolExecutor, truncateText } from './tool-runtime'
 import { createAgentTools } from './tools'
 import { UserChoiceGate } from './user-choice-gate'
@@ -166,6 +167,7 @@ export interface AgentRunParams {
   localFiles: string[]
   hosts: HostRecord[]
   scopeHosts?: HostRecord[]
+  scheduledHostIds?: readonly string[]
   browserPages?: BrowserPageSnapshot[]
   hostAccountScope?: Record<string, string[]>
   parsedDirective?: ParsedComposerInput
@@ -632,6 +634,7 @@ export class AgentRuntime {
       localDirs: [],
       localFiles: [],
       initialHosts: [],
+      hostTargets: new HostTargetGate(),
       hostAccountScope,
       userGoal: '',
       upsertPart: () => {},
@@ -770,6 +773,7 @@ export class AgentRuntime {
     localDirs: string[]
     localFiles: string[]
     hosts: HostRecord[]
+    hostTargets: HostTargetGate
     mcpToolBindings?: readonly McpToolBinding[]
     hostAccountScope?: Record<string, string[]>
     maxSteps: number
@@ -803,6 +807,7 @@ export class AgentRuntime {
       localDirs: params.localDirs,
       localFiles: params.localFiles,
       initialHosts: params.hosts,
+      hostTargets: params.hostTargets,
       hostAccountScope: params.hostAccountScope,
       userGoal: params.userGoal,
       upsertPart: params.upsertPart,
@@ -1189,6 +1194,10 @@ export class AgentRuntime {
         localDirs: params.localDirs,
         localFiles: params.localFiles,
         hosts: params.hosts,
+        hostTargets: HostTargetGate.forTurn({
+          threadId: params.threadId, messageId: params.messageId, db: this.db,
+          gate: this.userChoiceGate, upsertPart, abortSignal: params.abortSignal
+        }, params.parsedDirective, params.history, params.scopeHosts ?? params.hosts, params.scheduledHostIds),
         mcpToolBindings: mcpResult.tools,
         hostAccountScope: params.hostAccountScope,
         maxSteps,
@@ -1359,7 +1368,8 @@ export class AgentRuntime {
           params.onPartUpdate(settled, parts.slice())
         } else if (
           part.type === 'user-choice-request' &&
-          part.status === 'pending'
+          part.status === 'pending' &&
+          !this.userChoiceGate.isActive(part.toolCallId, params)
         ) {
           const settled = {
             ...part,

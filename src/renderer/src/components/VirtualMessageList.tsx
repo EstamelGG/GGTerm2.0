@@ -445,20 +445,25 @@ export function VirtualMessageList<T>({
   const measureRef = useCallback((key: string, node: HTMLDivElement | null) => {
     if (!node) return
     if (observersRef.current.has(node)) return
-    const updateHeight = () => {
+    const updateHeight = (resized: boolean) => {
       const height = node.getBoundingClientRect().height
       if (height <= 0) return
       const previous = heightsRef.current.get(key)
       if (previous === undefined || Math.abs(previous - height) > 0.5) {
         heightsRef.current.set(key, height)
+        // The rendered rows are in flow, so scrollHeight already includes the
+        // new line. Follow it before paint, without waiting for the cache render.
+        if (resized && followTailRef.current && layoutRef.current.keys.at(-1) === key) {
+          scrollToBottom('instant')
+        }
         bumpTick((tick) => (tick + 1) % 1000000)
       }
     }
-    updateHeight()
-    const observer = new ResizeObserver(updateHeight)
+    updateHeight(false)
+    const observer = new ResizeObserver(() => updateHeight(true))
     observer.observe(node)
     observersRef.current.set(node, observer)
-  }, [])
+  }, [followTailRef, scrollToBottom])
 
   useEffect(() => {
     const live = new Set<Element>()
@@ -579,7 +584,10 @@ export function VirtualMessageList<T>({
       >
         <div
           className={`relative mx-auto ${contentClassName}`}
-          style={{ height: `${totalHeight}px` }}
+          style={{
+            paddingTop: offsets[start] ?? paddingTop,
+            paddingBottom: totalHeight - (offsets[end] ?? cursor)
+          }}
         >
           {items.slice(start, end).map((item, relativeIndex) => {
             const index = start + relativeIndex
@@ -589,12 +597,7 @@ export function VirtualMessageList<T>({
                 key={key}
                 data-virtual-item="true"
                 ref={(node) => measureRef(key, node)}
-                style={{
-                  position: 'absolute',
-                  top: offsets[index],
-                  left: 0,
-                  right: 0
-                }}
+                className="flow-root relative"
               >
                 {renderItem(item, index)}
               </div>

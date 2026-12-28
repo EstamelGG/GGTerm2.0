@@ -1,4 +1,4 @@
-import type { CommandOutputListener } from '@shared/types'
+import type { CommandOutputListener, HostLocation } from '@shared/types'
 import type { ShellSessionBuffer } from './session-buffer'
 import type { ShellInput } from './shell-input'
 import type { ExecTranscript } from './exec-transcript'
@@ -20,6 +20,7 @@ export interface BaseExecSession {
   readonly kind: 'local' | 'remote'
   readonly hostId: string
   readonly hostAlias: string
+  readonly hostLocation?: HostLocation
   readonly command: string
   readonly cwd?: string
   readonly tty: boolean
@@ -146,6 +147,7 @@ export function toExecSummary(session: BaseExecSession): UnifiedExecSessionSumma
     kind: session.kind,
     hostId: session.hostId,
     hostAlias: session.hostAlias,
+    ...(session.hostLocation ? { hostLocation: session.hostLocation } : {}),
     command: session.command,
     cwd: session.cwd,
     tty: session.tty,

@@ -78,6 +78,7 @@ import {
   type UserChoiceResponseResult
 } from '@shared/ipc'
 import {
+  bindHostMentions,
   buildTurnDirectiveLines,
   formatFallbackUrlTitle,
   parseComposerInput,
@@ -149,6 +150,7 @@ import {
   isThreadTitleGenerationFailure,
   summarizeThreadTitle
 } from '../agent/thread-title'
+import { HostTargetGate } from '../agent/host-targets'
 import type { SubAgentManager, SubAgentParentContext } from '../agent/subagent-manager'
 import {
   browserOwnerKeyForThread,
@@ -587,9 +589,22 @@ export function registerIpcHandlers(
       (model) => model.modelId === runtimeModel.modelId || model.id === runtimeModel.modelId
     )
 
+    const upsertParentPart = (part: MessagePart) => {
+      const current = db.getMessage(run.threadId, parentMessageId)
+      if (!current) return
+      const parts = current.parts.some(item => item.id === part.id)
+        ? current.parts.map(item => item.id === part.id ? part : item)
+        : [...current.parts, part]
+      db.upsertMessage({ ...current, parts })
+      sendPartUpdate({ threadId: run.threadId, messageId: parentMessageId, part })
+    }
     return {
       threadId: run.threadId,
       messageId: parentMessageId,
+      hostTargets: new HostTargetGate({
+        threadId: run.threadId, messageId: parentMessageId, db,
+        gate: runtime.userChoiceGate, upsertPart: upsertParentPart
+      }),
       approvalGate: runtime.approvalGate,
       sshManager,
       localShellManager,
@@ -608,18 +623,7 @@ export function registerIpcHandlers(
         ...(runtimeModel.providerName ? { providerName: runtimeModel.providerName } : {}),
         reasoningEffort
       },
-      upsertParentPart: (part) => {
-        if (!parentMessageId) return
-        const current = db.getMessage(run.threadId, parentMessageId)
-        if (!current) return
-        const index = current.parts.findIndex((item) => item.id === part.id)
-        const nextParts =
-          index === -1
-            ? [...current.parts, part]
-            : current.parts.map((item, idx) => (idx === index ? part : item))
-        db.upsertMessage({ ...current, parts: nextParts })
-        sendPartUpdate({ threadId: run.threadId, messageId: parentMessageId, part })
-      },
+      upsertParentPart,
       onAuditUpdate: (entry) => {
         if (lifecycle.isClosing(run.threadId) || !db.getMessage(run.threadId, parentMessageId)) return
         db.insertAuditLog(entry)
@@ -2119,12 +2123,15 @@ export function registerIpcHandlers(
     )
     const directives = buildTurnDirectiveLines(parsed, new Map(hosts.map(host => [host.id, host])))
     const prompt = [...directives, input.content].join('\n')
+    const freshTurn = parsed.mentionedHostIds.length > 0 || Boolean(parsed.hostMentionError || parsed.hasUnresolvedMention) ||
+      parsed.mentions.some(m => m.kind === 'adhoc-host')
     // /compact must run during history preparation, before a fresh turn.
     turns.defer({
       ...input,
+      content: bindHostMentions(input.content, parsed, hosts),
       mode: parsed.slashCommand?.forceCompaction || input.mode === 'queue' ? 'queue' : 'steer',
       images: createUserImageParts(input.images)
-    }, prompt)
+    }, prompt, freshTurn)
     return { pending: true }
   })
 
@@ -2161,7 +2168,12 @@ export function registerIpcHandlers(
           new Map(hosts.map((host) => [host.id, host]))
         )
         const prompt = [...directives, trimmed].join('\n')
-        return turns.edit(threadId, id, { ...current, content: trimmed }, prompt)
+        if (parsed.hostMentionError) return false
+        const freshTurn = parsed.mentionedHostIds.length > 0 || Boolean(parsed.hasUnresolvedMention) ||
+          parsed.mentions.some(m => m.kind === 'adhoc-host')
+        return turns.edit(threadId, id, {
+          ...current, content: bindHostMentions(trimmed, parsed, hosts)
+        }, prompt, freshTurn)
       }
       return false
     }
@@ -2377,6 +2389,14 @@ export function registerIpcHandlers(
       input.localFiles,
       projectCommands
     )
+    if (parsedDirective.hostMentionError) return finishWithError(parsedDirective.hostMentionError)
+    if (input.resume && parsedDirective.mentions.some(m => m.kind === 'host' &&
+        !m.raw.startsWith('@{') && m.raw !== '@' + m.hostId)) {
+      return finishWithError('旧消息未保存主机 ID，请编辑消息并重新选择目标主机。')
+    }
+    if (options && parsedDirective.mentionedHostIds.some(id => !input.hostIds.includes(id))) {
+      return finishWithError('引用的主机不在计划任务配置范围内，请修改计划任务。')
+    }
     const effectiveHostIds = getHostIdsWithJumpDependencies(
       allHosts,
       new Set([...input.hostIds, ...parsedDirective.mentionedHostIds])
@@ -2467,6 +2487,7 @@ export function registerIpcHandlers(
             localFiles: effectiveLocalFiles,
             hosts: scopedHosts,
             scopeHosts: contextHosts,
+            scheduledHostIds: options ? input.hostIds : undefined,
             browserPages: browserController.listOpenPages(browserOwnerKeyForThread(input.threadId)),
             hostAccountScope: input.hostAccountScope ?? thread.hostAccountScope,
             parsedDirective,

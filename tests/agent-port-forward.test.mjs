@@ -5,6 +5,7 @@ import { loadModules } from './load-modules.mjs'
 async function fixture(t, policy = 'full-auto') {
   const load = await loadModules(t)
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
   const { getActiveToolNames, prepareToolsForLoading } = await load('/src/main/agent/tool-loading.ts')
@@ -33,6 +34,7 @@ async function fixture(t, policy = 'full-auto') {
   const scope = { threadId: 'forward', messageId: 'turn' }
   t.after(() => gate.rejectAllPending())
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed([host.id]),
     ...scope, db: { listHosts: () => all }, initialHosts: [host], hostAccountScope: { host: ['a'] },
     localDirs: [], localFiles: [], approvalGate: gate, approvalPolicy: policy,
     portForwardManager: manager, upsertPart: part => parts.push(part)

@@ -2,9 +2,9 @@ import { translate } from './i18n'
 import {
   buildFolderPath,
   getDefaultHostAccount,
-  getDefaultHostAddress,
   getHostAccounts,
-  getHostAddresses
+  getHostAddresses,
+  resolveHostConnectionTarget
 } from './host-utils'
 import { getPathDisplayName, isLikelyLocalPath } from './local-path'
 import type {
@@ -337,6 +337,8 @@ export interface ParsedComposerInput {
   mentions: ResolvedMention[]
   /** Deduplicated saved host IDs referenced via @mentions. */
   mentionedHostIds: string[]
+  hostMentionError?: string
+  hasUnresolvedMention?: boolean
   /** Deduplicated local directory paths referenced via @mentions. */
   mentionedLocalDirs: string[]
   /** Deduplicated attached local file paths referenced via @mentions. */
@@ -569,57 +571,76 @@ export function sanitizeUrlMentionTitle(rawTitle: string | undefined, fallbackUr
   return cleaned.length > 44 ? `${cleaned.slice(0, 43).trimEnd()}…` : cleaned
 }
 
-function matchHostByToken(
-  token: string,
-  hosts: readonly HostRecord[]
-): {
+interface HostMatch {
   host: HostRecord
   matchedAddress?: HostAddress
   requestedUsername?: string
   requestedPort?: number
-} | null {
-  const normalized = token.trim().toLowerCase()
-  if (!normalized) return null
+}
 
-  // 1. Exact alias or id match
-  for (const host of hosts) {
-    if (host.alias.toLowerCase() === normalized || host.id.toLowerCase() === normalized) {
-      return { host }
-    }
+// Keep the ID inside the draft so copying, queuing, editing or resuming a message
+// cannot silently reassign a selected alias to another record.
+function tokenField(value: string): string {
+  return value.replace(/[%{}|@\r\n]/g, char => encodeURIComponent(char))
+}
+
+export function hostMentionToken(host: HostRecord, address?: HostAddress, username?: string): string {
+  const fields = [host.alias, host.id]
+  if (address) fields.push(address.id, address.hostname, String(address.port))
+  if (username) fields.push(username)
+  return '{' + fields.map(tokenField).join('|') + '}'
+}
+
+function readHostToken(token: string, hosts: readonly HostRecord[]): HostMatch | undefined {
+  const fields = token.slice(1, -1).split('|')
+  if (![2, 5, 6].includes(fields.length)) return
+  const host = hosts.find(h => tokenField(h.id) === fields[1])
+  if (!host || tokenField(host.alias) !== fields[0]) return
+  if (fields.length === 2) return { host }
+  const matchedAddress = getHostAddresses(host).find(a => tokenField(a.id) === fields[2])
+  if (!matchedAddress || tokenField(matchedAddress.hostname) !== fields[3] ||
+      String(matchedAddress.port) !== fields[4]) return
+  const requestedUsername = fields[5] && getHostAccounts(host).find(a => tokenField(a.username) === fields[5])?.username
+  if (fields.length === 6 && !requestedUsername) return
+  return { host, matchedAddress, requestedUsername }
+}
+
+export function bindHostMentions(raw: string, parsed: ParsedComposerInput, hosts: readonly HostRecord[]): string {
+  let result = raw
+  for (const mention of [...parsed.mentions].reverse()) {
+    if (mention.kind !== 'host' || mention.raw.startsWith('@{')) continue
+    const host = hosts.find(h => h.id === mention.hostId)
+    if (!host) continue
+    const address = getHostAddresses(host).find(a => a.id === mention.matchedAddressId)
+    const token = hostMentionToken(host, address, mention.requestedUsername)
+    result = result.slice(0, mention.start) + '@' + token + result.slice(mention.end)
   }
+  return result
+}
 
-  // 2. Match by hostname / address (with optional user@ and :port)
+function matchHostByToken(token: string, hosts: readonly HostRecord[]): HostMatch | 'ambiguous' | null {
+  const byId = hosts.find(host => host.id === token)
+  if (byId) return { host: byId }
+  const normalized = token.toLowerCase()
   const parsed = parseUserHostPort(token)
-  if (parsed) {
-    const targetHost = parsed.hostname.toLowerCase()
-    for (const host of hosts) {
-      const addresses = getHostAddresses(host)
-      const exactAddr = addresses.find((addr) => {
-        if (addr.hostname.toLowerCase() !== targetHost) return false
-        if (parsed.port !== undefined && addr.port !== parsed.port) return false
-        return true
-      })
-      if (exactAddr) {
-        return {
-          host,
-          matchedAddress: exactAddr,
-          requestedUsername: parsed.username,
-          requestedPort: parsed.port
-        }
+  const matches: HostMatch[] = []
+  for (const host of hosts) {
+    const addresses = parsed ? getHostAddresses(host).filter(addr =>
+      addr.hostname.toLowerCase() === parsed.hostname.toLowerCase() &&
+      (parsed.port === undefined || addr.port === parsed.port)
+    ) : []
+    if (addresses.length) {
+      for (const address of addresses) {
+        matches.push({ host, matchedAddress: address, requestedUsername: parsed?.username, requestedPort: parsed?.port })
       }
-      const fallbackAddr = addresses.find((addr) => addr.hostname.toLowerCase() === targetHost)
-      if (fallbackAddr) {
-        return {
-          host,
-          matchedAddress: fallbackAddr,
-          requestedUsername: parsed.username,
-          requestedPort: parsed.port
-        }
-      }
+    } else if (host.alias.toLowerCase() === normalized) {
+      // An endpoint-shaped alias must never shadow a different literal address.
+      if (isLikelyHostTarget(token) || /^host-[a-f0-9]{8}$/i.test(token)) return 'ambiguous'
+      matches.push({ host })
     }
   }
-
-  return null
+  if (matches.length > 1) return 'ambiguous'
+  return matches[0] ?? null
 }
 
 /**
@@ -649,13 +670,15 @@ export function getMentionCandidates(
   for (const host of hosts) {
     const addresses = getHostAddresses(host)
     const accounts = getHostAccounts(host)
-    const defaultAddr = getDefaultHostAddress(host)
+    const defaultAddr = resolveHostConnectionTarget(host).address
     const aliasLower = host.alias.toLowerCase()
     const groupLabel = resolveHostGroupLabel(host, foldersById)
     const groupLower = groupLabel.toLowerCase()
 
     const matchedAddr = q
-      ? addresses.find(
+      ? addresses.find(addr =>
+          addr.hostname.toLowerCase() === q || `${addr.hostname}:${addr.port}`.toLowerCase() === q
+        ) ?? addresses.find(
           (addr) =>
             addr.hostname.toLowerCase().includes(q) ||
             `${addr.hostname}:${addr.port}`.toLowerCase().includes(q)
@@ -687,7 +710,7 @@ export function getMentionCandidates(
       item: {
         kind: 'host',
         id: host.id,
-        insertToken: host.alias,
+        insertToken: hostMentionToken(host, matchedAddr),
         label: host.alias,
         detail: `${shownAddr.hostname}:${shownAddr.port}`,
         meta: groupLabel,
@@ -864,6 +887,8 @@ export function parseComposerInput(
     .sort((a, b) => b.alias.length - a.alias.length)
 
   const mentions: ResolvedMention[] = []
+  let hostMentionError: string | undefined
+  let hasUnresolvedMention = false
   let i = scanOffset
 
   while (i < raw.length) {
@@ -894,7 +919,7 @@ export function parseComposerInput(
     }
 
     const prev = i > 0 ? raw[i - 1] : undefined
-    if (isAsciiWordChar(prev)) {
+    if (isAsciiWordChar(prev) && raw[i + 1] !== '{') {
       i += 1
       continue
     }
@@ -906,6 +931,23 @@ export function parseComposerInput(
     }
 
     let matchedMention: ResolvedMention | null = null
+
+    if (afterAt.startsWith('{')) {
+      const token = afterAt.match(/^\{[^{}\r\n]*\}/)?.[0]
+      const bound = token && readHostToken(token, hosts)
+      if (!bound || !token) {
+        hostMentionError = '主机引用已失效或被修改，请从 @ 列表重新选择主机。'
+        i += 1 + (token?.length ?? 1)
+        continue
+      }
+      const addr = bound.matchedAddress ?? resolveHostConnectionTarget(bound.host).address
+      const end = i + token.length + 1
+      matchedMention = {
+        kind: 'host', raw: raw.slice(i, end), start: i, end,
+        hostId: bound.host.id, alias: bound.host.alias, hostname: addr.hostname, port: addr.port,
+        matchedAddressId: bound.matchedAddress?.id, requestedUsername: bound.requestedUsername
+      }
+    }
 
     // 0a. Active draft URL mentions `@Title` (resolved while editing in composer)
     if (!matchedMention && sortedUrlMentions.length > 0) {
@@ -990,45 +1032,30 @@ export function parseComposerInput(
       }
     }
 
-    // 3. Try saved host aliases (longest prefix match, supports CJK aliases)
+    // A manual reference must match a whole name. A CJK suffix can be
+    // another host name, and '@user@address' is a single target.
     if (!matchedMention) {
-      const afterAtLower = afterAt.toLowerCase()
-      for (const host of sortedHostsByAlias) {
-        const aliasLower = host.alias.toLowerCase()
-        if (afterAtLower.startsWith(aliasLower)) {
-          const nextChar = afterAt[host.alias.length]
-          // Don't match `@prod` inside `@prod-api-01` or `@prod.example.com`
-          if (!nextChar || !/[A-Za-z0-9._:-]/.test(nextChar)) {
-            const defaultAddr = getDefaultHostAddress(host)
-            const end = i + 1 + host.alias.length
-            matchedMention = {
-              kind: 'host',
-              raw: raw.slice(i, end),
-              start: i,
-              end,
-              hostId: host.id,
-              alias: host.alias,
-              hostname: defaultAddr.hostname,
-              port: defaultAddr.port
-            }
-            break
-          }
-        }
-      }
-    }
-
-    // 4. Generic ASCII target scan (handles `@1.2.3.4`, `@1.2.3.4:2222`, `@root@1.2.3.4`, `@~/deploy`)
-    if (!matchedMention) {
+      const lower = afterAt.toLowerCase()
+      const alias = sortedHostsByAlias.find(h =>
+        lower.startsWith(h.alias.toLowerCase()) &&
+        /^(?:$|[\s,，。；;、！!?？)）])/.test(afterAt.slice(h.alias.length))
+      )
       let j = i + 1
-      while (j < raw.length && ASCII_TOKEN_CHAR.test(raw[j]!)) {
-        j += 1
-      }
-      const rawToken = raw.slice(i + 1, j).replace(TRAILING_PUNCT_RE, '')
+      while (j < raw.length && ASCII_TOKEN_CHAR.test(raw[j]!)) j++
+      const ascii = raw.slice(i + 1, j).replace(TRAILING_PUNCT_RE, '')
+      const exactId = ascii && hosts.some(h => h.id === ascii)
+      const rawToken = alias && !exactId ? afterAt.slice(0, alias.alias.length) : ascii
       if (rawToken.length > 0) {
         const end = i + 1 + rawToken.length
         const hostMatch = matchHostByToken(rawToken, hosts)
+        if (hostMatch === 'ambiguous' ||
+            (hostMatch && !alias && /[\p{L}\p{N}]/u.test(raw[end] ?? ''))) {
+          hostMentionError = '主机引用不唯一或名称不完整，请从 @ 列表选择具体主机。'
+          i = end
+          continue
+        }
         if (hostMatch) {
-          const addr = hostMatch.matchedAddress ?? getDefaultHostAddress(hostMatch.host)
+          const addr = hostMatch.matchedAddress ?? resolveHostConnectionTarget(hostMatch.host).address
           matchedMention = {
             kind: 'host',
             raw: raw.slice(i, end),
@@ -1071,6 +1098,7 @@ export function parseComposerInput(
       mentions.push(matchedMention)
       i = matchedMention.end
     } else {
+      hasUnresolvedMention = true
       i += 1
     }
   }
@@ -1107,6 +1135,8 @@ export function parseComposerInput(
     activeModes: Array.from(modeSet),
     mentions,
     mentionedHostIds,
+    ...(hostMentionError ? { hostMentionError } : {}),
+    ...(hasUnresolvedMention ? { hasUnresolvedMention } : {}),
     mentionedLocalDirs,
     mentionedLocalFiles
   }

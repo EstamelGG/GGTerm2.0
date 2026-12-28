@@ -59,6 +59,7 @@ import {
 import { Select, type SelectOption } from './Select'
 import { StatusIcon } from './StatusIcon'
 import { Modal } from './Modal'
+import { ConfirmDialog } from './ConfirmDialog'
 import { HostPickerModal } from './HostPickerModal'
 import { normalizeJumpHopSelection, reorderJumpHopIds } from '../utils/jump-chain-hops'
 import { isReducedMotion } from '../utils/motion'
@@ -356,6 +357,7 @@ export function HostEditorModal({
   const [jumpPickerSeedIds, setJumpPickerSeedIds] = useState<string[]>([])
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [discardConfirmOpen, setDiscardConfirmOpen] = useState(false)
   const [autoSaveState, setAutoSaveState] = useState<
     'idle' | 'pending' | 'saving' | 'saved' | 'invalid' | 'error'
   >('idle')
@@ -510,6 +512,7 @@ export function HostEditorModal({
     setDraggingHop(null)
     setDragOverHop(null)
     setSaveError(null)
+    setDiscardConfirmOpen(false)
     setAutoSaveError(null)
     setAutoSaveState('idle')
     if (host) {
@@ -1368,23 +1371,16 @@ export function HostEditorModal({
 
   const requestClose = async () => {
     if (jumpPickerChainId) return
-    if (!host) {
+    if (!host || !draft.input) {
       onClose()
       return
     }
-    const saved = await flushPendingSave()
-    if (!saved) {
-      if (view === 'jump-chains') setView('basic')
-      return
-    }
-    onClose()
+    if (await flushPendingSave()) onClose()
+    else setDiscardConfirmOpen(true)
   }
 
-  const handleBackToBasic = async () => {
-    if (host) {
-      const saved = await flushPendingSave()
-      if (!saved) return
-    }
+  const handleBackToBasic = () => {
+    if (host && draft.input) void flushPendingSave()
     setView('basic')
   }
 
@@ -1528,7 +1524,7 @@ export function HostEditorModal({
         onClose={() => {
           if (jumpPickerChainId) return
           if (view === 'jump-chains') {
-            void handleBackToBasic()
+            handleBackToBasic()
           } else {
             void requestClose()
           }
@@ -2149,7 +2145,7 @@ export function HostEditorModal({
                     compact
                     variant="primary"
                     key="btn-finish-host"
-                    onClick={() => void requestClose()}
+                    type="submit"
                   >
                     {translate("完成")}
                   </Button>
@@ -2182,7 +2178,7 @@ export function HostEditorModal({
             <div className="flex shrink-0 flex-wrap items-center justify-between gap-3 border-b border-[var(--border-panel)] px-5 py-3.5">
               <div className="flex min-w-0 items-center gap-1.5">
                 <IconButton
-                  onClick={() => void handleBackToBasic()}
+                  onClick={handleBackToBasic}
                   aria-label={translate("返回")}
                 >
                   <ChevronLeftIcon size={15} />
@@ -2560,6 +2556,16 @@ export function HostEditorModal({
           </>
         )}
       </Modal>
+
+      <ConfirmDialog
+        open={open && discardConfirmOpen}
+        title={translate("放弃未保存的更改？")}
+        description={translate("{0} 还有未保存的修改，关闭后这些修改将丢失。", { 0: host?.alias })}
+        confirmLabel={translate("放弃并关闭")}
+        tone="danger"
+        onCancel={() => setDiscardConfirmOpen(false)}
+        onConfirm={onClose}
+      />
 
       <HostPickerModal
         open={Boolean(jumpPickerChain)}

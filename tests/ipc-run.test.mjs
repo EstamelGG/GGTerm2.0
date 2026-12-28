@@ -186,3 +186,49 @@ test('resuming a stored child uses its parent message and never inherits a more 
     if (runId === 'child') assert.equal(read.mock.callCount(), 0)
   }
 })
+
+test('IPC validates pinned host IDs before starting a model run and keeps them turn-local', async t => {
+  const { db, invoke, runtime, load } = await ipcFixture(t)
+  const { createHostRecord, createThreadRecord } = await load('/src/shared/records.ts')
+  const { hostMentionToken } = await load('/src/shared/composer-directives.ts')
+  const hostIds = ['host-123', 'host-456']
+  for (const [i, id] of hostIds.entries()) {
+    db.insertHost(createHostRecord(id, {
+      alias: i ? '邮箱服务器0' : '邮箱服务器', hostname: '192.0.2.1', port: 22, username: 'ops', authMethod: 'password'
+    }))
+  }
+  db.insertThread(createThreadRecord('t', { title: 'test', hostIds }, db.getSettings()))
+  const runs = []
+  runtime.run = async options => { runs.push(options); return { parts: [] } }
+  const send = content => invoke('THREAD_SEND_MESSAGE', {
+    threadId: 't', content, hostIds, localFiles: [], localDirs: [], approvalPolicy: 'full-auto'
+  })
+  for (const bad of ['@192.0.2.1 查看 CPU', '@{邮箱服务器|deleted} 查看 CPU']) {
+    assert.equal(send(bad).assistantMessage.status, 'failed')
+    await nextTurn()
+    assert.equal(runs.length, 0)
+  }
+  for (const id of hostIds) {
+    const target = db.listHosts().find(h => h.id === id)
+    send('@' + hostMentionToken(target) + ' 查看 CPU')
+    await nextTurn()
+    const run = runs.at(-1)
+    assert.deepEqual(run.parsedDirective.mentionedHostIds, [id])
+    assert.deepEqual(run.hosts.map(h => h.id).sort(), hostIds)
+    assert.equal(run.scheduledHostIds, undefined)
+  }
+  assert.equal(runs.length, 2)
+})
+
+test('a scheduled prompt cannot add a saved host outside its configured IDs', async t => {
+  const { db, invoke, runtime, load } = await ipcFixture(t, { prompt: '@host-456 check', hostIds: [] })
+  const { createHostRecord } = await load('/src/shared/records.ts')
+  db.insertHost(createHostRecord('host-456', {
+    alias: 'mail', hostname: '192.0.2.2', port: 22, username: 'ops', authMethod: 'password'
+  }))
+  runtime.run = t.mock.fn(async () => ({ parts: [] }))
+  assert.equal(invoke('SCHEDULED_TASK_RUN', 'job').ok, false)
+  await nextTurn()
+  assert.equal(runtime.run.mock.callCount(), 0)
+  assert.match(db.listMessagesByThread(db.listThreads()[0].id).at(-1).parts.at(-1).text, /计划任务配置范围/)
+})

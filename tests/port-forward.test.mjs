@@ -543,6 +543,7 @@ test('agent can list, create, and close port forwards on an authorized host', as
   const { GGTermDatabase } = await load('/src/main/db/database.ts')
   const { createHostRecord } = await load('/src/shared/records.ts')
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
   const { PortForwardManager } = await load('/src/main/ssh/port-forward-manager.ts')
@@ -571,6 +572,7 @@ test('agent can list, create, and close port forwards on an authorized host', as
   }))
   t.after(() => manager.disposeAll())
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed([host.id]),
     db,
     sshManager: {},
     localShellManager: {},
@@ -769,6 +771,7 @@ test('agent forwards keep the approved target and jump accounts after restart an
   const load = await loadModules(t)
   const { PortForwardManager } = await load('/src/main/ssh/port-forward-manager.ts')
   const { GGTermDatabase } = await load('/src/main/db/database.ts')
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
@@ -799,6 +802,7 @@ test('agent forwards keep the approved target and jump accounts after restart an
   }
   const initial = newManager()
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed(['target']),
     threadId: 'demo', messageId: 'turn', initialHosts: hosts, db,
     hostAccountScope: { target: ['limited'], jump: ['limited'] }, portForwardManager: initial,
     localDirs: [], localFiles: [], approvalGate: new ApprovalGate(), approvalPolicy: 'full-auto',

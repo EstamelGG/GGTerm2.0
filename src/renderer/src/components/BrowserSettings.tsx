@@ -653,6 +653,14 @@ export function BrowserPasswordManagerSettings({
         open={dialogOpen}
         onClose={closeDialog}
         closeOnEscape={!inlineEditingId}
+        panelProps={{
+          onKeyDown: (event) => {
+            if (event.key !== 'Escape' || event.nativeEvent.isComposing || !inlineEditingId || inlineSaving) return
+            event.preventDefault()
+            event.stopPropagation()
+            resetInlineEdit()
+          }
+        }}
         sectioned
         dismissible={!saving && !inlineSaving && !deletingId}
         title={dialog?.kind === 'create'
@@ -885,12 +893,6 @@ export function BrowserPasswordManagerSettings({
                         onSubmit={handleInlineSubmit}
                         autoComplete="off"
                         aria-label={translate("编辑 {0} 的账号密码", { 0: credential.username })}
-                        onKeyDown={(event) => {
-                          if (event.key !== 'Escape' || inlineSaving) return
-                          event.preventDefault()
-                          event.stopPropagation()
-                          resetInlineEdit()
-                        }}
                       >
                         <div className="flex flex-col gap-2.5 sm:flex-row sm:items-end">
                           <div className="grid min-w-0 flex-1 gap-2.5 sm:grid-cols-2">

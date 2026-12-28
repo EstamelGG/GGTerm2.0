@@ -54,8 +54,7 @@ export function createSftpTools(
           action: `上传 ${localPath} → ${host.alias}:${input.remotePath}`,
           reason: input.reason,
           category: 'mutation',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...target.trace,
           execute: async () =>
             sshManager.uploadFile(host, localPath, input.remotePath, options),
           summarize: (value) =>
@@ -89,8 +88,7 @@ export function createSftpTools(
           action: `下载 ${host.alias}:${input.remotePath} → ${localPath}`,
           reason: input.reason,
           category: 'mutation',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...target.trace,
           execute: async () =>
             sshManager.downloadFile(host, input.remotePath, localPath, options),
           summarize: (value) =>
@@ -123,8 +121,7 @@ export function createSftpTools(
           action: `列出远程目录 ${host.alias}:${input.path}`,
           reason: input.reason,
           category: 'readonly',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...target.trace,
           audit: false,
           execute: async () =>
             sshManager.listDirectory(host, input.path, options),
@@ -162,8 +159,7 @@ export function createSftpTools(
           action: `读取远程文件 ${host.alias}:${input.path}`,
           reason: input.reason,
           category: 'readonly',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...target.trace,
           audit: false,
           execute: async () => {
             const result = await sshManager.readFile(
@@ -213,8 +209,7 @@ export function createSftpTools(
           action: `写入远程文件 ${host.alias}:${input.path}（${bytes} 字节）`,
           reason: input.reason,
           category: 'mutation',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...target.trace,
           execute: async () =>
             sshManager.writeFile(
               host,
@@ -251,8 +246,7 @@ export function createSftpTools(
           action: `创建远程目录 ${host.alias}:${input.path}`,
           reason: input.reason,
           category: 'mutation',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...target.trace,
           execute: async () =>
             sshManager.mkdir(
               host,
@@ -287,8 +281,7 @@ export function createSftpTools(
           action: `删除远程路径 ${host.alias}:${input.path}${input.recursive ? '（递归）' : ''}`,
           reason: input.reason,
           category: 'mutation',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...target.trace,
           execute: async () =>
             sshManager.removePath(
               host,
@@ -323,8 +316,7 @@ export function createSftpTools(
           action: `重命名远程路径 ${host.alias}:${input.fromPath} → ${input.toPath}`,
           reason: input.reason,
           category: 'mutation',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...target.trace,
           execute: async () =>
             sshManager.renamePath(host, input.fromPath, input.toPath, options),
           summarize: (value) =>

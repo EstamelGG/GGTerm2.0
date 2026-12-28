@@ -5,6 +5,7 @@ import type { ChatMessage, MessagePart } from '@shared/types'
 import { collectExecShellSessions } from '../utils/exec-sessions'
 import { formatHostAlias } from '../utils/host-alias'
 import { Collapse } from './Collapse'
+import { HostTraceLocation } from './HostTraceLocation'
 import { ChartBlock } from './ChartBlock'
 import { ContextCompactionNotice } from './ContextCompactionNotice'
 import { TopologyDiagram } from './TopologyDiagram'
@@ -323,6 +324,14 @@ function ProcessGroupRow({
 }: { group: ProcessGroup } & Pick<TaskActivityProps, 'onOpenAuditDrawer' | 'onOpenExecSessionView'>) {
   const [open, setOpen] = useState(false)
   const Icon = getProcessCategoryIcon(getPrimaryProcessCategory(group.segments))
+  const targets = new Map<string, ProcessTraceEntry['part']>()
+  if (!open) {
+    for (const { part } of group.entries) {
+      if (!part.hostId || part.toolName === 'get_host_details' || part.toolName === 'request_resource_authorization') continue
+      const key = JSON.stringify([part.hostId, part.hostAlias, part.hostLocation])
+      targets.set(key, part)
+    }
+  }
   return (
     <div>
       <div
@@ -353,6 +362,13 @@ function ProcessGroupRow({
           />
         </button>
       </div>
+      {targets.size > 0 && (
+        <div className="ml-5 space-y-0.5">
+          {Array.from(targets, ([key, part]) => (
+            <HostTraceLocation key={key} hostLocation={part.hostLocation} hostAlias={part.hostAlias} hostId={part.hostId} />
+          ))}
+        </div>
+      )}
       <Collapse open={open} lightweight unmountWhenClosed allowOverflowWhenOpen>
         <div className="pt-1 pl-5">
           <ProcessTrace
@@ -394,7 +410,10 @@ export function TaskActivity({
       onSelectCommand={onSelectCommand}
     />
   )
-  const timelineVisible = isStreaming || expanded
+  const hasPendingTarget = parts.some(part =>
+    part.type === 'user-choice-request' && part.hostTargetChoice && part.status === 'pending'
+  )
+  const timelineVisible = isStreaming || expanded || hasPendingTarget
   const renderTimelineItem = (item: TimelineItem) => {
     if (item.type === 'topology') {
       return <TopologyDiagram key={item.id} part={item} />
@@ -431,7 +450,7 @@ export function TaskActivity({
     <>
       {steps.length > 0 && (
         <div className="task-activity min-w-0">
-          {!isStreaming && (
+          {!isStreaming && !hasPendingTarget && (
             <div
               className={
                 expanded

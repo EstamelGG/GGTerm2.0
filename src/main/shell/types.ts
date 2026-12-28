@@ -1,3 +1,4 @@
+import type { HostLocation } from '@shared/types'
 import { translate } from '@shared/i18n'
 import type { SshFailureDetail } from '@shared/ssh-errors'
 
@@ -64,6 +65,7 @@ export interface UnifiedExecSessionSummary {
   kind: 'local' | 'remote'
   hostId: string
   hostAlias: string
+  hostLocation?: HostLocation
   command: string
   cwd?: string
   tty: boolean

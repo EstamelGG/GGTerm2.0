@@ -39,6 +39,7 @@ import type { McpClientManager } from '../plugins/mcp-client-manager'
 import { formatEnabledSkillLines, getEnabledSkills } from '../plugins/skills'
 import type { SshManager } from '../ssh/ssh-manager'
 import type { PortForwardManager } from '../ssh/port-forward-manager'
+import type { HostTargetGate } from './host-targets'
 import type { ApprovalGate } from './approval-gate'
 import { createModelDebugHooks } from './ai-debug-hooks'
 import {
@@ -105,6 +106,7 @@ export interface SubAgentParentContext {
   threadId: string
   messageId: string
   approvalGate: ApprovalGate
+  hostTargets: HostTargetGate
   sshManager: SshManager
   portForwardManager?: PortForwardManager
   localShellManager: LocalShellManager
@@ -198,6 +200,7 @@ interface LiveSubAgentSession {
   role?: string
   model: ResolvedSubAgentModel
   hosts: HostRecord[]
+  delegatedHostIds: ReadonlySet<string>
   localDirs: string[]
   localFiles: string[]
   hostAccountScope?: Record<string, string[]>
@@ -684,6 +687,8 @@ export class SubAgentManager {
         localDirs: session.localDirs,
         localFiles: session.localFiles,
         initialHosts: session.hosts,
+        hostTargets: parentCtx.hostTargets,
+        delegatedHostIds: session.delegatedHostIds,
         hostAccountScope: session.hostAccountScope,
         userGoal: `${session.run.title}：${session.role ?? ''}`,
         upsertPart: (part) => {
@@ -749,6 +754,13 @@ export class SubAgentManager {
           }
 
           if (part.type === 'execution-badge') {
+            // Include unattended remote work in the parent turn's target history too.
+            if (part.hostId && part.hostLocation) {
+              parentCtx.upsertParentPart({
+                ...part,
+                hostAlias: `[子代理:${session.run.title}] ${part.hostAlias}`
+              })
+            }
             const prefix = part.hostAlias ? `${part.hostAlias} · ` : ''
             const stepLabel = `${prefix}${part.command}`
             const existingIdx = session.run.steps.findIndex(
@@ -1144,6 +1156,7 @@ export class SubAgentManager {
       role: initialRun.role,
       model: resolvedModel,
       hosts: scopedHosts,
+      delegatedHostIds: new Set(requestedHostIds.length ? requestedHostIds : scopedHosts.map(h => h.id)),
       localDirs: [...parentCtx.localDirs],
       localFiles: [...parentCtx.localFiles],
       hostAccountScope: parentCtx.hostAccountScope,
@@ -1233,6 +1246,7 @@ export class SubAgentManager {
         role: stored.role,
         model: resolvedModel,
         hosts: scopedHosts,
+        delegatedHostIds: new Set(scopedHosts.map(h => h.id)),
         localDirs: [...parentCtx.localDirs],
         localFiles: [...parentCtx.localFiles],
         hostAccountScope: parentCtx.hostAccountScope,
@@ -1268,6 +1282,14 @@ export class SubAgentManager {
       }
     }
 
+    // Do not steer a running child under another turn's grants or target decisions.
+    if (session.activePromise && session.parentCtx.messageId !== parentCtx.messageId) {
+      return { ...this.buildSnapshotResult(session, false), error: '该子代理仍在执行上一轮任务，请等待结束后重试。' }
+    }
+    const available = new Map(parentCtx.hosts.map(h => [h.id, h]))
+    session.hosts = getHostIdsWithJumpDependencies(parentCtx.hosts, session.delegatedHostIds)
+      .map(id => available.get(id)!)
+    session.hostAccountScope = parentCtx.hostAccountScope
     // Refresh parent context callbacks for the current turn.
     session.parentCtx = parentCtx
     session.localDirs = [...parentCtx.localDirs]
@@ -1388,7 +1410,7 @@ export class SubAgentManager {
     }
 
     const live = this.sessions.get(runId)
-    if (live) {
+    if (live?.activePromise) {
       threadLifecycleFor(this.db)?.assertOpen(live.run.threadId)
       const pending = this.sendMessageToSubAgent(
         { ...live.parentCtx, abortSignal: undefined },
@@ -1405,7 +1427,7 @@ export class SubAgentManager {
       return await pending
     }
 
-    const stored = this.db.listSubAgents().find((run) => run.id === runId)
+    const stored = live?.run ?? this.db.listSubAgents().find((run) => run.id === runId)
     if (!stored) {
       return {
         ok: false,

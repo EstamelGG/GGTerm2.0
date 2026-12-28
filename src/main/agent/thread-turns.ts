@@ -13,6 +13,7 @@ type Waiting = {
   input: SendMessageInput
   prompt: string
   mode: PendingMessage['mode']
+  freshTurn?: boolean
 }
 export type SteeringPart = Extract<MessagePart, { type: 'steering' }>
 type SteeringEntry = {
@@ -269,17 +270,17 @@ export class ThreadTurns {
     this.notify(threadId)
   }
 
-  defer(input: SendMessageInput, prompt: string) {
+  defer(input: SendMessageInput, prompt: string, freshTurn = false) {
     const run = this.active.get(input.threadId)
     if (!run) throw new Error('当前会话没有运行中的任务')
     const id = randomUUID()
-    const mode = run.controller.signal.aborted ? 'paused' : input.mode ?? 'steer'
+    const mode = run.controller.signal.aborted ? 'paused' : freshTurn ? 'queue' : input.mode ?? 'steer'
     const items = this.waiting.get(input.threadId) ?? []
     if (mode === 'steer') {
       // The SDK emits steering-message only when the next step accepts this input.
       void run.steering.steer(userModelMessage(prompt, input.images), { id })
     }
-    this.update(input.threadId, [...items, { id, input, prompt, mode }])
+    this.update(input.threadId, [...items, { id, input, prompt, mode, freshTurn }])
   }
 
   accept(threadId: string, id: string): SteeringPart | undefined {
@@ -302,15 +303,18 @@ export class ThreadTurns {
     return resend ? item.input : true
   }
 
-  edit(threadId: string, id: string, input: SendMessageInput, prompt: string): boolean {
+  edit(threadId: string, id: string, input: SendMessageInput, prompt: string, freshTurn = false): boolean {
     const items = this.waiting.get(threadId) ?? []
     const item = items.find((entry) => entry.id === id)
     if (!item) return false
-    const nextItem: Waiting = { ...item, input, prompt }
-    if (
-      item.mode === 'steer' &&
-      !this.active.get(threadId)?.steering.edit(id, userModelMessage(prompt, input.images))
-    ) return false
+    const nextItem: Waiting = { ...item, input, prompt, freshTurn }
+    if (item.mode === 'steer') {
+      const steering = this.active.get(threadId)?.steering
+      if (freshTurn) {
+        if (!steering?.cancel(id)) return false
+        nextItem.mode = 'queue'
+      } else if (!steering?.edit(id, userModelMessage(prompt, input.images))) return false
+    }
     this.update(
       threadId,
       items.map((entry) => (entry === item ? nextItem : entry))
@@ -326,6 +330,12 @@ export class ThreadTurns {
     if (!run) {
       this.update(threadId, items.filter((entry) => entry !== item))
       return item.input
+    }
+    // An explicit host reference must have its own target gate. Never splice it
+    // into an already running turn, even via the queue's send-now shortcut.
+    if (item.freshTurn) {
+      this.update(threadId, [item, ...items.filter(entry => entry !== item)])
+      return
     }
     if (item.mode === 'steer') {
       run.steering.interrupt(id)

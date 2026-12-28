@@ -165,6 +165,37 @@ async function portForward() {
     assert(toggle().ariaChecked === String(enabled) && !error(), 'mapping state after toggle')
   }
   assert(changes.join() === 'forward,true,forward,true,forward,false', 'one bridge call per toggle')
+  const renames = []
+  window.ggterm.renamePortForward = async (id, name) => {
+    renames.push([id, name])
+    if (renames.length === 1) return { ok: false, error: 'Rename failed' }
+    return { ok: true, forward: { ...forward, name } }
+  }
+  const renameButton = () => get('button[title="' + translate('编辑转发规则名称') + '"]')
+  const startRename = value => {
+    click(renameButton())
+    const name = get('.port-forward-card-layout input[type=text]')
+    input(name, value)
+    return name
+  }
+  const name = startRename('New name')
+  key('Escape', { isComposing: true })
+  key('Enter', { isComposing: true })
+  assert(name.isConnected && !renames.length, 'IME should neither cancel nor submit a rename')
+  key('Enter')
+  await pause()
+  assert(renames.length === 1 && name.value === 'New name' && document.activeElement === name &&
+    get('[role=alert]')?.textContent === 'Rename failed', 'failed rename should keep the draft and focus')
+  key('Escape')
+  await pause()
+  assert(!name.isConnected && !get('[role=alert]') && renames.length === 1, 'cancel failed rename without retrying')
+  startRename('Gateway SSH')
+  key('Enter')
+  await pause()
+  assert(renameButton()?.textContent === 'Gateway SSH' && renames.length === 2, 'Enter should rename once')
+  startRename('Gateway DB').blur()
+  await pause()
+  assert(renameButton()?.textContent === 'Gateway DB' && renames.length === 3, 'blur should rename once')
 }
 
 async function tabsAndSearch() {

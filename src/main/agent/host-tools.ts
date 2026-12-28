@@ -238,6 +238,7 @@ export function createHostLookupTools(executor: AgentToolExecutor): ToolSet {
         hostId: z.string().min(1).describe('Host ID returned by list_hosts.')
       }),
       execute: async (input, { toolCallId, abortSignal }) => {
+        const selected = executor.getHostAny(input.hostId)
         return executor.runGated({
           toolName: 'get_host_details',
           toolCallId,
@@ -246,7 +247,7 @@ export function createHostLookupTools(executor: AgentToolExecutor): ToolSet {
           action: '读取主机连接与账号详情',
           reason: '按需查看指定主机的地址、账号、跳板与备注配置',
           category: 'readonly',
-          hostAlias: '主机资产',
+          ...(selected ? executor.hostTrace(selected) : { hostAlias: '主机资产' }),
           audit: false,
           execute: async () => {
             const allHosts = executor.listAllHosts()
@@ -329,10 +330,14 @@ export function createHostManagementTools(
         const notes = normalizeHostNotes(input.notes)
         const notesError = getHostNotesValidationError(notes)
         if (notesError) return { ok: false, error: notesError } satisfies ToolFailure
+        const primary = input.addresses?.find(addr => addr.isDefault) ?? input.addresses?.[0]
         const action = `创建主机「${input.alias.trim()}」(${input.hostname.trim()}:${port})`
         return executor.runGated({
           toolName: 'create_host',
           ...assetMutation(input, context, input.alias.trim() || '主机资产'),
+          hostLocation: executor.hostLocation({ folderId }, primary
+            ? { hostname: primary.hostname.trim(), port: primary.port ?? 22 }
+            : { hostname: input.hostname.trim(), port }),
           action,
           execute: async () => {
             const invalidFolder = validateFolder(folderId)
@@ -409,7 +414,7 @@ export function createHostManagementTools(
           toolName: 'update_host',
           ...assetMutation(input, context, existing.alias),
           action,
-          hostId: existing.id,
+          ...executor.hostTrace(existing),
           execute: async () => {
             const invalidFolder = validateFolder(input.folderId)
             if (invalidFolder) return invalidFolder
@@ -477,7 +482,7 @@ export function createHostManagementTools(
           toolName: 'delete_host',
           ...assetMutation(input, context, existing.alias),
           action: `删除主机「${existing.alias}」`,
-          hostId: existing.id,
+          ...executor.hostTrace(existing),
           execute: async () => {
             const deleted = db.deleteHost(existing.id)
             if (deleted) {
@@ -509,7 +514,7 @@ export function createHostManagementTools(
           toolName: 'move_host_folder',
           ...assetMutation(input, context, existing.alias),
           action: `移动主机「${existing.alias}」到目录 ${input.folderId ?? '根目录'}`,
-          hostId: existing.id,
+          ...executor.hostTrace(existing),
           execute: async () => {
             const invalidFolder = validateFolder(input.folderId)
             if (invalidFolder) return invalidFolder
@@ -541,17 +546,15 @@ export function createHostManagementTools(
       execute: async (input, { toolCallId, abortSignal }) => {
         const target = resolveRemoteTarget(executor, input.hostId, input)
         if (isFailure(target)) return target
-        const { host } = target
         return executor.runGated({
           toolName: 'test_host_connection',
           toolCallId,
           callIdentity: input,
           abortSignal,
-          action: `测试主机「${host.alias}」连接`,
+          action: `测试主机「${target.host.alias}」连接`,
           reason: input.reason,
           category: 'readonly',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...target.trace,
           audit: false,
           validateBeforeExecute: target.validateBeforeExecute,
           execute: async () => sshManager.testConnection({

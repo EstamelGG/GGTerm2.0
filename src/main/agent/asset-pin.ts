@@ -18,7 +18,8 @@ export function createAssetPinTool(executor: AgentToolExecutor): ToolSet[string]
     execute: async (input, context) => {
       const { kind, id, pinned } = input
       const host = kind === 'host'
-      const label = host ? executor.getHostAny(id)?.alias : db.getProject(id)?.name
+      const selected = host ? executor.getHostAny(id) : null
+      const label = host ? selected?.alias : db.getProject(id)?.name
       if (label === undefined) {
         return { ok: false, error: host ? `未找到主机 ${id}` : `项目不存在：${id}` }
       }
@@ -26,7 +27,7 @@ export function createAssetPinTool(executor: AgentToolExecutor): ToolSet[string]
       return executor.runGated({
         toolName: 'set_asset_pinned',
         ...assetMutation(input, context, host ? label : '工作区'),
-        ...(host ? { hostId: id } : {}),
+        ...(selected ? executor.hostTrace(selected) : {}),
         action,
         summary: `${action} (${id})`,
         execute: async () => {

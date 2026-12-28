@@ -1,5 +1,6 @@
 import { translate } from '@shared/i18n'
 import { useEffect, useRef, useState } from 'react'
+import { HostTraceLocation } from './HostTraceLocation'
 import { CircleAlert } from 'lucide-react'
 import type { SubAgentStep } from '@shared/types'
 import {
@@ -115,6 +116,7 @@ export function SubAgentStepTrace({
 
   return (
     <div className="mt-2.5 space-y-2.5">
+      <HostTraceLocation hostAlias={part.hostAlias} hostLocation={part.hostLocation} />
       {showStatus && (
         <div
           className={`flex items-center gap-1.5 text-[11px] font-medium ${

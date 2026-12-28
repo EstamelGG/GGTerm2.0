@@ -343,3 +343,29 @@ test('host config and other built-in operations use dedicated categories and ico
   assert.match(mcpManagementHtml, /已执行/)
   assert.doesNotMatch(mcpManagementHtml, /已调用/)
 })
+
+test('collapsed trace rows distinguish recorded destinations from current inventory by ID', async t => {
+  const load = await loadModules(t)
+  const { createElement: element } = await import('react')
+  const { renderToStaticMarkup } = await import('react-dom/server')
+  const { ProcessTrace } = await load('/src/renderer/src/components/ProcessTrace.tsx')
+  const { HostTraceProvider } = await load('/src/renderer/src/components/HostTraceLocation.tsx')
+  const hosts = ['a', 'b'].map(id => ({ id, alias: 'same', hostname: id + '.invalid', port: 22, folderId: 'sub' }))
+  const folders = [{ id: 'root', name: 'site' }, { id: 'sub', name: 'team', parentId: 'root' }]
+  const row = (hostId, hostLocation) => ({
+    kind: 'execution',
+    part: { ...command(hostId, 'completed'), toolName: 'test_host_connection', hostId, hostAlias: 'same', hostLocation }
+  })
+  const html = renderToStaticMarkup(element(HostTraceProvider, { hosts, folders }, element(ProcessTrace, {
+    entries: [
+      row('a', { hostname: '2001:db8::10', port: 2200, folderPath: 'old / rack' }),
+      row('b'), row('deleted'), { kind: 'execution', part: command('local', 'completed') }
+    ]
+  })))
+  assert.match(html, /\[2001:db8::10\]:2200/)
+  assert.match(html, /old \/ rack \/ same/)
+  assert.doesNotMatch(html, /a\.invalid/)
+  assert.match(html, /site \/ team \/ same/)
+  assert.match(html, /b\.invalid:22/)
+  assert.equal(html.split('当前资产').length - 1, 1)
+})

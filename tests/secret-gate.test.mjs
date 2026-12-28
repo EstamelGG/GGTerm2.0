@@ -105,6 +105,7 @@ test('request_secret returns only a handle and the SSH password stays in main-pr
   const load = await loadModules(t)
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
   const { SecretGate } = await load('/src/main/agent/secret-gate.ts')
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
   const { createHostRecord } = await load('/src/shared/records.ts')
@@ -126,6 +127,7 @@ test('request_secret returns only a handle and the SSH password stays in main-pr
     }
   }
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed([host.id]),
     db: { listHosts: () => [host] },
     sshManager,
     localShellManager: {},
@@ -246,6 +248,7 @@ test('write_stdin submits a stored secret to an interactive prompt without expos
   const load = await loadModules(t)
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
   const { SecretGate } = await load('/src/main/agent/secret-gate.ts')
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
   const { createHostRecord } = await load('/src/shared/records.ts')
@@ -301,6 +304,7 @@ test('write_stdin submits a stored secret to an interactive prompt without expos
     closeShellSessionsForThread: () => {}
   }
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed([host.id]),
     db: {
       getAuditLogBySessionId: () => null,
       getSettings: () => ({}),

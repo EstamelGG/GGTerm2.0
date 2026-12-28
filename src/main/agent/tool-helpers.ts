@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util'
-import { buildTestHopFromHost, getHostAddresses, getHostJumpChains, resolveHostConnectionTarget } from '@shared/host-utils'
+import { buildTestHopFromHost, getHostAccounts, getHostAddresses, getHostJumpChains, resolveHostConnectionTarget } from '@shared/host-utils'
 import { applySshSecretToHop } from '@shared/ssh-errors'
 import { z } from 'zod'
 import { errorMessage } from '@shared/error-message'
@@ -130,10 +130,24 @@ function remoteRoute(
 }
 
 export function resolveRemoteTarget(executor: AgentToolExecutor, hostId: string, input: RemoteTargetInput) {
+  const binding = executor.hostTargets.binding(hostId)
+  if (binding?.addressId && input.addressId && binding.addressId !== input.addressId) {
+    return { ok: false, error: '地址与用户选择的主机地址不一致。' } satisfies ToolFailure
+  }
+  if (binding?.username) {
+    const host = executor.getAuthorizedHost(hostId)
+    const accounts = host && getHostAccounts(host).filter(a => a.username === binding.username)
+    if (!accounts || accounts.length !== 1 || (input.accountId && input.accountId !== accounts[0]!.id)) {
+      return { ok: false, error: '所选主机账号不存在、不唯一或与指定账号不一致。' } satisfies ToolFailure
+    }
+    input = { ...input, accountId: accounts[0]!.id }
+  }
+  if (binding?.addressId) input = { ...input, addressId: binding.addressId }
   const approved = remoteRoute(executor, hostId, input)
   if (isFailure(approved)) return approved
   return {
     ...approved,
+    trace: executor.hostTrace(approved.host, approved.connection.target),
     validateBeforeExecute(): ToolFailure | undefined {
       const hosts = new Map(executor.listAllHosts().map(record => [record.id, record]))
       const current = remoteRoute(executor, hostId, input, hosts)

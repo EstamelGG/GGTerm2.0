@@ -123,11 +123,13 @@ test('agent can read and update host notes', async t => {
   const load = await loadModules(t)
   const { GGTermDatabase } = await load('/src/main/db/database.ts')
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
   const db = new GGTermDatabase(':memory:')
   t.after(() => db.close())
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed([]),
     db,
     initialHosts: [],
     localDirs: [],
@@ -146,7 +148,10 @@ test('agent can read and update host notes', async t => {
   assert.equal(created.ok, true)
   assert.equal(created.host.notes, '初始备注')
 
-  const updated = await tools.update_host.execute(
+  const editTools = createAgentTools(new AgentToolExecutor({
+    ...executor.deps, hostTargets: HostTargetGate.fixed([created.host.id])
+  }))
+  const updated = await editTools.update_host.execute(
     { hostId: created.host.id, notes: 'Agent 更新备注', reason: '测试' },
     { toolCallId: 'update' }
   )
@@ -186,14 +191,14 @@ test('agent can read and update host notes', async t => {
   assert.equal(missingDetails.ok, false)
   assert.match(missingDetails.error, /list_hosts/)
 
-  const tooLong = await tools.update_host.execute(
+  const tooLong = await editTools.update_host.execute(
     { hostId: created.host.id, notes: '字'.repeat(1001), reason: '测试' },
     { toolCallId: 'too-long' }
   )
   assert.equal(tooLong.ok, false)
   assert.match(tooLong.error, /1000/)
 
-  const cleared = await tools.update_host.execute(
+  const cleared = await editTools.update_host.execute(
     { hostId: created.host.id, notes: '', reason: '测试' },
     { toolCallId: 'clear' }
   )

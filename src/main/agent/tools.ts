@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto'
 import { tool, type ToolSet } from 'ai'
 import { z } from 'zod'
-import { getDefaultHostAddress, getHostIdsWithJumpDependencies } from '@shared/host-utils'
+import { buildFolderPath, getHostIdsWithJumpDependencies, resolveHostConnectionTarget } from '@shared/host-utils'
+import { formatPortForwardEndpoint } from '@shared/port-forward'
 import {
   createThreadRecord,
   resolveThreadModelSelection
@@ -461,14 +462,13 @@ export function createAgentTools(
         const durationMinutes = input.durationMinutes ?? 15
         const requestedParts: string[] = []
         if (targetHosts.length > 0) {
-          requestedParts.push(
-            `主机 ${targetHosts
-              .map((host) => {
-                const addr = getDefaultHostAddress(host)
-                return `${host.alias} (${addr.hostname}:${addr.port})`
-              })
-              .join('、')}`
-          )
+          const folders = new Map(executor.deps.db.listFolders().map(folder => [folder.id, folder]))
+          requestedParts.push('主机 ' + targetHosts.map(host => {
+            const addressId = executor.hostTargets.binding(host.id)?.addressId
+            const { hostname, port } = resolveHostConnectionTarget(host, { addressId }).address
+            const folder = buildFolderPath(folders, host.folderId)
+            return `${folder} / ${host.alias} (${formatPortForwardEndpoint(hostname, port)} · ${host.id})`
+          }).join('、'))
         }
         if (localDirs.length > 0) requestedParts.push(`目录 ${localDirs.join('、')}`)
         if (localFiles.length > 0) requestedParts.push(`文件 ${localFiles.join('、')}`)
@@ -601,6 +601,7 @@ export function createAgentTools(
       }),
       execute: async (input, { toolCallId, abortSignal }) => executor.runGated({
         toolName: 'create_scheduled_task',
+        scheduledTargetIds: uniqueStrings(input.hostIds ?? []),
         toolCallId,
         callIdentity: input,
         abortSignal,
@@ -617,6 +618,10 @@ export function createAgentTools(
           const hostIds = uniqueStrings(input.hostIds ?? [])
           const invalidHosts = validateAuthorizedHostIds(executor, hostIds)
           if (invalidHosts) return invalidHosts
+          for (const id of hostIds) {
+            const denied = executor.hostTargets.check(id)
+            if (denied) return denied
+          }
           const localDirs = uniqueStrings(input.localDirs ?? [])
           const localFiles = uniqueStrings(input.localFiles ?? [])
           const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)
@@ -676,6 +681,8 @@ export function createAgentTools(
       }),
       execute: async (input, { toolCallId, abortSignal }) => executor.runGated({
         toolName: 'update_scheduled_task',
+        scheduledTargetIds: uniqueStrings(input.hostIds ??
+          executor.deps.db.getSettings().scheduledTasks.find(task => task.id === input.taskId)?.hostIds ?? []),
         toolCallId,
         callIdentity: input,
         abortSignal,
@@ -696,6 +703,10 @@ export function createAgentTools(
           const hostIds = input.hostIds !== undefined ? uniqueStrings(input.hostIds) : current.hostIds
           const invalidHosts = validateAuthorizedHostIds(executor, hostIds)
           if (invalidHosts) return invalidHosts
+          for (const id of hostIds) {
+            const denied = executor.hostTargets.check(id)
+            if (denied) return denied
+          }
           const localDirs = input.localDirs !== undefined ? uniqueStrings(input.localDirs) : current.localDirs
           const localFiles = input.localFiles !== undefined ? uniqueStrings(input.localFiles) : current.localFiles
           const invalidDirs = validateAuthorizedLocalDirs(executor, localDirs)

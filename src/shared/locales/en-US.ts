@@ -1324,6 +1324,7 @@ export const enUS: Record<string, string> = {
   '未读': 'Unread',
   '未读取到已保存的 API Key，请重新输入并保存':
     'Could not read the saved API key. Enter and save it again.',
+  '当前资产': 'Current asset',
   '未分组': 'Ungrouped',
   '未分组（根）': 'Ungrouped (root)',
   '未关联会话': 'Unassigned chats',

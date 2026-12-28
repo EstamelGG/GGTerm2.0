@@ -106,10 +106,10 @@ function renderHighlightedUserMessage(
               onOpenHostShell(m.hostId)
             }
           }}
-          title={`${m.alias} (${m.hostname}:${m.port})`}
+          title={`${m.alias} (${m.hostname}:${m.port}) · ${m.hostId}`}
           className="cursor-pointer select-text rounded-[5px] bg-[var(--accent-soft-bg)] px-1 py-0.5 font-medium text-[var(--accent-soft-ink)] transition-opacity hover:opacity-85"
         >
-          {rawSlice}
+          {rawSlice.startsWith('@{') ? `@${m.alias}${m.matchedAddressId ? ` (${m.hostname}:${m.port})` : ''}` : rawSlice}
         </span>
       )
     } else {
@@ -417,7 +417,7 @@ export function ChatMessageView({
               onClick={() => handleCopyCommand(msg.id, assistantText)}
               aria-label={isAssistantCopied ? translate("已复制回复") : translate("复制回复")}
               title={isAssistantCopied ? translate("已复制") : translate("复制回复")}
-              className={`message-action ${isAssistantCopied ? 'text-[var(--accent-link)]' : ''}`}
+              className={isAssistantCopied ? 'text-[var(--accent-link)]' : undefined}
             >
               {isAssistantCopied ? <CheckIcon size={11} /> : <CopyIcon size={11} />}
               <span>{isAssistantCopied ? translate("已复制") : translate("复制")}</span>

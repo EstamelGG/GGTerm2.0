@@ -2,6 +2,7 @@ import { translate } from '@shared/i18n'
 import { useEffect, useId, useRef, useState, type PointerEvent as ReactPointerEvent } from 'react'
 import { CircleAlert } from 'lucide-react'
 import type { MessagePart } from '@shared/types'
+import { HostTraceLocation } from './HostTraceLocation'
 import { Collapse } from './Collapse'
 import {
   ActivityRingIcon,
@@ -742,7 +743,7 @@ function ProcessEntryRow({
           onClick={() => setExpanded((open) => !open)}
           aria-expanded={expanded}
           aria-controls={contentId}
-          className="group flex w-full min-w-0 items-center gap-2 rounded-lg py-0.5 text-left transition-colors"
+          className="group flex w-full min-w-0 items-start gap-2 rounded-lg py-0.5 text-left transition-colors"
         >
           <span
             className={`relative z-10 inline-flex h-5 w-5 shrink-0 items-center justify-center ${
@@ -753,32 +754,39 @@ function ProcessEntryRow({
           >
             <CategoryIcon size={11} strokeWidth={1.8} aria-hidden="true" />
           </span>
-          <span className="flex min-w-0 items-center gap-1.5 text-[13px]">
-            <span
-              className={`shrink-0 tabular-nums ${
-                status === 'failed'
-                  ? 'text-[var(--status-err-ink)]'
-                  : status === 'running'
-                    ? 'text-[var(--ink-primary)]'
-                  : 'text-[var(--ink-secondary)]'
-              }`}
-            >
-              {displayVerb}
-              {elapsedLabel && (
-                <span className="text-[12px] text-[var(--ink-secondary)]">{elapsedLabel}</span>
-              )}
+          <span className="min-w-0">
+            <span className="flex min-w-0 items-center gap-1.5 text-[13px]">
+              <span
+                className={`shrink-0 tabular-nums ${
+                  status === 'failed'
+                    ? 'text-[var(--status-err-ink)]'
+                    : status === 'running'
+                      ? 'text-[var(--ink-primary)]'
+                    : 'text-[var(--ink-secondary)]'
+                }`}
+              >
+                {displayVerb}
+                {elapsedLabel && (
+                  <span className="text-[12px] text-[var(--ink-secondary)]">{elapsedLabel}</span>
+                )}
+              </span>
+              <span
+                title={itemLabel}
+                className="min-w-0 truncate text-[12.5px] text-[var(--ink-secondary)]"
+              >
+                {itemLabel}
+              </span>
+              <ChevronRightIcon
+                size={12}
+                className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+                  expanded ? 'rotate-90' : ''
+                }`}
+              />
             </span>
-            <span
-              title={itemLabel}
-              className="min-w-0 truncate text-[12.5px] text-[var(--ink-secondary)]"
-            >
-              {itemLabel}
-            </span>
-            <ChevronRightIcon
-              size={12}
-              className={`shrink-0 text-[var(--ink-secondary)] transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
-                expanded ? 'rotate-90' : ''
-              }`}
+            <HostTraceLocation
+              hostLocation={part.hostLocation}
+              hostAlias={part.hostAlias}
+              hostId={part.toolName === 'request_resource_authorization' ? undefined : part.hostId}
             />
           </span>
         </button>

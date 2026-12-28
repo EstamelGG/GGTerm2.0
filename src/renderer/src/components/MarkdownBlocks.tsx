@@ -414,45 +414,6 @@ function getPlainRanges(text: string): PlainRange[] {
   return findUrlRanges(text).map((range) => ({ ...range, kind: 'url' as const }))
 }
 
-interface InlineFadeOptions {
-  from: number
-  keyPrefix: string
-}
-
-function renderFadeNodes(
-  text: string,
-  keyPrefix: string,
-  startOffset: number,
-  fade?: InlineFadeOptions
-): ReactNode {
-  if (!fade || startOffset + text.length <= fade.from) return text
-  const nodes: ReactNode[] = []
-  let plain = ''
-  let unitOffset = 0
-  for (const char of text) {
-    const absoluteOffset = startOffset + unitOffset
-    if (absoluteOffset >= fade.from) {
-      if (plain) {
-        nodes.push(plain)
-        plain = ''
-      }
-      nodes.push(
-        <span
-          key={`${fade.keyPrefix}-fade-${keyPrefix}-${absoluteOffset}`}
-          className="stream-char-enter"
-        >
-          {char}
-        </span>
-      )
-    } else {
-      plain += char
-    }
-    unitOffset += char.length
-  }
-  if (plain) nodes.push(plain)
-  return nodes
-}
-
 type SyntaxTokenStyle = CSSProperties &
   Partial<Record<`--syntax-${string}`, string>>
 
@@ -480,23 +441,13 @@ function buildSyntaxTokenStyle(token: HighlightedToken): SyntaxTokenStyle | unde
 
 function renderHighlightedCode(
   lines: HighlightedLines,
-  keyPrefix: string,
-  fade?: InlineFadeOptions
+  keyPrefix: string
 ): ReactNode {
   const nodes: ReactNode[] = []
-  let offset = 0
   lines.forEach((line, lineIndex) => {
-    if (lineIndex > 0) {
-      const newlineKey = `${keyPrefix}-newline-${lineIndex}`
-      nodes.push(
-        <Fragment key={newlineKey}>
-          {renderFadeNodes('\n', newlineKey, offset, fade)}
-        </Fragment>
-      )
-      offset += 1
-    }
+    if (lineIndex > 0) nodes.push('\n')
     line.forEach((token, tokenIndex) => {
-      const tokenKey = `${keyPrefix}-token-${lineIndex}-${tokenIndex}-${offset}`
+      const tokenKey = `${keyPrefix}-token-${lineIndex}-${tokenIndex}`
       const style = buildSyntaxTokenStyle(token)
       nodes.push(
         <span
@@ -504,10 +455,9 @@ function renderHighlightedCode(
           className={style ? 'syntax-token' : undefined}
           style={style}
         >
-          {renderFadeNodes(token.content, tokenKey, offset, fade)}
+          {token.content}
         </span>
       )
-      offset += token.content.length
     })
   })
   return nodes
@@ -516,8 +466,7 @@ function renderHighlightedCode(
 function renderPlainTextWithUrls(
   text: string,
   keyPrefix: string,
-  renderText?: PlainTextRenderer,
-  fade?: InlineFadeOptions
+  renderText?: PlainTextRenderer
 ): ReactNode[] {
   const ranges = getPlainRanges(text)
   if (ranges.length === 0) {
@@ -528,17 +477,17 @@ function renderPlainTextWithUrls(
         </Fragment>
       ]
     }
-    return [renderFadeNodes(text, keyPrefix, 0, fade)]
+    return [text]
   }
 
   const nodes: ReactNode[] = []
   let cursor = 0
-  const pushPlain = (segment: string, key: string, segmentStart: number) => {
+  const pushPlain = (segment: string, key: string) => {
     if (!segment) return
     if (renderText) {
       nodes.push(<Fragment key={key}>{renderText(segment, key)}</Fragment>)
     } else {
-      nodes.push(renderFadeNodes(segment, key, segmentStart, fade))
+      nodes.push(segment)
     }
   }
 
@@ -546,8 +495,7 @@ function renderPlainTextWithUrls(
     if (range.start > cursor) {
       pushPlain(
         text.slice(cursor, range.start),
-        `${keyPrefix}-text-${index}`,
-        cursor
+        `${keyPrefix}-text-${index}`
       )
     }
     nodes.push(
@@ -564,7 +512,7 @@ function renderPlainTextWithUrls(
     cursor = range.end
   })
   if (cursor < text.length) {
-    pushPlain(text.slice(cursor), `${keyPrefix}-tail`, cursor)
+    pushPlain(text.slice(cursor), `${keyPrefix}-tail`)
   }
   return nodes
 }
@@ -573,31 +521,13 @@ function renderInline(
   text: string,
   keyPrefix = 'inline',
   renderText?: PlainTextRenderer,
-  onSelectCommand?: (command: SlashCommandDef) => void,
-  fade?: InlineFadeOptions
+  onSelectCommand?: (command: SlashCommandDef) => void
 ): ReactNode[] {
   const tokens = text.split(
     /(`[^`\n]+`|\*\*[^*\n]+\*\*|~~[^~\n]+~~|\[[^\]\n]+\]\((?:https?:\/\/|ggterm:\/\/)(?:[^\s()]|\([^\s()]*\))+\)|\*[^*\n]+\*)/g
   )
   const nodes: ReactNode[] = []
-  let offset = 0
   tokens.forEach((token, idx) => {
-    const tokenStart = offset
-    offset += token.length
-    const nestedFade = (innerOffset: number): InlineFadeOptions | undefined =>
-      fade
-        ? {
-            from: fade.from - tokenStart - innerOffset,
-            keyPrefix: fade.keyPrefix
-          }
-        : undefined
-    const tokenFade = fade
-      ? {
-          from: fade.from - tokenStart,
-          keyPrefix: fade.keyPrefix
-        }
-      : undefined
-
     if (token.startsWith('`') && token.endsWith('`') && token.length >= 2) {
       const code = token.slice(1, -1)
       nodes.push(
@@ -605,7 +535,7 @@ function renderInline(
           key={`${keyPrefix}-code-${idx}`}
           className="rounded bg-[var(--bg-subtle)] px-1.5 py-0.5 font-mono ui-inline-code text-[var(--ink-primary)] [overflow-wrap:anywhere]"
         >
-          {renderFadeNodes(code, `${keyPrefix}-code-${idx}`, tokenStart + 1, fade)}
+          {code}
         </code>
       )
       return
@@ -617,8 +547,7 @@ function renderInline(
             token.slice(2, -2),
             `${keyPrefix}-bold-${idx}`,
             renderText,
-            onSelectCommand,
-            nestedFade(2)
+            onSelectCommand
           )}
         </strong>
       )
@@ -631,8 +560,7 @@ function renderInline(
             token.slice(2, -2),
             `${keyPrefix}-strike-${idx}`,
             renderText,
-            onSelectCommand,
-            nestedFade(2)
+            onSelectCommand
           )}
         </span>
       )
@@ -645,8 +573,7 @@ function renderInline(
             token.slice(1, -1),
             `${keyPrefix}-italic-${idx}`,
             renderText,
-            onSelectCommand,
-            nestedFade(1)
+            onSelectCommand
           )}
         </em>
       )
@@ -690,8 +617,7 @@ function renderInline(
               label,
               `${keyPrefix}-link-label-${idx}`,
               renderText,
-              onSelectCommand,
-              nestedFade(1)
+              onSelectCommand
             )}
           </a>
         )
@@ -703,8 +629,7 @@ function renderInline(
     const plainNodes = renderPlainTextWithUrls(
       token,
       `${keyPrefix}-plain-${idx}`,
-      renderText,
-      tokenFade
+      renderText
     )
     for (const node of plainNodes) {
       nodes.push(node)
@@ -716,8 +641,6 @@ function renderInline(
 interface BlockViewProps {
   block: ParsedBlock
   deferCodeDecor: boolean
-  streamFadeFrom?: number
-  streamFadeKey?: string
   renderPlainText?: PlainTextRenderer
   onSelectCommand?: (command: SlashCommandDef) => void
 }
@@ -726,8 +649,6 @@ const MemoMarkdownBlock = memo(
   function MarkdownBlockView({
     block,
     deferCodeDecor,
-    streamFadeFrom,
-    streamFadeKey,
     renderPlainText,
     onSelectCommand
   }: BlockViewProps) {
@@ -768,13 +689,6 @@ const MemoMarkdownBlock = memo(
         cancelled = true
       }
     }, [highlightCodeText, highlightKey, highlightLanguage])
-    const fadeFor = (suffix: string): InlineFadeOptions | undefined =>
-      streamFadeFrom === undefined
-        ? undefined
-        : {
-            from: streamFadeFrom,
-            keyPrefix: `${streamFadeKey ?? 'stream'}-${suffix}`
-          }
 
     if (block.kind === 'heading') {
       const Heading = (`h${block.level}`) as 'h1' | 'h2' | 'h3' | 'h4' | 'h5' | 'h6'
@@ -786,8 +700,7 @@ const MemoMarkdownBlock = memo(
             block.text,
             'heading',
             renderPlainText,
-            onSelectCommand,
-            fadeFor('heading')
+            onSelectCommand
           )}
         </Heading>
       )
@@ -804,8 +717,7 @@ const MemoMarkdownBlock = memo(
             block.text,
             'quote',
             renderPlainText,
-            onSelectCommand,
-            fadeFor('quote')
+            onSelectCommand
           )}
         </blockquote>
       )
@@ -842,11 +754,7 @@ const MemoMarkdownBlock = memo(
                           row[cellIndex] ?? '',
                           `table-${rowIndex}-${cellIndex}`,
                           renderPlainText,
-                          onSelectCommand,
-                          rowIndex === block.rows.length - 1 &&
-                            cellIndex === block.headers.length - 1
-                            ? fadeFor(`cell-${rowIndex}-${cellIndex}`)
-                            : undefined
+                          onSelectCommand
                         )}
                       </td>
                     ))}
@@ -874,7 +782,6 @@ const MemoMarkdownBlock = memo(
           }`}
         >
           {block.items.map((item, idx) => {
-            const isLastItem = idx === block.items.length - 1
             return (
               <li
                 key={idx}
@@ -886,8 +793,7 @@ const MemoMarkdownBlock = memo(
                   item,
                   `list-${idx}`,
                   renderPlainText,
-                  onSelectCommand,
-                  isLastItem ? fadeFor(`item-${idx}`) : undefined
+                  onSelectCommand
                 )}
               </li>
             )
@@ -912,8 +818,8 @@ const MemoMarkdownBlock = memo(
           <pre tabIndex={0} className="overflow-x-auto p-3 font-mono ui-code text-[var(--ink-primary)]">
             <code>
               {activeHighlightedCode
-                ? renderHighlightedCode(activeHighlightedCode, 'code', fadeFor('code'))
-                : renderFadeNodes(block.code, 'code', 0, fadeFor('code'))}
+                ? renderHighlightedCode(activeHighlightedCode, 'code')
+                : block.code}
             </code>
           </pre>
         </div>
@@ -926,8 +832,7 @@ const MemoMarkdownBlock = memo(
           block.text,
           'paragraph',
           renderPlainText,
-          onSelectCommand,
-          fadeFor('paragraph')
+          onSelectCommand
         )}
       </p>
     )
@@ -935,8 +840,6 @@ const MemoMarkdownBlock = memo(
   (prev, next) =>
     prev.block.raw === next.block.raw &&
     prev.deferCodeDecor === next.deferCodeDecor &&
-    prev.streamFadeFrom === next.streamFadeFrom &&
-    prev.streamFadeKey === next.streamFadeKey &&
     prev.renderPlainText === next.renderPlainText &&
     prev.onSelectCommand === next.onSelectCommand
 )
@@ -948,27 +851,6 @@ export interface MarkdownBlocksProps {
   onSelectCommand?: (command: SlashCommandDef) => void
 }
 
-const STREAM_FADE_CHARS = 40
-
-function getStreamFadeFrom(block: ParsedBlock, tailChars: number): number | undefined {
-  if (block.kind === 'heading' || block.kind === 'quote' || block.kind === 'paragraph') {
-    return Math.max(0, block.text.length - tailChars)
-  }
-  if (block.kind === 'code') {
-    return Math.max(0, block.code.length - tailChars)
-  }
-  if (block.kind === 'list') {
-    const lastItem = block.items[block.items.length - 1] ?? ''
-    return Math.max(0, lastItem.length - tailChars)
-  }
-  if (block.kind === 'table') {
-    const lastRow = block.rows[block.rows.length - 1]
-    const lastCell = lastRow?.[block.headers.length - 1] ?? ''
-    return Math.max(0, lastCell.length - tailChars)
-  }
-  return undefined
-}
-
 export const MarkdownBlocks = memo(function MarkdownBlocks({
   content,
   isStreaming = false,
@@ -977,35 +859,18 @@ export const MarkdownBlocks = memo(function MarkdownBlocks({
 }: MarkdownBlocksProps) {
   useLocaleSubscription()
   const visibleContent = useSmoothStreamingText(content, isStreaming)
-  const [showStreamFade, setShowStreamFade] = useState(isStreaming)
-  useEffect(() => {
-    if (isStreaming) {
-      setShowStreamFade(true)
-      return
-    }
-    const timer = window.setTimeout(() => setShowStreamFade(false), 280)
-    return () => window.clearTimeout(timer)
-  }, [isStreaming])
   const blocks = useMemo(() => parseMarkdownBlocks(visibleContent), [visibleContent])
-  const fadeActive = (isStreaming || showStreamFade) && visibleContent.length > 0
-  const fadeTailChars = fadeActive
-    ? Math.min(STREAM_FADE_CHARS, visibleContent.length)
-    : 0
 
   return (
     <div className="min-w-0 max-w-full space-y-3 [overflow-wrap:anywhere]">
       {blocks.map((block, index) => {
         const isLast = index === blocks.length - 1
         const deferCodeDecor = isStreaming && isLast && block.kind === 'code' && !block.isClosed
-        const streamFadeFrom =
-          fadeActive && isLast ? getStreamFadeFrom(block, fadeTailChars) : undefined
         return (
           <MemoMarkdownBlock
             key={`${index}-${block.kind}`}
             block={block}
             deferCodeDecor={deferCodeDecor}
-            streamFadeFrom={streamFadeFrom}
-            streamFadeKey={`stream-${index}`}
             renderPlainText={renderPlainText}
             onSelectCommand={onSelectCommand}
           />

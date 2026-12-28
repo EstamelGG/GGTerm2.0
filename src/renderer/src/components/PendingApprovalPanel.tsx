@@ -1,4 +1,6 @@
 import { translate } from '@shared/i18n'
+import type { HostLocation } from '@shared/types'
+import { HostTraceLocation } from './HostTraceLocation'
 import { formatHostAlias } from '../utils/host-alias'
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { CheckIcon, ChevronDownIcon, CopyIcon, PolicyOctagonIcon } from './Icons'
@@ -12,6 +14,7 @@ export interface PendingApprovalItem {
   command: string
   hostAlias: string
   hostId?: string
+  hostLocation?: HostLocation
   summary?: string
   reason?: string
 }
@@ -253,6 +256,7 @@ export function PendingApprovalPanel({
                           )}
                         </div>
 
+                        <HostTraceLocation hostAlias={approval.hostAlias} hostLocation={approval.hostLocation} />
                         {approval.summary && (
                           <div
                             className="mt-2 truncate text-[13px] font-medium text-[var(--ink-primary)]"

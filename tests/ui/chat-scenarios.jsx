@@ -131,6 +131,10 @@ async function messageActions() {
     assert(node && getComputedStyle(node).opacity === '0' &&
       getComputedStyle(node).pointerEvents === 'none', 'idle message action ' + label)
   }
+  const visibleReplyAction = label => {
+    const style = getComputedStyle(button(label))
+    assert(style.opacity === '1' && style.pointerEvents !== 'none', 'idle reply action ' + label)
+  }
   await show('messages', { isSending: true })
   assert(button('编辑上一条消息').disabled, 'editing disabled while sending')
   hiddenAction('编辑上一条消息')
@@ -138,7 +142,8 @@ async function messageActions() {
   const composer = get('#composer-input')
   const pre = get('pre')
   for (const label of ['编辑上一条消息', '复制消息', '复制回复']) {
-    hiddenAction(label)
+    if (label === '复制回复') visibleReplyAction(label)
+    else hiddenAction(label)
     const node = button(label)
     node.focus()
     assert(node.matches(':focus-visible') && getComputedStyle(node).opacity === '1', 'keyboard access ' + label)
@@ -172,7 +177,7 @@ async function messageActions() {
   hiddenAction('已复制消息')
   await expectCopy('复制回复', sample)
   composer.focus()
-  hiddenAction('已复制回复')
+  visibleReplyAction('已复制回复')
   denyCopy = true
   click(button('复制消息'))
   await pause()
@@ -273,6 +278,36 @@ async function menus() {
   assert(document.activeElement === model, 'focus after model dialog')
 }
 
+async function hostTargetActions() {
+  let response
+  await show('target', {
+    messages: [{
+      id: 'parent', role: 'assistant', createdAt: 1760000000000, isStreaming: false,
+      parts: [{
+        id: 'ran', type: 'execution-badge', toolName: 'exec_command', status: 'completed',
+        hostId: host.id, hostAlias: 'Gateway', command: 'uptime',
+        hostLocation: { folderPath: '生产 / 华北', hostname: '192.0.2.20', port: 2222 }
+      }, {
+        id: 'target', type: 'user-choice-request', toolCallId: 'choose-host', hostTargetChoice: true,
+        title: '确认执行主机', question: '选择目标', allowOther: false, status: 'pending',
+        options: [
+          { id: 'host:a', label: 'Gateway', description: '测试 / 北京 · 192.0.2.21:22 · a' },
+          { id: 'host:b', label: 'Gateway', description: long + ' / 上海 · 192.0.2.22:22 · b' },
+          { id: 'cancel', label: '取消本次操作' }
+        ]
+      }]
+    }],
+    onRespondUserChoice: async (...args) => { response = args; return { accepted: true } }
+  })
+  const trace = document.body.innerText
+  assert(trace.includes('生产 / 华北 / Gateway') && trace.includes('192.0.2.20:2222'), 'recorded host path and endpoint')
+  const target = all('button').find(node => node.textContent.includes('192.0.2.22:22'))
+  assert(target && target.getBoundingClientRect().height > 0, 'pending host decision remains visible')
+  click(target)
+  assert(response?.[0] === 'parent' && response[1] === 'choose-host' &&
+    response[2].selectedOptionId === 'host:b', 'same alias must submit the selected host ID')
+}
+
 async function pendingActions() {
   await show('queue')
   click(button('编辑待处理消息'))
@@ -355,6 +390,7 @@ await inViewport(async () => {
   await messageActions()
   await suggestions()
   await menus()
+  await hostTargetActions()
   await pendingActions()
   await terminal()
 }, () => scenario)

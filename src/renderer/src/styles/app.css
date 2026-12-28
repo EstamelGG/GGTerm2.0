@@ -1378,21 +1378,6 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   animation: ggterm-scroll-bottom-enter 160ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-@keyframes ggterm-stream-char-in {
-  0% {
-    opacity: 0;
-    filter: blur(1.4px);
-  }
-  100% {
-    opacity: 1;
-    filter: blur(0);
-  }
-}
-
-.stream-char-enter {
-  animation: ggterm-stream-char-in 180ms ease-out both;
-}
-
 @keyframes ggterm-thread-info-enter {
   0% {
     opacity: 0;
@@ -1460,7 +1445,6 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
   .topology-fullscreen-enter,
   .topology-fullscreen-exit,
   .scroll-bottom-button-enter,
-  .stream-char-enter,
   .subagent-pane-enter-forward,
   .subagent-pane-enter-back,
   .subagent-pane-exit-back,
@@ -1499,7 +1483,6 @@ body:has([role='dialog'][aria-modal='true']) .app-drag-region * {
 :root[data-reduce-motion='true'] .topology-fullscreen-enter,
 :root[data-reduce-motion='true'] .topology-fullscreen-exit,
 :root[data-reduce-motion='true'] .scroll-bottom-button-enter,
-:root[data-reduce-motion='true'] .stream-char-enter,
 :root[data-reduce-motion='true'] .subagent-pane-enter-forward,
 :root[data-reduce-motion='true'] .subagent-pane-enter-back,
 :root[data-reduce-motion='true'] .subagent-pane-exit-back,

@@ -12,6 +12,7 @@ const scope = { threadId: 'files', messageId: 'turn' }
 async function fixture(t, policy = 'full-auto') {
   const load = await loadModules(t)
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
   const { prepareToolsForLoading, getActiveToolNames } = await load('/src/main/agent/tool-loading.ts')
@@ -42,6 +43,7 @@ async function fixture(t, policy = 'full-auto') {
   }]))
   const build = (allowLocalExecution, allowUserChoice) => prepareToolsForLoading(createAgentTools(
     new AgentToolExecutor({
+      hostTargets: HostTargetGate.fixed([host.id]),
       ...scope, userGoal: 'test', allowLocalExecution, initialHosts: [host], hostAccountScope: { host: ['a'] },
       localDirs: [dir], localFiles: [granted], approvalGate: gate, approvalPolicy: policy,
       db: { listHosts: () => [host, { ...host, id: 'outside' }] }, sshManager,

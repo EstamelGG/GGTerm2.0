@@ -14,6 +14,7 @@ const markers = /sample-password|sample-key|key-file|hidden-command|private-inst
 
 async function fixture(t, options = {}) {
   const load = await loadModules(t)
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
@@ -43,6 +44,7 @@ async function fixture(t, options = {}) {
   const parts = []
   const audits = []
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed(db.listHosts().map(h => h.id)),
     ...scope, db, initialHosts: db.listHosts().filter(host => host.id !== 'outside'),
     localDirs: [process.cwd()], localFiles: [], hostAccountScope: { target: ['a'], hop: ['b'] },
     approvalGate: gate, approvalPolicy: 'full-auto', userGoal: 'manage assets',
@@ -365,4 +367,37 @@ test('explicit pin targets stay idempotent, isolated by asset kind and subject t
   assert.equal(executor.isHostAuthorized(id), false)
   assert.deepEqual(scopes, ['hosts', 'hosts', 'projects', 'projects', 'hosts'])
   assert.doesNotMatch(JSON.stringify(parts), markers)
+})
+
+test('host trace records the selected endpoint and full folder path before approval, without credentials', async t => {
+  const { run, gate, executor, calls, db, parts } = await fixture(t)
+  const parent = (await run('create_folder', { name: 'site' })).folder.id
+  const child = (await run('create_folder', { name: 'team', parentId: parent })).folder.id
+  db.moveHostFolder('outside', child)
+  db.updateHost('outside', {
+    addresses: [
+      { id: 'main', hostname: 'main.invalid', port: 22, isDefault: true },
+      { id: 'alt', hostname: '192.0.2.15', port: 2222, isDefault: false }
+    ]
+  })
+  executor.grantLongTermResources({ hostIds: ['outside'] })
+  executor.deps.approvalPolicy = 'confirm-all'
+  const pending = run('test_host_connection', { hostId: 'outside', addressId: 'alt' }, 'location')
+  const location = { folderPath: 'site / team', hostname: '192.0.2.15', port: 2222 }
+  assert.equal(parts.at(-1).status, 'pending')
+  assert.deepEqual(parts.at(-1).hostLocation, location)
+  assert.ok(gate.decide('location', 'approved', scope))
+  assert.equal((await pending).ok, true)
+  assert.equal(calls[0].target.hostname, location.hostname)
+  assert.equal(calls[0].target.port, location.port)
+  db.moveHostFolder('outside', null)
+  assert.equal(parts.at(-1).status, 'executed')
+  assert.deepEqual(parts.at(-1).hostLocation, location)
+  assert.doesNotMatch(JSON.stringify(parts), markers)
+  executor.deps.approvalPolicy = 'full-auto'
+  await run('get_host_details', { hostId: 'outside' })
+  assert.equal(parts.at(-1).hostId, 'outside')
+  assert.deepEqual(parts.at(-1).hostLocation, { folderPath: '', hostname: 'main.invalid', port: 22 })
+  await run('list_hosts')
+  assert.equal(parts.at(-1).hostLocation, undefined)
 })

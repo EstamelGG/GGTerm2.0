@@ -107,6 +107,7 @@ import { ConversationScrollbar } from './ConversationScrollbar'
 import { ImageLightbox, type ImageLightboxSource } from './ImageLightbox'
 import { ModelChangeNotice } from './ModelChangeNotice'
 import { DrawerExpandButton, SidebarExpandButton } from './PaneToggleButtons'
+import { HostTraceProvider } from './HostTraceLocation'
 import { PendingApprovalPanel, type PendingApprovalItem } from './PendingApprovalPanel'
 import { ReasoningSlider } from './ReasoningSlider'
 import { SessionSummaryButton } from './SessionSummaryButton'
@@ -786,6 +787,7 @@ export function CenterStage({
             toolCallId: part.toolCallId,
             command: part.command,
             hostAlias: part.hostAlias,
+            hostLocation: part.hostLocation,
             ...(part.hostId ? { hostId: part.hostId } : {}),
             ...(part.summary ? { summary: part.summary } : {}),
             ...(part.reason ? { reason: part.reason } : {})
@@ -1235,6 +1237,10 @@ export function CenterStage({
 
   const handleSubmitMessage = (mode: 'steer' | 'queue' = 'steer') => {
     if (!canSend) return
+    if (parsedDraft.hostMentionError) {
+      setComposerError(parsedDraft.hostMentionError)
+      return
+    }
     setSlashDismissed(true)
     setMentionDismissed(true)
     const expanded = expandDraftUrlMentions(composerDraft, draftUrlMentions)
@@ -1412,6 +1418,7 @@ export function CenterStage({
           </div>
         </div>
       ) : (
+          <HostTraceProvider hosts={hosts} folders={folders}>
             <VirtualMessageList
               key={messageListResetKey}
               items={messages}
@@ -1480,6 +1487,7 @@ export function CenterStage({
                 />
               )}
             />
+          </HostTraceProvider>
       )}
       </div>
 

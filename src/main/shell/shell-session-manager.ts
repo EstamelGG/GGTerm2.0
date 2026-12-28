@@ -1,6 +1,6 @@
 import { translate } from '@shared/i18n'
 import { errorMessage } from '@shared/error-message'
-import type { CommandOutputListener } from '@shared/types'
+import type { CommandOutputListener, HostLocation } from '@shared/types'
 import {
   appendCapped,
   archiveExecSessionView,
@@ -40,6 +40,7 @@ interface WriteStdinOptions extends OutputOptions {
 }
 
 export interface ExecOptions extends OutputOptions {
+  hostLocation?: HostLocation
   cwd?: string
   tty?: boolean
   cols?: number
@@ -116,6 +117,7 @@ export abstract class ShellSessionManager {
       kind: this.kind,
       hostId: process.hostId,
       hostAlias: process.hostAlias,
+      hostLocation: options.hostLocation,
       command: process.command,
       cwd: process.cwd,
       tty: process.tty,

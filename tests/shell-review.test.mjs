@@ -56,6 +56,7 @@ test('preserve a long input beyond the UI preview and remove repeated credential
 
 test('agent shell policy and review payload', async (t) => {
   const load = await loadModules(t)
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
@@ -89,6 +90,7 @@ test('agent shell policy and review payload', async (t) => {
     execUnified: async command => { calls.push(command); return result }
   })
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed(['remote']),
     initialHosts: [{ id: 'remote' }], localDirs: [process.cwd()], localFiles: [], threadId: 'thread',
     approvalPolicy: 'readonly-auto', approvalGate: gate, model, userGoal: 'test',
     localShellManager: manager('local'), sshManager: manager('remote'),

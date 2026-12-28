@@ -25,7 +25,14 @@ export function createPortForwardTools(
     }
     const host = requireAuthorizedHost(executor, forward.hostId)
     if (isFailure(host)) return host
-    return { manager, forward }
+    const { hostId, createdAt } = forward
+    const validateBeforeExecute = (): ToolFailure | undefined => {
+      const current = manager.get(forwardId)
+      if (!current || current.hostId !== hostId || current.createdAt !== createdAt || !executor.isHostAuthorized(hostId)) {
+        return { ok: false, error: '端口映射的目标或授权已变更，请重新选择。' }
+      }
+    }
+    return { manager, forward, validateBeforeExecute }
   }
 
   return {
@@ -103,16 +110,15 @@ export function createPortForwardTools(
           commandText,
           reason: input.reason,
           category: 'mutation',
-          hostId: host.id,
-          hostAlias: host.alias,
+          ...route.trace,
           execute: async () =>
             manager.create(
               host,
               {
                 ...value,
                 ...(input.name?.trim() ? { name: input.name.trim() } : {}),
-                ...(input.addressId ? { addressId: input.addressId } : {}),
-                ...(input.accountId ? { accountId: input.accountId } : {}),
+                ...(options.addressId ? { addressId: options.addressId } : {}),
+                ...(options.accountId ? { accountId: options.accountId } : {}),
                 ...(input.jumpChainId ? { jumpChainId: input.jumpChainId } : {}),
                 ...(input.direct !== undefined ? { direct: input.direct } : {})
               },
@@ -150,6 +156,7 @@ export function createPortForwardTools(
           category: 'mutation',
           hostId: forward.hostId,
           hostAlias: forward.hostAlias,
+          validateBeforeExecute: rule.validateBeforeExecute,
           execute: async () => manager.rename(forward.id, nextName),
           summarize: (result) =>
             result.ok
@@ -180,6 +187,7 @@ export function createPortForwardTools(
           category: 'mutation',
           hostId: forward.hostId,
           hostAlias: forward.hostAlias,
+          validateBeforeExecute: rule.validateBeforeExecute,
           execute: async () => {
             if (!manager.close(forward.id)) {
               return { ok: false, error: `端口映射不存在：${forward.id}` }

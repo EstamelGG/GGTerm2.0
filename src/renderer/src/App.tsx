@@ -22,6 +22,8 @@ import type {
   UserChoiceResponseResult
 } from '@shared/ipc'
 import {
+  bindHostMentions,
+  hostMentionToken,
   deriveThreadTitleFromPrompt,
   parseComposerInput,
   type ComposerMode
@@ -1409,9 +1411,9 @@ export function App() {
     setHostPickerOpen(false)
 
     if (onConfirmed && callbackIds.length > 0) {
-      const aliasById = new Map(hosts.map((h) => [h.id, h.alias]))
+      const tokenById = new Map(hosts.map(h => [h.id, `@${hostMentionToken(h)}`]))
       const pickedAliases = callbackIds
-        .map((id) => aliasById.get(id))
+        .map((id) => tokenById.get(id))
         .filter((alias): alias is string => Boolean(alias))
       if (pickedAliases.length > 0) {
         onConfirmed(pickedAliases)
@@ -1459,7 +1461,7 @@ export function App() {
     if (validHosts.length === 0) return
     const hostIds = Array.from(new Set(validHosts.map((host) => host.id)))
     const primaryHost = validHosts[0]!
-    const mentions = validHosts.map((host) => `@${host.alias}`).join(' ')
+    const mentions = validHosts.map((host) => `@${hostMentionToken(host)}`).join(' ')
     setSelectedAssetHostId(primaryHost.id)
     void touchHosts(hostIds)
     try {
@@ -1785,6 +1787,7 @@ export function App() {
         selectedLocalFiles,
         activeProject?.customCommands ?? []
       )
+      const content = bindHostMentions(trimmed, parsed, hosts)
       const effectiveHostIds = Array.from(
         new Set([...selectedHostIds, ...parsed.mentionedHostIds])
       )
@@ -1799,7 +1802,7 @@ export function App() {
         const edited = await bridge.editAndResendMessage({
           threadId: activeThreadId,
           messageId: editMessageId,
-          content: trimmed,
+          content,
           images: messageImages.length > 0 ? messageImages : undefined,
           localDirs: selectedLocalDirs,
           localFiles: effectiveLocalFiles,
@@ -1853,7 +1856,7 @@ export function App() {
       const sent = await bridge.sendMessage({
         mode,
         threadId,
-        content: trimmed,
+        content,
         images: messageImages.length > 0 ? messageImages : undefined,
         localDirs: selectedLocalDirs,
         localFiles: effectiveLocalFiles,

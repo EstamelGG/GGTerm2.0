@@ -72,6 +72,7 @@ test('PTY truncation tracks lost buffer data even when the remaining sanitized o
 })
 
 async function toolsFor(t) {
+  const { HostTargetGate } = await loader.load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await loader.load('/src/main/agent/tool-runtime.ts')
   const { createAgentTools } = await loader.load('/src/main/agent/tools.ts')
   const { ApprovalGate } = await loader.load('/src/main/agent/approval-gate.ts')
@@ -103,6 +104,7 @@ async function toolsFor(t) {
     }
   })
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed([host.id]),
     threadId: 'thread', messageId: 'message', approvalPolicy: 'full-auto', userGoal: 'test',
     db: { listHosts: () => [host], getAuditLogBySessionId: () => null },
     localDirs: [dir], localFiles: [], initialHosts: [host], approvalGate: new ApprovalGate(),

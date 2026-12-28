@@ -98,6 +98,16 @@ function requireOwnedExecSession(
   return error ? { ok: false, error } : session
 }
 
+function validateSession(executor: AgentToolExecutor, expected: UnifiedExecSessionSummary): ToolFailure | undefined {
+  const actual = requireOwnedExecSession(executor, expected.sessionId)
+  if (isFailure(actual)) return actual
+  if (actual.kind !== expected.kind || actual.createdAt !== expected.createdAt ||
+      actual.hostId !== expected.hostId || actual.hostLocation?.hostname !== expected.hostLocation?.hostname ||
+      actual.hostLocation?.port !== expected.hostLocation?.port) {
+    return { ok: false, error: '命令会话的执行目标已变更，请重新选择。' }
+  }
+}
+
 export function createCommandTools(
   executor: AgentToolExecutor,
   remoteTargetSchema: RemoteTargetSchema,
@@ -224,8 +234,7 @@ export function createCommandTools(
       reason: shellReview.reason,
       commandText: input.command,
       category: executor.deps.approvalGate.classifyCommand(input.command),
-      ...(local ? {} : { hostId: target.host.id }),
-      hostAlias,
+      ...(local ? { hostAlias } : target.trace),
       execute: async (onOutput) => {
         // Temporary grants can expire during approval.
         if (local && !executor.isLocalPathAuthorized(target, 'directory')) {
@@ -250,7 +259,7 @@ export function createCommandTools(
         return local
           ? localShellManager.execUnified(input.command, { ...options, cwd: target, shell: input.shell })
           : sshManager.execUnified(target.host, input.command, {
-              ...target.options, ...options, cwd: input.cwd
+              ...target.options, ...options, cwd: input.cwd, hostLocation: target.trace.hostLocation
             })
       },
       summarize: result =>
@@ -384,13 +393,12 @@ export function createCommandTools(
           reason: shellReview?.reason ?? reason,
           category: isPollOnly ? 'readonly' : 'mutation',
           execSessionId: input.sessionId,
+          validateBeforeExecute: () => validateSession(executor, session),
           auditSessionId: input.sessionId,
-          ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
+          ...(session.kind === 'remote' ? { hostId: session.hostId, hostLocation: session.hostLocation } : {}),
           hostAlias: session.hostAlias,
           audit: !isPollOnly,
           execute: async (onOutput) => {
-            const error = sessionAccessError(executor, session)
-            if (error) throw new Error(error)
             const safeOutput =
               secretPassword !== undefined
                 ? (stream: 'stdout' | 'stderr', text: string) =>
@@ -472,11 +480,10 @@ export function createCommandTools(
           reason: input.reason?.trim() || '关闭并清理运行中的命令会话',
           category: 'mutation',
           execSessionId: input.sessionId,
-          ...(session.kind === 'remote' ? { hostId: session.hostId } : {}),
+          validateBeforeExecute: () => validateSession(executor, session),
+          ...(session.kind === 'remote' ? { hostId: session.hostId, hostLocation: session.hostLocation } : {}),
           hostAlias: session.hostAlias,
           execute: async () => {
-            const error = sessionAccessError(executor, session)
-            if (error) throw new Error(error)
             const closed =
               session.kind === 'remote'
                 ? sshManager.closeExecSession(session.sessionId)

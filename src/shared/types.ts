@@ -142,6 +142,13 @@ export interface HostAddress {
   isDefault: boolean
 }
 
+/** Non-secret asset identity captured when the operation is prepared. */
+export interface HostLocation {
+  folderPath: string
+  hostname: string
+  port: number
+}
+
 export interface JumpChain {
   id: string
   name: string
@@ -393,6 +400,7 @@ export type MessagePart =
       toolName?: string
       hostId: string
       hostAlias: string
+      hostLocation?: HostLocation
       command: string
       summary?: string
       reason: string
@@ -408,6 +416,7 @@ export type MessagePart =
   | {
       id: string
       type: 'user-choice-request'
+      hostTargetChoice?: boolean
       toolCallId: string
       title?: string
       question: string
@@ -441,6 +450,7 @@ export type MessagePart =
       toolName?: string
       hostId?: string
       hostAlias: string
+      hostLocation?: HostLocation
       command: string
       summary?: string
       status: 'running' | 'completed' | 'failed' | 'cancelled'

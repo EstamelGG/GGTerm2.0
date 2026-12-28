@@ -7,11 +7,12 @@ import {
   findBlacklistedCommandMatch,
   normalizeCommandBlacklist
 } from '@shared/command-blacklist'
-import { getHostAccounts } from '@shared/host-utils'
+import { buildFolderPath, getDefaultHostAddress, getHostAccounts } from '@shared/host-utils'
 import type {
   ApprovalPolicy,
   AuditLogEntry,
   CommandOutputListener,
+  HostLocation,
   HostRecord,
   MessagePart
 } from '@shared/types'
@@ -29,6 +30,7 @@ import {
 import { AuditOutputCollector } from '../shell/audit-output'
 import type { SshManager } from '../ssh/ssh-manager'
 import type { PortForwardManager } from '../ssh/port-forward-manager'
+import { HostTargetGate } from './host-targets'
 import type { ApprovalGate } from './approval-gate'
 import { aiDebugStore, normalizeAiDebugUsage } from './ai-debug-store'
 import type { ShellReview } from './shell-review'
@@ -81,6 +83,8 @@ export interface AgentToolRuntimeDeps {
   localDirs: string[]
   localFiles: string[]
   initialHosts: HostRecord[]
+  hostTargets: HostTargetGate
+  delegatedHostIds?: ReadonlySet<string>
   hostAccountScope?: Record<string, string[]>
   userGoal: string
   upsertPart: (part: MessagePart) => void
@@ -107,6 +111,8 @@ export interface GatedActionOptions<T extends { ok: boolean }> {
   forceApproval?: boolean
   hostId?: string
   hostAlias: string
+  hostLocation?: HostLocation
+  scheduledTargetIds?: readonly string[]
   audit?: boolean
   browserTargetTabId?: string
   deferBrowserLock?: boolean
@@ -384,7 +390,10 @@ export class AgentToolExecutor {
   private readonly extraLocalDirs = new Set<string>()
   private readonly extraLocalFiles = new Set<string>()
 
+  readonly hostTargets: HostTargetGate
+
   constructor(readonly deps: AgentToolRuntimeDeps) {
+    this.hostTargets = deps.hostTargets ?? new HostTargetGate()
     for (const host of deps.initialHosts) {
       this.authorizedHosts.set(host.id, host)
     }
@@ -675,6 +684,7 @@ export class AgentToolExecutor {
       localDirs: this.allLocalDirs,
       localFiles: this.allLocalFiles,
       hosts: this.listHostsForExecution(),
+      hostTargets: this.hostTargets,
       hostAccountScope: this.deps.hostAccountScope,
       modelDefaults: this.deps.modelDefaults,
       upsertParentPart: this.deps.upsertPart,
@@ -683,6 +693,18 @@ export class AgentToolExecutor {
       onOpenLocalPathRequest: this.deps.onOpenLocalPathRequest,
       abortSignal: this.deps.abortSignal
     }
+  }
+
+  hostLocation(
+    host: Pick<HostRecord, 'folderId'>,
+    { hostname, port }: Pick<HostLocation, 'hostname' | 'port'>
+  ): HostLocation {
+    const folders = host.folderId ? this.deps.db.listFolders() : []
+    return { folderPath: buildFolderPath(folders, host.folderId, ''), hostname, port }
+  }
+
+  hostTrace(host: HostRecord, address: Pick<HostLocation, 'hostname' | 'port'> = getDefaultHostAddress(host)) {
+    return { hostId: host.id, hostAlias: host.alias, hostLocation: this.hostLocation(host, address) }
   }
 
   getHostAny(hostId: string): HostRecord | null {
@@ -900,7 +922,7 @@ export class AgentToolExecutor {
 
     const fingerprint = createHash('sha256').update(JSON.stringify([
       options.toolName, options.category, options.hostId, options.hostAlias,
-      options.action, options.commandText, options.browserTargetTabId, options.execSessionId,
+      options.action, options.commandText, options.browserTargetTabId, options.execSessionId, options.scheduledTargetIds,
       options.auditSessionId, options.forceApproval, options.shellReview?.input, options.callIdentity
     ])).digest('hex')
     const previous = this.calls.get(toolCallId)
@@ -928,6 +950,27 @@ export class AgentToolExecutor {
   private async runGatedActive<T extends { ok: boolean }>(
     options: GatedActionOptions<T>
   ): Promise<T | ToolFailure> {
+    // Only discovery and granting access are independent of execution intent.
+    // Session actions use the host ID from the owned session, never the model.
+    const targetId = options.toolName === 'get_host_details' || options.toolName === 'request_resource_authorization'
+      ? undefined : options.hostId
+    const localShell = !targetId && ['exec_command', 'run_background_command', 'write_stdin', 'close_exec_session'].includes(options.toolName)
+    if (localShell && this.hostTargets.blocksLocalShell) {
+      return { ok: false, status: 'rejected', error: '本轮已指定远程主机，不能改在本机执行命令。' }
+    }
+    const targetIds = targetId ? [targetId] : options.scheduledTargetIds ?? []
+    for (const id of targetIds) {
+      if (this.deps.delegatedHostIds && !this.deps.delegatedHostIds.has(id)) {
+        return { ok: false, status: 'rejected', error: '该主机不在子代理分配的执行目标内。' }
+      }
+      if (options.scheduledTargetIds && !this.isHostAuthorized(id)) {
+        return { ok: false, status: 'rejected', error: '计划任务主机未授权。' }
+      }
+      const denied = this.hostTargets.binding(id)
+        ? this.hostTargets.check(id, options.hostLocation)
+        : await this.hostTargets.confirm(id, options.hostLocation, options.abortSignal)
+      if (denied) return denied
+    }
     const auditId = randomUUID().slice(0, 8)
     const shouldAudit = options.audit ?? true
     const existingSessionAudit = options.auditSessionId
@@ -990,6 +1033,7 @@ export class AgentToolExecutor {
         toolName: options.toolName,
         hostId: options.hostId ?? '',
         hostAlias: options.hostAlias,
+        ...(options.hostLocation ? { hostLocation: options.hostLocation } : {}),
         command: options.action,
         ...(actionSummary ? { summary: actionSummary } : {}),
         ...(options.execSessionId ? { execSessionId: options.execSessionId } : {}),
@@ -1100,6 +1144,7 @@ export class AgentToolExecutor {
         toolName: options.toolName,
         hostId: options.hostId ?? '',
         hostAlias: options.hostAlias,
+        ...(options.hostLocation ? { hostLocation: options.hostLocation } : {}),
         command: options.action,
         ...(actionSummary ? { summary: actionSummary } : {}),
         ...(options.execSessionId ? { execSessionId: options.execSessionId } : {}),
@@ -1144,7 +1189,8 @@ export class AgentToolExecutor {
         )
       }
       try {
-        result = options.validateBeforeExecute?.() ?? await options.execute(onOutput)
+        result = (targetId ? this.hostTargets.check(targetId, options.hostLocation) : undefined)
+          ?? options.validateBeforeExecute?.() ?? await options.execute(onOutput)
       } catch (error) {
         const message = errorMessage(error)
         result = { ok: false, error: message }
@@ -1276,6 +1322,9 @@ export class AgentToolExecutor {
       })
     }
 
-    return result
+    const group = targetId && this.hostTargets.confirmedGroup
+    if (!group) return result
+    const withTargets = { ...result, confirmedHostIds: group, requestedHostId: targetId }
+    return withTargets
   }
 }

@@ -290,6 +290,57 @@ async function hostChecks() {
   assert(get('#he-alias') && calls.hosts.length === 1, 'jump chain back navigation')
 }
 
+async function editHostChecks() {
+  const saves = []
+  const edit = (onSave = async (id, draft) => saves.push([id, draft.alias])) =>
+    render('host', { host: hosts[0], onSave, onClose: () => root.render(null) })
+  await edit()
+  input(get('#he-alias'), hosts[1].alias)
+  click(button('完成'))
+  await pause()
+  assert(get('#he-alias')?.getAttribute('aria-invalid') === 'true', 'finish validates duplicate alias')
+  click(button('关闭'))
+  await pause()
+  assert(!get('[role=dialog]') && !saves.length, 'dismiss duplicate alias without saving')
+
+  await edit()
+  input(get('#he-alias'), '')
+  click(all('button').find(b => b.textContent.includes(translate('跳板链配置'))))
+  key('Escape')
+  await pause()
+  assert(get('#he-alias'), 'return from jump chains with invalid host')
+  key('Escape')
+  await pause()
+  assert(!get('[role=dialog]') && !saves.length, 'escape invalid host without saving')
+
+  await edit()
+  input(get('[data-field-key^=addr-host-]'), '')
+  flushSync(() => get('[role=dialog]').parentElement.dispatchEvent(new MouseEvent('mousedown', { bubbles: true })))
+  await pause()
+  assert(!get('[role=dialog]') && !saves.length, 'backdrop dismisses invalid address without saving')
+
+  await edit()
+  input(get('#he-alias'), 'New gateway')
+  click(button('关闭'))
+  await pause()
+  assert(!get('[role=dialog]') && saves.length === 1 && saves[0][0] === hosts[0].id && saves[0][1] === 'New gateway',
+    'dismiss flushes valid edits')
+
+  await edit(async () => { throw Error('Save failed') })
+  input(get('#he-alias'), 'Unsaved gateway')
+  click(button('关闭'))
+  await pause()
+  assert(button('放弃并关闭'), 'offer discard after failed save')
+  key('Escape')
+  await pause()
+  assert(get('#he-alias')?.value === 'Unsaved gateway' && !button('放弃并关闭'), 'cancel keeps failed edit')
+  click(button('关闭'))
+  await pause()
+  click(button('放弃并关闭'))
+  await pause()
+  assert(!get('[role=dialog]'), 'dismiss after failed save')
+}
+
 async function viewChecks() {
   await show('assets')
   const row = get('[data-host-id=host-2]')
@@ -368,5 +419,6 @@ await inViewport(async () => {
   await transferChecks()
   await fileChecks()
   await hostChecks()
+  await editHostChecks()
   await viewChecks()
 }, () => scenario)

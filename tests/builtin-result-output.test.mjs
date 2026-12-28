@@ -23,6 +23,7 @@ async function fixture(t, overrides = {}) {
   app.getPath = () => dir
   t.after(() => rmSync(dir, { recursive: true, force: true }))
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
   const { ModelTranscriptCollector } = await load('/src/main/agent/model-transcript.ts')
@@ -41,6 +42,7 @@ async function fixture(t, overrides = {}) {
     })
   }
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed([host.id]),
     ...scope, db: { listHosts: () => [host], getAuditLogBySessionId: () => null },
     localDirs: [dir], localFiles: [], approvalGate: gate, sshManager, userGoal: 'inspect',
     approvalPolicy: 'full-auto', initialHosts: [host], upsertPart: part => parts.push(part),

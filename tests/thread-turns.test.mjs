@@ -213,3 +213,23 @@ test('steering cannot be edited or withdrawn after the model takes it', async t 
   run.end('finished')
   assert.equal(turns.finish('a', false), undefined)
 })
+
+test('a new host reference always starts a fresh turn, even after editing or send now', async t => {
+  const { ThreadTurns } = await (await loadModules(t))('/src/main/agent/thread-turns.ts')
+  for (const edited of [false, true]) {
+    const turns = new ThreadTurns(() => {})
+    turns.begin('a')
+    const message = input('@{db|host-456} 查看内存', 'steer')
+    if (edited) {
+      turns.defer(input('continue', 'steer'), 'continue')
+      assert.equal(turns.edit('a', turns.pending('a')[0].id, message, message.content, true), true)
+    } else {
+      turns.defer(message, message.content, true)
+    }
+    const [item] = turns.pending('a')
+    assert.equal(item.mode, 'queue')
+    assert.equal(turns.sendNow('a', item.id), undefined)
+    assert.equal(turns.pending('a')[0].mode, 'queue')
+    assert.equal(turns.finish('a', false).content, message.content)
+  }
+})

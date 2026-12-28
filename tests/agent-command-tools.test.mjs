@@ -11,6 +11,7 @@ const names = ['exec_command', 'run_background_command', 'write_stdin', 'list_ex
 
 async function fixture(t, options = {}) {
   const load = await loadModules(t)
+  const { HostTargetGate } = await load('/src/main/agent/host-targets.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
   const { ApprovalGate } = await load('/src/main/agent/approval-gate.ts')
   const { createAgentTools } = await load('/src/main/agent/tools.ts')
@@ -45,6 +46,7 @@ async function fixture(t, options = {}) {
     }
   }
   const executor = new AgentToolExecutor({
+    hostTargets: HostTargetGate.fixed((options.initialHosts ?? [host]).map(h => h.id)),
     ...scope, db: { listHosts: () => [host], getAuditLogBySessionId: () => null }, initialHosts: [host],
     localDirs: [cwd], localFiles: [], approvalPolicy: 'full-auto', approvalGate: gate,
     userGoal: 'test', sshManager: manager('remote'), localShellManager: manager('local'),

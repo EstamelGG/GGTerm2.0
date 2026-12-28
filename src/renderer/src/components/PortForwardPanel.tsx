@@ -299,9 +299,10 @@ export function PortForwardPanel({
   }
 
   const cancelEditing = () => {
-    skipBlurSaveRef.current = false
+    skipBlurSaveRef.current = true
     setEditingId(null)
     setEditingName('')
+    setActionError(null)
   }
 
   const saveName = async (forward: PortForwardRecord) => {
@@ -319,9 +320,7 @@ export function PortForwardPanel({
         setActionError(result.error ?? translate("更新转发规则名称失败"))
         return
       }
-      skipBlurSaveRef.current = false
-      setEditingId(null)
-      setEditingName('')
+      cancelEditing()
     } catch {
       setActionError(translate("更新转发规则名称失败"))
     } finally {
@@ -515,18 +514,19 @@ export function PortForwardPanel({
                               autoFocus
                               type="text"
                               value={editingName}
-                              disabled={savingName}
+                              readOnly={savingName}
+                              aria-busy={savingName}
                               maxLength={PORT_FORWARD_NAME_MAX_LENGTH}
                               placeholder={forward.hostAlias}
                               aria-label={translate("转发规则名称")}
                               onChange={(event) => setEditingName(event.target.value)}
                               onKeyDown={(event) => {
+                                if (event.nativeEvent.isComposing || savingName) return
                                 if (event.key === 'Enter') {
                                   event.preventDefault()
-                                  event.currentTarget.blur()
+                                  void saveName(forward)
                                 } else if (event.key === 'Escape') {
                                   event.preventDefault()
-                                  skipBlurSaveRef.current = true
                                   cancelEditing()
                                 }
                               }}
@@ -537,7 +537,7 @@ export function PortForwardPanel({
                                 }
                                 void saveName(forward)
                               }}
-                              className="h-6 min-w-[90px] flex-1 rounded-md border border-[var(--accent)]/60 bg-[var(--bg-elevated)] px-1.5 ui-field-value text-[var(--ink-primary)] outline-none focus:ring-2 focus:ring-[var(--accent)]/15 disabled:opacity-60"
+                              className="h-6 min-w-[90px] flex-1 rounded-md border border-[var(--accent)]/60 bg-[var(--bg-elevated)] px-1.5 ui-field-value text-[var(--ink-primary)] outline-none focus:ring-2 focus:ring-[var(--accent)]/15 read-only:opacity-60"
                             />
                           ) : (
                             <button
