@@ -272,7 +272,7 @@ export function createCommandTools(
   return {
     exec_command: tool({
       toModelOutput,
-      description: `Run a command ${commandScope}. Clarify ambiguous targets before execution. Check its OS and package manager before platform-specific commands. Filter large results at the source. A command still running after yieldMs returns a sessionId for write_stdin or close_exec_session. Check state, succeeded and exitCode for process status. ok only indicates a usable response. Do not mask non-zero probe exits with "|| true". Use tty for terminal UIs and sudo. For persistent Python use python3 -i without a PTY and write_stdin mode="code".`,
+      description: `Run a command ${commandScope}. Check its OS and package manager before platform-specific commands. Filter large results at the source. A command still running after yieldMs returns a sessionId for write_stdin or close_exec_session. Check state, succeeded and exitCode for process status. ok only indicates a usable response. Do not mask non-zero probe exits with "|| true". Use tty for terminal UIs and sudo. For persistent Python use python3 -i without a PTY and write_stdin mode="code".`,
       inputSchema: foregroundSchema,
       execute: (input, context) => runCommand('exec_command', input, context)
     }),

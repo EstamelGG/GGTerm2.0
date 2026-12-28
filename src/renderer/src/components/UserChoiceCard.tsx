@@ -145,13 +145,13 @@ export function UserChoiceCard({ part, onRespond }: UserChoiceCardProps) {
                           <span className="h-1.5 w-1.5 rounded-full bg-[var(--accent)] opacity-0 transition-opacity group-hover/choice:opacity-100" />
                         )}
                       </span>
-                      <span className={part.hostTargetChoice ? 'flex min-w-0 flex-1 flex-col items-start [overflow-wrap:anywhere]' : 'flex min-w-0 flex-1 items-center gap-2'}>
-                        <span className={`${part.hostTargetChoice ? 'max-w-full' : 'max-w-[55%] shrink-0 truncate'} text-[12.5px] font-medium leading-5 text-[var(--ink-primary)]`}>
+                      <span className="flex min-w-0 flex-1 items-center gap-2">
+                        <span className="max-w-[55%] shrink-0 truncate text-[12.5px] font-medium leading-5 text-[var(--ink-primary)]">
                           {option.label}
                         </span>
                         {option.description && (
                           <span
-                            className={`${part.hostTargetChoice ? 'max-w-full' : 'min-w-0 flex-1 truncate'} text-[11.5px] leading-5 text-[var(--ink-secondary)]`}
+                            className="min-w-0 flex-1 truncate text-[11.5px] leading-5 text-[var(--ink-secondary)]"
                           >
                             {option.description}
                           </span>

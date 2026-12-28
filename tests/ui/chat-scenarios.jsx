@@ -278,34 +278,24 @@ async function menus() {
   assert(document.activeElement === model, 'focus after model dialog')
 }
 
-async function hostTargetActions() {
-  let response
+async function hostTargetTrace() {
   await show('target', {
     messages: [{
-      id: 'parent', role: 'assistant', createdAt: 1760000000000, isStreaming: false,
+      id: 'parent', role: 'assistant', createdAt: 1760000000000, isStreaming: true,
       parts: [{
         id: 'ran', type: 'execution-badge', toolName: 'exec_command', status: 'completed',
         hostId: host.id, hostAlias: 'Gateway', command: 'uptime',
         hostLocation: { folderPath: '生产 / 华北', hostname: '192.0.2.20', port: 2222 }
       }, {
-        id: 'target', type: 'user-choice-request', toolCallId: 'choose-host', hostTargetChoice: true,
-        title: '确认执行主机', question: '选择目标', allowOther: false, status: 'pending',
-        options: [
-          { id: 'host:a', label: 'Gateway', description: '测试 / 北京 · 192.0.2.21:22 · a' },
-          { id: 'host:b', label: 'Gateway', description: long + ' / 上海 · 192.0.2.22:22 · b' },
-          { id: 'cancel', label: '取消本次操作' }
-        ]
+        id: 'running', type: 'execution-badge', toolName: 'exec_command', status: 'running',
+        hostId: 'second', hostAlias: 'Gateway', command: 'uptime',
+        hostLocation: { folderPath: '测试 / 上海', hostname: '192.0.2.22', port: 22 }
       }]
-    }],
-    onRespondUserChoice: async (...args) => { response = args; return { accepted: true } }
+    }]
   })
   const trace = document.body.innerText
   assert(trace.includes('生产 / 华北 / Gateway') && trace.includes('192.0.2.20:2222'), 'recorded host path and endpoint')
-  const target = all('button').find(node => node.textContent.includes('192.0.2.22:22'))
-  assert(target && target.getBoundingClientRect().height > 0, 'pending host decision remains visible')
-  click(target)
-  assert(response?.[0] === 'parent' && response[1] === 'choose-host' &&
-    response[2].selectedOptionId === 'host:b', 'same alias must submit the selected host ID')
+  assert(trace.includes('测试 / 上海 / Gateway') && trace.includes('192.0.2.22:22'), 'same alias on another host remains visible')
 }
 
 async function pendingActions() {
@@ -390,7 +380,7 @@ await inViewport(async () => {
   await messageActions()
   await suggestions()
   await menus()
-  await hostTargetActions()
+  await hostTargetTrace()
   await pendingActions()
   await terminal()
 }, () => scenario)

@@ -393,7 +393,7 @@ export class AgentToolExecutor {
   readonly hostTargets: HostTargetGate
 
   constructor(readonly deps: AgentToolRuntimeDeps) {
-    this.hostTargets = deps.hostTargets ?? new HostTargetGate()
+    this.hostTargets = deps.hostTargets ?? HostTargetGate.fixed([])
     for (const host of deps.initialHosts) {
       this.authorizedHosts.set(host.id, host)
     }
@@ -966,9 +966,7 @@ export class AgentToolExecutor {
       if (options.scheduledTargetIds && !this.isHostAuthorized(id)) {
         return { ok: false, status: 'rejected', error: '计划任务主机未授权。' }
       }
-      const denied = this.hostTargets.binding(id)
-        ? this.hostTargets.check(id, options.hostLocation)
-        : await this.hostTargets.confirm(id, options.hostLocation, options.abortSignal)
+      const denied = this.hostTargets.check(id, options.hostLocation)
       if (denied) return denied
     }
     const auditId = randomUUID().slice(0, 8)
@@ -1322,9 +1320,6 @@ export class AgentToolExecutor {
       })
     }
 
-    const group = targetId && this.hostTargets.confirmedGroup
-    if (!group) return result
-    const withTargets = { ...result, confirmedHostIds: group, requestedHostId: targetId }
-    return withTargets
+    return result
   }
 }

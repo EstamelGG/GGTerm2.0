@@ -601,10 +601,7 @@ export function registerIpcHandlers(
     return {
       threadId: run.threadId,
       messageId: parentMessageId,
-      hostTargets: new HostTargetGate({
-        threadId: run.threadId, messageId: parentMessageId, db,
-        gate: runtime.userChoiceGate, upsertPart: upsertParentPart
-      }),
+      hostTargets: HostTargetGate.forTurn(undefined, hosts),
       approvalGate: runtime.approvalGate,
       sshManager,
       localShellManager,

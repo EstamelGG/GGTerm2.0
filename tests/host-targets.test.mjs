@@ -6,15 +6,7 @@ const a = { id: 'host-123', alias: '邮箱服务器', hostname: '192.0.2.1', por
 const b = { ...a, id: 'host-456', alias: '邮箱服务器0', hostname: '192.0.2.2', folderId: 'west' }
 const hop = { ...a, id: 'jump', alias: '跳板', hostname: '192.0.2.3' }
 const scope = { threadId: 't', messageId: 'now' }
-const previous = (...hosts) => [{
-  role: 'assistant', id: 'then',
-  parts: hosts.map(host => ({
-    type: 'execution-badge', toolName: 'exec_command', status: 'completed', hostId: host.id,
-    hostLocation: { hostname: host.hostname, port: host.port, folderPath: '' }
-  }))
-}]
-
-async function fixture(t, text, { history = [], hosts = [a, b, hop], scheduled, policy = 'full-auto', delegated } = {}) {
+async function fixture(t, text, { hosts = [a, b, hop], authorized = hosts, scheduled, policy = 'full-auto', delegated } = {}) {
   const load = await loadModules(t)
   const { parseComposerInput } = await load('/src/shared/composer-directives.ts')
   const { AgentToolExecutor } = await load('/src/main/agent/tool-runtime.ts')
@@ -34,9 +26,7 @@ async function fixture(t, text, { history = [], hosts = [a, b, hop], scheduled, 
     getAuditLogBySessionId: () => null
   }
   const upsertPart = part => parts.push(part)
-  const hostTargets = HostTargetGate.forTurn({
-    ...scope, gate, upsertPart, db, abortSignal: controller.signal
-  }, parseComposerInput(text, hosts), history, hosts, scheduled)
+  const hostTargets = HostTargetGate.forTurn(parseComposerInput(text, hosts), hosts, scheduled)
   const result = { ok: true, state: 'exited', output: 'ok', exitCode: 0, durationMs: 1 }
   const sshManager = {
     async execUnified(host, cmd, opts) { calls.push([host.id, cmd, opts.addressId]); return result },
@@ -51,7 +41,7 @@ async function fixture(t, text, { history = [], hosts = [a, b, hop], scheduled, 
     closeExecSession() { calls.push('close'); return true }
   }
   const executor = new AgentToolExecutor({
-    ...scope, userGoal: text, db, sshManager, initialHosts: hosts, approvalGate, approvalPolicy: policy,
+    ...scope, userGoal: text, db, sshManager, initialHosts: authorized, approvalGate, approvalPolicy: policy,
     hostTargets, delegatedHostIds: delegated, upsertPart, userChoiceGate: gate, abortSignal: controller.signal,
     subAgentManager: {}, modelDefaults: {}, localDirs: [process.cwd()], localFiles: [],
     localShellManager: { execUnified: async () => { calls.push('local'); return result } },
@@ -63,12 +53,7 @@ async function fixture(t, text, { history = [], hosts = [a, b, hop], scheduled, 
   const run = (name, input, toolCallId = String(++n)) => tools[name].execute(
     tools[name].inputSchema.parse({ reason: 'test', ...input }), { toolCallId })
   const exec = (hostId, id) => run('exec_command', { hostId, command: 'uptime', summary: 'inspect' }, id)
-  const choose = selectedOptionId => {
-    const card = parts.findLast(p => p.hostTargetChoice && p.status === 'pending')
-    assert.ok(card, 'target choice is visible before dispatch')
-    assert.equal(gate.respond({ ...scope, toolCallId: card.toolCallId, selectedOptionId }).accepted, true)
-  }
-  return { exec, run, calls, parts, choose, gate, approvalGate, controller, executor }
+  return { exec, run, calls, parts, gate, approvalGate, executor }
 }
 
 test('bound selection survives duplicate labels and refuses stale/deleted aliases and addresses', async t => {
@@ -104,36 +89,23 @@ test('manual endpoint matching uses all hosts, never falls back to another port 
 })
 
 test('an explicit target cannot be replaced with a similar authorized name, a jump or local shell', async t => {
-  const { exec, calls, parts, choose, approvalGate, gate } = await fixture(t, '@host-123 查看 CPU')
-  assert.equal((await exec(a.alias)).ok, false)
-  assert.equal((await exec('-1')).ok, false)
-  const wrong = exec(b.id)
-  assert.deepEqual(calls, [])
-  const card = parts.at(-1)
-  assert.equal(card.allowOther, false)
-  assert.match(card.options.find(o => o.id === 'host:' + b.id).description, /站点 \/ 上海.*192\.0\.2\.2:22.*host-456/)
-  assert.equal(approvalGate.approvePending(scope), 0)
-  for (const overrides of [{ messageId: 'stale', selectedOptionId: 'host:' + b.id }, { selectedOptionId: 'host:jump' }, { customText: 'yes' }]) {
-    assert.equal(gate.respond({ ...scope, toolCallId: card.toolCallId, ...overrides }).accepted, false)
+  const { exec, calls, parts, approvalGate } = await fixture(t, '@host-123 查看 CPU')
+  for (const id of [a.alias, '-1', b.id, hop.id]) {
+    assert.equal((await exec(id)).ok, false)
   }
-  choose('host:' + a.id)
-  assert.equal((await wrong).ok, false)
-  assert.equal((await exec(b.id)).ok, false)
-  const directHop = exec(hop.id)
-  choose('cancel')
-  assert.equal((await directHop).ok, false)
+  assert.equal(approvalGate.approvePending(scope), 0)
   assert.deepEqual(calls, [])
   assert.equal((await exec(a.id)).ok, true)
   assert.equal(calls[0][0], a.id)
+  assert.ok(parts.every(p => p.type !== 'user-choice-request'))
 })
 
-test('confirmation and command approval are independent; correct selection allows a switch only for this turn', async t => {
-  const { exec, parts, choose, approvalGate, calls } = await fixture(t, '@邮箱服务器 检查', { policy: 'confirm-all' })
+test('description-only commands proceed directly to normal approval with the actual endpoint', async t => {
+  const { exec, parts, approvalGate, calls } = await fixture(t, '检查邮箱服务', { policy: 'confirm-all' })
   const pending = exec(b.id, 'cmd')
-  assert.equal(approvalGate.decide('cmd', 'approved', scope), null)
-  choose('host:' + b.id)
-  await new Promise(resolve => setImmediate(resolve))
-  assert.equal(parts.at(-1).type, 'approval-request')
+  assert.deepEqual(parts.map(p => p.type), ['approval-request'])
+  assert.equal(parts[0].hostId, b.id)
+  assert.deepEqual(parts[0].hostLocation, { folderPath: '站点 / 上海', hostname: b.hostname, port: b.port })
   assert.deepEqual(calls, [])
   assert.ok(approvalGate.decide('cmd', 'approved', scope))
   assert.equal((await pending).ok, true)
@@ -141,48 +113,47 @@ test('confirmation and command approval are independent; correct selection allow
   assert.equal(parts.at(-1).hostLocation.hostname, b.hostname)
 })
 
-test('description-only turns wait even in full-auto; cancellation and changed configuration fail closed', async t => {
-  const f = await fixture(t, '查一下邮箱服务器')
-  const pending = f.exec(a.id)
-  assert.deepEqual(f.calls, [])
-  f.controller.abort()
+test('changed connection configuration during normal approval still blocks dispatch', async t => {
+  const hosts = [a, b]
+  const f = await fixture(t, '检查邮件服务', { hosts, policy: 'confirm-all' })
+  const pending = f.exec(a.id, 'cmd')
+  hosts[0] = { ...a, hostname: '192.0.2.99' }
+  assert.ok(f.approvalGate.decide('cmd', 'approved', scope))
   assert.equal((await pending).ok, false)
   assert.deepEqual(f.calls, [])
-  const hosts = [a, b]
-  const g = await fixture(t, '检查邮件服务', { hosts })
-  const changed = g.exec(a.id)
-  hosts[0] = { ...a, hostname: '192.0.2.99' }
-  g.choose('host:' + a.id)
-  assert.equal((await changed).ok, false)
-  assert.deepEqual(g.calls, [])
 })
 
-test('single target continues, inventory reads do not count, fresh mentions replace previous IDs', async t => {
-  const history = previous(a)
-  history[0].parts.push({ ...previous(b)[0].parts[0], toolName: 'get_host_details' })
-  const f = await fixture(t, '再看看内存', { history })
-  assert.equal((await f.exec(a.id)).ok, true)
-  assert.ok(!f.parts.some(p => p.hostTargetChoice))
-  const g = await fixture(t, '@邮箱服务器0 切换', { history })
-  assert.equal((await g.exec(b.id)).ok, true)
-  const old = g.exec(a.id)
-  g.choose('cancel')
-  assert.equal((await old).ok, false)
-  assert.deepEqual(g.calls.map(c => c[0]), [b.id])
+test('a fresh turn can switch hosts without inheriting an earlier mention', async t => {
+  const first = await fixture(t, '@host-123 查看负载')
+  assert.equal((await first.exec(a.id)).ok, true)
+  assert.equal((await first.exec(b.id)).ok, false)
+  const next = await fixture(t, '检查另一台的内存')
+  assert.equal((await next.exec(b.id)).ok, true)
+  assert.deepEqual(next.calls.map(c => c[0]), [b.id])
+  const last = await fixture(t, '@host-456 查看负载')
+  assert.equal((await last.exec(a.id)).ok, false)
+  assert.equal((await last.exec(b.id)).ok, true)
 })
 
-test('parallel follow-ups share one choice, and only the ID(s) selected can dispatch', async t => {
-  for (const answer of ['host:' + b.id, 'previous']) {
-    const f = await fixture(t, '再看看内存', { history: previous(a, b) })
-    const pending = Promise.all([f.exec(a.id), f.exec(b.id)])
-    assert.deepEqual(f.calls, [])
-    assert.equal(f.parts.filter(p => p.hostTargetChoice).length, 1)
-    f.choose(answer)
-    const results = await pending
-    if (answer === 'previous') assert.deepEqual(results[0].confirmedHostIds, [a.id, b.id])
-    assert.deepEqual(results.map(r => r.ok), [answer === 'previous', true])
-    assert.deepEqual(f.calls.map(c => c[0]), answer === 'previous' ? [a.id, b.id] : [b.id])
+test('parallel authorized operations show both targets without any host choice', async t => {
+  for (const text of ['再看看内存', '@host-123 @host-456 查看内存']) {
+    const f = await fixture(t, text)
+    const results = await Promise.all([f.exec(a.id), f.exec(b.id)])
+    assert.ok(results.every(result => result.ok))
+    assert.deepEqual(f.calls.map(c => c[0]), [a.id, b.id])
+    assert.ok(f.parts.every(p => p.type === 'execution-badge'))
+    assert.deepEqual(f.parts.filter(p => p.status === 'completed').map(p => [p.hostId, p.hostLocation.hostname]),
+      [[a.id, a.hostname], [b.id, b.hostname]])
   }
+})
+
+test('a turn without mentions still needs a valid grant, including for newly authorized hosts', async t => {
+  const f = await fixture(t, '查一下邮箱', { authorized: [a] })
+  assert.equal((await f.exec(b.id)).ok, false)
+  assert.deepEqual(f.calls, [])
+  f.executor.grantTemporaryResources({ hostIds: [b.id] }, 60000)
+  assert.equal((await f.exec(b.id)).ok, true)
+  assert.ok(f.parts.every(p => p.type !== 'user-choice-request'))
 })
 
 test('interactions, SFTP, connection tests and forward IDs cannot evade the same target check', async t => {
@@ -194,7 +165,6 @@ test('interactions, SFTP, connection tests and forward IDs cannot evade the same
     f.run('test_host_connection', { hostId: b.id }),
     f.run('close_port_forward', { forwardId: 'f' })
   ])
-  f.choose('cancel')
   assert.ok((await pending).every(r => !r.ok))
   assert.deepEqual(f.calls, [])
 })
@@ -210,10 +180,12 @@ test('selected secondary address is injected by code and cannot be changed in ar
 })
 
 test('scheduled tasks and delegated scopes may narrow but never acquire new targets', async t => {
+  const empty = await fixture(t, 'check', { scheduled: [] })
+  assert.equal((await empty.exec(a.id)).ok, false)
   const f = await fixture(t, 'check', { scheduled: [a.id] })
   assert.equal((await f.exec(hop.id)).ok, false)
   assert.equal((await f.exec(a.id)).ok, true)
-  assert.ok(!f.parts.some(p => p.hostTargetChoice))
+  assert.ok(f.parts.every(p => p.type !== 'user-choice-request'))
   const child = await fixture(t, '@host-123 @host-456', { delegated: new Set([b.id]) })
   assert.equal((await child.exec(a.id)).ok, false)
   assert.equal((await child.exec(b.id)).ok, true)
@@ -231,45 +203,23 @@ test('changing the host behind an interactive session while awaiting approval pr
   assert.deepEqual(f.calls, [])
 })
 
-test('creating a future run on a different authorized host requires a target decision', async t => {
+test('creating a future run on another host cannot bypass an explicit mention', async t => {
   const f = await fixture(t, '@host-123')
   const pending = f.run('create_scheduled_task', {
     hostIds: [b.id], name: 'demo', prompt: 'check memory',
     schedule: { kind: 'interval', everyMinutes: 30, timezone: 'UTC' }
   })
-  f.choose('cancel')
   assert.equal((await pending).status, 'rejected')
 })
 
 test('a regular model-generated answer does not establish a target, even for the same ID', async t => {
-  const f = await fixture(t, '检查邮箱服务')
+  const f = await fixture(t, '@host-123 检查邮箱服务')
   const answer = f.gate.waitForResponse({
     ...scope, toolCallId: 'regular', question: '执行主机', allowOther: false,
     options: [{ id: 'host:' + b.id, label: b.alias }]
   })
   assert.equal(f.gate.respond({ ...scope, toolCallId: 'regular', selectedOptionId: 'host:' + b.id }).accepted, true)
   await answer
-  const pending = f.exec(b.id)
+  assert.equal((await f.exec(b.id)).ok, false)
   assert.deepEqual(f.calls, [])
-  f.choose('cancel')
-  assert.equal((await pending).ok, false)
-})
-
-test('failed calls and changed addresses cannot silently reduce the last turn to one host', async t => {
-  const history = previous(a, b)
-  history[0].parts[1].status = 'failed'
-  const f = await fixture(t, '再看看内存', { history })
-  const first = f.exec(a.id)
-  assert.deepEqual(f.calls, [])
-  f.choose('host:' + b.id)
-  assert.equal((await first).ok, false)
-  assert.deepEqual(f.calls, [])
-  const changed = await fixture(t, '继续', {
-    history: previous(a, b), hosts: [{ ...a, hostname: '192.0.2.15' }, b]
-  })
-  const second = changed.exec(a.id)
-  assert.equal(changed.parts.at(-1).options.some(o => o.id === 'previous'), false)
-  changed.choose('cancel')
-  assert.equal((await second).ok, false)
-  assert.deepEqual(changed.calls, [])
 })

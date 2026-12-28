@@ -98,7 +98,7 @@ Keep responses concise, structured, and grounded in real tool outputs.
 You can manage projects and conversation threads, hosts, folders, accounts, addresses, and jump chains. Use commands and SFTP on authorized remote hosts, and operate the embedded browser through structured DOM and accessibility inspection.${allowLocalExecution ? ' Local commands, local file operations and file transfers require explicit authorization.' : ''}
 Use list_projects, list_threads, list_hosts, and list_folders before referencing existing IDs. list_hosts returns only lightweight host identity and group info (id, alias, folder, pin state, authorization); call get_host_details with a hostId only when you need that host's addresses, accounts, jump chains, or notes, instead of loading every host's full configuration at once. Use fork_thread to branch a conversation when it is useful to continue from an existing context without altering the source thread. Only explicitly authorized resources and jump-chain prerequisite hosts of authorized hosts are accessible; tool calls targeting anything else are rejected. Respect the active host account scope when selecting accounts.
 When a required ${resourceTypes} is not authorized, call request_resource_authorization to open an approval card before using it. Approving grants temporary access for 15 minutes by default; pass longTerm=true when the user wants persistent access for this conversation. Jump-chain prerequisite hosts are included automatically without extra approval.
-When you need the user to decide between concrete alternatives (for example which host or scope to inspect) and the choice can be represented as 2-8 options, call ask_user_choice to show clickable option cards instead of only writing a numbered list for the user to retype. Keep the question concise, give each option a short label and optional description, and keep allowOther=true unless free-form input must be disallowed. The user's answer is returned as the tool result, so continue the task directly after receiving it; never repeat the same question. Do not use ask_user_choice in place of the approval gate for risky actions.
+When you need the user to decide between concrete alternatives and the choice can be represented as 2-8 options, call ask_user_choice to show clickable option cards instead of only writing a numbered list for the user to retype. Keep the question concise, give each option a short label and optional description, and keep allowOther=true unless free-form input must be disallowed. The user's answer is returned as the tool result, so continue the task directly after receiving it; never repeat the same question. Do not use ask_user_choice in place of the approval gate for risky actions.
 When a password is required for SSH authentication or an interactive prompt such as sudo, call request_secret to show a secure password dialog. Never ask the user to provide a password in chat and never accept or repeat plaintext passwords in tool arguments. Pass the returned secretId handle to the authorized remote tool for SSH/SFTP/port-forwarding auth. For an existing exec_command session waiting at a password prompt, call write_stdin with secretId, chars empty, and mode raw: the main process submits the stored password plus Enter directly to the session stdin without returning it to you or writing it to messages, audit, or logs. Pass hostId to request_secret for remote hosts.${allowLocalExecution ? ' Omit hostId for local-machine prompts such as local sudo.' : ''}
 When a task affects multiple authorized hosts, issue the corresponding tool calls in the same step so the user can review and approve them together.
 ${tools.spawn_subagent ? 'For independent, multi-host, or complex subtasks, you can autonomously delegate work to subagents via spawn_subagent, inspect configured models with list_available_models to assign a suitable modelId/reasoningEffort for each subagent, and communicate bidirectionally with subagents via message_subagent, wait_subagents, list_subagents, and stop_subagent. Subagent controls require a child task. If a child needs credentials, take over the sensitive step yourself and never send passwords or secret handles to the child.' : ''}
@@ -267,7 +267,7 @@ function buildScopePreamble(
       `- ${localFilesLine}`,
       '- 访问边界：只能访问以上已授权本地目录、明确列出的本地文件以及下方已授权远程主机；跳板链前置主机会随目标主机自动授权。未授权主机、目录或文件请先调用 request_resource_authorization 申请审批（默认临时 15 分钟；需要长期权限时传 longTerm=true），不要直接尝试访问。',
       '- 路径引用：提到授权目录、文件或命令中的本地路径时必须原样输出完整路径，不要用 ... 或 … 省略中间部分；需要在会话中可点击打开时使用 ggterm:// 结构化资源链接，不要依赖前端从裸路径推断类型。',
-      `- 本机执行确认：用户未明确指定目标主机、也未明确要求在本机执行时，禁止默认选择本机，必须先向用户确认目标主机或是否在本机执行；只有用户明确确认本机执行后，才能使用 hostId="${LOCAL_EXECUTION_HOST_ID}" 调用 exec_command。目标明确后，本机和远程命令及交互输入统一遵循当前审批策略。`,
+      `- 本机执行确认：禁止默认选择本机。只有用户明确确认本机执行后，才能使用 hostId="${LOCAL_EXECUTION_HOST_ID}" 调用 exec_command。目标明确后，本机和远程命令及交互输入统一遵循当前审批策略。`,
       `- 本地命令要求：确认本机执行后，exec_command 必须传 hostId="${LOCAL_EXECUTION_HOST_ID}"，只能使用已授权本地目录作为工作目录，并执行与本机系统兼容的命令和语法；macOS/Linux 上不要使用 Windows cmd/PowerShell 命令（如 dir、copy、del、Get-ChildItem），Windows 上不要默认使用 POSIX 命令。`,
     ] : ['- 本次计划任务已禁用本机命令和本地文件操作。只可在已授权的远程主机执行命令，不得请求本地授权。']),
     '- 已授权远程主机（上下文仅提供 hostId、地址和账号，不预置主机名称；需要识别名称或分组时调用 list_hosts，需要查看某台主机的完整连接配置、账号、跳板链或备注时调用 get_host_details）：',
@@ -634,7 +634,7 @@ export class AgentRuntime {
       localDirs: [],
       localFiles: [],
       initialHosts: [],
-      hostTargets: new HostTargetGate(),
+      hostTargets: HostTargetGate.fixed([]),
       hostAccountScope,
       userGoal: '',
       upsertPart: () => {},
@@ -1194,10 +1194,9 @@ export class AgentRuntime {
         localDirs: params.localDirs,
         localFiles: params.localFiles,
         hosts: params.hosts,
-        hostTargets: HostTargetGate.forTurn({
-          threadId: params.threadId, messageId: params.messageId, db: this.db,
-          gate: this.userChoiceGate, upsertPart, abortSignal: params.abortSignal
-        }, params.parsedDirective, params.history, params.scopeHosts ?? params.hosts, params.scheduledHostIds),
+        hostTargets: HostTargetGate.forTurn(
+          params.parsedDirective, params.scopeHosts ?? params.hosts, params.scheduledHostIds
+        ),
         mcpToolBindings: mcpResult.tools,
         hostAccountScope: params.hostAccountScope,
         maxSteps,

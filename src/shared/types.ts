@@ -416,7 +416,6 @@ export type MessagePart =
   | {
       id: string
       type: 'user-choice-request'
-      hostTargetChoice?: boolean
       toolCallId: string
       title?: string
       question: string

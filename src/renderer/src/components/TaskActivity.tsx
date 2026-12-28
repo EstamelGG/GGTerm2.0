@@ -410,10 +410,7 @@ export function TaskActivity({
       onSelectCommand={onSelectCommand}
     />
   )
-  const hasPendingTarget = parts.some(part =>
-    part.type === 'user-choice-request' && part.hostTargetChoice && part.status === 'pending'
-  )
-  const timelineVisible = isStreaming || expanded || hasPendingTarget
+  const timelineVisible = isStreaming || expanded
   const renderTimelineItem = (item: TimelineItem) => {
     if (item.type === 'topology') {
       return <TopologyDiagram key={item.id} part={item} />
@@ -450,7 +447,7 @@ export function TaskActivity({
     <>
       {steps.length > 0 && (
         <div className="task-activity min-w-0">
-          {!isStreaming && !hasPendingTarget && (
+          {!isStreaming && (
             <div
               className={
                 expanded

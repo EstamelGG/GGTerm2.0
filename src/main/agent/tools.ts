@@ -236,7 +236,7 @@ export function createAgentTools(
         }),
         ask_user_choice: tool({
           description:
-            'Ask the user to choose from 2-8 concrete options and pause until they click one or enter a custom answer. Renders an interactive choice card in the conversation, with an optional free-input "Other" option enabled by default. Use this when a user decision is needed to continue, such as choosing a target host or scope; do not use it in place of approval cards for risky operations. The selected label or custom text is returned as the tool result.',
+            'Ask the user to choose from 2-8 concrete options and pause until they click one or enter a custom answer. Renders an interactive choice card in the conversation, with an optional free-input "Other" option enabled by default. Use this when a user decision is needed to continue. Risky operations have separate approval cards. The selected label or custom text is returned as the tool result.',
           inputSchema: z.object({
             title: z
               .string()
